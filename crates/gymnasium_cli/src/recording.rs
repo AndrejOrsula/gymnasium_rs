@@ -1,7 +1,7 @@
-use std::path::PathBuf;
-
-#[cfg(all(feature = "envs", feature = "dataset"))]
 use std::path::Path;
+
+#[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
+use std::path::PathBuf;
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
 use std::fs::File;
@@ -17,11 +17,14 @@ use gymnasium::TrajectoryWriter;
 use gymnasium::envs::NativeRolloutChunking;
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-use crate::formatting::escape_terminal_text_preserving_newlines;
-use crate::{CliError, CliResult, formatting::escape_terminal_text};
+use crate::formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines};
+use crate::{CliError, CliResult};
 
 #[derive(Clone, Debug)]
-#[cfg_attr(not(all(feature = "envs", feature = "dataset")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "envs", feature = "dataset")),
+    allow(dead_code, reason = "only native recording uses this request")
+)]
 pub(super) struct RecordRolloutRequest<'a> {
     pub(super) env_id: &'a str,
     pub(super) steps: u64,
@@ -32,8 +35,8 @@ pub(super) struct RecordRolloutRequest<'a> {
     pub(super) chunk_episodes: usize,
     pub(super) max_active_episode_transitions: usize,
     pub(super) max_active_episode_bytes: usize,
-    pub(super) record_path: Option<&'a PathBuf>,
-    pub(super) arrow_path: Option<&'a PathBuf>,
+    pub(super) record_path: Option<&'a Path>,
+    pub(super) arrow_path: Option<&'a Path>,
     /// Construction-time parameter overrides, unresolved: the schema that gives them meaning
     /// belongs to the environment this request names.
     pub(super) params: &'a [crate::params::ParamAssignment],
@@ -55,7 +58,6 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     let requested_output_paths = [request.record_path, request.arrow_path]
         .into_iter()
         .flatten()
-        .map(PathBuf::as_path)
         .collect::<Vec<_>>();
     let pinned_output_paths =
         gymnasium::pin_output_paths(&requested_output_paths).map_err(|source| {
@@ -138,30 +140,40 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     // The action dtype is part of the writer's type, so the two families take separate branches
     // that differ only in that type and in which recorder entry point they call. Everything the
     // operator sees is produced by the shared printers above, so the two families print alike.
-    let cfg = gymnasium::envs::NativeVectorRolloutConfig::new(
-        request.env_id,
-        request.num_envs,
-        request.steps,
-    )
-    .with_seed(request.seed)
-    .with_render_mode(request.render_mode.clone())
-    .with_auto_reset_mode(request.auto_reset_mode)
-    .with_metadata_name("gymnasium_cli_vector_rollout")
-    .with_tag("source", "gymnasium_cli")
-    .with_params_map(param_overrides.clone());
-    let scalar_cfg = gymnasium::envs::NativeRolloutConfig::new(request.env_id, request.steps)
+    // Each execution builds only its own rollout config, so the overrides move into it.
+    let writer_limits = recording_writer_limits(request.max_active_episode_transitions);
+    let report = if request.num_envs > 1 {
+        let cfg = gymnasium::envs::NativeVectorRolloutConfig::new(
+            request.env_id,
+            request.num_envs,
+            request.steps,
+        )
         .with_seed(request.seed)
         .with_render_mode(request.render_mode)
-        .with_metadata_name("gymnasium_cli_rollout")
+        .with_auto_reset_mode(request.auto_reset_mode)
+        .with_metadata_name("gymnasium_cli_vector_rollout")
         .with_tag("source", "gymnasium_cli")
         .with_params_map(param_overrides);
-
-    let writer_limits = recording_writer_limits(request.max_active_episode_transitions);
-    let report = match (request.num_envs > 1, continuous) {
-        (true, false) => {
+        if continuous {
+            let mut writer = streaming_writer::<f32>(
+                pinned_record_path.as_deref(),
+                pinned_arrow_path.as_deref(),
+                metadata,
+                writer_limits,
+            )?;
+            let report = recorder.record_continuous_vector_rollout_to_with_observer(
+                cfg,
+                chunking,
+                &mut writer,
+                print_vector_reset,
+                print_vector_step,
+            )?;
+            writer.finish()?;
+            report
+        } else {
             let mut writer = streaming_writer::<usize>(
-                pinned_record_path.as_ref(),
-                pinned_arrow_path.as_ref(),
+                pinned_record_path.as_deref(),
+                pinned_arrow_path.as_deref(),
                 metadata,
                 writer_limits,
             )?;
@@ -175,32 +187,22 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
             writer.finish()?;
             report
         }
-        (true, true) => {
+    } else {
+        let cfg = gymnasium::envs::NativeRolloutConfig::new(request.env_id, request.steps)
+            .with_seed(request.seed)
+            .with_render_mode(request.render_mode)
+            .with_metadata_name("gymnasium_cli_rollout")
+            .with_tag("source", "gymnasium_cli")
+            .with_params_map(param_overrides);
+        if continuous {
             let mut writer = streaming_writer::<f32>(
-                pinned_record_path.as_ref(),
-                pinned_arrow_path.as_ref(),
+                pinned_record_path.as_deref(),
+                pinned_arrow_path.as_deref(),
                 metadata,
                 writer_limits,
             )?;
-            let report = recorder.record_continuous_vector_rollout_to_with_observer(
+            let report = recorder.record_continuous_rollout_to_with_observer(
                 cfg,
-                chunking,
-                &mut writer,
-                print_vector_reset,
-                print_vector_step,
-            )?;
-            writer.finish()?;
-            report
-        }
-        (false, false) => {
-            let mut writer = streaming_writer::<usize>(
-                pinned_record_path.as_ref(),
-                pinned_arrow_path.as_ref(),
-                metadata,
-                writer_limits,
-            )?;
-            let report = recorder.record_rollout_to_with_observer(
-                scalar_cfg,
                 chunking,
                 &mut writer,
                 print_scalar_reset,
@@ -208,16 +210,15 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
             )?;
             writer.finish()?;
             report
-        }
-        (false, true) => {
-            let mut writer = streaming_writer::<f32>(
-                pinned_record_path.as_ref(),
-                pinned_arrow_path.as_ref(),
+        } else {
+            let mut writer = streaming_writer::<usize>(
+                pinned_record_path.as_deref(),
+                pinned_arrow_path.as_deref(),
                 metadata,
                 writer_limits,
             )?;
-            let report = recorder.record_continuous_rollout_to_with_observer(
-                scalar_cfg,
+            let report = recorder.record_rollout_to_with_observer(
+                cfg,
                 chunking,
                 &mut writer,
                 print_scalar_reset,
@@ -228,7 +229,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
         }
     };
 
-    print_published_outputs(pinned_record_path.as_ref(), pinned_arrow_path.as_ref());
+    print_published_outputs(pinned_record_path.as_deref(), pinned_arrow_path.as_deref());
     tracing::info!(
         recorded_steps = report.recorded_steps(),
         episodes_written = report.episodes_written(),
@@ -269,7 +270,10 @@ fn preflight_recording_output_paths(output_paths: &[&Path]) -> CliResult<()> {
 
 /// Print one scalar step exactly as the command always has, for either action family.
 #[cfg(all(feature = "envs", feature = "dataset"))]
-#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder's observer signature returns `Result`"
+)]
 fn print_scalar_step<A>(
     step: &gymnasium::envs::NativeRecordedStep<A>,
 ) -> gymnasium::GymnasiumResult<()>
@@ -295,7 +299,10 @@ where
 
 /// Print one vector step exactly as the command always has, for either action family.
 #[cfg(all(feature = "envs", feature = "dataset"))]
-#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder's observer signature returns `Result`"
+)]
 fn print_vector_step<A>(
     step: &gymnasium::envs::NativeRecordedVectorStep<A>,
 ) -> gymnasium::GymnasiumResult<()>
@@ -320,7 +327,10 @@ where
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder's observer signature returns `Result`"
+)]
 fn print_scalar_reset(
     reset_observation: &gymnasium::TensorRecord<f32>,
     reset_render_text: &str,
@@ -336,7 +346,10 @@ fn print_scalar_reset(
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the recorder's observer signature returns `Result`"
+)]
 fn print_vector_reset(
     reset_observations: &gymnasium::TensorRecord<f32>,
     reset_render_texts: &[String],
@@ -449,47 +462,54 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
 }
 
 #[cfg(not(all(feature = "envs", feature = "dataset")))]
-fn recording_unavailable(env_id: &str, path: Option<&PathBuf>) -> CliError {
+fn recording_unavailable(env_id: &str, path: Option<&Path>) -> CliError {
     let suffix = path.map_or_else(String::new, |path| format!(" at '{}'", path.display()));
-    CliError::unsupported(escape_terminal_text(&format!(
+    CliError::unsupported(format!(
         "trajectory recording for '{env_id}'{suffix} requires rebuilding the CLI with the dataset feature"
-    )))
+    ))
 }
 
 #[cfg(any(
     not(all(feature = "envs", feature = "dataset")),
     all(feature = "envs", feature = "dataset", not(feature = "arrow"))
 ))]
-fn arrow_unavailable(env_id: &str, path: Option<&PathBuf>) -> CliError {
+fn arrow_unavailable(env_id: &str, path: Option<&Path>) -> CliError {
     let suffix = path.map_or_else(String::new, |path| format!(" at '{}'", path.display()));
-    CliError::unsupported(escape_terminal_text(&format!(
+    CliError::unsupported(format!(
         "Arrow export for '{env_id}'{suffix} requires rebuilding the CLI with the arrow feature"
-    )))
+    ))
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn summarize_vector_worker_steps(worker_steps: &[gymnasium::VectorWorkerStep]) -> String {
-    let entries = worker_steps
-        .iter()
-        .map(|worker| format!("{}:{}", worker.worker_index(), worker.kind().as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("[{entries}]")
+    use std::fmt::Write as _;
+
+    let mut summary = String::from("[");
+    for (index, worker) in worker_steps.iter().enumerate() {
+        if index != 0 {
+            summary.push_str(", ");
+        }
+        let _ = write!(
+            summary,
+            "{}:{}",
+            worker.worker_index(),
+            worker.kind().as_str()
+        );
+    }
+    summary.push(']');
+    summary
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-fn print_published_outputs(record_path: Option<&PathBuf>, arrow_path: Option<&PathBuf>) {
+fn print_published_outputs(record_path: Option<&Path>, arrow_path: Option<&Path>) {
     if let Some(path) = record_path {
         outln!(
             "recorded: {}",
-            escape_terminal_text(&path.display().to_string())
+            escape_terminal_text(&path.to_string_lossy())
         );
     }
     if let Some(path) = arrow_path {
-        outln!(
-            "arrow: {}",
-            escape_terminal_text(&path.display().to_string())
-        );
+        outln!("arrow: {}", escape_terminal_text(&path.to_string_lossy()));
     }
 }
 
@@ -517,10 +537,10 @@ where
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-struct DynTrajectoryWriter<A = usize>(Box<dyn gymnasium::TrajectoryWriter<f32, A, f32>>);
+struct DynTrajectoryWriter<A = usize>(Box<dyn TrajectoryWriter<f32, A, f32>>);
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-impl<A> gymnasium::TrajectoryWriter<f32, A, f32> for DynTrajectoryWriter<A> {
+impl<A> TrajectoryWriter<f32, A, f32> for DynTrajectoryWriter<A> {
     fn write_batch(
         &mut self,
         batch: &gymnasium::TrajectoryBatch<f32, A, f32>,
@@ -535,8 +555,8 @@ impl<A> gymnasium::TrajectoryWriter<f32, A, f32> for DynTrajectoryWriter<A> {
 
 #[cfg(all(feature = "envs", feature = "dataset", not(feature = "arrow")))]
 fn streaming_writer<A>(
-    record_path: Option<&PathBuf>,
-    _arrow_path: Option<&PathBuf>,
+    record_path: Option<&Path>,
+    _arrow_path: Option<&Path>,
     _metadata: gymnasium::DatasetMetadata,
     limits: gymnasium::DatasetLimits,
 ) -> CliResult<DynTrajectoryWriter<A>>
@@ -575,20 +595,17 @@ impl DelayedArrowWriter {
     where
         A: gymnasium::DType + serde::Serialize,
     {
-        if self.writer.is_none() {
-            self.writer = Some(gymnasium::ArrowIpcTrajectoryWriter::create(
+        match &mut self.writer {
+            Some(writer) => Ok(writer),
+            slot @ None => Ok(slot.insert(gymnasium::ArrowIpcTrajectoryWriter::create(
                 &self.path, batch,
-            )?);
+            )?)),
         }
-        Ok(self
-            .writer
-            .as_mut()
-            .expect("Arrow writer was just initialized"))
     }
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-impl<A> gymnasium::TrajectoryWriter<f32, A, f32> for DelayedArrowWriter
+impl<A> TrajectoryWriter<f32, A, f32> for DelayedArrowWriter
 where
     A: gymnasium::DType + serde::Serialize,
 {
@@ -600,22 +617,27 @@ where
     }
 
     fn finish(&mut self) -> gymnasium::GymnasiumResult<()> {
-        if self.writer.is_none() {
-            let batch =
-                gymnasium::TrajectoryBatch::<f32, A, f32>::new(self.metadata.clone(), Vec::new());
-            self.writer = Some(gymnasium::ArrowIpcTrajectoryWriter::create(
-                &self.path, &batch,
-            )?);
-        }
-        self.writer
-            .as_mut()
-            .expect("Arrow writer was just initialized")
-            .finish()
+        let writer = match &mut self.writer {
+            Some(writer) => writer,
+            slot @ None => {
+                let batch = gymnasium::TrajectoryBatch::<f32, A, f32>::new(
+                    self.metadata.clone(),
+                    Vec::new(),
+                );
+                slot.insert(gymnasium::ArrowIpcTrajectoryWriter::create(
+                    &self.path, &batch,
+                )?)
+            }
+        };
+        writer.finish()
     }
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a stream owns exactly one writer for its whole life"
+)]
 enum StreamingOutputWriter {
     Jsonl(gymnasium::JsonlTrajectoryWriter<File>),
     Arrow(DelayedArrowWriter),
@@ -628,7 +650,7 @@ enum StreamingOutputWriter {
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-impl<A> gymnasium::TrajectoryWriter<f32, A, f32> for StreamingOutputWriter
+impl<A> TrajectoryWriter<f32, A, f32> for StreamingOutputWriter
 where
     A: gymnasium::DType + serde::Serialize,
 {
@@ -667,7 +689,7 @@ where
     fn finish(&mut self) -> gymnasium::GymnasiumResult<()> {
         match self {
             Self::Jsonl(writer) => writer.finish(),
-            Self::Arrow(writer) => gymnasium::TrajectoryWriter::<f32, A, f32>::finish(writer),
+            Self::Arrow(writer) => TrajectoryWriter::<f32, A, f32>::finish(writer),
             Self::Both {
                 jsonl_path,
                 arrow_path,
@@ -681,7 +703,7 @@ where
                         source,
                     ));
                 }
-                if let Err(source) = gymnasium::TrajectoryWriter::<f32, A, f32>::finish(arrow) {
+                if let Err(source) = TrajectoryWriter::<f32, A, f32>::finish(arrow) {
                     return Err(aggregate_publication_error(
                         vec![jsonl_path.clone()],
                         Some(arrow_path.clone()),
@@ -722,8 +744,8 @@ fn aggregate_publication_error(
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
 fn streaming_writer<A>(
-    record_path: Option<&PathBuf>,
-    arrow_path: Option<&PathBuf>,
+    record_path: Option<&Path>,
+    arrow_path: Option<&Path>,
     metadata: gymnasium::DatasetMetadata,
     limits: gymnasium::DatasetLimits,
 ) -> CliResult<DynTrajectoryWriter<A>>
@@ -734,12 +756,12 @@ where
         (Some(record_path), Some(arrow_path)) => {
             let jsonl = gymnasium::JsonlTrajectoryWriter::create(record_path)
                 .map_err(|source| {
-                    aggregate_publication_error(Vec::new(), Some(record_path.clone()), source)
+                    aggregate_publication_error(Vec::new(), Some(record_path.to_path_buf()), source)
                 })?
                 .with_limits(limits);
             StreamingOutputWriter::Both {
-                jsonl_path: record_path.clone(),
-                arrow_path: arrow_path.clone(),
+                jsonl_path: record_path.to_path_buf(),
+                arrow_path: arrow_path.to_path_buf(),
                 jsonl,
                 arrow: DelayedArrowWriter::new(arrow_path, metadata),
             }
@@ -808,8 +830,7 @@ mod tests {
 
         writer.write_batch(&batch).unwrap();
         fs::write(&arrow_path, b"replacement").unwrap();
-        let error =
-            gymnasium::TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap_err();
+        let error = TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap_err();
 
         match &error {
             GymnasiumError::DatasetPublicationError {
@@ -962,14 +983,13 @@ mod tests {
         let arrow_path = test_path("create-arrow");
         let metadata = gymnasium::DatasetMetadata::new("test", "rs/test");
 
-        let error = match streaming_writer::<usize>(
+        let Err(error) = streaming_writer::<usize>(
             Some(&jsonl_path),
             Some(&arrow_path),
             metadata,
             gymnasium::DatasetLimits::default(),
-        ) {
-            Ok(_) => panic!("a JSONL creation failure must be reported"),
-            Err(error) => error,
+        ) else {
+            panic!("a JSONL creation failure must be reported")
         };
 
         match error {
@@ -979,7 +999,7 @@ mod tests {
                 ..
             }) => {
                 assert_eq!(published_paths, [] as [PathBuf; 0]);
-                assert_eq!(failed_path, Some(jsonl_path.clone()));
+                assert_eq!(failed_path, Some(jsonl_path));
             }
             other => panic!("expected structured publication error, got {other:?}"),
         }
@@ -1005,7 +1025,7 @@ mod tests {
         writer.write_batch(&batch).unwrap();
         assert!(!jsonl_path.exists());
         assert!(!arrow_path.exists());
-        gymnasium::TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap();
+        TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap();
 
         assert!(jsonl_path.is_file());
         assert!(arrow_path.is_file());

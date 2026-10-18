@@ -43,10 +43,24 @@ where
 
     fn shape(&self) -> Cow<'_, [usize]>;
 
+    /// Builds a tensor from `data` laid out in logical (C-order) `shape` order.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when `data.len()` does not equal the
+    /// product of `shape`, the shape is invalid for the backend (for example an
+    /// element count that overflows or exceeds a conversion budget), or the
+    /// backend's own construction call fails (for example a NumPy reshape).
     fn from_shape_vec(shape: &[usize], data: Vec<T>) -> Result<Self>
     where
         Self: Sized;
 
+    /// Builds a rank-1 tensor whose single dimension is `data.len()`.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation propagates errors from
+    /// [`TensorLike::from_shape_vec`].
     fn from_vec(data: Vec<T>) -> Result<Self>
     where
         Self: Sized,
@@ -58,25 +72,44 @@ where
     ///
     /// The source tensor is consumed so non-contiguous backends can repack
     /// themselves before exporting owned values.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the source's [`TensorLike::ensure_contiguous`]
+    /// and [`TensorLike::to_vec`], and from this backend's
+    /// [`TensorLike::from_shape_vec`].
     fn from_tensor<U>(mut tensor: U) -> Result<Self>
     where
         Self: Sized,
         U: TensorLike<T>,
     {
         tensor.ensure_contiguous()?;
-        let shape = tensor.shape().into_owned();
+        let shape = tensor.shape();
         let values = tensor.to_vec()?;
         Self::from_shape_vec(&shape, values)
     }
 
     fn is_contiguous(&self) -> bool;
 
+    /// Repacks the tensor into contiguous logical-order storage when it is not
+    /// already contiguous.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when the backend cannot read or repack
+    /// its storage (for example a failed Python or device call).
     fn ensure_contiguous(&mut self) -> Result<()>;
 
     /// Exports tensor values as an owned vector in logical shape order.
     ///
     /// Implementations must perform any backend-specific synchronization,
     /// copying, or repacking required to export storage safely.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when the storage cannot be read as `T`
+    /// (for example a dtype mismatch, a borrow conflict, or a failed Python or
+    /// device read).
     fn to_vec(&self) -> Result<Vec<T>>;
 
     /// Runs `f` over a borrowed host view of the logical (C-order) element
@@ -138,6 +171,12 @@ where
     /// The default implementation builds a fresh tensor with the current shape,
     /// avoiding any aliasing assumptions about backend-owned storage. Backends
     /// may override this to preserve device placement or storage identity.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation propagates errors from
+    /// [`TensorLike::from_shape_vec`], including a `data` length that does not
+    /// match the current shape; on error `self` is left unchanged.
     fn replace_from_vec(&mut self, data: Vec<T>) -> Result<()>
     where
         Self: Sized,

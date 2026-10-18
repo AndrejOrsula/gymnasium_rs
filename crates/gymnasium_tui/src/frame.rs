@@ -26,19 +26,18 @@ impl<'a> FrameWidget<'a> {
     /// Returns an error for non-RGB variants, zero or unsupported dimensions,
     /// dimension arithmetic overflow, or an incorrect packed byte length.
     pub fn try_new(frame: &'a RenderFrame) -> Result<Self, FrameWidgetError> {
-        let RenderFrame::RgbArray {
-            data,
-            width,
-            height,
-        } = frame
-        else {
-            return Err(FrameWidgetError::WrongVariant {
-                actual: match frame {
-                    RenderFrame::None => "None",
-                    RenderFrame::Text(_) => "Text",
-                    RenderFrame::RgbArray { .. } => unreachable!(),
-                },
-            });
+        let (data, width, height) = match frame {
+            RenderFrame::RgbArray {
+                data,
+                width,
+                height,
+            } => (data, width, height),
+            RenderFrame::None => {
+                return Err(FrameWidgetError::WrongVariant { actual: "None" });
+            }
+            RenderFrame::Text(_) => {
+                return Err(FrameWidgetError::WrongVariant { actual: "Text" });
+            }
         };
 
         let expected = width
@@ -86,6 +85,12 @@ impl<'a> FrameWidget<'a> {
     #[must_use]
     pub const fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// Returns the validated packed RGB bytes.
+    #[cfg(feature = "graphics")]
+    pub(crate) const fn data(&self) -> &'a [u8] {
+        self.data
     }
 
     /// Returns the validated source width divided by its height.

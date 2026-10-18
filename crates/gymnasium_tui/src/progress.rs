@@ -1,6 +1,9 @@
 //! Progress derivation and deterministic terminal rendering.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt::{self, Write as _},
+    time::Duration,
+};
 
 use ratatui_core::{
     buffer::Buffer,
@@ -104,12 +107,11 @@ impl ProgressState {
             warnings.push(ProgressWarning::TargetChanged);
         }
 
-        let completed_delta = match latest.completed.checked_sub(first.completed) {
-            Some(delta) => Some(delta),
-            None => {
-                warnings.push(ProgressWarning::CounterRegression);
-                None
-            }
+        let completed_delta = if let Some(delta) = latest.completed.checked_sub(first.completed) {
+            Some(delta)
+        } else {
+            warnings.push(ProgressWarning::CounterRegression);
+            None
         };
 
         let producer_elapsed = if has_measurement_interval {
@@ -153,12 +155,11 @@ impl ProgressState {
                     warnings.push(ProgressWarning::InvalidEta);
                     return None;
                 }
-                match Duration::try_from_secs_f64(seconds) {
-                    Ok(duration) => Some(duration),
-                    Err(_) => {
-                        warnings.push(ProgressWarning::InvalidEta);
-                        None
-                    }
+                if let Ok(duration) = Duration::try_from_secs_f64(seconds) {
+                    Some(duration)
+                } else {
+                    warnings.push(ProgressWarning::InvalidEta);
+                    None
                 }
             })
         };
@@ -353,7 +354,6 @@ where
             self.state.completed(),
             self.state.target(),
         ) {
-            (ProgressMode::NoData, _, _) => "no progress data".to_string(),
             (ProgressMode::Indeterminate, Some(completed), _) => {
                 format!("{completed} {} (indeterminate)", self.unit())
             }
@@ -392,7 +392,7 @@ where
                 if index > 0 {
                     text.push_str(", ");
                 }
-                text.push_str(&warning.to_string());
+                let _ = write!(text, "{warning}");
             }
         }
         text
@@ -436,10 +436,7 @@ fn format_duration(duration: Duration) -> String {
 mod tests {
     use std::time::Instant;
 
-    use ratatui_core::{
-        style::{Modifier, Style},
-        widgets::Widget,
-    };
+    use ratatui_core::style::Modifier;
 
     use super::*;
     use crate::{buffer_to_string, event::ProgressSnapshot};

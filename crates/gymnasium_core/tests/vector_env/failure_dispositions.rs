@@ -36,9 +36,8 @@ fn sync_vector_reports_first_middle_and_final_reset_failures() {
     for failed_worker in 0..3 {
         let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
         env.envs_mut()[failed_worker].fail_reset = true;
-        let error = match env.reset(VectorResetOptions::new()) {
-            Ok(_) => panic!("injected reset failure unexpectedly succeeded"),
-            Err(error) => error,
+        let Err(error) = env.reset(VectorResetOptions::new()) else {
+            panic!("injected reset failure unexpectedly succeeded")
         };
         let committed = (0..failed_worker).collect::<Vec<_>>();
         assert_operation_error(
@@ -67,9 +66,8 @@ fn sync_vector_reports_first_middle_and_final_step_failures() {
         // full reset so that reset is the explicit recovery boundary, then inject the provider
         // failure from a healthy lifecycle state.
         env.reset(VectorResetOptions::new()).unwrap();
-        let error = match env.step(actions(&[0, 0, 0])) {
-            Ok(_) => panic!("injected step failure unexpectedly succeeded"),
-            Err(error) => error,
+        let Err(error) = env.step(actions(&[0, 0, 0])) else {
+            panic!("injected step failure unexpectedly succeeded")
         };
         let committed = (0..failed_worker).collect::<Vec<_>>();
         assert_operation_error(
@@ -92,9 +90,8 @@ fn sync_vector_catches_first_middle_and_final_worker_step_panics() {
         // panic so the error proves worker-call containment rather than preflight rejection.
         env.reset(VectorResetOptions::new()).unwrap();
 
-        let error = match env.step(actions(&[0, 0, 0])) {
-            Ok(_) => panic!("injected worker panic unexpectedly succeeded"),
-            Err(error) => error,
+        let Err(error) = env.step(actions(&[0, 0, 0])) else {
+            panic!("injected worker panic unexpectedly succeeded")
         };
         let committed = (0..panicked_worker).collect::<Vec<_>>();
         assert_operation_error(
@@ -139,9 +136,8 @@ fn sync_vector_poisoned_after_post_mutation_batching_failure() {
     env.envs_mut()[1].malformed_step_observation = true;
     env.reset(VectorResetOptions::new()).unwrap();
 
-    let error = match env.step(actions(&[0, 0, 0])) {
-        Ok(_) => panic!("malformed worker observation unexpectedly batched"),
-        Err(error) => error,
+    let Err(error) = env.step(actions(&[0, 0, 0])) else {
+        panic!("malformed worker observation unexpectedly batched")
     };
     assert_operation_error(
         error,
@@ -170,9 +166,8 @@ fn sync_vector_final_observation_batching_failure_keeps_step_unpublished() {
     env.envs_mut()[1].malformed_step_observation = true;
     env.reset(VectorResetOptions::new()).unwrap();
 
-    let error = match env.step(actions(&[0, 0, 0])) {
-        Ok(_) => panic!("a malformed final observation must fail batching"),
-        Err(error) => error,
+    let Err(error) = env.step(actions(&[0, 0, 0])) else {
+        panic!("a malformed final observation must fail batching")
     };
     assert_operation_error(
         error,

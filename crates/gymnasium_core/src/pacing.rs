@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 /// callers pace with the host's animation clock instead.
 #[derive(Clone, Debug)]
 pub struct Pacer {
-    interval: Option<Duration>,
-    next_deadline: Option<Instant>,
+    /// Interval and next absolute deadline, or `None` while pacing is disabled.
+    schedule: Option<(Duration, Instant)>,
 }
 
 impl Pacer {
@@ -30,40 +30,34 @@ impl Pacer {
     /// overflow panics at untrusted configuration boundaries.
     #[must_use]
     pub fn with_start(interval: Option<Duration>, start: Instant) -> Self {
-        let Some(interval) = interval.filter(|duration| !duration.is_zero()) else {
-            return Self {
-                interval: None,
-                next_deadline: None,
-            };
-        };
-        let Some(next_deadline) = start.checked_add(interval) else {
-            return Self {
-                interval: None,
-                next_deadline: None,
-            };
-        };
-        Self {
-            interval: Some(interval),
-            next_deadline: Some(next_deadline),
-        }
+        let schedule = interval
+            .filter(|duration| !duration.is_zero())
+            .and_then(|interval| Some((interval, start.checked_add(interval)?)));
+        Self { schedule }
     }
 
     /// Returns the configured interval.
     #[must_use]
     pub const fn interval(&self) -> Option<Duration> {
-        self.interval
+        match self.schedule {
+            Some((interval, _)) => Some(interval),
+            None => None,
+        }
     }
 
     /// Returns the next absolute deadline without blocking or advancing it.
     #[must_use]
     pub const fn next_deadline(&self) -> Option<Instant> {
-        self.next_deadline
+        match self.schedule {
+            Some((_, deadline)) => Some(deadline),
+            None => None,
+        }
     }
 
     /// Returns the non-blocking wait remaining until the current deadline.
     #[must_use]
     pub fn wait_duration(&self, now: Instant) -> Option<Duration> {
-        self.next_deadline
+        self.next_deadline()
             .map(|deadline| deadline.saturating_duration_since(now))
     }
 
@@ -77,26 +71,13 @@ impl Pacer {
     /// Returns the deadline the caller may wait for, or `None` when pacing is
     /// disabled or work already overran the target.
     pub fn schedule(&mut self, now: Instant) -> Option<Instant> {
-        let interval = self.interval?;
-        let target = self.next_deadline?;
-
-        if target > now {
-            if let Some(next) = target.checked_add(interval) {
-                self.next_deadline = Some(next);
-            } else {
-                self.interval = None;
-                self.next_deadline = None;
-            }
-            Some(target)
-        } else {
-            if let Some(next) = now.checked_add(interval) {
-                self.next_deadline = Some(next);
-            } else {
-                self.interval = None;
-                self.next_deadline = None;
-            }
-            None
-        }
+        let (interval, target) = self.schedule?;
+        // On-time work advances from the target; overrun work reanchors at `now`. A deadline
+        // that cannot be represented disables pacing.
+        let on_time = target > now;
+        let anchor = if on_time { target } else { now };
+        self.schedule = anchor.checked_add(interval).map(|next| (interval, next));
+        on_time.then_some(target)
     }
 
     /// Sleeps out the remainder of the current schedule, if any.

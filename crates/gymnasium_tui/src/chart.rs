@@ -115,24 +115,16 @@ impl<'a> TrendChart<'a> {
             *label_counts.entry(series.label()).or_insert(0_usize) += 1;
         }
 
-        let mut raw_series = Vec::with_capacity(sorted.len());
         let mut exact_x_extrema: Option<(u64, u64)> = None;
         let mut y_extrema = None;
-        for series in sorted {
-            let points = series.points();
-            for point in &points {
+        for series in &sorted {
+            for point in series.points_iter() {
                 exact_x_extrema = Some(match exact_x_extrema {
                     Some((minimum, maximum)) => (minimum.min(point.x), maximum.max(point.x)),
                     None => (point.x, point.x),
                 });
                 extend_extrema(&mut y_extrema, point.value);
             }
-            let name = if label_counts.get(series.label()).copied().unwrap_or(0) > 1 {
-                format!("{} {}", series.label(), display_key_parts(series.key()))
-            } else {
-                series.label().to_string()
-            };
-            raw_series.push((name, points));
         }
 
         let finite_threshold = self
@@ -149,11 +141,16 @@ impl<'a> TrendChart<'a> {
 
         let x_origin = exact_x_extrema.map_or(0, |(minimum, _)| minimum);
         let mut x_extrema = None;
-        let series = raw_series
+        let series = sorted
             .into_iter()
-            .map(|(name, points)| {
-                let points = points
-                    .into_iter()
+            .map(|series| {
+                let name = if label_counts.get(series.label()).copied().unwrap_or(0) > 1 {
+                    format!("{} {}", series.label(), display_key_parts(series.key()))
+                } else {
+                    series.label().to_string()
+                };
+                let points = series
+                    .points_iter()
                     .map(|point| {
                         let x = point.x.saturating_sub(x_origin) as f64;
                         extend_extrema(&mut x_extrema, x);
@@ -237,11 +234,11 @@ impl Widget for &TrendChart<'_> {
         let x_axis = Axis::default()
             .title("step")
             .bounds(prepared.x_bounds)
-            .labels(prepared.x_labels.clone());
+            .labels(prepared.x_labels.iter().map(String::as_str));
         let y_axis = Axis::default()
             .title("value")
             .bounds(prepared.y_bounds)
-            .labels(prepared.y_labels.clone());
+            .labels(prepared.y_labels.iter().map(String::as_str));
         Chart::new(datasets)
             .block(Block::default().title(title).borders(Borders::ALL))
             .x_axis(x_axis)
@@ -361,13 +358,10 @@ fn format_axis_value(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ratatui_core::{
-        style::{Modifier, Style},
-        widgets::Widget,
-    };
+    use ratatui_core::style::Modifier;
 
     use super::*;
-    use crate::{PushOutcome, ScalarSeries, buffer_to_string};
+    use crate::{PushOutcome, buffer_to_string};
 
     fn scalar(key: &[&str], label: &str, points: &[(u64, f64)]) -> ScalarSeries {
         let mut series = ScalarSeries::new(SeriesKey::from_parts(key.iter().copied()), label);

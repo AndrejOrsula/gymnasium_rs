@@ -45,12 +45,14 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+use super::contract::validate_write;
 use super::lanes::{LaneDynamics, LaneStep};
 use super::seeded_rng;
 
 /// `N` lanes of the classic-control environment `E`, stepped together.
 ///
 /// See the [module documentation](self) for the equivalence and failure contracts.
+#[derive(Debug)]
 pub struct HostBatchEnv<E: LaneDynamics> {
     params: Vec<E::Params>,
     rngs: Vec<StdRng>,
@@ -85,6 +87,16 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     /// Lane `i`'s generator is seeded like a scalar environment constructed with `seeds[i]`
     /// (`None` draws fresh entropy). `max_episode_steps` is the registered `TimeLimit` budget
     /// (`None` never truncates). No lane has a state until [`Self::reset`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `seeds` is empty, if `max_episode_steps` is
+    /// `Some(0)`, or if `seeds.len()` times the per-lane observation length or action dimension
+    /// overflows `usize`. Also returns the scalar environment's constructor-time parameter errors:
+    /// [`GymnasiumError::ValueError`] when a field is outside its schema domain and
+    /// [`GymnasiumError::InvalidConfigError`] when a cross-field rule of
+    /// [`EnvParams::validate`] fails (Pendulum additionally rejects a non-finite `gravity` with
+    /// [`GymnasiumError::InvalidConfigError`]).
     pub fn new(
         params: E::Params,
         seeds: &[Option<u64>],
@@ -133,7 +145,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
             terminations: vec![false; num_envs],
             truncations: vec![false; num_envs],
             reset_mask: vec![false; num_envs],
-            scratch: (0..num_envs).map(|_| None).collect(),
+            scratch: vec![None; num_envs],
         })
     }
 
@@ -182,38 +194,45 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     ///
     /// Afterwards [`Self::observations`] holds the reset observations, rewards and flags are
     /// zero, and [`Self::reset_mask`] is set on every lane.
+    ///
+    /// # Errors
+    ///
+    /// Never returns an error: every lane's reset draw is infallible. The `Result` keeps the
+    /// signature aligned with the other lifecycle methods.
     pub fn reset(&mut self) -> GymnasiumResult<()> {
-        let num_envs = self.num_envs();
         self.states.clear();
-        for lane in 0..num_envs {
-            let state = E::sample_state(&self.params[lane], &mut self.rngs[lane]);
-            self.states.push(state);
-        }
-        for lane in 0..num_envs {
+        self.states.extend(
+            self.params
+                .iter()
+                .zip(&mut self.rngs)
+                .map(|(params, rng)| E::sample_state(params, rng)),
+        );
+        for lane in 0..self.num_envs() {
             self.publish_reset(lane);
-            self.rewards[lane] = 0.0;
-            self.terminations[lane] = false;
-            self.truncations[lane] = false;
-            self.reset_mask[lane] = true;
         }
+        self.rewards.fill(0.0);
+        self.terminations.fill(false);
+        self.truncations.fill(false);
+        self.reset_mask.fill(true);
         Ok(())
     }
 
     /// Reset one lane, reseeding its generator first when `seed` is given, as a scalar
     /// environment's seeded reset does. The lane's step outputs become those of a reset; every
     /// other lane is untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if called before [`Self::reset`], or
+    /// [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`]. On error neither
+    /// the lane nor its generator has changed.
     pub fn reset_lane(&mut self, lane: usize, seed: Option<u64>) -> GymnasiumResult<()> {
         self.require_reset("reset_lane")?;
         self.check_lane(lane)?;
         if let Some(seed) = seed {
             self.rngs[lane] = seeded_rng(Some(seed));
         }
-        self.states[lane] = E::sample_state(&self.params[lane], &mut self.rngs[lane]);
-        self.publish_reset(lane);
-        self.rewards[lane] = 0.0;
-        self.terminations[lane] = false;
-        self.truncations[lane] = false;
-        self.reset_mask[lane] = true;
+        self.restart_lane(lane);
         Ok(())
     }
 
@@ -228,6 +247,18 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     /// [`Self::reset_lane`] first.
     ///
     /// On error nothing has changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if called before [`Self::reset`], or under
+    /// [`VectorAutoResetMode::Disabled`] while any lane's episode has ended.
+    /// Returns [`GymnasiumError::ValueError`] if `actions.len()` is not
+    /// `num_envs() * action_dim()`, or if a lane's action is refused exactly as its scalar
+    /// environment refuses it (a discrete action outside the action space, or a non-finite
+    /// continuous element), with the lane named in the message. Returns
+    /// [`GymnasiumError::EnvLifecycleError`] naming the lane if its dynamics produce a state the
+    /// scalar environment rejects (Acrobot, CartPole and CartPoleSwingUp refuse non-finite or
+    /// beyond-`f32` state values).
     pub fn step(&mut self, actions: &[E::ActionElem]) -> GymnasiumResult<()> {
         self.require_reset("step")?;
         let num_envs = self.num_envs();
@@ -273,12 +304,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
 
         for lane in 0..num_envs {
             let Some((step, memory)) = self.scratch[lane].take() else {
-                self.states[lane] = E::sample_state(&self.params[lane], &mut self.rngs[lane]);
-                self.publish_reset(lane);
-                self.rewards[lane] = 0.0;
-                self.terminations[lane] = false;
-                self.truncations[lane] = false;
-                self.reset_mask[lane] = true;
+                self.restart_lane(lane);
                 continue;
             };
             self.states[lane] = step.state;
@@ -353,6 +379,10 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     }
 
     /// Steps lane `lane` has taken since its last reset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn elapsed_steps(&self, lane: usize) -> GymnasiumResult<u64> {
         self.check_lane(lane)?;
         Ok(self.elapsed[lane])
@@ -371,12 +401,20 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     }
 
     /// One lane's parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn lane_params(&self, lane: usize) -> GymnasiumResult<&E::Params> {
         self.check_lane(lane)?;
         Ok(&self.params[lane])
     }
 
     /// One lane's parameters as a map keyed by canonical name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn lane_params_map(&self, lane: usize) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
         Ok(self.lane_params(lane)?.to_map())
     }
@@ -384,6 +422,14 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     /// Replace one lane's parameters under the scalar environment's rule: the set must pass the
     /// schema and its own validation, and `Static` fields cannot change. The new values take
     /// effect from the lane's next step or reset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`], if a field
+    /// of `params` is outside its schema domain, or if `params` changes a `Static` field; returns
+    /// the parameter set's [`EnvParams::validate`] error (a
+    /// [`GymnasiumError::InvalidConfigError`] for the classic-control families) if a cross-field
+    /// rule fails. On error the lane keeps its parameters.
     pub fn set_lane_params(&mut self, lane: usize, params: E::Params) -> GymnasiumResult<()> {
         self.check_lane(lane)?;
         validate_write(&self.params[lane], &params)?;
@@ -392,6 +438,13 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     }
 
     /// Apply a partial map of `Dynamic` parameters to one lane, leaving its other fields alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`], or if
+    /// [`EnvParams::apply_map`] refuses `map` (an unknown name, a write to a `Static` field, or a
+    /// value outside its field's kind or domain); a merged set that fails a cross-field rule
+    /// returns that [`EnvParams::validate`] error. On error the lane keeps its parameters.
     pub fn set_lane_params_map(
         &mut self,
         lane: usize,
@@ -404,6 +457,14 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     }
 
     /// Give every lane the same parameters, or leave every lane unchanged if any lane refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain
+    /// or if `params` changes a `Static` field of any lane (prefixed with the first refusing lane),
+    /// and returns the parameter set's [`EnvParams::validate`] error (a
+    /// [`GymnasiumError::InvalidConfigError`] for the classic-control families) if a cross-field
+    /// rule fails. On error no lane has changed.
     pub fn set_params(&mut self, params: E::Params) -> GymnasiumResult<()> {
         for (lane, current) in self.params.iter().enumerate() {
             validate_write(current, &params).map_err(|error| in_lane(lane, error))?;
@@ -413,6 +474,11 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     }
 
     /// The drawable scene of one lane's current state, as its scalar environment renders it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if called before [`Self::reset`], or
+    /// [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn lane_scene(&self, lane: usize) -> GymnasiumResult<Scene> {
         self.require_reset("lane_scene")?;
         self.check_lane(lane)?;
@@ -421,6 +487,10 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
 
     /// Frames per second for real-time display of one lane, as its scalar environment's
     /// `render_fps` reports under the lane's parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn lane_frame_rate(&self, lane: usize) -> GymnasiumResult<u32> {
         self.check_lane(lane)?;
         Ok(E::frame_rate(&self.params[lane]))
@@ -428,6 +498,17 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
 
     fn row(lane: usize) -> std::ops::Range<usize> {
         lane * E::OBSERVATION_LEN..(lane + 1) * E::OBSERVATION_LEN
+    }
+
+    /// Draw a fresh state for `lane` and publish it with a reset's step outputs: zero reward,
+    /// both flags clear, reset mask set.
+    fn restart_lane(&mut self, lane: usize) {
+        self.states[lane] = E::sample_state(&self.params[lane], &mut self.rngs[lane]);
+        self.publish_reset(lane);
+        self.rewards[lane] = 0.0;
+        self.terminations[lane] = false;
+        self.truncations[lane] = false;
+        self.reset_mask[lane] = true;
     }
 
     /// Start a new episode on `lane` from its already drawn state.
@@ -468,26 +549,6 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
             )))
         }
     }
-}
-
-/// The scalar `ParameterizedEnv::validate_params` rule: schema domain, the set's own validation,
-/// and no change to a `Static` field.
-fn validate_write<P: EnvParams>(current: &P, next: &P) -> GymnasiumResult<()> {
-    let schema = P::schema();
-    let values = next.to_values();
-    schema.check_values(&values)?;
-    next.validate()?;
-    let current = current.to_values();
-    schema.check_values(&current)?;
-    for ((field, value), previous) in schema.fields().iter().zip(values).zip(current) {
-        if !field.mutability.is_dynamic() && value != previous {
-            return Err(GymnasiumError::ValueError(format!(
-                "parameter `{}` is static and is fixed at construction",
-                field.name
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Name the lane in a lane's refusal, keeping the error's kind.

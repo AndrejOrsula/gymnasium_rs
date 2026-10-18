@@ -7,7 +7,10 @@
 //! `provenance.rs` and `crates/gymnasium_sys/README.md`.
 
 // The shared module is compiled per target; each target uses a subset.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the shared module is compiled per target and each target uses a subset"
+)]
 mod provenance;
 
 use provenance::{GeneratorLocation, ProvenanceInputs};
@@ -66,38 +69,199 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(1);
     });
 
-    generator.generate(&args.output, &args.report)?;
+    let prepared = publish_transaction(|scratch| {
+        let bindings = scratch.join("generated.rs");
+        let report = scratch.join("report.json");
+        generator.generate(&bindings, &report)?;
+        let package_version = provenance::augment_report_with_package_version(&report)?;
+        Ok(PreparedArtifacts {
+            files: vec![
+                (bindings, args.output.clone()),
+                (report, args.report.clone()),
+                (
+                    write_scratch_pin(scratch, "gymnasium_package_version.txt", &package_version)?,
+                    args.package_version.clone(),
+                ),
+                (
+                    write_scratch_pin(scratch, "pyo3_bindgen_commit.txt", &revision)?,
+                    args.generator_commit.clone(),
+                ),
+            ],
+            package_version,
+        })
+    })?;
     println!(
-        "wrote generated Gymnasium registration bindings to {}",
+        "published generated Gymnasium registration bindings to {}",
         args.output.display()
     );
     println!(
-        "wrote pyo3_bindgen generation report to {}",
+        "published pyo3_bindgen generation report to {}",
         args.report.display()
     );
-
-    let package_version = provenance::augment_report_with_package_version(&args.report)?;
-    write_pin(&args.package_version, &package_version)?;
     println!(
-        "wrote pinned Gymnasium package version ({package_version}) to {}",
+        "published pinned Gymnasium package version ({}) to {}",
+        prepared.package_version,
         args.package_version.display()
     );
-
-    write_pin(&args.generator_commit, &revision)?;
     println!(
-        "wrote pinned pyo3_bindgen generator revision ({revision}) to {}",
+        "published pinned pyo3_bindgen generator revision ({revision}) to {}",
         args.generator_commit.display()
     );
 
     Ok(())
 }
 
-fn write_pin(path: &Path, value: &str) -> Result<(), Box<dyn Error>> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+struct PreparedArtifacts {
+    files: Vec<(PathBuf, PathBuf)>,
+    package_version: String,
+}
+
+#[derive(Debug)]
+struct PublishedArtifacts {
+    package_version: String,
+}
+
+struct ScratchDir {
+    path: PathBuf,
+    active: bool,
+}
+
+impl ScratchDir {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        for _ in 0..100 {
+            let nonce = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let candidate = env::temp_dir().join(format!(
+                "gymnasium_sys_registration_{}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_nanos(),
+                nonce
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path: candidate,
+                        active: true,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err("could not allocate a unique generator scratch directory".into())
     }
-    fs::write(path, format!("{value}\n"))?;
-    Ok(())
+
+    fn cleanup(mut self) -> Result<(), Box<dyn Error>> {
+        match fs::remove_dir_all(&self.path) {
+            Ok(()) => {
+                self.active = false;
+                Ok(())
+            }
+            Err(error) => Err(format!(
+                "failed to remove generator scratch directory '{}': {error}",
+                self.path.display()
+            )
+            .into()),
+        }
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn write_scratch_pin(root: &Path, name: &str, value: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let path = root.join(name);
+    fs::write(&path, format!("{value}\n"))?;
+    Ok(path)
+}
+
+fn with_cleanup_error(error: Box<dyn Error>, scratch: ScratchDir) -> Box<dyn Error> {
+    match scratch.cleanup() {
+        Ok(()) => error,
+        Err(cleanup) => format!("{error}; additionally, {cleanup}").into(),
+    }
+}
+
+fn format_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn publication_error(
+    completed: &[PathBuf],
+    failing: &Path,
+    error: std::io::Error,
+    scratch: ScratchDir,
+) -> Box<dyn Error> {
+    let message = format!(
+        "publication failed at '{}': {error}; the failing destination may have been truncated or partially modified; completed destinations: [{}]",
+        failing.display(),
+        format_paths(completed)
+    );
+    with_cleanup_error(message.into(), scratch)
+}
+
+fn publish_transaction(
+    prepare: impl FnOnce(&Path) -> Result<PreparedArtifacts, Box<dyn Error>>,
+) -> Result<PublishedArtifacts, Box<dyn Error>> {
+    let scratch = ScratchDir::new()?;
+    let prepared = match prepare(&scratch.path) {
+        Ok(prepared) => prepared,
+        Err(error) => return Err(with_cleanup_error(error, scratch)),
+    };
+
+    let publish_files = prepared
+        .files
+        .into_iter()
+        .map(|(source, destination)| {
+            fs::read(&source)
+                .map(|bytes| (bytes, destination))
+                .map_err(|error| {
+                    format!(
+                        "failed to read prepared artifact '{}' before publication: {error}",
+                        source.display()
+                    )
+                    .into()
+                })
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>();
+    let publish_files = match publish_files {
+        Ok(files) => files,
+        Err(error) => return Err(with_cleanup_error(error, scratch)),
+    };
+
+    let mut published = Vec::new();
+    for (bytes, destination) in publish_files {
+        if let Some(parent) = destination.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            return Err(publication_error(&published, &destination, error, scratch));
+        }
+        if let Err(error) = fs::write(&destination, bytes) {
+            return Err(publication_error(&published, &destination, error, scratch));
+        }
+        published.push(destination);
+    }
+
+    scratch.cleanup().map_err(|error| {
+        format!(
+            "all destinations were published [{}], but scratch cleanup failed: {error}",
+            format_paths(&published)
+        )
+    })?;
+    Ok(PublishedArtifacts {
+        package_version: prepared.package_version,
+    })
 }
 
 impl Args {
@@ -158,4 +322,134 @@ Usage:\n  cargo run -p gymnasium_sys --example generate_registration --features 
 Options:\n  -o, --output <PATH>          Rust binding output path\n      --report <PATH>          JSON generation report output path\n      --package-version <PATH> Pinned Gymnasium package version output path\n      --generator-commit <PATH> Pinned pyo3_bindgen generator revision output path\n      --check                  Verify every provenance input (bytes, warnings, normalized report,\n                               Gymnasium version, generator revision) without writing files;\n                               missing inputs fail, nothing skips\n  -h, --help                   Show this help\n\n\
 Environment:\n  PYO3_BINDGEN_MANIFEST_DIR    Path to a pyo3_bindgen checkout's Cargo.toml (default: sibling ../pyo3_bindgen)\n  PYO3_BINDGEN_BIN             Pre-built pyo3_bindgen CLI binary to use instead of the checkout\n  PYO3_BINDGEN_BIN_REVISION    Exact source revision PYO3_BINDGEN_BIN was built from (required with PYO3_BINDGEN_BIN)"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PreparedArtifacts, ScratchDir, publish_transaction};
+    use std::{fs, path::PathBuf};
+
+    fn test_root(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "gymnasium_sys_generator_{label}_{}",
+            std::process::id()
+        ));
+        if path.exists() {
+            fs::remove_dir_all(&path).unwrap();
+        }
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn preparation_failure_preserves_all_destinations_and_cleans_scratch() {
+        let root = test_root("prepare_failure");
+        let destinations = ["bindings.rs", "report.json", "package.txt", "revision.txt"]
+            .map(|name| root.join(name));
+        for destination in &destinations {
+            fs::write(destination, b"existing").unwrap();
+        }
+        let observed_scratch = std::cell::RefCell::new(None);
+        let error = publish_transaction(|scratch| {
+            *observed_scratch.borrow_mut() = Some(scratch.to_path_buf());
+            fs::write(scratch.join("partial.rs"), b"prepared but incomplete")?;
+            Err::<PreparedArtifacts, Box<dyn std::error::Error>>(
+                "injected preparation failure".into(),
+            )
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("injected preparation failure"));
+        for destination in &destinations {
+            assert_eq!(fs::read(destination).unwrap(), b"existing");
+        }
+        assert!(!observed_scratch.borrow().as_ref().unwrap().exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn publication_failure_reports_completed_and_failing_destinations() {
+        let root = test_root("partial_publish");
+        let first = root.join("first.bin");
+        let failing = root.join("is_directory");
+        fs::create_dir(&failing).unwrap();
+        let error = publish_transaction(|scratch| {
+            let one = scratch.join("one");
+            let two = scratch.join("two");
+            fs::write(&one, b"first bytes")?;
+            fs::write(&two, b"second bytes")?;
+            Ok(PreparedArtifacts {
+                files: vec![(one, first.clone()), (two, failing.clone())],
+                package_version: "test".to_owned(),
+            })
+        })
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains(&first.display().to_string()), "{error}");
+        assert!(error.contains(&failing.display().to_string()), "{error}");
+        assert!(error.contains("completed destinations"), "{error}");
+        assert!(error.contains("publication failed at"), "{error}");
+        assert!(
+            error.contains("may have been truncated or partially modified"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&first).unwrap(), b"first bytes");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn successful_publication_preserves_bytes_and_removes_scratch() {
+        let root = test_root("success");
+        let destinations = ["generated.rs", "report.json", "package.txt", "revision.txt"]
+            .map(|name| root.join("nested").join(name));
+        let observed_scratch = std::cell::RefCell::new(None);
+        let result = publish_transaction(|scratch| {
+            *observed_scratch.borrow_mut() = Some(scratch.to_path_buf());
+            let contents: [&[u8]; 4] = [
+                b"generated bytes\0\xff",
+                b"augmented report bytes",
+                b"1.2.3\n",
+                b"revision\n",
+            ];
+            let files = destinations
+                .iter()
+                .enumerate()
+                .map(|(index, destination)| {
+                    let source = scratch.join(format!("artifact-{index}"));
+                    fs::write(&source, contents[index])?;
+                    Ok((source, destination.clone()))
+                })
+                .collect::<Result<Vec<_>, std::io::Error>>()?;
+            Ok(PreparedArtifacts {
+                files,
+                package_version: "1.2.3".to_owned(),
+            })
+        })
+        .unwrap();
+
+        assert_eq!(result.package_version, "1.2.3");
+        assert_eq!(
+            fs::read(&destinations[0]).unwrap(),
+            b"generated bytes\0\xff"
+        );
+        assert_eq!(
+            fs::read(&destinations[1]).unwrap(),
+            b"augmented report bytes"
+        );
+        assert_eq!(fs::read(&destinations[2]).unwrap(), b"1.2.3\n");
+        assert_eq!(fs::read(&destinations[3]).unwrap(), b"revision\n");
+        assert!(!observed_scratch.borrow().as_ref().unwrap().exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_cleanup_reports_failure() {
+        let scratch = ScratchDir::new().unwrap();
+        fs::remove_dir_all(&scratch.path).unwrap();
+        let error = scratch.cleanup().unwrap_err().to_string();
+
+        assert!(error.contains("failed to remove generator scratch directory"));
+    }
 }

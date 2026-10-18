@@ -27,14 +27,14 @@ mod copy_spy {
     use std::marker::PhantomData;
 
     /// The backend offers real borrowed host views.
-    pub const BORROWED: u8 = 0;
+    pub(super) const BORROWED: u8 = 0;
     /// The backend has no sound borrowed path (`Ok(None)`).
-    pub const ABSENT: u8 = 1;
+    pub(super) const ABSENT: u8 = 1;
     /// The backend DETECTED an aliasing/borrow conflict (`Err`).
-    pub const ERRORING: u8 = 2;
+    pub(super) const ERRORING: u8 = 2;
 
     /// Message carried by every `ERRORING` spy refusal.
-    pub const CONFLICT: &str = "spy detected a borrow conflict";
+    pub(super) const CONFLICT: &str = "spy detected a borrow conflict";
 
     // Counters are thread-local, and libtest runs every `#[test]` on its own
     // thread, so each test observes only its own copies.
@@ -43,37 +43,37 @@ mod copy_spy {
         static REPLACE_CALLS: Cell<usize> = const { Cell::new(0) };
     }
 
-    pub fn reset_counters() {
+    pub(super) fn reset_counters() {
         TO_VEC_CALLS.with(|calls| calls.set(0));
         REPLACE_CALLS.with(|calls| calls.set(0));
     }
 
-    pub fn to_vec_calls() -> usize {
+    pub(super) fn to_vec_calls() -> usize {
         TO_VEC_CALLS.with(Cell::get)
     }
 
-    pub fn replace_calls() -> usize {
+    pub(super) fn replace_calls() -> usize {
         REPLACE_CALLS.with(Cell::get)
     }
 
-    pub fn copies() -> usize {
+    pub(super) fn copies() -> usize {
         to_vec_calls() + replace_calls()
     }
 
     /// A host-backed tensor that counts owned round-trips. `MODE` is one of
     /// [`BORROWED`], [`ABSENT`] or [`ERRORING`] and selects which of the three
     /// borrowed/absent/conflict outcomes the borrowed-view methods report.
-    pub struct CopySpyTensor<const MODE: u8> {
+    pub(super) struct CopySpyTensor<const MODE: u8> {
         shape: Vec<usize>,
         values: Vec<f32>,
     }
 
     impl<const MODE: u8> CopySpyTensor<MODE> {
-        pub fn new(shape: Vec<usize>, values: Vec<f32>) -> Self {
+        pub(super) fn new(shape: Vec<usize>, values: Vec<f32>) -> Self {
             Self { shape, values }
         }
 
-        pub fn values(&self) -> &[f32] {
+        pub(super) fn values(&self) -> &[f32] {
             &self.values
         }
     }
@@ -130,13 +130,13 @@ mod copy_spy {
     }
 
     #[derive(Clone, Copy)]
-    pub struct SpyEnvConfig;
+    pub(super) struct SpyEnvConfig;
 
     impl EnvConfig for SpyEnvConfig {}
 
     /// Minimal [`Env`] carrier: the wrappers under test are driven directly, so
     /// `step`/`reset` are never reached.
-    pub struct SpyEnv<T> {
+    pub(super) struct SpyEnv<T> {
         action_space: BoxSpace<f32>,
         observation_space: BoxSpace<f32>,
         marker: PhantomData<fn() -> T>,
@@ -182,7 +182,7 @@ mod copy_spy {
     }
 
     /// Minimal [`VectorEnv`] carrier for driving vector-wrapper hooks directly.
-    pub struct SpyVectorEnv<T> {
+    pub(super) struct SpyVectorEnv<T> {
         num_envs: usize,
         action_space: BoxSpace<f32>,
         observation_space: BoxSpace<f32>,
@@ -195,7 +195,7 @@ mod copy_spy {
     where
         T: TensorLike<f32>,
     {
-        pub fn new(num_envs: usize) -> Self {
+        pub(super) fn new(num_envs: usize) -> Self {
             Self {
                 num_envs,
                 action_space: BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0)
@@ -274,6 +274,10 @@ mod copy_spy {
 /// Vector normalization must adopt the same borrowed-write contract as its scalar counterpart.
 #[test]
 fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contract() {
+    type AbsentSpy = CopySpyTensor<ABSENT>;
+
+    type ErroringSpy = CopySpyTensor<ERRORING>;
+
     use copy_spy::{
         ABSENT, BORROWED, CONFLICT, CopySpyTensor, ERRORING, SpyVectorEnv, copies, reset_counters,
     };
@@ -313,7 +317,6 @@ fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contra
         .expect("borrowed frozen vector normalization");
     assert_eq!(copies(), 0, "the frozen pass must use the borrowed path");
 
-    type AbsentSpy = CopySpyTensor<ABSENT>;
     let absent_env = SpyVectorEnv::<AbsentSpy>::new(2);
     let mut absent_wrapper = VectorNormalizeObservation::new();
     let mut absent = AbsentSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
@@ -326,7 +329,6 @@ fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contra
         "an absent borrowed path must use the owned fallback"
     );
 
-    type ErroringSpy = CopySpyTensor<ERRORING>;
     let erroring_env = SpyVectorEnv::<ErroringSpy>::new(2);
     let mut erroring_wrapper = VectorNormalizeObservation::new();
     let mut erroring = ErroringSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);

@@ -1,3 +1,4 @@
+use super::num_elements;
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, draw_probability,
     sample_mask, try_reserve_space, validate_probability, with_checked_tensor_values,
@@ -108,6 +109,16 @@ where
     /// component. Zero-probability entries are never selected. Every component
     /// is validated before the first draw, so an `Err` leaves `rng` untouched.
     /// With neither input, use [`SpaceSampleUniform::sample`] to retain its RNG stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if both `mask` and `probability` are
+    /// given, the summed component counts overflow `usize`, an input's length is
+    /// not that sum, a probability component is non-finite, outside `[0, 1]`, or
+    /// does not sum to one within tolerance, or sample storage cannot be
+    /// allocated. Returns [`GymnasiumError::SpaceError`] if a component count does
+    /// not fit `usize`. Propagates tensor errors from
+    /// [`TensorLike::from_shape_vec`], which runs after the draws.
     pub fn sample_with_mask<T>(
         &self,
         rng: &mut rand::rngs::StdRng,
@@ -200,47 +211,81 @@ where
 
         values
             .iter()
-            .zip(self.start.iter().zip(self.end.iter()))
+            .zip(self.start.iter().zip(&self.end))
             .position(|(value, (start, end))| value < start || end <= value)
             .map_or(SpaceCheck::Valid, |index| {
                 SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
             })
     }
 
+    /// Creates a rank-one space whose element `i` admits `0..nvec[i]`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new_at_with_shape`] with zero starts.
     pub fn new(nvec: Vec<V>) -> Result<Self> {
-        Self::new_at(nvec.clone(), vec![V::zero(); nvec.len()])
+        let mut start = try_reserve_space(nvec.len(), "MultiDiscrete start values")?;
+        start.resize(nvec.len(), V::zero());
+        Self::new_at(nvec, start)
     }
 
+    /// Creates a space of the given shape whose element `i` (row-major) admits
+    /// `0..nvec[i]`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new_at_with_shape`] with zero starts.
     pub fn new_with_shape(shape: Vec<usize>, nvec: Vec<V>) -> Result<Self> {
-        Self::new_at_with_shape(shape, nvec.clone(), vec![V::zero(); nvec.len()])
+        let mut start = try_reserve_space(nvec.len(), "MultiDiscrete start values")?;
+        start.resize(nvec.len(), V::zero());
+        Self::new_at_with_shape(shape, nvec, start)
     }
 
+    /// Creates a rank-one space whose element `i` admits
+    /// `start[i]..start[i] + nvec[i]`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new_at_with_shape`] with shape `[nvec.len()]`, so an empty
+    /// `nvec` is rejected.
     pub fn new_at(nvec: Vec<V>, start: Vec<V>) -> Result<Self> {
         Self::new_at_with_shape(vec![nvec.len()], nvec, start)
     }
 
+    /// Creates a space of the given shape whose element `i` (row-major) admits
+    /// `start[i]..start[i] + nvec[i]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if the shape's element count is zero
+    /// or overflows `usize`, `nvec` does not have one entry per element, `start`
+    /// and `nvec` differ in length, any `nvec` entry is not positive, or any
+    /// `start[i] + nvec[i]` overflows `V`. Returns [`GymnasiumError::ValueError`]
+    /// if bound or sampler storage cannot be allocated.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic in practice: the `expect` on `start[i] + nvec[i]` is
+    /// guarded by the overflow check above.
     pub fn new_at_with_shape(shape: Vec<usize>, nvec: Vec<V>, start: Vec<V>) -> Result<Self> {
         validate_space(&shape, &nvec, &start)?;
 
-        let end = start
-            .iter()
-            .zip(nvec.iter())
-            .map(|(start, n)| {
+        let mut end = try_reserve_space(start.len(), "MultiDiscrete end bounds")?;
+        for (start, n) in start.iter().zip(&nvec) {
+            end.push(
                 start
                     .checked_add(n)
-                    .expect("validated MultiDiscrete bounds")
-            })
-            .collect::<Vec<V>>();
-        let dist = start
-            .iter()
-            .zip(end.iter())
-            .map(|(start, end)| rand::distr::Uniform::new(*start, *end))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|err| {
+                    .expect("validated MultiDiscrete bounds"),
+            );
+        }
+        let mut dist = try_reserve_space(start.len(), "MultiDiscrete sampling distributions")?;
+        for (&start, &end) in start.iter().zip(&end) {
+            dist.push(rand::distr::Uniform::new(start, end).map_err(|err| {
                 GymnasiumError::SpaceError(format!(
                     "MultiDiscrete space cannot create sampling distribution: {err}"
                 ))
-            })?;
+            })?);
+        }
 
         Ok(Self {
             shape,
@@ -276,7 +321,7 @@ fn validate_space<V>(shape: &[usize], nvec: &[V], start: &[V]) -> Result<()>
 where
     V: num_traits::PrimInt + std::fmt::Debug,
 {
-    let num_elements = num_elements(shape)?;
+    let num_elements = num_elements("MultiDiscrete", shape)?;
     if num_elements == 0 {
         return Err(GymnasiumError::SpaceError(
             "MultiDiscrete space must contain at least one element".to_string(),
@@ -311,14 +356,6 @@ where
     }
 
     Ok(())
-}
-
-fn num_elements(shape: &[usize]) -> Result<usize> {
-    crate::space::checked_element_count(shape).ok_or_else(|| {
-        GymnasiumError::SpaceError(format!(
-            "MultiDiscrete space shape element count overflows usize ({shape:?})"
-        ))
-    })
 }
 
 impl<V> std::fmt::Debug for MultiDiscreteSpace<V>

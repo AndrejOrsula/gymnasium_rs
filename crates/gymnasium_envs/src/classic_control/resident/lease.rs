@@ -66,41 +66,28 @@ impl ActionValidationSpec {
     pub(super) fn validate(self, num_envs: usize) -> GymnasiumResult<usize> {
         match self {
             Self::Discrete { n_actions } => {
-                let n_actions = u32::try_from(n_actions).map_err(|_| {
-                    GymnasiumError::InvalidConfigError(format!(
-                        "resident discrete action count {n_actions} exceeds the u32 action representation"
-                    ))
-                })?;
-                if n_actions == 0 {
+                if discrete_action_count(n_actions)? == 0 {
                     return Err(GymnasiumError::InvalidConfigError(
                         "resident discrete action count must be at least 1".to_string(),
                     ));
                 }
                 let elements = checked_action_elements(&[num_envs], "discrete action")?;
-                validate_buffer_bytes(
-                    elements,
-                    core::mem::size_of::<u32>(),
-                    "action validation scratch",
-                )?;
+                validate_buffer_bytes(elements, size_of::<u32>(), "action validation scratch")?;
                 Ok(elements)
             }
             Self::Continuous { low, high } => {
                 validate_continuous_bounds(low, high)?;
                 let elements =
                     checked_action_elements(&[num_envs, low.len()], "continuous action")?;
-                validate_buffer_bytes(
-                    elements,
-                    core::mem::size_of::<u32>(),
-                    "action validation scratch",
-                )?;
+                validate_buffer_bytes(elements, size_of::<u32>(), "action validation scratch")?;
                 validate_buffer_bytes(
                     low.len(),
-                    core::mem::size_of::<f32>(),
+                    size_of::<f32>(),
                     "continuous action lower bounds",
                 )?;
                 validate_buffer_bytes(
                     high.len(),
-                    core::mem::size_of::<f32>(),
+                    size_of::<f32>(),
                     "continuous action upper bounds",
                 )?;
                 Ok(elements)
@@ -109,6 +96,16 @@ impl ActionValidationSpec {
     }
 }
 
+/// The discrete action count in the kernel's `u32` action representation.
+fn discrete_action_count(n_actions: usize) -> GymnasiumResult<u32> {
+    u32::try_from(n_actions).map_err(|_| {
+        GymnasiumError::InvalidConfigError(format!(
+            "resident discrete action count {n_actions} exceeds the u32 action representation"
+        ))
+    })
+}
+
+#[derive(Debug)]
 enum ActionValidationKind {
     Discrete {
         n_actions: u32,
@@ -122,6 +119,7 @@ enum ActionValidationKind {
 }
 
 /// Per-environment, per-device storage used by the checked action validator.
+#[derive(Debug)]
 pub(crate) struct ActionValidationCache {
     invalid: Handle,
     elements: usize,
@@ -147,15 +145,9 @@ impl ActionValidationCache {
         let elements = spec.validate(num_envs)?;
         let invalid = validation_empty(client, invalid_bytes);
         let kind = match spec {
-            ActionValidationSpec::Discrete { n_actions } => {
-                ActionValidationKind::Discrete {
-                    n_actions: u32::try_from(n_actions).map_err(|_| {
-                        GymnasiumError::InvalidConfigError(format!(
-                            "resident discrete action count {n_actions} exceeds the u32 action representation"
-                        ))
-                    })?,
-                }
-            }
+            ActionValidationSpec::Discrete { n_actions } => ActionValidationKind::Discrete {
+                n_actions: discrete_action_count(n_actions)?,
+            },
             ActionValidationSpec::Continuous { low, high } => {
                 // These are the only bound uploads for this environment. Every later validation
                 // launch reuses these handles without calling `create_from_slice`.
@@ -270,7 +262,7 @@ fn validation_empty<R: CubeClBackend>(client: &ComputeClient<R>, bytes: usize) -
 /// lease, and `step_device_unchecked` requires that nothing else retains that lease. A fresh
 /// handle has exactly one writer and one reader. Both action dtypes are four bytes wide.
 fn snapshot_empty<R: CubeClBackend>(client: &ComputeClient<R>, elements: usize) -> Handle {
-    validation_empty(client, elements * core::mem::size_of::<u32>())
+    validation_empty(client, elements * size_of::<u32>())
 }
 
 /// Upload one immutable validation buffer. Kept separate from the hot validator so its test-only
@@ -557,6 +549,9 @@ fn launch_discrete_validation<R: CubeClBackend>(
     catch_provider_panic("discrete action validation", || {
         let snapshot_handle = snapshot_empty(client, elements);
         let (cubes, dim) = launch_dims(client, elements as u32, 64);
+        // SAFETY: `discrete_validation_inputs` checked the action lease's shape against
+        // `elements`, which also equals the cache's invalid-flag scratch length, and the snapshot
+        // was just allocated for `elements` `u32` values on this client.
         unsafe {
             validate_u32_action_values::launch::<R>(
                 client,
@@ -714,6 +709,10 @@ fn launch_continuous_validation<R: CubeClBackend>(
     catch_provider_panic("continuous action validation", || {
         let snapshot_handle = snapshot_empty(client, elements);
         let (cubes, dim) = launch_dims(client, elements as u32, 64);
+        // SAFETY: `continuous_validation_inputs` checked the action lease's shape against
+        // `elements`, which also equals the cache's invalid-flag scratch length; the bound handles
+        // were uploaded from the cache's `low`/`high` slices, whose shared length is `low_len`; and
+        // the snapshot was just allocated for `elements` `u32` values on this client.
         unsafe {
             validate_f32_action_values::launch::<R>(
                 client,
@@ -838,7 +837,7 @@ mod tests {
     type Rt = cubecl::wgpu::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
     type Rt = cubecl::cpu::CpuRuntime;
-    type Dev = <Rt as cubecl::Runtime>::Device;
+    type Dev = <Rt as Runtime>::Device;
     type Lease = gymnasium_core::CubeClBuffer<Rt>;
 
     /// Stands in for another task writing the caller's action buffer after validation returned.
@@ -869,10 +868,12 @@ mod tests {
             StreamId::current(),
             2,
             ActionValidationSpec::Discrete { n_actions: 2 },
-            2 * core::mem::size_of::<u32>(),
+            2 * size_of::<u32>(),
         )
         .expect("valid discrete validation cache");
         let lease = |values: [u32; 2]| {
+            // SAFETY: the handle comes from `Rt::client(&device)`, the runtime client for `device`,
+            // and holds the two `u32` values the `[2]` shape records.
             unsafe {
                 Lease::try_from_handle(
                     client.create_from_slice(u32::as_bytes(&values)),
@@ -892,7 +893,9 @@ mod tests {
             scope
                 .spawn(|| {
                     // A step launched from this thread, which then releases the snapshot.
-                    let out = owner.empty(2 * core::mem::size_of::<u32>());
+                    let out = owner.empty(2 * size_of::<u32>());
+                    // SAFETY: `first` is a validated two-element `u32` snapshot and `out` was just
+                    // allocated for two `u32` values.
                     unsafe {
                         copy_u32::launch::<Rt>(
                             &owner,
@@ -926,10 +929,12 @@ mod tests {
             StreamId::current(),
             2,
             ActionValidationSpec::Discrete { n_actions: 2 },
-            2 * core::mem::size_of::<u32>(),
+            2 * size_of::<u32>(),
         )
         .expect("valid discrete validation cache");
         let caller = client.create_from_slice(u32::as_bytes(&[1, 0]));
+        // SAFETY: `caller` was created from `Rt::client(&Dev::default())`, the runtime client for
+        // the recorded device, and holds the two `u32` values the `[2]` shape records.
         let action = unsafe {
             Lease::try_from_handle(caller.clone(), vec![2], DeviceDType::U32, Dev::default())
         }
@@ -938,6 +943,7 @@ mod tests {
             validate_device_discrete_action_buffer(&action, &[2], &Dev::default(), &cache)
                 .expect("an in-domain action validates");
 
+        // SAFETY: `caller` holds the two `u32` values the launch overwrites.
         unsafe {
             overwrite_u32::launch::<Rt>(
                 &client,
@@ -949,6 +955,8 @@ mod tests {
         }
         // A later validation, possibly from another thread whose stream the earlier step's queue
         // is not flushed against, writes its own copy and leaves the earlier one alone.
+        // SAFETY: the handle was created from the runtime client for the recorded device and holds
+        // the two `u32` values the `[2]` shape records.
         let next = unsafe {
             Lease::try_from_handle(
                 client.create_from_slice(u32::as_bytes(&[0, 0])),
@@ -996,7 +1004,7 @@ mod tests {
                 low: &[-1.0, -2.0],
                 high: &[1.0, 2.0],
             },
-            2 * 2 * core::mem::size_of::<u32>(),
+            2 * 2 * size_of::<u32>(),
         )
         .expect("valid validation cache");
         assert_eq!(
@@ -1005,6 +1013,8 @@ mod tests {
             "one scratch plus immutable lower/upper buffers allocated at construction"
         );
 
+        // SAFETY: the handle was created from the runtime client for the recorded device and holds
+        // the four `f32` values the `[2, 2]` shape records.
         let action = unsafe {
             Lease::try_from_handle(
                 client.create_from_slice(f32::as_bytes(&[0.0, 2.5, 0.0, 2.5])),
@@ -1025,6 +1035,8 @@ mod tests {
             "invalid hot validation reuses its scratch and allocates only its snapshot"
         );
 
+        // SAFETY: as for the invalid action above, the handle holds the four `f32` values the
+        // `[2, 2]` shape records, on the runtime client for the recorded device.
         let action = unsafe {
             Lease::try_from_handle(
                 client.create_from_slice(f32::as_bytes(&[0.0, 1.5, 0.0, 1.5])),
@@ -1050,7 +1062,7 @@ mod tests {
             StreamId::current(),
             2,
             ActionValidationSpec::Discrete { n_actions: 2 },
-            2 * core::mem::size_of::<u32>(),
+            2 * size_of::<u32>(),
         )
         .expect("valid discrete validation cache");
         assert_eq!(
@@ -1058,6 +1070,8 @@ mod tests {
             1,
             "discrete construction allocates one reusable scratch buffer"
         );
+        // SAFETY: the handle was created from the runtime client for the recorded device and holds
+        // the two `u32` values the `[2]` shape records.
         let discrete_action = unsafe {
             Lease::try_from_handle(
                 client.create_from_slice(u32::as_bytes(&[0, 2])),

@@ -27,6 +27,16 @@ pub struct JsonlTrajectoryWriter<W: Write> {
     staged_batch_bytes: usize,
 }
 
+impl<W: Write> std::fmt::Debug for JsonlTrajectoryWriter<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonlTrajectoryWriter")
+            .field("needs_separator", &self.needs_separator)
+            .field("limits", &self.limits)
+            .field("staged_batch_bytes", &self.staged_batch_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A batch whose serialized records fit in this many bytes is written from the lines its
 /// pre-write check produced, so it is serialized once. A larger batch is serialized again,
 /// record by record, while it is written, so memory stays near one record rather than growing
@@ -34,6 +44,16 @@ pub struct JsonlTrajectoryWriter<W: Write> {
 const STAGED_BATCH_BYTES: usize = 64 * 1024 * 1024;
 
 impl JsonlTrajectoryWriter<File> {
+    /// Creates a transactional writer that stages output beside `path` and
+    /// publishes it there only when [`Self::finish`] succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `path` fails
+    /// [`preflight_output_paths`](crate::dataset::preflight_output_paths), has no
+    /// file name, or the temporary output cannot be created. Returns
+    /// [`GymnasiumError::IoError`] if `path` is relative and the current directory
+    /// cannot be read.
     pub fn create(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
         let (writer, publisher) = AtomicFilePublisher::create(path)?;
         Ok(Self {
@@ -53,6 +73,15 @@ impl JsonlTrajectoryWriter<File> {
     /// targets (including symlink ancestors) are rejected before opening it.
     /// The same platform-specific missing-name alias policy as transactional
     /// writers applies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `path` contains `..`, has a
+    /// symlink or reparse-point ancestor or final target, its parent is not an
+    /// existing real directory, or its identity cannot be proven under the
+    /// platform name policy. Returns [`GymnasiumError::IoError`] if the current
+    /// directory (for a relative path) cannot be read or the file cannot be opened
+    /// or inspected.
     pub fn append(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
         let path = validate_direct_output_path(path.as_ref())?;
         let writer = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -95,6 +124,21 @@ where
         self
     }
 
+    /// Serializes the batch's metadata record followed by one record per episode.
+    ///
+    /// # Errors
+    ///
+    /// Before any byte is written, returns [`GymnasiumError::ValueError`] if the
+    /// writer is finished or closed, the dataset schema version is unsupported, or
+    /// a record cannot be serialized (for example a non-finite float), and
+    /// [`GymnasiumError::DatasetLimitExceeded`] if a record exceeds this writer's
+    /// [`DatasetLimits`]. A failed output write or flush returns
+    /// [`GymnasiumError::IoError`]. On a direct stream ([`Self::new`],
+    /// [`Self::append`]) a failure after bytes were written also closes the
+    /// writer, since the output may end in a partial record. On a transactional
+    /// writer ([`Self::create`]) any failure discards the staged output, closes
+    /// the writer, and is reported as [`GymnasiumError::ValueError`] noting that
+    /// the destination was not published.
     pub fn write_batch<O, A, R>(&mut self, batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<()>
     where
         O: serde::Serialize,
@@ -110,17 +154,18 @@ where
                 )
             })?;
 
-            let records = std::iter::once((
-                JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Metadata(batch.metadata()),
-                "metadata",
-            ))
-            .chain(
-                batch
-                    .episodes()
-                    .iter()
-                    .map(|episode| (JsonlRecord::Episode(episode), "episode")),
-            )
-            .collect::<Vec<_>>();
+            let records = || {
+                std::iter::once((
+                    JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Metadata(batch.metadata()),
+                    "metadata",
+                ))
+                .chain(
+                    batch
+                        .episodes()
+                        .iter()
+                        .map(|episode| (JsonlRecord::Episode(episode), "episode")),
+                )
+            };
 
             // Serialize every record into a bounded buffer and run the
             // reader's preflight on it. A refused value, such as a non-finite
@@ -128,10 +173,10 @@ where
             // the batch before any byte reaches the output, so a direct stream
             // never holds a partial line. The checked lines are kept for the
             // write while the batch stays within `staged_batch_bytes`.
-            let mut staged = Some(Vec::with_capacity(records.len()));
+            let mut staged = Some(Vec::new());
             let mut staged_bytes = 0_usize;
-            for (record, what) in &records {
-                let line = serialize_checked_record(record, &self.limits, what)?;
+            for (record, what) in records() {
+                let line = serialize_checked_record(&record, &self.limits, what)?;
                 staged_bytes = staged_bytes.saturating_add(line.len());
                 if staged_bytes > self.staged_batch_bytes {
                     staged = None;
@@ -154,11 +199,11 @@ where
                     writer.write_all(&line)?;
                 }
             } else {
-                // The same serializer as the check, so the bytes are the ones it accepted.
+                // Re-run serialization record by record for batches over the staging budget.
                 let mut line = Vec::new();
-                for (record, what) in &records {
+                for (record, what) in records() {
                     line.clear();
-                    serde_json::to_writer(&mut line, &Finite(record)).map_err(|err| {
+                    serde_json::to_writer(&mut line, &Finite(&record)).map_err(|err| {
                         GymnasiumError::ValueError(format!("Failed to serialize {what}: {err}"))
                     })?;
                     line.push(b'\n');
@@ -205,6 +250,18 @@ impl<W> JsonlTrajectoryWriter<W>
 where
     W: Write,
 {
+    /// Flushes the output and, for a writer from [`Self::create`], publishes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the writer was already finished
+    /// or closed by a failed write. A flush failure returns
+    /// [`GymnasiumError::IoError`] on a direct stream, or
+    /// [`GymnasiumError::ValueError`] on a transactional writer, whose staged
+    /// output is then discarded. Publication returns
+    /// [`GymnasiumError::ValueError`] when the destination was not published, or
+    /// [`GymnasiumError::DatasetPublicationDurabilityUnknown`] when it was
+    /// published but parent-directory durability is unknown.
     pub fn finish(&mut self) -> GymnasiumResult<()> {
         self.transaction.finish_buffered()
     }
@@ -218,11 +275,11 @@ where
     R: serde::Serialize,
 {
     fn write_batch(&mut self, batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<()> {
-        JsonlTrajectoryWriter::write_batch(self, batch)
+        Self::write_batch(self, batch)
     }
 
     fn finish(&mut self) -> GymnasiumResult<()> {
-        JsonlTrajectoryWriter::finish(self)
+        Self::finish(self)
     }
 }
 

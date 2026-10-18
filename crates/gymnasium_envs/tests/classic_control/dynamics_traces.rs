@@ -791,8 +791,7 @@ fn cart_pole_termination_and_post_termination_steps_match_python_gymnasium() {
             // Pin the regime itself so a kwarg dropped on BOTH sides cannot pass.
             let expected_reward = match (sutton_barto_reward, step_number.cmp(&TERMINATION_STEP)) {
                 (false, std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => 1.0,
-                (false, std::cmp::Ordering::Greater) => 0.0,
-                (true, std::cmp::Ordering::Less) => 0.0,
+                (false, std::cmp::Ordering::Greater) | (true, std::cmp::Ordering::Less) => 0.0,
                 (true, _) => -1.0,
             };
             assert_eq!(

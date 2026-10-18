@@ -35,6 +35,7 @@ pub use recorded::{
 use crate::catalog::NativeEnvCatalog;
 
 /// Captures scalar and vector rollouts for Rust-native environments.
+#[derive(Debug)]
 pub struct NativeRolloutRecorder<'catalog> {
     catalog: &'catalog NativeEnvCatalog,
 }

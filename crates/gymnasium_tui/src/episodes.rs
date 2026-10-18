@@ -64,6 +64,11 @@ pub struct EpisodeLog {
 }
 
 impl EpisodeLog {
+    /// Creates an empty log that retains at most `capacity` episodes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EpisodeLogError::CapacityTooSmall`] if `capacity` is zero.
     pub fn new(capacity: usize) -> Result<Self, EpisodeLogError> {
         if capacity == 0 {
             return Err(EpisodeLogError::CapacityTooSmall);
@@ -192,19 +197,29 @@ impl Widget for &EpisodeLog {
 #[derive(Clone, Debug)]
 pub struct SparklineStrip {
     capacity: usize,
-    values: BTreeMap<usize, VecDeque<f64>>,
-    non_finite_warnings: BTreeMap<usize, u64>,
+    rows: BTreeMap<usize, WorkerRow>,
+}
+
+/// One worker's value ring and its rejected non-finite value count.
+#[derive(Clone, Debug)]
+struct WorkerRow {
+    values: VecDeque<f64>,
+    non_finite_warnings: u64,
 }
 
 impl SparklineStrip {
+    /// Creates an empty strip that keeps at most `capacity` values per worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SparklineStripError::CapacityTooSmall`] if `capacity` is zero.
     pub fn new(capacity: usize) -> Result<Self, SparklineStripError> {
         if capacity == 0 {
             return Err(SparklineStripError::CapacityTooSmall);
         }
         Ok(Self {
             capacity,
-            values: BTreeMap::new(),
-            non_finite_warnings: BTreeMap::new(),
+            rows: BTreeMap::new(),
         })
     }
 
@@ -215,14 +230,14 @@ impl SparklineStrip {
 
     #[must_use]
     pub fn worker_count(&self) -> usize {
-        self.values.len()
+        self.rows.len()
     }
 
     /// Returns worker identifiers in deterministic ascending order.
     pub fn workers(
         &self,
     ) -> impl DoubleEndedIterator<Item = usize> + ExactSizeIterator + Clone + '_ {
-        self.values.keys().copied()
+        self.rows.keys().copied()
     }
 
     /// Returns an immutable iterator over one worker's oldest-to-newest values.
@@ -230,52 +245,48 @@ impl SparklineStrip {
         &self,
         worker: usize,
     ) -> Option<impl DoubleEndedIterator<Item = f64> + ExactSizeIterator + Clone + '_> {
-        self.values
-            .get(&worker)
-            .map(|values| values.iter().copied())
+        self.rows.get(&worker).map(|row| row.values.iter().copied())
     }
 
     #[must_use]
     pub fn warning_count(&self, worker: usize) -> Option<u64> {
-        self.non_finite_warnings.get(&worker).copied()
+        self.rows.get(&worker).map(|row| row.non_finite_warnings)
     }
 
     #[must_use]
     pub fn total_warning_count(&self) -> u64 {
-        self.non_finite_warnings
-            .values()
-            .fold(0_u64, |total, warnings| total.saturating_add(*warnings))
+        self.rows.values().fold(0_u64, |total, row| {
+            total.saturating_add(row.non_finite_warnings)
+        })
     }
 
     /// Adds a stable worker row even when it does not yet have data.
     pub fn ensure_worker(&mut self, worker: usize) {
-        self.values
-            .entry(worker)
-            .or_insert_with(|| VecDeque::with_capacity(self.capacity));
-        self.non_finite_warnings.entry(worker).or_insert(0);
+        self.ensure_row(worker);
     }
 
     /// Appends one finite value, evicting the worker's oldest value when full.
     pub fn append(&mut self, worker: usize, value: f64) -> SparklineAppendOutcome {
-        self.ensure_worker(worker);
+        let capacity = self.capacity;
+        let row = self.ensure_row(worker);
         if !value.is_finite() {
-            let warnings = self
-                .non_finite_warnings
-                .get_mut(&worker)
-                .expect("an ensured worker has a warning counter");
-            *warnings = warnings.saturating_add(1);
+            row.non_finite_warnings = row.non_finite_warnings.saturating_add(1);
             return SparklineAppendOutcome::RejectedNonFinite;
         }
 
-        let values = self
-            .values
-            .get_mut(&worker)
-            .expect("an ensured worker has a value ring");
-        if values.len() == self.capacity {
-            values.pop_front();
+        if row.values.len() == capacity {
+            row.values.pop_front();
         }
-        values.push_back(value);
+        row.values.push_back(value);
         SparklineAppendOutcome::Accepted
+    }
+
+    fn ensure_row(&mut self, worker: usize) -> &mut WorkerRow {
+        let capacity = self.capacity;
+        self.rows.entry(worker).or_insert_with(|| WorkerRow {
+            values: VecDeque::with_capacity(capacity),
+            non_finite_warnings: 0,
+        })
     }
 }
 
@@ -289,14 +300,13 @@ impl Widget for &SparklineStrip {
 
         let mut row_y = area.y;
         let mut remaining_height = area.height;
-        for (&worker, values) in &self.values {
+        for (&worker, row) in &self.rows {
             if remaining_height == 0 {
                 break;
             }
             let row_height = remaining_height.min(WORKER_ROW_HEIGHT);
             let row_area = Rect::new(area.x, row_y, area.width, row_height);
-            let warnings = self.warning_count(worker).unwrap_or(0);
-            render_worker_row(worker, values, warnings, row_area, buf);
+            render_worker_row(worker, &row.values, row.non_finite_warnings, row_area, buf);
             row_y = row_y.saturating_add(row_height);
             remaining_height -= row_height;
         }
@@ -316,16 +326,10 @@ fn render_worker_row(
     area: Rect,
     buf: &mut Buffer,
 ) {
-    let block = Block::default()
-        .title(worker_title(
-            worker,
-            values,
-            warnings,
-            block_inner_width(area),
-        ))
-        .borders(Borders::ALL);
+    let block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
     let prepared = prepare_sparkline(worker, values, warnings, usize::from(inner.width));
+    let block = block.title(prepared.title.as_str());
     block.render(area, buf);
     if inner.is_empty() {
         return;
@@ -350,19 +354,6 @@ fn render_worker_row(
             }))
             .render(inner, buf);
     }
-}
-
-fn block_inner_width(area: Rect) -> usize {
-    usize::from(Block::default().borders(Borders::ALL).inner(area).width)
-}
-
-fn worker_title(
-    worker: usize,
-    values: &VecDeque<f64>,
-    warnings: u64,
-    inner_width: usize,
-) -> String {
-    prepare_sparkline(worker, values, warnings, inner_width).title
 }
 
 fn prepare_sparkline(
@@ -445,7 +436,7 @@ fn format_value(value: f64) -> String {
 
 #[cfg(test)]
 mod sparkline_tests {
-    use ratatui_core::style::{Modifier, Style};
+    use ratatui_core::style::Modifier;
 
     use super::*;
     use crate::buffer_to_string;
@@ -555,12 +546,13 @@ mod sparkline_tests {
     #[test]
     fn sparkline_selects_the_newest_tail_for_the_actual_inner_width() {
         let values = VecDeque::from([1_000.0, -100.0, 1.0, 2.0, 3.0]);
-        let prepared = prepare_sparkline(6, &values, 0, 3);
+        let area = Rect::new(0, 0, 5, 3);
+        let block = Block::default().borders(Borders::ALL);
+        let inner_width = usize::from(block.inner(area).width);
+        let prepared = prepare_sparkline(6, &values, 0, inner_width);
         assert_eq!(prepared.title, "w6 1.00..3.00 warnings=0");
         assert_eq!(prepared.values, [0, NORMALIZED_SCALE / 2, NORMALIZED_SCALE]);
-
-        let area = Rect::new(0, 0, 5, 3);
-        assert_eq!(block_inner_width(area), 3);
+        assert_eq!(inner_width, 3);
     }
 
     #[test]
@@ -583,7 +575,7 @@ mod sparkline_tests {
     fn sparkline_warning_counters_saturate_and_remain_visible() {
         let mut strip = SparklineStrip::new(1).unwrap();
         strip.ensure_worker(3);
-        strip.non_finite_warnings.insert(3, u64::MAX);
+        strip.rows.get_mut(&3).unwrap().non_finite_warnings = u64::MAX;
         assert_eq!(
             strip.append(3, f64::NAN),
             SparklineAppendOutcome::RejectedNonFinite
@@ -647,7 +639,7 @@ mod sparkline_tests {
 
 #[cfg(test)]
 mod episode_log_tests {
-    use ratatui_core::style::{Modifier, Style};
+    use ratatui_core::style::Modifier;
 
     use super::*;
     use crate::buffer_to_string;

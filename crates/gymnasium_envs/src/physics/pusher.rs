@@ -25,8 +25,11 @@ use rapier2d_f64::{
     prelude::{ColliderBuilder, IntegrationParameters, RigidBodyBuilder, SpringCoefficients},
 };
 
-use crate::classic_control::contract::{ClassicState, reset_info};
-use crate::classic_control::{ContinuousAction, Observation, impl_classic_config, seeded_rng};
+use crate::classic_control::contract::{ClassicState, decode_configured_reset, reset_info};
+use crate::classic_control::{
+    ContinuousAction, Observation, RenderSize, finish_spec, impl_classic_config, render_frame,
+    seeded_rng,
+};
 
 use super::world::PhysicsWorld;
 
@@ -83,7 +86,7 @@ impl Default for PusherParams {
     }
 }
 
-impl gymnasium_core::EnvParams for PusherParams {
+impl EnvParams for PusherParams {
     fn schema() -> ParamSchema {
         ParamSchema::new(FIELDS)
     }
@@ -277,44 +280,62 @@ impl Default for PusherConfig {
 
 impl_classic_config!(PusherConfig, PusherState, PusherParams);
 
+#[derive(Debug)]
+struct PusherBodies {
+    world: PhysicsWorld,
+    pusher: rapier2d_f64::prelude::RigidBodyHandle,
+    puck: rapier2d_f64::prelude::RigidBodyHandle,
+}
+
+#[derive(Debug)]
+struct PusherEpisode {
+    state: PusherState,
+    bodies: PusherBodies,
+}
+
+#[derive(Debug)]
 pub struct PusherEnv {
     cfg: PusherConfig,
     action_space: BoxSpace<f32>,
     observation_space: BoxSpace<f32>,
     rng: StdRng,
-    state: Option<PusherState>,
-    world: Option<PhysicsWorld>,
-    pusher: Option<rapier2d_f64::prelude::RigidBodyHandle>,
-    puck: Option<rapier2d_f64::prelude::RigidBodyHandle>,
+    episode: Option<PusherEpisode>,
 }
 
 impl PusherEnv {
     #[must_use]
     pub const fn state(&self) -> Option<PusherState> {
-        self.state
+        match &self.episode {
+            Some(episode) => Some(episode.state),
+            None => None,
+        }
     }
 
+    /// Builds an `[x, y]` continuous action tensor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// two-element shape, which cannot happen for two values. Values are not
+    /// checked here; [`Env::step`] rejects non-finite components and clips finite
+    /// ones to the action bounds.
     pub fn action(x: f32, y: f32) -> GymnasiumResult<ContinuousAction> {
         gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![x, y])
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(PUSHER_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(PUSHER_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(DT))?
             .with_reward_range(Some(-15.0), Some(5.0))
-            .map(|spec| {
-                spec.with_provider("gymnasium_rs")
-                    .with_action_repeat(std::num::NonZeroU32::MIN)
-                    .with_reward_semantics(gymnasium_core::RewardSemantics::Event)
-                    .with_render_modes(vec![
-                        RenderMode::None,
-                        RenderMode::Text,
-                        RenderMode::Human,
-                        RenderMode::Scene,
-                        RenderMode::Image,
-                    ])
-            })
+            .map(finish_spec)
     }
 
     fn sample_state(rng: &mut StdRng) -> PusherState {
@@ -339,14 +360,7 @@ impl PusherEnv {
         ])
     }
 
-    fn make_world(
-        state: PusherState,
-        params: &PusherParams,
-    ) -> (
-        PhysicsWorld,
-        rapier2d_f64::prelude::RigidBodyHandle,
-        rapier2d_f64::prelude::RigidBodyHandle,
-    ) {
+    fn make_world(state: PusherState, params: &PusherParams) -> PusherBodies {
         let mut integration_parameters = IntegrationParameters {
             dt: SUBSTEP_DT,
             ..IntegrationParameters::default()
@@ -404,7 +418,11 @@ impl PusherEnv {
                 &mut world.bodies,
             );
         }
-        (world, pusher, puck)
+        PusherBodies {
+            world,
+            pusher,
+            puck,
+        }
     }
 
     fn reset_state(
@@ -414,21 +432,18 @@ impl PusherEnv {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let state = pinned.unwrap_or_else(|| Self::sample_state(&mut self.rng));
         state.validate(&self.cfg.params)?;
-        let (world, pusher, puck) = Self::make_world(state, &self.cfg.params);
+        let bodies = Self::make_world(state, &self.cfg.params);
         let observation = state.observation()?;
         let info = reset_info(&self.cfg.params, tag);
-        self.state = Some(state);
-        self.world = Some(world);
-        self.pusher = Some(pusher);
-        self.puck = Some(puck);
+        self.episode = Some(PusherEpisode { state, bodies });
         Ok(ResetReturn { observation, info })
     }
 
     fn current_render_scene(&self) -> GymnasiumResult<Scene> {
-        let state = self.state.ok_or_else(|| {
+        let episode = self.episode.as_ref().ok_or_else(|| {
             GymnasiumError::EnvLifecycleError("Pusher render requires reset before render".into())
         })?;
-        Ok(scene_for_state(state, &self.cfg.params))
+        Ok(scene_for_state(episode.state, &self.cfg.params))
     }
 }
 
@@ -493,10 +508,7 @@ impl Env for PusherEnv {
                     ),
                 ],
             )?,
-            state: None,
-            world: None,
-            pusher: None,
-            puck: None,
+            episode: None,
         })
     }
 
@@ -518,17 +530,17 @@ impl Env for PusherEnv {
                 "Pusher action must contain two finite values with shape [2]".into(),
             ));
         }
-        let current = self.state.ok_or_else(|| {
+        let episode = self.episode.as_mut().ok_or_else(|| {
             GymnasiumError::EnvLifecycleError("Pusher step called before reset".into())
         })?;
+        let current = episode.state;
         let [ax, ay] = [values[0].clamp(-1.0, 1.0), values[1].clamp(-1.0, 1.0)];
-        let world = self.world.as_mut().expect("reset installs world");
-        let pusher = self.pusher.expect("reset installs pusher handle");
-        let puck = self.puck.expect("reset installs puck handle");
+        let bodies = &mut episode.bodies;
         for _ in 0..SUBSTEPS {
-            world
+            bodies
+                .world
                 .bodies
-                .get_mut(pusher)
+                .get_mut(bodies.pusher)
                 .expect("pusher handle is live")
                 .add_force(
                     Vector::new(
@@ -537,15 +549,24 @@ impl Env for PusherEnv {
                     ),
                     true,
                 );
-            world.step();
-            world
+            bodies.world.step();
+            bodies
+                .world
                 .bodies
-                .get_mut(pusher)
+                .get_mut(bodies.pusher)
                 .expect("pusher handle is live")
                 .reset_forces(false);
         }
-        let pusher_body = world.bodies.get(pusher).expect("pusher handle is live");
-        let puck_body = world.bodies.get(puck).expect("puck handle is live");
+        let pusher_body = bodies
+            .world
+            .bodies
+            .get(bodies.pusher)
+            .expect("pusher handle is live");
+        let puck_body = bodies
+            .world
+            .bodies
+            .get(bodies.puck)
+            .expect("puck handle is live");
         let pusher_pos = pusher_body.translation();
         let pusher_vel = pusher_body.linvel();
         let puck_pos = puck_body.translation();
@@ -570,7 +591,7 @@ impl Env for PusherEnv {
             (-target_distance - 0.08 * approach_distance - 0.02 * f64::from(ax * ax + ay * ay)
                 + if success { 5.0 } else { 0.0 }) as f32;
         let observation = state.observation()?;
-        self.state = Some(state);
+        episode.state = state;
         let mut info = Info::new();
         info.insert(
             gymnasium_core::IS_SUCCESS_KEY,
@@ -590,35 +611,31 @@ impl Env for PusherEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        pusher_reset_candidate(options, self.cfg.params, self.cfg.initial_state).map(|_| ())
+        decode_configured_reset(options, self.cfg.params, self.cfg.initial_state).map(drop)
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let candidate = pusher_reset_candidate(&options, self.cfg.params, self.cfg.initial_state)?;
+        let candidate = decode_configured_reset(&options, self.cfg.params, self.cfg.initial_state)?;
         if let Some(seed) = candidate.seed {
             self.rng = seeded_rng(Some(seed));
         }
         if candidate.params_supplied {
             self.cfg.params = candidate.params;
         }
-        self.reset_state(candidate.state, candidate.tag.as_deref())
+        self.reset_state(candidate.state, candidate.tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        match &self.cfg.render_mode {
-            RenderMode::None => Ok(RenderOutput::None),
-            RenderMode::Text | RenderMode::Human => Ok(RenderOutput::text(self.render_text())),
-            RenderMode::Scene => Ok(RenderOutput::scene(self.current_render_scene()?)),
-            RenderMode::Image => {
-                let scene = self.current_render_scene()?;
-                let frame = scene.rasterize(500, 500, [0, 0, 0])?;
-                Ok(frame.into())
-            }
-            RenderMode::Other(mode) if mode == "ansi" => Ok(RenderOutput::text(self.render_text())),
-            RenderMode::Other(mode) => Err(GymnasiumError::ValueError(format!(
-                "Pusher render mode '{mode}' is not supported"
-            ))),
-        }
+        render_frame(
+            &self.cfg.render_mode,
+            "Pusher",
+            RenderSize::Fixed {
+                width: 500,
+                height: 500,
+            },
+            || self.render_text(),
+            || self.current_render_scene(),
+        )
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -628,15 +645,15 @@ impl Env for PusherEnv {
 
 impl PusherEnv {
     fn render_text(&self) -> String {
-        match self.state {
-            Some(state) => format!(
+        match self.episode.as_ref() {
+            Some(episode) => format!(
                 "Pusher pusher=({:.2},{:.2}) puck=({:.2},{:.2}) target=({:.2},{:.2})",
-                state.pusher_x,
-                state.pusher_y,
-                state.puck_x,
-                state.puck_y,
-                state.target_x,
-                state.target_y,
+                episode.state.pusher_x,
+                episode.state.pusher_y,
+                episode.state.puck_x,
+                episode.state.puck_y,
+                episode.state.target_x,
+                episode.state.target_y,
             ),
             None => "Pusher <needs reset>".to_string(),
         }
@@ -669,29 +686,31 @@ impl ParameterizedEnv for PusherEnv {
             return Ok(());
         }
 
-        if let (Some(world), Some(pusher), Some(puck)) =
-            (self.world.as_mut(), self.pusher, self.puck)
-        {
+        if let Some(episode) = self.episode.as_mut() {
+            let bodies = &mut episode.bodies;
             if params.pusher_mass != self.cfg.params.pusher_mass {
-                world
+                bodies
+                    .world
                     .bodies
-                    .get_mut(pusher)
+                    .get_mut(bodies.pusher)
                     .expect("live Pusher body handle must exist")
                     .set_additional_mass(params.pusher_mass, false);
             }
             if params.puck_mass != self.cfg.params.puck_mass {
-                world
+                bodies
+                    .world
                     .bodies
-                    .get_mut(puck)
+                    .get_mut(bodies.puck)
                     .expect("live Puck body handle must exist")
                     .set_additional_mass(params.puck_mass, false);
             }
             if params.damping != self.cfg.params.damping {
-                for handle in [pusher, puck] {
-                    world
+                for handle in [bodies.pusher, bodies.puck] {
+                    bodies
+                        .world
                         .bodies
                         .get_mut(handle)
-                        .expect("live Pusher body handle must exist")
+                        .expect("live Pusher and Puck body handles must exist")
                         .set_linear_damping(params.damping);
                 }
             }
@@ -704,43 +723,6 @@ impl ParameterizedEnv for PusherEnv {
 fn validate_params(params: &PusherParams) -> GymnasiumResult<()> {
     PusherParams::schema().check_values(&params.to_values())?;
     params.validate()
-}
-
-struct PusherResetCandidate {
-    params: PusherParams,
-    params_supplied: bool,
-    state: Option<PusherState>,
-    seed: Option<u64>,
-    tag: Option<String>,
-}
-
-fn pusher_reset_candidate(
-    options: &ResetOptions,
-    current_params: PusherParams,
-    configured_state: Option<PusherState>,
-) -> GymnasiumResult<PusherResetCandidate> {
-    let request = options.native_scalar_reset()?;
-    let mut params = current_params;
-    if let Some(map) = request.params {
-        params.apply_map(map, true)?;
-    }
-    let requested = request
-        .initial_state
-        .as_deref()
-        .map(PusherState::from_values)
-        .transpose()?;
-    let state = requested.or(configured_state);
-    validate_params(&params)?;
-    if let Some(state) = state {
-        state.validate(&params)?;
-    }
-    Ok(PusherResetCandidate {
-        params,
-        params_supplied: request.params.is_some(),
-        state,
-        seed: request.seed,
-        tag: request.tag.map(str::to_owned),
-    })
 }
 
 fn validate_state_goal(state: PusherState, params: &PusherParams) -> GymnasiumResult<()> {
@@ -835,6 +817,12 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     ))
 }
 
+/// Registers [`PusherEnv`] under [`PUSHER_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`PusherEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<PusherEnv>(PusherEnv::spec()?)
 }

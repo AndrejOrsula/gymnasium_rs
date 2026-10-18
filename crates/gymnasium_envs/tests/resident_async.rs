@@ -28,7 +28,7 @@ mod wgpu {
     /// A second registered client on the selected physical setup. Every test initializes it
     /// before constructing environments; the two clients share one adapter, so mismatch coverage
     /// needs no second adapter or CPU ICD.
-    #[allow(
+    #[expect(
         clippy::unnecessary_wraps,
         reason = "the suite's hook is optional because CubeCL CPU has no second device"
     )]

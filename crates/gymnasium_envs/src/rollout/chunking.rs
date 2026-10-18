@@ -37,6 +37,10 @@ impl NativeRolloutChunking {
 
     /// Validated constructor: rejects zero-episode chunks before any
     /// environment or buffer exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `completed_episodes_per_chunk` is zero.
     pub fn new(completed_episodes_per_chunk: usize) -> GymnasiumResult<Self> {
         if completed_episodes_per_chunk == 0 {
             return Err(GymnasiumError::InvalidConfigError(
@@ -53,6 +57,10 @@ impl NativeRolloutChunking {
     }
 
     /// Sets the maximum number of transitions retained by one active episode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `limit` is zero.
     pub fn with_max_active_episode_transitions(mut self, limit: usize) -> GymnasiumResult<Self> {
         if limit == 0 {
             return Err(GymnasiumError::InvalidConfigError(
@@ -64,11 +72,20 @@ impl NativeRolloutChunking {
     }
 
     /// Alias matching dataset reader terminology.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `limit` is zero, as
+    /// [`Self::with_max_active_episode_transitions`] does.
     pub fn with_max_transitions_per_episode(self, limit: usize) -> GymnasiumResult<Self> {
         self.with_max_active_episode_transitions(limit)
     }
 
     /// Sets the maximum deterministic logical bytes retained by one active episode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `limit` is zero.
     pub fn with_max_active_episode_bytes(mut self, limit: usize) -> GymnasiumResult<Self> {
         if limit == 0 {
             return Err(GymnasiumError::InvalidConfigError(
@@ -81,6 +98,11 @@ impl NativeRolloutChunking {
     }
 
     /// Alias using the shorter episode-byte terminology.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `limit` is zero, as
+    /// [`Self::with_max_active_episode_bytes`] does.
     pub fn with_max_bytes_per_episode(self, limit: usize) -> GymnasiumResult<Self> {
         self.with_max_active_episode_bytes(limit)
     }

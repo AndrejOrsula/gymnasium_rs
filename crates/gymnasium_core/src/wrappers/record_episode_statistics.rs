@@ -22,6 +22,9 @@ use crate::{
 /// across the wrapper/vector/dataset boundary, the same bound
 /// [`SyncVectorEnv`](crate::env::SyncVectorEnv) already requires.
 /// Exhausted episode lengths return a typed error before stepping; reset clears the counters.
+/// Rewards that cannot be converted to `f64` contribute `0.0`; a floating-point NaN reward
+/// propagates to the reported return.
+#[derive(Debug)]
 pub struct RecordEpisodeStatistics<E: Env> {
     episode_return: f64,
     episode_length: u64,
@@ -79,6 +82,8 @@ impl<E: Env> RecordEpisodeStatistics<E> {
 
     /// Restore previously snapshotted episode counters, e.g. when resuming training from a
     /// mid-episode checkpoint.
+    ///
+    /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] instead of panicking when `state` cannot be
     /// installed, leaving this wrapper unchanged:
@@ -142,6 +147,7 @@ impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
             // step's reward. Read it straight off `step_return` instead of reporting a total
             // that is one step stale; `wrap_reward` below never mutates the reward value, so
             // this read observes the same value `wrap_reward` will accumulate moments later.
+            // Match `add_reward`: unavailable conversions contribute zero, while NaN is preserved.
             let episode_return = self.episode_return + step_return.reward.to_f64().unwrap_or(0.0);
             let episode = episode_info(episode_return, self.episode_length);
             step_return.info.insert("episode", episode);
@@ -450,7 +456,7 @@ mod tests {
             let error = wrapper
                 .set_state(state)
                 .expect_err("an invalid restored state must be rejected");
-            assert!(matches!(error, crate::GymnasiumError::ValueError(_)));
+            assert!(matches!(error, GymnasiumError::ValueError(_)));
             assert_eq!(
                 wrapper.state(),
                 before,

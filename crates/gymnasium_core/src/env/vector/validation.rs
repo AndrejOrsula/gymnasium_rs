@@ -36,8 +36,16 @@ impl VectorResetOptions {
     ///
     /// An all-false mask is a valid post-reset no-op. The vector owner still
     /// requires cached observations before it can return that no-op result.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when the reset mask or the worker options do not
+    /// have `num_envs` entries, [`GymnasiumError::VectorWorkerError`] wrapping a
+    /// [`GymnasiumError::ValueError`] when a worker excluded by the mask has non-empty options,
+    /// and [`GymnasiumError::InvalidConfigError`] when the base seed plus a worker index
+    /// overflows `u64`, for any worker, masked or not.
     pub fn resolve(self, num_envs: usize) -> Result<VectorResetPlan> {
-        let reset_mask = normalize_reset_mask(num_envs, self.reset_mask.as_deref())?;
+        let reset_mask = normalize_reset_mask(num_envs, self.reset_mask)?;
         let mut worker_options = match self.worker_options {
             Some(worker_options) => {
                 if worker_options.len() != num_envs {
@@ -51,11 +59,8 @@ impl VectorResetOptions {
             None => vec![ResetOptions::new(); num_envs],
         };
 
-        for (worker_index, (should_reset, options)) in reset_mask
-            .iter()
-            .copied()
-            .zip(worker_options.iter())
-            .enumerate()
+        for (worker_index, (&should_reset, options)) in
+            reset_mask.iter().zip(&worker_options).enumerate()
         {
             if !should_reset && !options.is_empty() {
                 return Err(vector_worker_error(
@@ -72,11 +77,8 @@ impl VectorResetOptions {
         // Broadcast after per-worker validation so mask and option errors take precedence over
         // seed overflow, which is still checked for every lane, including masked ones.
         if let Some(base_seed) = self.base_seed {
-            for (worker_index, (should_reset, options)) in reset_mask
-                .iter()
-                .copied()
-                .zip(worker_options.iter_mut())
-                .enumerate()
+            for (worker_index, (&should_reset, options)) in
+                reset_mask.iter().zip(&mut worker_options).enumerate()
             {
                 let seed = base_seed.checked_add(worker_index as u64).ok_or_else(|| {
                     GymnasiumError::InvalidConfigError(format!(
@@ -84,9 +86,7 @@ impl VectorResetOptions {
                     ))
                 })?;
                 if should_reset && options.seed().is_none() {
-                    *options = ResetOptions::new()
-                        .with_seed(seed)
-                        .with_info(options.info().clone());
+                    *options = std::mem::take(options).with_seed(seed);
                 }
             }
         }
@@ -101,6 +101,11 @@ impl VectorResetOptions {
 impl VectorResetPlan {
     /// Reject non-empty worker options for a vector implementation that does
     /// not support per-worker seed or info reset controls.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorWorkerError`] wrapping
+    /// [`GymnasiumError::UnsupportedResetOptions`] for the first worker with a seed or info.
     pub fn require_empty_worker_options(&self) -> Result<()> {
         for (worker_index, options) in self.worker_options.iter().enumerate() {
             if !options.is_empty() {
@@ -123,6 +128,11 @@ where
     V: VectorEnv,
 {
     /// Validate reset fields that do not require the producer's observation space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `reset_mask` does not have `expected` entries
+    /// or `infos` is not `expected` workers wide.
     pub fn validate_structure(&self, expected: usize) -> Result<()> {
         validate_vector_step_len("reset_mask", self.reset_mask.len(), expected)?;
         validate_vector_step_len("infos", self.infos.num_envs(), expected)?;
@@ -130,6 +140,11 @@ where
     }
 
     /// Validate one complete reset result against its producing environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Self::validate_for_with_space`] with the producer's
+    /// [`VectorEnv::batched_observation_space`].
     pub fn validate_for(&self, env: &V) -> Result<()> {
         self.validate_for_with_space(env, env.batched_observation_space())
     }
@@ -139,6 +154,12 @@ where
     /// when a [`VectorWrapper`](crate::wrappers::vector::VectorWrapper) declares a transformed
     /// observation space that the already-wrapped observations legally inhabit while the inner
     /// environment's bounded space would reject them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when [`Self::validate_structure`] fails for
+    /// `env.num_envs()` workers or the observations are not members of
+    /// `batched_observation_space`.
     pub fn validate_for_with_space<S>(&self, env: &V, batched_observation_space: &S) -> Result<()>
     where
         S: Space<V::DType, V::BatchedTensorLike>,
@@ -172,6 +193,15 @@ where
     V: VectorEnv,
 {
     /// Validate shape-independent vector-return structure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `rewards`, `terminations`, `truncations`,
+    /// `auto_reset_mask` or `final_observation_mask` does not have `expected` entries or
+    /// `infos`/`final_infos` is not `expected` workers wide; when `final_observations` is present
+    /// without any `final_observation_mask` entry set, or absent with one set; when a worker has
+    /// a final observation without being terminated or truncated; or when a worker that ended
+    /// and was autoreset lacks a final observation.
     pub fn validate_structure(&self, expected: usize) -> Result<()> {
         self.validate_structure_fields(expected)?;
 
@@ -207,6 +237,11 @@ where
     }
 
     /// Validate one complete step result against its producing environment and autoreset mode.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Self::validate_for_with_space`] with the producer's
+    /// [`VectorEnv::batched_observation_space`].
     pub fn validate_for(&self, env: &V) -> Result<()> {
         self.validate_for_with_space(env, env.batched_observation_space())
     }
@@ -217,6 +252,15 @@ where
     /// [`VectorWrapper`](crate::wrappers::vector::VectorWrapper) declares a transformed
     /// observation space that the already-wrapped observations legally inhabit while the inner
     /// environment's bounded space would reject them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when [`Self::validate_structure`] fails for
+    /// `env.num_envs()` workers, when the observations or the final observations are not members
+    /// of `batched_observation_space`, or when a worker's step kind is impossible under
+    /// `env.auto_reset_mode()` (any autoreset under `Disabled`, a same-step autoreset under
+    /// `NextStep`, or under `SameStep` a next-step autoreset or an `auto_reset_mask` entry that
+    /// differs from whether the worker ended).
     pub fn validate_for_with_space<S>(&self, env: &V, batched_observation_space: &S) -> Result<()>
     where
         S: Space<V::DType, V::BatchedTensorLike>,
@@ -272,6 +316,13 @@ where
         })
     }
 
+    /// Check that every per-worker field has `expected` entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] naming the first of `rewards`, `terminations`,
+    /// `truncations`, `infos`, `auto_reset_mask`, `final_observation_mask` or `final_infos`
+    /// whose width differs from `expected`.
     pub fn validate_worker_lengths(&self, expected: usize) -> Result<()> {
         validate_vector_step_len("rewards", self.rewards.len(), expected)?;
         validate_vector_step_len("terminations", self.terminations.len(), expected)?;
@@ -287,6 +338,12 @@ where
         Ok(())
     }
 
+    /// Classify one worker after validating the whole return's structure.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Self::validate_structure`], using `rewards.len()` as the worker
+    /// count, and returns [`GymnasiumError::ValueError`] when `worker_index` is out of range.
     pub fn worker_step(&self, worker_index: usize) -> Result<VectorWorkerStep> {
         let num_workers = self.rewards.len();
         self.validate_structure(num_workers)?;
@@ -300,6 +357,11 @@ where
     }
 
     /// Classify every worker after one whole-return validation pass.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Self::validate_structure`], and returns
+    /// [`GymnasiumError::ValueError`] when the classification vector cannot be reserved.
     pub fn worker_steps(&self, expected: usize) -> Result<Vec<VectorWorkerStep>> {
         self.validate_structure(expected)?;
         let mut workers = try_reserve_space(expected, "vector worker step classifications")?;
@@ -434,20 +496,15 @@ where
     }
 }
 
-fn normalize_reset_mask(num_envs: usize, mask: Option<&[bool]>) -> Result<Vec<bool>> {
-    let mask = match mask {
-        Some(mask) => {
-            if mask.len() != num_envs {
-                return Err(GymnasiumError::ValueError(format!(
-                    "Reset mask must have length {num_envs}, got {}",
-                    mask.len()
-                )));
-            }
-            mask.to_vec()
-        }
-        None => vec![true; num_envs],
-    };
-    Ok(mask)
+fn normalize_reset_mask(num_envs: usize, mask: Option<Vec<bool>>) -> Result<Vec<bool>> {
+    match mask {
+        Some(mask) if mask.len() != num_envs => Err(GymnasiumError::ValueError(format!(
+            "Reset mask must have length {num_envs}, got {}",
+            mask.len()
+        ))),
+        Some(mask) => Ok(mask),
+        None => Ok(vec![true; num_envs]),
+    }
 }
 
 pub(super) fn vector_worker_error(

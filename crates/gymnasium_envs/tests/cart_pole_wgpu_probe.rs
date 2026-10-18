@@ -8,7 +8,7 @@
 //! Gated behind the `cubecl-wgpu` feature.
 
 use cubecl::prelude::*;
-use cubecl::wgpu::WgpuRuntime;
+use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 
 const BLOCK: u32 = 64;
 
@@ -16,7 +16,10 @@ const BLOCK: u32 = 64;
 /// `classic_control::cart_pole`). Same arithmetic + association as the f64 kernel; only
 /// the element type (and hence precision) differs.
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 fn cartpole_step_f32(
     in_x: &Array<f32>,
     in_x_dot: &Array<f32>,
@@ -77,7 +80,7 @@ fn scalar_step(
 
 #[test]
 fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
-    let client = WgpuRuntime::client(&Default::default());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
 
     let x = [0.0f32, 0.1, -0.2, 0.05];
     let x_dot = [0.0f32, -0.1, 0.2, 0.0];
@@ -91,7 +94,7 @@ fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
     let h_theta = client.create_from_slice(f32::as_bytes(&theta));
     let h_theta_dot = client.create_from_slice(f32::as_bytes(&theta_dot));
     let h_action = client.create_from_slice(u32::as_bytes(&action));
-    let bytes = n * core::mem::size_of::<f32>();
+    let bytes = n * size_of::<f32>();
     let o_x = client.empty(bytes);
     let o_x_dot = client.empty(bytes);
     let o_theta = client.empty(bytes);
@@ -99,6 +102,8 @@ fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
 
     let block = (n as u32).clamp(1, BLOCK);
     let num_cubes = (n as u32).div_ceil(block);
+    // SAFETY: every state, action, done and output handle was created or allocated for exactly the
+    // `n` lanes passed.
     unsafe {
         cartpole_step_f32::launch::<WgpuRuntime>(
             &client,
@@ -153,9 +158,9 @@ fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
 /// kernel probe proves the separate resident pattern the mature GPU env needs.)
 #[test]
 fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
-    let client = WgpuRuntime::client(&Default::default());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
     let n = 4usize;
-    let bytes = n * core::mem::size_of::<f32>();
+    let bytes = n * size_of::<f32>();
 
     let x0 = [0.01f32, -0.02, 0.03, 0.0];
     let xd0 = [0.0f32, 0.01, -0.02, 0.0];
@@ -175,6 +180,8 @@ fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
         let oxd = client.empty(bytes);
         let oth = client.empty(bytes);
         let othd = client.empty(bytes);
+        // SAFETY: every state, action, done and output handle was created or allocated for exactly
+        // the `n` lanes passed.
         unsafe {
             cartpole_step_f32::launch::<WgpuRuntime>(
                 &client,
@@ -279,7 +286,10 @@ fn scalar_step_f32(
 /// VectorEnv API returns). `||` is avoided (uncertain in `#[cube]`): the terminate flags
 /// are summed via `select` and compared to 0.
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 fn cartpole_resident_step(
     in_x: &Array<f32>,
     in_x_dot: &Array<f32>,
@@ -338,10 +348,10 @@ fn cartpole_resident_step(
 /// thresholds). This is the core the resident `VectorEnv` will wrap.
 #[test]
 fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
-    let client = WgpuRuntime::client(&Default::default());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
     let n = 4usize;
-    let bf = n * core::mem::size_of::<f32>();
-    let bu = n * core::mem::size_of::<u32>();
+    let bf = n * size_of::<f32>();
+    let bu = n * size_of::<u32>();
 
     let x0 = [0.0f32, 0.15, -0.1, 0.2];
     let xd0 = [0.0f32, 0.0, 0.1, -0.1];
@@ -365,6 +375,8 @@ fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
         let othd = client.empty(bf);
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
+        // SAFETY: every state, action, done and output handle was created or allocated for exactly
+        // the `n` lanes passed.
         unsafe {
             cartpole_resident_step::launch::<WgpuRuntime>(
                 &client,
@@ -431,11 +443,11 @@ fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
 /// collection.
 #[test]
 fn cube_wgpu_resident_multistep_collection_separate_reads() {
-    let client = WgpuRuntime::client(&Default::default());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
     let n = 4usize;
     let k_steps = 12usize;
-    let bf = n * core::mem::size_of::<f32>();
-    let bu = n * core::mem::size_of::<u32>();
+    let bf = n * size_of::<f32>();
+    let bu = n * size_of::<u32>();
 
     let x0 = [0.0f32, 0.1, -0.05, 0.08];
     let xd0 = [0.0f32, -0.05, 0.1, 0.0];
@@ -465,6 +477,8 @@ fn cube_wgpu_resident_multistep_collection_separate_reads() {
         let othd = client.empty(bf);
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
+        // SAFETY: every state, action, done and output handle was created or allocated for exactly
+        // the `n` lanes passed.
         unsafe {
             cartpole_resident_step::launch::<WgpuRuntime>(
                 &client,
@@ -573,12 +587,13 @@ fn prng_probe_kernel(in_seed: &Array<u32>, out: &mut Array<f32>) {
 
 #[test]
 fn cube_wgpu_in_kernel_prng_matches_host_bitexact() {
-    let client = WgpuRuntime::client(&Default::default());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
     let n = 64usize;
     let seed = 0x1234_5678u32;
 
     let in_seed = client.create_from_slice(u32::as_bytes(&[seed]));
-    let out = client.empty(n * core::mem::size_of::<f32>());
+    let out = client.empty(n * size_of::<f32>());
+    // SAFETY: `in_seed` holds the one seed and `out` was allocated for the `n` draws passed.
     unsafe {
         prng_probe_kernel::launch::<WgpuRuntime>(
             &client,
@@ -638,7 +653,10 @@ fn reset_draw(counter: u32) -> f32 {
 /// `in_done` is the previous step's `out_terminated` DEVICE handle, so a K-step rollout
 /// resets terminated lanes with ZERO host sync.
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 fn cartpole_autoreset_step(
     in_x: &Array<f32>,
     in_x_dot: &Array<f32>,
@@ -712,11 +730,11 @@ fn cartpole_autoreset_step(
 /// reference and advancing its episode counter — while other lanes step undisturbed.
 #[test]
 fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
-    let client = WgpuRuntime::client(&Default::default());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
     let n = 4usize;
     let seed = 0xABCD_1234u32;
-    let bf = n * core::mem::size_of::<f32>();
-    let bu = n * core::mem::size_of::<u32>();
+    let bf = n * size_of::<f32>();
+    let bu = n * size_of::<u32>();
 
     // Lane 0 starts past-the-edge-in-one-step; lanes 1-3 balanced.
     let mut hx = client.create_from_slice(f32::as_bytes(&[2.35f32, 0.0, 0.05, -0.03]));
@@ -743,6 +761,8 @@ fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
         let ofirst = client.empty(bu);
+        // SAFETY: every state, action, done and output handle was created or allocated for exactly
+        // the `n` lanes passed, and `hseed` holds the one seed.
         unsafe {
             cartpole_autoreset_step::launch::<WgpuRuntime>(
                 &client,
@@ -857,12 +877,12 @@ fn linear_policy(
 /// after the rollout). Proves the loop structure a real Burn-net policy will slot into.
 #[test]
 fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
-    let client = WgpuRuntime::client(&Default::default());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
     let n = 8usize;
     let k = 100usize;
     let seed = 7u32;
-    let bf = n * core::mem::size_of::<f32>();
-    let bu = n * core::mem::size_of::<u32>();
+    let bf = n * size_of::<f32>();
+    let bu = n * size_of::<u32>();
 
     // Balancer: react to the pole (theta + theta_dot), lightly damp cart drift.
     let weights = [0.1f32, 0.2, 1.0, 0.5];
@@ -886,6 +906,8 @@ fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
     for _ in 0..k {
         // 1) policy: action from the CURRENT resident obs (device -> device).
         let oaction = client.empty(bu);
+        // SAFETY: every state, action, done and output handle was created or allocated for exactly
+        // the `n` lanes passed, and `hw` holds the four policy weights.
         unsafe {
             linear_policy::launch::<WgpuRuntime>(
                 &client,
@@ -907,6 +929,8 @@ fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
         let ofirst = client.empty(bu);
+        // SAFETY: every state, action, done and output handle was created or allocated for exactly
+        // the `n` lanes passed, and `hseed` holds the one seed.
         unsafe {
             cartpole_autoreset_step::launch::<WgpuRuntime>(
                 &client,

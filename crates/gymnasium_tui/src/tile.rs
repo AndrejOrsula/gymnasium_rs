@@ -46,10 +46,14 @@ impl TileContent<'_> {
             Self::Frame(frame) => FrameWidget::try_new(frame)
                 .ok()
                 .map(|widget| widget.aspect_ratio()),
-            Self::Image(image) => Some(image.dimensions().0 as f32 / image.dimensions().1 as f32),
+            Self::Image(image) => {
+                let (width, height) = image.dimensions();
+                Some(width as f32 / height as f32)
+            }
             #[cfg(feature = "graphics")]
             Self::GraphicsImage { image, .. } => {
-                Some(image.dimensions().0 as f32 / image.dimensions().1 as f32)
+                let (width, height) = image.dimensions();
+                Some(width as f32 / height as f32)
             }
         }
     }
@@ -592,7 +596,7 @@ mod tests {
         };
         let area = Rect::new(0, 0, 8, 4);
         let mut buffer = Buffer::empty(area);
-        crate::SceneWidget::new(&scene)
+        SceneWidget::new(&scene)
             .marker(crate::SceneMarker::HalfBlock)
             .color_mode(ColorMode::Monochrome)
             .render(area, &mut buffer);

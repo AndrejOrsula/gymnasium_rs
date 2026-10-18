@@ -162,8 +162,8 @@ pub enum InfoValue {
     U64(u64),
     F64(f64),
     String(String),
-    List(Vec<InfoValue>),
-    Map(BTreeMap<String, InfoValue>),
+    List(Vec<Self>),
+    Map(BTreeMap<String, Self>),
 }
 
 impl From<()> for InfoValue {
@@ -242,14 +242,14 @@ impl From<&str> for InfoValue {
     }
 }
 
-impl From<Vec<InfoValue>> for InfoValue {
-    fn from(value: Vec<InfoValue>) -> Self {
+impl From<Vec<Self>> for InfoValue {
+    fn from(value: Vec<Self>) -> Self {
         Self::List(value)
     }
 }
 
-impl From<BTreeMap<String, InfoValue>> for InfoValue {
-    fn from(value: BTreeMap<String, InfoValue>) -> Self {
+impl From<BTreeMap<String, Self>> for InfoValue {
+    fn from(value: BTreeMap<String, Self>) -> Self {
         Self::Map(value)
     }
 }
@@ -262,7 +262,7 @@ impl From<Info> for InfoValue {
 
 impl<T> From<Option<T>> for InfoValue
 where
-    T: Into<InfoValue>,
+    T: Into<Self>,
 {
     fn from(value: Option<T>) -> Self {
         value.map_or(Self::Null, Into::into)
@@ -271,6 +271,13 @@ where
 
 /// Converts an environment-specific `InfoType` into the dynamic [`Info`] boundary.
 pub trait IntoInfo {
+    /// Converts `self` into the dynamic [`Info`] map.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when a value cannot be represented as an [`InfoValue`].
+    /// The provided implementations for [`Info`], `()`, `BTreeMap<String, InfoValue>` and
+    /// `HashMap<String, InfoValue>` never fail.
     fn into_info(self) -> Result<Info>;
 }
 

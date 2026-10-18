@@ -90,17 +90,14 @@ fn invalid_configs() -> Vec<CartPoleConfig> {
 
 fn assert_shared_config_validation<P: CartPolePhysics>() {
     for cfg in invalid_configs() {
-        let scalar_error = match CartPoleEnv::new(cfg.clone()) {
-            Ok(_) => panic!("invalid test fixture was accepted by scalar CartPole"),
-            Err(error) => error,
+        let Err(scalar_error) = CartPoleEnv::new(cfg.clone()) else {
+            panic!("invalid test fixture was accepted by scalar CartPole")
         };
-        let cube_error =
-            match CartPoleCubeVectorEnv::<P>::new(cfg, 1, VectorAutoResetMode::Disabled) {
-                Ok(_) => {
-                    panic!("CubeCL CartPole accepted configuration rejected by scalar CartPole")
-                }
-                Err(error) => error,
-            };
+        let Err(cube_error) =
+            CartPoleCubeVectorEnv::<P>::new(cfg, 1, VectorAutoResetMode::Disabled)
+        else {
+            panic!("CubeCL CartPole accepted configuration rejected by scalar CartPole")
+        };
         assert_eq!(
             cube_error.to_string(),
             scalar_error.to_string(),

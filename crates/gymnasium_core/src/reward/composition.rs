@@ -117,6 +117,12 @@ pub struct RewardComponent {
 }
 
 impl RewardComponent {
+    /// Name one validated term and fix its activation timing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `name` does not match `[a-z][a-z0-9_]*` within
+    /// [`MAX_REWARD_NAME_BYTES`] bytes.
     pub fn new(name: impl Into<String>, term: RewardTerm, timing: RewardTiming) -> Result<Self> {
         let name = name.into();
         crate::env::validate_diagnostic_name(&name)?;
@@ -187,6 +193,14 @@ pub struct RewardComposer {
 }
 
 impl RewardComposer {
+    /// Build an immutable catalog and precompute its normalization divisors and ranges.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `components` is empty or has more than
+    /// [`MAX_REWARD_COMPONENTS`] entries, two components share a name, a
+    /// [`RewardNormalization::EpisodeBound`] or [`RewardNormalization::DenseHorizon`] horizon is
+    /// zero, or a summed magnitude bound, normalization bound or range endpoint is not finite.
     pub fn new(
         components: Vec<RewardComponent>,
         normalization: RewardNormalization,
@@ -256,12 +270,22 @@ impl RewardComposer {
     /// Requires exactly one finite metric per component. A constant still needs a finite
     /// placeholder. Errors leave the immutable catalog reusable. Flags describe the transition
     /// before any autoreset; no term is evaluated for a synthetic reset output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `values.len()` differs from the component
+    /// count, any value is not finite (including for inactive terms), an active term's
+    /// [`RewardTerm::evaluate`] fails, or the raw or normalized running total becomes non-finite.
     pub fn evaluate(&self, values: &[f64], terminated: bool, truncated: bool) -> Result<f64> {
         self.evaluate_with(values, terminated, truncated, |_, _, _, _| {})
             .map(|(_, total)| total)
     }
 
     /// Evaluate a transition and allocate an owned, bounded diagnostic breakdown.
+    ///
+    /// # Errors
+    ///
+    /// Same conditions as [`Self::evaluate`].
     pub fn evaluate_detailed(
         &self,
         values: &[f64],
@@ -432,6 +456,11 @@ impl RewardOutcome {
     /// telemetry. On vector paths attach it to the actual scalar step before autoreset, so the
     /// vector layer can route terminal diagnostics to final info. Recording requires an Info
     /// filter that includes this key; existing recorder byte/element budgets still apply.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`], leaving `info` unchanged, when it already contains
+    /// [`REWARD_BREAKDOWN_KEY`].
     pub fn write_info(&self, info: &mut Info) -> Result<()> {
         if info.contains_key(REWARD_BREAKDOWN_KEY) {
             return Err(GymnasiumError::ValueError(format!(

@@ -2,10 +2,10 @@
 //! and its two built-in CubeCL backends, plus the checks on both sides of that boundary.
 
 #[cfg(feature = "cubecl-cpu")]
-use cubecl::cpu::CpuRuntime;
+use cubecl::cpu::{CpuDevice, CpuRuntime};
 use cubecl::prelude::*;
 #[cfg(feature = "cubecl-wgpu")]
-use cubecl::wgpu::WgpuRuntime;
+use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{EnvParams, GymnasiumError, GymnasiumResult};
 
 use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
@@ -57,6 +57,12 @@ pub trait CartPolePhysics {
     /// native aborts/SIGSEGV, foreign faults, or asynchronous provider failures remain
     /// uncontainable. The owning vector environment validates returned column lengths and values
     /// before indexing or committing host state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the five input slices differ in length or the lane
+    /// count exceeds the `u32` kernel-index limit, and [`GymnasiumError::DependencyError`] if the
+    /// provider call panics. An overriding implementation may return its own provider errors.
     fn try_step(
         &self,
         in_x: &[f64],
@@ -80,6 +86,14 @@ pub trait CartPolePhysics {
     /// The default implementation is for a provider that predates parameters. It delegates to
     /// [`Self::try_step`] at the schema defaults, where delegating is exactly right, and returns
     /// an error for any other parameter set rather than silently simulating the wrong world.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation returns [`GymnasiumError::ValueError`] if `params` is not the
+    /// schema default, and otherwise the errors of [`Self::try_step`]. The built-in backends
+    /// override it and return the same input-validation [`GymnasiumError::ValueError`] and
+    /// provider-panic [`GymnasiumError::DependencyError`] as [`Self::try_step`] for any parameter
+    /// set.
     fn try_step_with_params(
         &self,
         params: &CartPoleParams,
@@ -144,11 +158,7 @@ fn validate_physics_inputs(
 /// Every lane of a host-state environment shares one level, so the row is tiled n times; both
 /// kernels index it per lane so a future per-lane write needs no layout change.
 fn tile_lane_params<T: Copy>(lane_params: &[T], n: usize) -> Vec<T> {
-    let mut tiled_params = Vec::with_capacity(n * CART_POLE_PARAM_COUNT);
-    for _ in 0..n {
-        tiled_params.extend_from_slice(lane_params);
-    }
-    tiled_params
+    lane_params.repeat(n)
 }
 
 /// Validate the provider postcondition before host orchestration indexes any output column.
@@ -254,7 +264,8 @@ impl CpuPhysics {
     ///
     /// # Panics
     ///
-    /// Panics on malformed direct input, matching the legacy infallible door.
+    /// Panics on malformed direct input or a CubeCL provider failure (allocation, launch or
+    /// read), matching the legacy infallible door.
     fn step_with_params(
         params: &CartPoleParams,
         in_x: &[f64],
@@ -271,7 +282,7 @@ impl CpuPhysics {
         }
         let tiled_params = tile_lane_params(&params.to_values(), n);
         // Acquired through the resident area's one private runtime-acquisition point.
-        let client = runtime_client::<CpuRuntime>(&Default::default());
+        let client = runtime_client::<CpuRuntime>(&CpuDevice);
         let h_params = client.create_from_slice(f64::as_bytes(&tiled_params));
 
         let h_x = client.create_from_slice(f64::as_bytes(in_x));
@@ -280,13 +291,17 @@ impl CpuPhysics {
         let h_theta_dot = client.create_from_slice(f64::as_bytes(in_theta_dot));
         let h_action = client.create_from_slice(u32::as_bytes(in_action));
 
-        let bytes = core::mem::size_of_val(in_x);
+        let bytes = size_of_val(in_x);
         let o_x = client.empty(bytes);
         let o_x_dot = client.empty(bytes);
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
         let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
+        // SAFETY: `validate_physics_inputs` proved every input slice holds `n` lanes, so each input
+        // handle uploaded from one holds `n` values; each output was allocated with the same byte
+        // length, and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n`
+        // times.
         unsafe {
             cartpole_step_kernel::launch::<CpuRuntime>(
                 &client,
@@ -391,7 +406,8 @@ impl WgpuPhysics {
     ///
     /// # Panics
     ///
-    /// Panics on malformed direct input, matching the legacy infallible door.
+    /// Panics on malformed direct input or a CubeCL provider failure (allocation, launch or
+    /// read), matching the legacy infallible door.
     fn step_with_params(
         params: &CartPoleParams,
         in_x: &[f64],
@@ -408,7 +424,7 @@ impl WgpuPhysics {
         }
         let tiled_params = tile_lane_params(&params.to_f32_values(), n);
         // Acquired through the resident area's one private runtime-acquisition point.
-        let client = runtime_client::<WgpuRuntime>(&Default::default());
+        let client = runtime_client::<WgpuRuntime>(&WgpuDevice::default());
         let h_params = client.create_from_slice(f32::as_bytes(&tiled_params));
 
         let narrow = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
@@ -423,13 +439,17 @@ impl WgpuPhysics {
         let h_theta_dot = client.create_from_slice(f32::as_bytes(&ftheta_dot));
         let h_action = client.create_from_slice(u32::as_bytes(in_action));
 
-        let bytes = core::mem::size_of_val(fx.as_slice());
+        let bytes = size_of_val(fx.as_slice());
         let o_x = client.empty(bytes);
         let o_x_dot = client.empty(bytes);
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
         let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
+        // SAFETY: `validate_physics_inputs` proved every input slice holds `n` lanes, so each input
+        // handle uploaded from one holds `n` values; each output was allocated with the same byte
+        // length, and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n`
+        // times.
         unsafe {
             cartpole_step_kernel_f32::launch::<WgpuRuntime>(
                 &client,

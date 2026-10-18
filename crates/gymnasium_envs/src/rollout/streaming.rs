@@ -164,6 +164,15 @@ impl NativeRolloutRecorder<'_> {
     /// finishes the writer. On error, writer finalization is not attempted;
     /// successfully written chunks have writer-defined visibility/publication,
     /// and the error states exactly how many chunk writes completed.
+    ///
+    /// # Errors
+    ///
+    /// Every error is a [`GymnasiumError::StreamedRolloutError`] that records how many chunk writes
+    /// completed before the failure. Its source is any error [`Self::record_rollout`] can return
+    /// for the same configuration, [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row
+    /// does not support streamed scalar recording, [`GymnasiumError::DependencyError`] if that
+    /// support needs a disabled Cargo feature, an active-episode bound violation under `chunking`,
+    /// or an error from `writer`'s [`TrajectoryWriter::write_batch`].
     pub fn record_rollout_to<W>(
         &self,
         cfg: NativeRolloutConfig,
@@ -186,6 +195,16 @@ impl NativeRolloutRecorder<'_> {
     /// Streams a scalar rollout and invokes observers for the reset and each
     /// accepted step. Observer values are transient views; the route does not
     /// retain summaries or render output after the callback returns.
+    ///
+    /// # Errors
+    ///
+    /// Every error is a [`GymnasiumError::StreamedRolloutError`] that records how many chunk writes
+    /// completed before the failure. Its source is any error [`Self::record_rollout`] can return
+    /// for the same configuration, [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row
+    /// does not support streamed scalar recording, [`GymnasiumError::DependencyError`] if that
+    /// support needs a disabled Cargo feature, an active-episode bound violation under `chunking`,
+    /// an error from `writer`'s [`TrajectoryWriter::write_batch`], or an error returned by an
+    /// observer callback.
     pub fn record_rollout_to_with_observer<W, ResetObserver, StepObserver>(
         &self,
         cfg: NativeRolloutConfig,
@@ -210,6 +229,16 @@ impl NativeRolloutRecorder<'_> {
     }
 
     /// Streams a continuous-action scalar rollout, with observers, to a writer.
+    ///
+    /// # Errors
+    ///
+    /// Every error is a [`GymnasiumError::StreamedRolloutError`] that records how many chunk writes
+    /// completed before the failure. Its source is any error [`Self::record_continuous_rollout`]
+    /// can return for the same configuration, [`GymnasiumError::UnsupportedEnvironmentCapability`]
+    /// if the row does not support streamed scalar recording, [`GymnasiumError::DependencyError`]
+    /// if that support needs a disabled Cargo feature, an active-episode bound violation under
+    /// `chunking`, an error from `writer`'s [`TrajectoryWriter::write_batch`], or an error returned
+    /// by an observer callback.
     pub fn record_continuous_rollout_to_with_observer<W, ResetObserver, StepObserver>(
         &self,
         cfg: NativeRolloutConfig,
@@ -342,6 +371,15 @@ impl NativeRolloutRecorder<'_> {
     /// finishes the writer. On error, writer finalization is not attempted;
     /// successfully written chunks have writer-defined visibility/publication,
     /// and the error states exactly how many chunk writes completed.
+    ///
+    /// # Errors
+    ///
+    /// Every error is a [`GymnasiumError::StreamedRolloutError`] that records how many chunk writes
+    /// completed before the failure. Its source is any error [`Self::record_vector_rollout`] can
+    /// return for the same configuration, [`GymnasiumError::UnsupportedEnvironmentCapability`] if
+    /// the row does not support streamed vector recording, [`GymnasiumError::DependencyError`] if
+    /// that support needs a disabled Cargo feature, an active-episode bound violation under
+    /// `chunking`, or an error from `writer`'s [`TrajectoryWriter::write_batch`].
     pub fn record_vector_rollout_to<W>(
         &self,
         cfg: NativeVectorRolloutConfig,
@@ -365,6 +403,16 @@ impl NativeRolloutRecorder<'_> {
     /// Streams a vector rollout while invoking `observe` after each accepted
     /// step. The observer receives the one-based step index and worker-step
     /// classifications without retaining rollout summaries.
+    ///
+    /// # Errors
+    ///
+    /// Every error is a [`GymnasiumError::StreamedRolloutError`] that records how many chunk writes
+    /// completed before the failure. Its source is any error [`Self::record_vector_rollout`] can
+    /// return for the same configuration, [`GymnasiumError::UnsupportedEnvironmentCapability`] if
+    /// the row does not support streamed vector recording, [`GymnasiumError::DependencyError`] if
+    /// that support needs a disabled Cargo feature, an active-episode bound violation under
+    /// `chunking`, an error from `writer`'s [`TrajectoryWriter::write_batch`], or an error returned
+    /// by an observer callback.
     pub fn record_vector_rollout_to_with_step_observer<W, F>(
         &self,
         cfg: NativeVectorRolloutConfig,
@@ -390,6 +438,16 @@ impl NativeRolloutRecorder<'_> {
     /// Streams a vector rollout and invokes observers for the reset and each
     /// accepted step. Observer values are transient views; the route does not
     /// retain summaries or render output after the callback returns.
+    ///
+    /// # Errors
+    ///
+    /// Every error is a [`GymnasiumError::StreamedRolloutError`] that records how many chunk writes
+    /// completed before the failure. Its source is any error [`Self::record_vector_rollout`] can
+    /// return for the same configuration, [`GymnasiumError::UnsupportedEnvironmentCapability`] if
+    /// the row does not support streamed vector recording, [`GymnasiumError::DependencyError`] if
+    /// that support needs a disabled Cargo feature, an active-episode bound violation under
+    /// `chunking`, an error from `writer`'s [`TrajectoryWriter::write_batch`], or an error returned
+    /// by an observer callback.
     pub fn record_vector_rollout_to_with_observer<W, ResetObserver, StepObserver>(
         &self,
         cfg: NativeVectorRolloutConfig,
@@ -415,6 +473,16 @@ impl NativeRolloutRecorder<'_> {
     }
 
     /// Streams a continuous-action vector rollout, with observers, to a writer.
+    ///
+    /// # Errors
+    ///
+    /// Every error is a [`GymnasiumError::StreamedRolloutError`] that records how many chunk writes
+    /// completed before the failure. Its source is any error
+    /// [`Self::record_continuous_vector_rollout`] can return for the same configuration,
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row does not support streamed
+    /// vector recording, [`GymnasiumError::DependencyError`] if that support needs a disabled Cargo
+    /// feature, an active-episode bound violation under `chunking`, an error from `writer`'s
+    /// [`TrajectoryWriter::write_batch`], or an error returned by an observer callback.
     pub fn record_continuous_vector_rollout_to_with_observer<W, ResetObserver, StepObserver>(
         &self,
         cfg: NativeVectorRolloutConfig,
@@ -439,7 +507,10 @@ impl NativeRolloutRecorder<'_> {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the shared recorder threads every public entry point's options"
+    )]
     fn record_vector_rollout_to_with_observer_inner<
         E,
         W,

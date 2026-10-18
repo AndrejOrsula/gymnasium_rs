@@ -54,6 +54,12 @@ where
     /// able to observe which fields changed. The owner is therefore pessimistically poisoned and
     /// requires a successful full reset before stepping. Use [`Self::with_envs_mut`] when the
     /// cached spaces also need to be refreshed automatically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Reset`] with
+    /// [`MutationDisposition::Closed`] (source [`GymnasiumError::EnvLifecycleError`]) once close
+    /// has begun.
     pub fn try_envs_mut(&mut self) -> Result<&mut [E]> {
         self.ensure_mutable_access_allowed()?;
         self.poisoned = true;
@@ -66,6 +72,11 @@ where
     /// callers that need a typed terminal error should use [`Self::try_envs_mut`]. Direct field
     /// mutation can also invalidate cached spaces, so call [`Self::refresh_spaces`] before the
     /// recovery reset when worker spaces may have changed.
+    ///
+    /// # Panics
+    ///
+    /// Panics once close has begun; use [`Self::try_envs_mut`] to receive that refusal as an
+    /// error instead.
     #[must_use]
     pub fn envs_mut(&mut self) -> &mut [E] {
         self.try_envs_mut()
@@ -76,6 +87,17 @@ where
     ///
     /// The owner remains poisoned even when refresh succeeds because arbitrary worker mutation
     /// may also have changed lifecycle state. A successful full reset is still required.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Reset`] with
+    /// [`MutationDisposition::Closed`] (source [`GymnasiumError::EnvLifecycleError`]) once close
+    /// has begun; `mutate` is not called then.
+    /// If re-deriving the cached spaces fails, because a worker's space became incompatible with
+    /// worker 0 ([`GymnasiumError::InvalidConfigError`]) or cannot be batched (see
+    /// [`BatchSpace::new`](crate::BatchSpace::new)), returns
+    /// [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Reset`] with
+    /// [`MutationDisposition::Poisoned`] wrapping that error.
     pub fn with_envs_mut<R>(&mut self, mutate: impl FnOnce(&mut [E]) -> R) -> Result<R>
     where
         E::ActionSpace: Clone,
@@ -99,6 +121,17 @@ where
     /// Refresh cached worker and batched spaces after a legacy [`Self::envs_mut`] mutation.
     ///
     /// This does not clear the pessimistic poison. Call a successful full reset afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Reset`] with
+    /// [`MutationDisposition::Closed`] (source [`GymnasiumError::EnvLifecycleError`]) once close
+    /// has begun.
+    /// If re-deriving the cached spaces fails, because a worker's space became incompatible with
+    /// worker 0 ([`GymnasiumError::InvalidConfigError`]) or cannot be batched (see
+    /// [`BatchSpace::new`](crate::BatchSpace::new)), returns
+    /// [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Reset`] with
+    /// [`MutationDisposition::Poisoned`] wrapping that error.
     pub fn refresh_spaces(&mut self) -> Result<()>
     where
         E::ActionSpace: Clone,

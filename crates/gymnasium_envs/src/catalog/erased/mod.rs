@@ -72,6 +72,8 @@ pub(in crate::catalog) trait BatchRow: LaneDynamics + Sized {
 /// Each `Variant => EnvType` row generates its variant in the family's scalar and vector inner
 /// enums, its [`HostRow`] impl, and its arm in the family's dispatch macro, so adding a host
 /// environment means adding one row here plus its registration-table entry in `adapters`.
+/// Every unboxed row is also a host batch row (its [`BatchRow`] impl and batch variant); boxed
+/// rows own a non-copyable Rapier world and have no batch.
 /// Discrete variant names are the legacy [`NativeEnvKind`] names, which the generated `kind()`
 /// enforces at compile time.
 ///
@@ -83,52 +85,55 @@ macro_rules! native_roster {
         discrete: [$($(#[$dmeta:meta])* $discrete:ident => $discrete_env:ty),+ $(,)?],
         boxed_discrete: [$($(#[$xdmeta:meta])* $boxed_discrete:ident => $boxed_discrete_env:ty),* $(,)?],
         continuous: [$($(#[$cmeta:meta])* $continuous:ident => $continuous_env:ty),+ $(,)?],
-        boxed_continuous: [$($(#[$xcmeta:meta])* $boxed_continuous:ident => $boxed_continuous_env:ty),* $(,)?],
-        batch_discrete: [$($(#[$bdmeta:meta])* $batch_discrete:ident => $batch_discrete_env:ty),+ $(,)?],
-        batch_continuous: [$($(#[$bcmeta:meta])* $batch_continuous:ident => $batch_continuous_env:ty),+ $(,)?] $(,)?
+        boxed_continuous: [$($(#[$xcmeta:meta])* $boxed_continuous:ident => $boxed_continuous_env:ty),* $(,)?] $(,)?
     ) => {
         /// Scalar discrete-action host environments, one variant per discrete roster row.
+        #[derive(Debug)]
         pub(in crate::catalog) enum AnyNativeEnvInner {
             $($(#[$dmeta])* $discrete(WrappedEnv<$discrete_env>),)+
             $($(#[$xdmeta])* $boxed_discrete(Box<WrappedEnv<$boxed_discrete_env>>),)*
         }
 
         /// Sync vectors of discrete-action host environments, one variant per discrete row.
+        #[derive(Debug)]
         pub(in crate::catalog) enum AnyNativeVectorEnvInner {
             $($(#[$dmeta])* $discrete(SyncVectorEnv<WrappedEnv<$discrete_env>>),)+
             $($(#[$xdmeta])* $boxed_discrete(SyncVectorEnv<WrappedEnv<$boxed_discrete_env>>),)*
         }
 
         /// Scalar continuous-action host environments, one variant per continuous roster row.
+        #[derive(Debug)]
         pub(in crate::catalog) enum AnyNativeContinuousEnvInner {
             $($(#[$cmeta])* $continuous(WrappedEnv<$continuous_env>),)+
             $($(#[$xcmeta])* $boxed_continuous(Box<WrappedEnv<$boxed_continuous_env>>),)*
         }
 
         /// Sync vectors of continuous-action host environments, one variant per continuous row.
+        #[derive(Debug)]
         pub(in crate::catalog) enum AnyNativeContinuousVectorEnvInner {
             $($(#[$cmeta])* $continuous(SyncVectorEnv<WrappedEnv<$continuous_env>>),)+
             $($(#[$xcmeta])* $boxed_continuous(SyncVectorEnv<WrappedEnv<$boxed_continuous_env>>),)*
         }
 
         /// Host batches of every row, discrete and continuous.
+        #[derive(Debug)]
         pub(in crate::catalog) enum AnyNativeBatchEnvInner {
-            $($(#[$bdmeta])* $batch_discrete(HostBatchEnv<$batch_discrete_env>),)+
-            $($(#[$bcmeta])* $batch_continuous(HostBatchEnv<$batch_continuous_env>),)+
+            $($(#[$dmeta])* $discrete(HostBatchEnv<$discrete_env>),)+
+            $($(#[$cmeta])* $continuous(HostBatchEnv<$continuous_env>),)+
         }
 
         impl AnyNativeBatchEnvInner {
             const fn action_kind(&self) -> NativeActionKind {
                 match self {
-                    $($(#[$bdmeta])* Self::$batch_discrete(_) => NativeActionKind::Discrete,)+
-                    $($(#[$bcmeta])* Self::$batch_continuous(_) => NativeActionKind::Continuous,)+
+                    $($(#[$dmeta])* Self::$discrete(_) => NativeActionKind::Discrete,)+
+                    $($(#[$cmeta])* Self::$continuous(_) => NativeActionKind::Continuous,)+
                 }
             }
 
             /// Step a discrete row, or `None` for a continuous row.
             fn step_discrete(&mut self, actions: &[usize]) -> Option<GymnasiumResult<()>> {
                 match self {
-                    $($(#[$bdmeta])* Self::$batch_discrete(batch) => Some(batch.step(actions)),)+
+                    $($(#[$dmeta])* Self::$discrete(batch) => Some(batch.step(actions)),)+
                     _ => None,
                 }
             }
@@ -136,22 +141,22 @@ macro_rules! native_roster {
             /// Step a continuous row, or `None` for a discrete row.
             fn step_continuous(&mut self, actions: &[f32]) -> Option<GymnasiumResult<()>> {
                 match self {
-                    $($(#[$bcmeta])* Self::$batch_continuous(batch) => Some(batch.step(actions)),)+
+                    $($(#[$cmeta])* Self::$continuous(batch) => Some(batch.step(actions)),)+
                     _ => None,
                 }
             }
         }
 
-        $( $(#[$bdmeta])* impl BatchRow for $batch_discrete_env {
+        $( $(#[$dmeta])* impl BatchRow for $discrete_env {
                 fn wrap_batch(batch: HostBatchEnv<Self>) -> AnyNativeBatchEnvInner {
-                    AnyNativeBatchEnvInner::$batch_discrete(batch)
+                    AnyNativeBatchEnvInner::$discrete(batch)
                 }
             }
         )+
 
-        $( $(#[$bcmeta])* impl BatchRow for $batch_continuous_env {
+        $( $(#[$cmeta])* impl BatchRow for $continuous_env {
                 fn wrap_batch(batch: HostBatchEnv<Self>) -> AnyNativeBatchEnvInner {
-                    AnyNativeBatchEnvInner::$batch_continuous(batch)
+                    AnyNativeBatchEnvInner::$continuous(batch)
                 }
             }
         )+
@@ -161,8 +166,8 @@ macro_rules! native_roster {
         macro_rules! dispatch_batch {
             ($d value:expr, $d batch:ident => $d body:expr) => {
                 match $d value {
-                    $($(#[$bdmeta])* AnyNativeBatchEnvInner::$batch_discrete($d batch) => $d body,)+
-                    $($(#[$bcmeta])* AnyNativeBatchEnvInner::$batch_continuous($d batch) => $d body,)+
+                    $($(#[$dmeta])* AnyNativeBatchEnvInner::$discrete($d batch) => $d body,)+
+                    $($(#[$cmeta])* AnyNativeBatchEnvInner::$continuous($d batch) => $d body,)+
                 }
             };
         }
@@ -313,23 +318,6 @@ native_roster! {
         Reacher => ReacherEnv,
         #[cfg(feature = "rapier")]
         Pusher => PusherEnv,
-    ],
-    batch_discrete: [
-        CartPole => CartPoleEnv,
-        MountainCar => MountainCarEnv,
-        Acrobot => AcrobotEnv,
-        Flappy => FlappyEnv,
-        FrozenLake => FrozenLakeEnv,
-        CliffWalking => CliffWalkingEnv,
-        Taxi => TaxiEnv,
-        Blackjack => BlackjackEnv,
-        GridWorld => GridWorldEnv,
-    ],
-    batch_continuous: [
-        Pendulum => PendulumEnv,
-        MountainCarContinuous => MountainCarContinuousEnv,
-        PointMass => PointMassEnv,
-        CartPoleSwingUp => CartPoleSwingUpEnv,
     ],
 }
 

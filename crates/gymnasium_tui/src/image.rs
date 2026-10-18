@@ -22,16 +22,38 @@ enum Pixels<'a> {
 
 impl<'a> ImageView<'a> {
     /// Validates a packed row-major RGB8 image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageViewError::ZeroDimensions`] if `width` or `height` is
+    /// zero, [`ImageViewError::DimensionOverflow`] if `width * height * 3`
+    /// overflows `usize`, [`ImageViewError::UnsupportedDimensions`] if either
+    /// dimension exceeds `u32::MAX`, or [`ImageViewError::LengthMismatch`] if
+    /// `data.len()` is not exactly `width * height * 3`.
     pub fn rgb8(data: &'a [u8], width: usize, height: usize) -> Result<Self, ImageViewError> {
         Self::new(Pixels::Rgb8(data), width, height, 3)
     }
 
     /// Validates a packed row-major Gray8 image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageViewError::ZeroDimensions`] if `width` or `height` is
+    /// zero, [`ImageViewError::DimensionOverflow`] if `width * height`
+    /// overflows `usize`, [`ImageViewError::UnsupportedDimensions`] if either
+    /// dimension exceeds `u32::MAX`, or [`ImageViewError::LengthMismatch`] if
+    /// `data.len()` is not exactly `width * height`.
     pub fn gray8(data: &'a [u8], width: usize, height: usize) -> Result<Self, ImageViewError> {
         Self::new(Pixels::Gray8(data), width, height, 1)
     }
 
     /// Validates and borrows an RGB render frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageViewError::WrongVariant`] for [`RenderFrame::None`] and
+    /// [`RenderFrame::Text`]; for [`RenderFrame::RgbArray`] it returns the same
+    /// errors as [`Self::rgb8`].
     pub fn try_from_render_frame(frame: &'a RenderFrame) -> Result<Self, ImageViewError> {
         match frame {
             RenderFrame::RgbArray {
@@ -46,6 +68,11 @@ impl<'a> ImageView<'a> {
 
     /// Converts normalized float pixels into owned Gray8 storage.
     /// Values clamp to `[0, 1]`, round to the nearest byte, and NaN becomes 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::gray8`], with `values.len()` checked
+    /// against `width * height`.
     pub fn gray8_from_f32(
         values: &[f32],
         width: usize,
@@ -257,10 +284,9 @@ fn image_area(area: Rect, image: ImageView<'_>, mode: PixelMode) -> Rect {
         return area;
     }
     let (xs, ys) = match mode {
-        PixelMode::HalfBlock | PixelMode::Auto => (1.0_f64, 2.0),
+        // ASCII takes one sample per cell; a terminal cell is about twice as tall as wide.
+        PixelMode::HalfBlock | PixelMode::Auto | PixelMode::Ascii => (1.0_f64, 2.0),
         PixelMode::Braille => (2.0, 4.0),
-        // One sample per cell; a terminal cell is about twice as tall as wide.
-        PixelMode::Ascii => (1.0, 2.0),
     };
     // Width-to-height ratio in cells: each cell spans `xs` by `ys` source pixels.
     let aspect = f64::from(image.width) * ys / (f64::from(image.height) * xs);

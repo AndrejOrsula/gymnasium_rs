@@ -13,7 +13,7 @@ use gymnasium::{
 use crate::controller;
 use crate::host_adapter::HostVector;
 use crate::lane::Lane;
-use crate::params::{axis_value, param_value};
+use crate::params::{axis_value, param_value, write_lanes_all_or_nothing};
 use crate::rng::SplitMix64;
 
 /// Largest per-environment lane ceiling (a 128 x 128 map); Rapier rows cap at 1,024 lanes.
@@ -154,8 +154,9 @@ impl Simulator {
 /// A resident batch and the host copy the page reads between steps. Browser builds only.
 #[cfg(target_arch = "wasm32")]
 struct Resident {
-    /// `None` while a step or read is in flight; everything that touches the device waits.
-    batch: Option<crate::device::ResidentBatch>,
+    /// Owns the batch while ready, marks asynchronous work while it is taken, and remembers
+    /// ambiguous device failures until this swarm is rebuilt.
+    batch: ResidentBatchState,
     connection: std::rc::Rc<crate::device::Connection>,
     adapter: crate::device::Adapter,
     /// Values in one lane's state row.
@@ -170,6 +171,13 @@ struct Resident {
     /// next step and ignore their action there.
     ended: Vec<bool>,
     render_fps: Option<u32>,
+}
+
+#[cfg(target_arch = "wasm32")]
+enum ResidentBatchState {
+    Ready(Box<crate::device::ResidentBatch>),
+    Busy,
+    Failed(String),
 }
 
 /// Lifetime counters and the bounded recent-return window.
@@ -219,10 +227,28 @@ pub struct Swarm {
     pretrained_scratch: Vec<f32>,
 }
 
+impl std::fmt::Debug for Swarm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Swarm")
+            .field("env_id", &self.env_id)
+            .field("lanes", &self.lanes.len())
+            .field("seed", &self.seed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Swarm {
     /// Build `lanes` environments of `env` on the host simulator, seeding lane `i` and its random
     /// actions with `seed + i`, and reset them all. `env` is a short name or canonical ID from
     /// [`ENVIRONMENTS`]; registry aliases are not resolved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `env` is not in [`ENVIRONMENTS`], if `lanes` is
+    /// zero or above [`max_lanes`] for it, or if the row's action space is neither discrete nor a
+    /// bounded box. Propagates errors from the native catalog while building its descriptor, its
+    /// batch (or, for a Rapier row, its scalar lanes) and resetting the lanes, and from building
+    /// the row's heuristic ([`controller::Config::new`]) and editable policy.
     pub fn new(env: &str, lanes: usize, seed: u64) -> GymnasiumResult<Self> {
         let (short_name, id) = admit(env, lanes)?;
         let catalog = NativeEnvCatalog::new()?;
@@ -248,7 +274,7 @@ impl Swarm {
 
     fn assemble(
         short_name: &'static str,
-        descriptor: &NativeEnvDescriptor,
+        descriptor: &NativeEnvDescriptor<'_>,
         sim: Simulator,
         lanes: usize,
         seed: u64,
@@ -355,12 +381,27 @@ impl Swarm {
         self.heuristic.values()
     }
 
+    /// Replace the heuristic's settings atomically; see [`controller::Config::replace`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`controller::Config::replace`]'s [`GymnasiumError::ValueError`] for a wrong
+    /// value count or an out-of-range or non-integer value, leaving the settings unchanged.
+    /// In the browser, a resident swarm refuses with [`GymnasiumError::EnvLifecycleError`] after a
+    /// device failure and with [`GymnasiumError::ValueError`] while a device step is in flight.
     pub fn set_heuristic_values(&mut self, values: &[f32]) -> GymnasiumResult<()> {
         #[cfg(target_arch = "wasm32")]
         self.ensure_host_policy_mutable()?;
         self.heuristic.replace(values)
     }
 
+    /// Restore the heuristic's default settings.
+    ///
+    /// # Errors
+    ///
+    /// The host simulator never fails.
+    /// In the browser, a resident swarm refuses with [`GymnasiumError::EnvLifecycleError`] after a
+    /// device failure and with [`GymnasiumError::ValueError`] while a device step is in flight.
     pub fn reset_heuristic(&mut self) -> GymnasiumResult<()> {
         #[cfg(target_arch = "wasm32")]
         self.ensure_host_policy_mutable()?;
@@ -369,19 +410,35 @@ impl Swarm {
     }
 
     pub fn editable_policy_info(&self) -> String {
-        self.editable.info_json()
+        self.editable.info_json().to_owned()
     }
 
     pub fn editable_weights(&self) -> &[f32] {
         self.editable.values()
     }
 
+    /// Replace the editable policy's weights atomically, in their published order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `values` does not hold exactly one value per
+    /// weight or any value is not finite or lies outside `[-100, 100]`; the weights are then
+    /// unchanged.
+    /// In the browser, a resident swarm refuses with [`GymnasiumError::EnvLifecycleError`] after a
+    /// device failure and with [`GymnasiumError::ValueError`] while a device step is in flight.
     pub fn set_editable_weights(&mut self, values: &[f32]) -> GymnasiumResult<()> {
         #[cfg(target_arch = "wasm32")]
         self.ensure_host_policy_mutable()?;
         self.editable.replace(values)
     }
 
+    /// Restore the editable policy's default weights.
+    ///
+    /// # Errors
+    ///
+    /// The host simulator never fails.
+    /// In the browser, a resident swarm refuses with [`GymnasiumError::EnvLifecycleError`] after a
+    /// device failure and with [`GymnasiumError::ValueError`] while a device step is in flight.
     pub fn reset_editable_policy(&mut self) -> GymnasiumResult<()> {
         #[cfg(target_arch = "wasm32")]
         self.ensure_host_policy_mutable()?;
@@ -392,6 +449,12 @@ impl Swarm {
     /// Clear completed-return statistics and exclude episodes already in progress until they
     /// begin again. Environment state, random streams, last transitions, policies and lifetime
     /// step/episode counts stay unchanged.
+    ///
+    /// # Errors
+    ///
+    /// The host simulator never fails.
+    /// In the browser, a resident swarm refuses with [`GymnasiumError::EnvLifecycleError`] after a
+    /// device failure and with [`GymnasiumError::ValueError`] while a device step is in flight.
     pub fn clear_policy_returns(&mut self) -> GymnasiumResult<()> {
         #[cfg(target_arch = "wasm32")]
         self.ensure_host_policy_mutable()?;
@@ -406,8 +469,13 @@ impl Swarm {
 
     #[cfg(target_arch = "wasm32")]
     fn ensure_host_policy_mutable(&self) -> GymnasiumResult<()> {
-        if matches!(&self.sim, Simulator::Resident(resident) if resident.batch.is_none()) {
-            return Err(asynchronous());
+        if let Simulator::Resident(resident) = &self.sim {
+            resident.check_failure()?;
+            match &resident.batch {
+                ResidentBatchState::Ready(_) => {}
+                ResidentBatchState::Busy => return Err(asynchronous()),
+                ResidentBatchState::Failed(_) => unreachable!("failure was checked above"),
+            }
         }
         Ok(())
     }
@@ -437,11 +505,25 @@ impl Swarm {
 
     /// Step every lane once with actions from `policy`. A manual action that any lane would
     /// refuse is refused before a lane moves. Resident swarms step through
-    /// [`step_resident`] instead.
+    /// `step_resident` instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] before any lane moves if a [`Policy::Manual`] action
+    /// has the wrong length or a value outside the action space, if [`Policy::Pretrained`] is
+    /// asked of an environment without a shipped policy or one whose dimensions do not match, if
+    /// [`Policy::Editable`]'s input does not match the observation, if the heuristic, shipped or
+    /// editable policy refuses a lane's observation or picks an action outside the action space,
+    /// or if a Flappy frame is malformed; when a later lane's choice fails, earlier lanes' random
+    /// streams and controller memory have already advanced. Propagates the environments' step
+    /// errors. A resident
+    /// swarm always refuses: with [`GymnasiumError::EnvLifecycleError`] after a device failure,
+    /// else with [`GymnasiumError::ValueError`].
     pub fn step(&mut self, policy: &Policy) -> GymnasiumResult<()> {
         // Refused before the choice, which advances the lanes' random streams.
         #[cfg(target_arch = "wasm32")]
-        if matches!(self.sim, Simulator::Resident(_)) {
+        if let Simulator::Resident(resident) = &self.sim {
+            resident.check_failure()?;
             return Err(asynchronous());
         }
         if let Policy::Manual(action) = policy {
@@ -460,11 +542,6 @@ impl Swarm {
                 self.indices.push(value.round() as usize);
             }
         }
-        // Native builds have only the host simulator.
-        #[cfg_attr(
-            not(target_arch = "wasm32"),
-            allow(clippy::infallible_destructuring_match)
-        )]
         let batch = match &mut self.sim {
             Simulator::Host(batch) => batch,
             Simulator::Scalar(vector) => {
@@ -531,6 +608,13 @@ impl Swarm {
 
     /// Reseed every lane and its random actions with its construction seed, reset it, and clear
     /// the statistics, so a reset swarm replays what a new one with the same parameters would.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the environments' reset errors; the host batch resets lane by lane, so earlier
+    /// lanes may already be reset, while lane bookkeeping and statistics stay unchanged. A
+    /// resident swarm returns [`GymnasiumError::EnvLifecycleError`] while a device step is in
+    /// flight or after a device failure, and a failed device reset marks the device failed.
     pub fn reset(&mut self) -> GymnasiumResult<()> {
         match &mut self.sim {
             Simulator::Host(batch) => {
@@ -576,6 +660,17 @@ impl Swarm {
     /// Nothing is clamped here. Like every parameter write, it clears the return statistics,
     /// which describe the old parameters, leaves the episodes in flight unrecorded, and redraws
     /// the start of lanes that have not stepped. Returns the canonical name of the field written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `name` is neither a field nor an alias of
+    /// [`Swarm::schema`], or if `value` does not fit the field's kind: an integer field needs an
+    /// integer of magnitude below 2^53, a boolean field 0 or 1, and an `F64` field a finite value.
+    /// Propagates a lane's refusal of the write (a Static field or a domain violation), after which
+    /// every lane keeps its previous value; if restoring an earlier lane then also fails, the
+    /// [`GymnasiumError::ValueError`] names the lanes left changed. Also propagates errors from
+    /// redrawing the start of lanes that have not stepped, and a resident swarm's device
+    /// refusals and failures.
     pub fn set_param(&mut self, name: &str, value: f64) -> GymnasiumResult<&'static str> {
         let (name, value) = param_value(self.schema, name, value)?;
         let map = BTreeMap::from([(name.to_owned(), value)]);
@@ -659,6 +754,12 @@ impl Swarm {
     /// schema's default randomization range. `spread` in `[0, 1]` shrinks that range around the
     /// default, so 0 restores the defaults. Draws depend only on the swarm seed and `roll`, so a
     /// `(spread, roll)` pair always reproduces the same lanes. All lanes change or none do.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the same write errors as [`Swarm::set_param`] after its name and value checks:
+    /// a lane's refusal of its drawn values (a NaN `spread` draws NaN), a failed rollback, a failed
+    /// redraw, and a resident swarm's device refusals and failures.
     pub fn randomize(&mut self, spread: f64, roll: u64) -> GymnasiumResult<()> {
         let spread = spread.clamp(0.0, 1.0);
         let mut rng = SplitMix64(
@@ -686,10 +787,18 @@ impl Swarm {
     /// geometrically for log-scale fields. The axes may have different cell counts. Every other
     /// searchable parameter returns to its default, then all lanes and statistics reset. If any
     /// lane refuses its cell, no lane changes and nothing resets. Returns the row count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] before anything changes if `columns` is zero or does
+    /// not divide the lane count, if both axes name the same field, if an axis does not name a
+    /// Dynamic `F64` field (aliases are not resolved), or if an axis range is not finite, is empty
+    /// or reversed, or starts at or below zero on a log-scale field. Propagates the same write
+    /// errors as [`Swarm::set_param`] and then any error from [`Swarm::reset`].
     pub fn sweep(
         &mut self,
-        x: &SweepAxis,
-        y: &SweepAxis,
+        x: &SweepAxis<'_>,
+        y: &SweepAxis<'_>,
         columns: usize,
     ) -> GymnasiumResult<usize> {
         let lanes = self.lanes.len();
@@ -730,7 +839,7 @@ impl Swarm {
 
     /// Whether `axis` names a searchable (Dynamic `F64`) field with log scale; errors for any
     /// other field or an empty or non-finite range. Domain checks stay with the environment.
-    fn sweep_axis_is_log(&self, axis: &SweepAxis) -> GymnasiumResult<bool> {
+    fn sweep_axis_is_log(&self, axis: &SweepAxis<'_>) -> GymnasiumResult<bool> {
         let field = self
             .schema
             .searchable_fields()
@@ -794,6 +903,12 @@ impl Swarm {
     }
 
     /// Render one lane's current frame, drawn with the parameters the lane simulates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Swarm::lanes`], or for a
+    /// resident lane whose state row cannot be drawn. Propagates the host environments' scene
+    /// errors.
     pub fn scene(&mut self, lane: usize) -> GymnasiumResult<Scene> {
         if lane >= self.lanes.len() {
             return Err(GymnasiumError::ValueError(format!(
@@ -1066,6 +1181,11 @@ fn admit(env: &str, lanes: usize) -> GymnasiumResult<(&'static str, &'static str
 }
 
 /// Maximum simultaneous lanes admitted for a short name or canonical environment ID.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] if `env` is neither a short name nor a canonical ID in
+/// [`ENVIRONMENTS`].
 pub fn max_lanes(env: &str) -> GymnasiumResult<usize> {
     let (_, id) = resolve(env)?;
     Ok(if uses_scalar_vector(id) {
@@ -1095,35 +1215,20 @@ fn write_host_lanes(
     batch: &mut AnyNativeBatchEnv,
     maps: &[BTreeMap<String, InfoValue>],
 ) -> GymnasiumResult<()> {
-    let mut previous = Vec::with_capacity(maps.len());
-    for (index, map) in maps.iter().enumerate() {
-        let current = batch.lane_params_map(index)?;
-        let before: BTreeMap<String, InfoValue> = map
-            .keys()
-            .filter_map(|name| Some((name.clone(), current.get(name)?.clone())))
-            .collect();
-        if let Err(error) = batch.set_lane_params_map(index, map) {
-            let stuck: Vec<String> = previous
-                .iter()
-                .enumerate()
-                .filter_map(|(index, before)| {
-                    batch
-                        .set_lane_params_map(index, before)
-                        .err()
-                        .map(|rollback| format!("lane {index}: {rollback}"))
-                })
-                .collect();
-            if stuck.is_empty() {
-                return Err(error);
-            }
-            return Err(GymnasiumError::ValueError(format!(
-                "{error}; restoring the earlier lanes then failed for {}",
-                stuck.join("; ")
-            )));
-        }
-        previous.push(before);
-    }
-    Ok(())
+    write_lanes_all_or_nothing(
+        batch,
+        maps.len(),
+        |batch, index| {
+            let current = batch.lane_params_map(index)?;
+            Ok(maps[index]
+                .keys()
+                .filter_map(|name| Some((name.clone(), current.get(name)?.clone())))
+                .collect::<BTreeMap<String, InfoValue>>())
+        },
+        |batch, index| batch.set_lane_params_map(index, &maps[index]),
+        AnyNativeBatchEnv::set_lane_params_map,
+        "restoring the earlier lanes then failed for",
+    )
 }
 
 /// Fold one step's signals into the lanes and the tally. A lane the step reset instead of stepping
@@ -1236,27 +1341,67 @@ mod resident_path {
 
     use super::{
         ActionDomain, BTreeMap, GymnasiumError, GymnasiumResult, InfoValue, NativeEnvCatalog,
-        ParamSchema, Policy, Resident, Signals, Simulator, Swarm, admit, record,
+        ParamSchema, Policy, Resident, ResidentBatchState, Signals, Simulator, Swarm, admit,
+        record,
     };
     use crate::device::{Adapter, ResidentBatch, connect};
 
-    fn busy() -> GymnasiumError {
+    pub(super) fn busy() -> GymnasiumError {
         GymnasiumError::EnvLifecycleError(
             "the CubeCL simulator is busy with a step; try again once it lands".to_owned(),
         )
     }
 
+    pub(super) fn failed(cause: &str) -> GymnasiumError {
+        GymnasiumError::EnvLifecycleError(format!(
+            "resident device operation failed: {cause}; rebuild the swarm before retrying"
+        ))
+    }
+
     impl Resident {
-        fn batch(&mut self) -> GymnasiumResult<&mut ResidentBatch> {
-            if let Some(failure) = self.connection.failure() {
-                return Err(GymnasiumError::EnvLifecycleError(failure));
+        pub(super) fn check_failure(&self) -> GymnasiumResult<()> {
+            if let ResidentBatchState::Failed(cause) = &self.batch {
+                return Err(failed(cause));
             }
-            self.batch.as_mut().ok_or_else(busy)
+            if let Some(failure) = self.connection.failure() {
+                return Err(failed(&failure));
+            }
+            Ok(())
+        }
+
+        fn batch(&mut self) -> GymnasiumResult<&mut ResidentBatch> {
+            self.check_failure()?;
+            match &mut self.batch {
+                ResidentBatchState::Ready(batch) => Ok(batch),
+                ResidentBatchState::Busy => Err(busy()),
+                ResidentBatchState::Failed(_) => unreachable!("failure was checked above"),
+            }
+        }
+
+        fn take_batch(&mut self) -> GymnasiumResult<Box<ResidentBatch>> {
+            self.check_failure()?;
+            if matches!(&self.batch, ResidentBatchState::Busy) {
+                return Err(busy());
+            }
+            match std::mem::replace(&mut self.batch, ResidentBatchState::Busy) {
+                ResidentBatchState::Ready(batch) => Ok(batch),
+                ResidentBatchState::Busy | ResidentBatchState::Failed(_) => {
+                    unreachable!("batch state was checked before taking")
+                }
+            }
+        }
+
+        fn fail_batch(&mut self, batch: Box<ResidentBatch>, error: &GymnasiumError) {
+            drop(batch);
+            self.batch = ResidentBatchState::Failed(error.to_string());
         }
 
         /// Reset every lane on the device; the host copy is read again before the next choice.
         pub(super) fn reset(&mut self) -> GymnasiumResult<()> {
-            self.batch()?.reset()?;
+            if let Err(error) = self.batch()?.reset() {
+                self.batch = ResidentBatchState::Failed(error.to_string());
+                return Err(error);
+            }
             self.stale = true;
             self.ended.fill(false);
             Ok(())
@@ -1274,7 +1419,10 @@ mod resident_path {
                 schema.apply_map(&mut values, map, true)?;
                 updates.push((lane, values));
             }
-            self.batch()?.set_lanes_params(&updates)?;
+            if let Err(error) = self.batch()?.set_lanes_params(&updates) {
+                self.batch = ResidentBatchState::Failed(error.to_string());
+                return Err(error);
+            }
             for (lane, values) in updates {
                 self.params[lane] = values;
             }
@@ -1286,6 +1434,15 @@ mod resident_path {
         /// Build `lanes` resident lanes of `env` on `adapter`'s WebGPU device, seeded with `seed`
         /// (the device keys each lane's draws on seed, lane and episode), and read their starts.
         /// Random actions still come from lane `i`'s host stream, seeded `seed + i`.
+        ///
+        /// # Errors
+        ///
+        /// Fails like [`Swarm::new`] for an unknown `env`, an inadmissible `lanes`, or an error
+        /// from the catalog, the heuristic or the editable policy. Returns
+        /// [`GymnasiumError::EnvLifecycleError`] if `adapter` cannot be connected or the device
+        /// reports a failure after the first read, and [`GymnasiumError::ValueError`] for a
+        /// discrete row whose actions do not start at 0. Propagates errors from building the
+        /// resident batch on the device and reading the lanes' starts.
         pub async fn new_resident(
             env: &str,
             lanes: usize,
@@ -1306,7 +1463,7 @@ mod resident_path {
             let schema = descriptor.params_schema();
             let resident = Resident {
                 width: batch.row_width(),
-                batch: Some(batch),
+                batch: ResidentBatchState::Ready(Box::new(batch)),
                 connection,
                 adapter,
                 observations,
@@ -1343,10 +1500,9 @@ mod resident_path {
         }
 
         /// Take the device batch for an asynchronous operation, after any device failure.
-        fn take_batch(&mut self) -> GymnasiumResult<ResidentBatch> {
+        fn take_batch(&mut self) -> GymnasiumResult<Box<ResidentBatch>> {
             let resident = self.resident()?;
-            resident.batch()?;
-            Ok(resident.batch.take().expect("checked just above"))
+            resident.take_batch()
         }
 
         /// Choose every lane's action, admissible for the strict resident admission: a manual
@@ -1359,16 +1515,19 @@ mod resident_path {
             self.check_pretrained(policy)?;
             self.fill_actions(policy)?;
             match &self.domain {
-                ActionDomain::Discrete { n, .. } => {
-                    for &value in &self.actions {
-                        if !(value.is_finite() && value >= 0.0 && value.round() < *n as f32) {
-                            return Err(GymnasiumError::ValueError(format!(
+                ActionDomain::Discrete { n, .. } => self
+                    .actions
+                    .iter()
+                    .map(|&value| {
+                        if value.is_finite() && value >= 0.0 && value.round() < *n as f32 {
+                            Ok(value.round())
+                        } else {
+                            Err(GymnasiumError::ValueError(format!(
                                 "discrete action must be an integer in 0..{n}, got {value}"
-                            )));
+                            )))
                         }
-                    }
-                    Ok(self.actions.iter().map(|value| value.round()).collect())
-                }
+                    })
+                    .collect(),
                 ActionDomain::Box { low, high } => self
                     .actions
                     .chunks_exact(low.len())
@@ -1388,7 +1547,7 @@ mod resident_path {
 
         fn finish_step(
             &mut self,
-            batch: ResidentBatch,
+            batch: Box<ResidentBatch>,
             actions: &[f32],
             readback: GymnasiumResult<crate::device::Readback>,
         ) -> GymnasiumResult<()> {
@@ -1402,8 +1561,14 @@ mod resident_path {
             let Simulator::Resident(resident) = sim else {
                 unreachable!("only resident swarms take a device batch");
             };
-            resident.batch = Some(batch);
-            let readback = readback?;
+            let readback = match readback {
+                Ok(readback) => readback,
+                Err(error) => {
+                    resident.fail_batch(batch, &error);
+                    return Err(error);
+                }
+            };
+            resident.batch = ResidentBatchState::Ready(batch);
             record(
                 lanes,
                 tally,
@@ -1430,11 +1595,11 @@ mod resident_path {
 
         fn finish_read(
             &mut self,
-            batch: ResidentBatch,
+            batch: Box<ResidentBatch>,
             observations: GymnasiumResult<Vec<f32>>,
         ) -> GymnasiumResult<()> {
             let resident = self.resident()?;
-            resident.batch = Some(batch);
+            resident.batch = ResidentBatchState::Ready(batch);
             resident.observations = observations?;
             resident.stale = false;
             Ok(())
@@ -1442,10 +1607,12 @@ mod resident_path {
     }
 
     /// Read a resident swarm's state again if a reset moved it.
-    pub async fn refresh(swarm: &Rc<RefCell<Swarm>>) -> GymnasiumResult<()> {
+    pub(crate) async fn refresh(swarm: &Rc<RefCell<Swarm>>) -> GymnasiumResult<()> {
         let batch = {
             let mut guard = swarm.borrow_mut();
-            if !guard.resident()?.stale {
+            let resident = guard.resident()?;
+            resident.check_failure()?;
+            if !resident.stale {
                 return Ok(());
             }
             guard.take_batch()?
@@ -1457,7 +1624,10 @@ mod resident_path {
     /// Step a resident swarm once with actions from `policy`. No borrow of the swarm is held
     /// across an await, so the page can read the host copy while the device works; anything
     /// that needs the device meanwhile is refused as busy.
-    pub async fn step_resident(swarm: &Rc<RefCell<Swarm>>, policy: &Policy) -> GymnasiumResult<()> {
+    pub(crate) async fn step_resident(
+        swarm: &Rc<RefCell<Swarm>>,
+        policy: &Policy,
+    ) -> GymnasiumResult<()> {
         refresh(swarm).await?;
         let (mut batch, actions) = {
             let mut guard = swarm.borrow_mut();
@@ -1473,7 +1643,7 @@ mod resident_path {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use resident_path::{refresh, step_resident};
+pub(crate) use resident_path::{refresh, step_resident};
 
 /// The refusal of a synchronous step on a resident swarm.
 #[cfg(target_arch = "wasm32")]
@@ -1482,11 +1652,14 @@ fn asynchronous() -> GymnasiumError {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)] // Mapped actions and packed values are exact by construction.
+#[expect(
+    clippy::float_cmp,
+    reason = "mapped actions and packed values are exact by construction"
+)]
 mod tests {
     use super::*;
     use crate::pack_scene;
-    use gymnasium::envs::{ContinuousAction, DiscreteAction, NativeVectorEnvConfig};
+    use gymnasium::envs::{ContinuousAction, DiscreteAction};
     use gymnasium::{TensorLike, VectorEnv};
 
     #[test]

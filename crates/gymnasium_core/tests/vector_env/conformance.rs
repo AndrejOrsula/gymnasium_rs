@@ -28,7 +28,7 @@ fn vector_return_validator_rejects_malformed_lengths_payloads_and_shapes() {
     let mut env = sync_env(10, VectorAutoResetMode::Disabled);
     let mut reset = env.reset(VectorResetOptions::new()).unwrap();
     reset.reset_mask = vec![false, false];
-    assert!(reset.validate_for(&env).is_ok());
+    reset.validate_for(&env).unwrap();
     reset.observations = Array::from_shape_vec(IxDyn(&[1, 2]), vec![0.0, 0.0]).unwrap();
     assert!(reset.validate_for(&env).is_err());
 
@@ -92,7 +92,7 @@ fn worker_steps_rejects_oversized_expected_width_before_reserving() {
 fn checker_reports_lifecycle_issues_in_warning_mode() {
     let mut env = NativeCounterVectorEnv::new(2, 10, VectorAutoResetMode::NextStep).unwrap();
     let report = check_vector_env(&mut env, CheckOptions::warning().with_seed(55)).unwrap();
-    assert_eq!(report.issues().len(), 0);
+    assert_eq!(report.issues(), []);
     assert_eq!(CheckOptions::warning().mode, EnvCheckMode::Warn);
 }
 

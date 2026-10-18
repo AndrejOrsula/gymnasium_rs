@@ -5,18 +5,21 @@
 use std::path::Path;
 
 use super::limits::WatchLimits;
-use crate::CliResult;
 #[cfg(feature = "arrow")]
-use crate::{CliError, formatting::escape_terminal_text};
+use crate::CliError;
+use crate::CliResult;
 
 #[cfg(feature = "arrow")]
 pub(super) fn watch_arrow_summary(path: &Path, limits: WatchLimits) -> CliResult<()> {
     let summary = gymnasium::summarize_arrow_ipc_with_limits(path, limits.trajectory).map_err(
         |error| {
-            CliError::unsupported(escape_terminal_text(&format!(
-                "failed to inspect Arrow IPC dataset '{}': {error}; expected gymnasium_rs.arrow_schema=experimental",
-                path.display()
-            )))
+            CliError::context(
+                format!(
+                    "failed to inspect Arrow IPC dataset '{}': {error}; expected gymnasium_rs.arrow_schema=experimental",
+                    path.display()
+                ),
+                error,
+            )
         },
     )?;
     outln!("watch mode: Arrow summary-only");

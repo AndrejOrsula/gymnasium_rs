@@ -171,7 +171,7 @@ impl NativeCapability {
 }
 
 /// Generic host-operation capabilities advertised by one native registration.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeEnvCapabilities {
     render_modes: &'static [RenderMode],
     render_fps: Option<u32>,
@@ -187,7 +187,10 @@ pub struct NativeEnvCapabilities {
 }
 
 impl NativeEnvCapabilities {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one const constructor names every capability"
+    )]
     pub(super) const fn new(
         render_modes: &'static [RenderMode],
         render_fps: Option<u32>,
@@ -469,6 +472,13 @@ impl NativeEnvCatalog {
     /// Whether this host row has the optimized `LaneDynamics` batch adapter.
     ///
     /// Scalar and sync-vector construction remain available when this is false.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
+    /// registered in [`Self::registry`] (resident-only rows are not registered), or
+    /// [`GymnasiumError::RegistrationError`] if the registered row has no catalog adapter, which
+    /// the registration-closure check at [`Self::new`] rules out.
     pub fn supports_batch(&self, id_or_alias: &str) -> GymnasiumResult<bool> {
         let spec = self.spec(id_or_alias)?;
         let registration = registration_for_id(spec.id()).ok_or_else(|| {
@@ -484,10 +494,31 @@ impl NativeEnvCatalog {
         self.registry.aliases()
     }
 
+    /// The registered spec of a host row, by canonical ID or alias.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
+    /// registered in [`Self::registry`] (resident-only rows are not registered).
     pub fn spec(&self, id_or_alias: &str) -> GymnasiumResult<&EnvSpec> {
         self.registry.spec(id_or_alias)
     }
 
+    /// Typed discovery metadata of one row, host or resident-only.
+    ///
+    /// A resident-only row is matched by its canonical ID only; host rows also resolve aliases.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a resident-only ID nor
+    /// a registered host ID or alias, or [`GymnasiumError::RegistrationError`] if a registered
+    /// row has no catalog adapter, which the registration-closure check at [`Self::new`] rules
+    /// out.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a resident-only spec has no resident registration entry. Both are built from
+    /// the same table at [`Self::new`], so this does not happen.
     pub fn descriptor(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
         if let Some(spec) = self
             .resident_specs
@@ -526,6 +557,11 @@ impl NativeEnvCatalog {
     /// Discovery is deliberately wider than construction: a consumer asking what exists must see
     /// the resident rows and their dispositions, which is exactly what lets it decide to reach for
     /// the typed device-aware constructor instead.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Self::descriptor`] errors for any listed ID. Every ID comes from
+    /// [`Self::all_ids`], so this does not fail in practice.
     pub fn descriptors(&self) -> GymnasiumResult<Vec<NativeEnvDescriptor<'_>>> {
         self.all_ids()
             .into_iter()
@@ -534,6 +570,11 @@ impl NativeEnvCatalog {
     }
 
     /// Descriptors for the rows this catalog can construct on the host.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Self::descriptor`] errors for any listed ID. Every ID comes from
+    /// [`Self::ids`], so this does not fail in practice.
     pub fn host_descriptors(&self) -> GymnasiumResult<Vec<NativeEnvDescriptor<'_>>> {
         self.ids()
             .into_iter()
@@ -541,6 +582,12 @@ impl NativeEnvCatalog {
             .collect()
     }
 
+    /// The canonical ID that a host ID or alias resolves to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
+    /// registered in [`Self::registry`] (resident-only rows are not registered).
     pub fn canonical_id(&self, id_or_alias: &str) -> GymnasiumResult<String> {
         Ok(self.spec(id_or_alias)?.id().to_string())
     }
@@ -549,6 +596,13 @@ impl NativeEnvCatalog {
     ///
     /// Continuous descriptors intentionally have no `NativeEnvKind`; use
     /// [`Self::descriptor`] to inspect their action family.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
+    /// registered in [`Self::registry`] (resident-only rows are not registered), or
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row has no legacy discrete
+    /// kind (every continuous-action row).
     pub fn kind(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvKind> {
         let spec = self.spec(id_or_alias)?;
         NativeEnvKind::all()

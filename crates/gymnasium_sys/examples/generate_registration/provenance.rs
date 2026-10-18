@@ -25,27 +25,27 @@ use std::{
     collections::BTreeSet,
     env,
     error::Error,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
 /// The Python module whose bindings are packaged by `gymnasium_sys`.
-pub const MODULE_NAME: &str = "gymnasium.envs.registration";
+pub(crate) const MODULE_NAME: &str = "gymnasium.envs.registration";
 
 /// Committed artifact locations relative to the `gymnasium_sys` crate root.
-pub const DEFAULT_OUTPUT: &str = "generated/gymnasium_envs_registration.rs";
-pub const DEFAULT_REPORT: &str = "generated/gymnasium_envs_registration.report.json";
-pub const DEFAULT_PACKAGE_VERSION: &str = "generated/gymnasium_package_version.txt";
-pub const DEFAULT_GENERATOR_COMMIT: &str = "generated/pyo3_bindgen_commit.txt";
+pub(crate) const DEFAULT_OUTPUT: &str = "generated/gymnasium_envs_registration.rs";
+pub(crate) const DEFAULT_REPORT: &str = "generated/gymnasium_envs_registration.report.json";
+pub(crate) const DEFAULT_PACKAGE_VERSION: &str = "generated/gymnasium_package_version.txt";
+pub(crate) const DEFAULT_GENERATOR_COMMIT: &str = "generated/pyo3_bindgen_commit.txt";
 
 /// The exact reviewed non-error diagnostic set for the committed artifact:
 /// two non-runtime-checkable Protocol fallbacks plus re-exported imports
 /// whose origin modules are outside the selected registration-module
 /// traversal. Any other diagnostic (or any error) fails the check and
 /// requires review.
-pub const EXPECTED_WARNINGS: [(&str, &str); 8] = [
+pub(crate) const EXPECTED_WARNINGS: [(&str, &str); 8] = [
     (
         "protocol_non_runtime_checkable_fallback",
         "gymnasium.envs.registration.EnvCreator",
@@ -83,7 +83,7 @@ pub const EXPECTED_WARNINGS: [(&str, &str); 8] = [
 /// Where the `pyo3_bindgen` generator comes from and how its revision is
 /// attributed.
 #[derive(Debug)]
-pub enum GeneratorLocation {
+pub(crate) enum GeneratorLocation {
     /// `PYO3_BINDGEN_BIN`: a pre-built generator binary. Provenance requires
     /// the caller to declare the exact source revision the binary was built
     /// from via `PYO3_BINDGEN_BIN_REVISION`; an unattributed binary fails.
@@ -101,7 +101,7 @@ pub enum GeneratorLocation {
 impl GeneratorLocation {
     /// Resolves the generator location from the environment, defaulting to
     /// the sibling checkout relative to the `gymnasium_sys` crate root.
-    pub fn from_env(crate_manifest_dir: &Path) -> Self {
+    pub(crate) fn from_env(crate_manifest_dir: &Path) -> Self {
         if let Some(binary) = env::var_os("PYO3_BINDGEN_BIN") {
             let declared_revision = env::var("PYO3_BINDGEN_BIN_REVISION")
                 .ok()
@@ -113,16 +113,17 @@ impl GeneratorLocation {
             };
         }
 
-        let manifest_path = env::var_os("PYO3_BINDGEN_MANIFEST_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate_manifest_dir.join("../../../pyo3_bindgen/Cargo.toml"));
+        let manifest_path = env::var_os("PYO3_BINDGEN_MANIFEST_DIR").map_or_else(
+            || crate_manifest_dir.join("../../../pyo3_bindgen/Cargo.toml"),
+            PathBuf::from,
+        );
         Self::Checkout { manifest_path }
     }
 
     /// Resolves the revision of the generator that this location would run.
     /// Every unresolvable state is an error, never a silent skip: an
     /// unattributable generator cannot serve as provenance evidence.
-    pub fn resolve_revision(&self) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn resolve_revision(&self) -> Result<String, Box<dyn Error>> {
         match self {
             Self::PinnedBinary {
                 binary,
@@ -180,7 +181,7 @@ impl GeneratorLocation {
     /// the JSON generation report. A failing or missing generator (or a
     /// missing Python Gymnasium, which fails the generator's import) is a
     /// hard error.
-    pub fn generate(&self, output: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn generate(&self, output: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -214,9 +215,12 @@ impl GeneratorLocation {
 }
 
 /// Resolves the revision of a generator checkout. A clean checkout is its
-/// commit; a dirty checkout appends a fingerprint of its binary diff and
-/// porcelain status, so an uncommitted generator is never misreported as the
-/// clean HEAD commit.
+/// commit; a dirty checkout appends a fingerprint of its binary diff, status,
+/// and length-framed non-ignored untracked entries, so an uncommitted generator
+/// is never misreported as the clean HEAD commit.
+///
+/// The checkout must remain stable during this read; concurrent changes can
+/// race status enumeration and content reads.
 fn resolve_checkout_revision(checkout_dir: &Path) -> Result<String, Box<dyn Error>> {
     let commit_output = git(checkout_dir, &["rev-parse", "HEAD"])?;
     let commit = String::from_utf8(commit_output)?.trim().to_string();
@@ -239,7 +243,148 @@ fn resolve_checkout_revision(checkout_dir: &Path) -> Result<String, Box<dyn Erro
     let diff = git(checkout_dir, &["diff", "--binary", "HEAD", "--"])?;
     let mut fingerprint = fnv1a64(&diff);
     fingerprint = fnv1a64_continue(fingerprint, &status);
+    let untracked = git(
+        checkout_dir,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    let mut paths = untracked
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    for path in paths {
+        let relative = os_string_from_git_path(path)?;
+        let entry = read_untracked_without_following_symlinks(checkout_dir, &relative)?;
+        fingerprint = hash_frame(fingerprint, path);
+        fingerprint = hash_frame(fingerprint, entry.kind);
+        fingerprint = hash_frame(fingerprint, &entry.contents);
+    }
     Ok(format!("{commit}-dirty-fnv1a64-{fingerprint:016x}"))
+}
+
+fn hash_frame(mut hash: u64, bytes: &[u8]) -> u64 {
+    hash = fnv1a64_continue(hash, &(bytes.len() as u64).to_le_bytes());
+    fnv1a64_continue(hash, bytes)
+}
+
+#[cfg(unix)]
+// Keep the same fallible conversion shape as Windows, where Git paths require
+// UTF-8 decoding before constructing an OsString.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Windows Git paths need fallible UTF-8 decoding"
+)]
+fn os_string_from_git_path(path: &[u8]) -> Result<OsString, Box<dyn Error>> {
+    use std::os::unix::ffi::OsStringExt;
+    Ok(OsString::from_vec(path.to_vec()))
+}
+
+#[cfg(windows)]
+fn os_string_from_git_path(path: &[u8]) -> Result<OsString, Box<dyn Error>> {
+    use std::os::windows::ffi::OsStringExt;
+    let text = std::str::from_utf8(path)?;
+    Ok(OsString::from_wide(
+        &text.encode_utf16().collect::<Vec<_>>(),
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_string_from_git_path(path: &[u8]) -> Result<OsString, Box<dyn Error>> {
+    Ok(OsString::from(std::str::from_utf8(path)?))
+}
+
+struct UntrackedEntry {
+    kind: &'static [u8],
+    contents: Vec<u8>,
+}
+
+fn read_untracked_without_following_symlinks(
+    root: &Path,
+    relative: &OsStr,
+) -> Result<UntrackedEntry, Box<dyn Error>> {
+    let relative_path = Path::new(relative);
+    if relative_path.is_absolute()
+        || relative_path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        // Debug formatting escapes control characters and preserves the raw
+        // path representation in this diagnostic.
+        #[expect(
+            clippy::unnecessary_debug_formatting,
+            reason = "Debug formatting escapes control characters in the untrusted path"
+        )]
+        let error = format!("git returned an unsafe untracked path {relative:?}");
+        return Err(error.into());
+    }
+
+    let mut current = root.to_path_buf();
+    let parent_components = relative_path
+        .parent()
+        .into_iter()
+        .flat_map(Path::components);
+    for component in parent_components {
+        current.push(component);
+        let metadata = fs::symlink_metadata(&current)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(format!(
+                "untracked path '{}' traverses a non-directory or symlink; refusing to read outside the generator checkout",
+                relative_path.display()
+            ).into());
+        }
+    }
+    current.push(
+        relative_path
+            .file_name()
+            .ok_or("git returned an empty untracked path")?,
+    );
+    let metadata = fs::symlink_metadata(&current)?;
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        let target = fs::read_link(&current)?;
+        return Ok(UntrackedEntry {
+            kind: b"symlink",
+            contents: os_str_bytes(target.as_os_str())?,
+        });
+    }
+    if file_type.is_file() {
+        return Ok(UntrackedEntry {
+            kind: b"file",
+            contents: fs::read(&current)?,
+        });
+    }
+    Err(format!(
+        "untracked path '{}' has unsupported file type; cannot fingerprint it truthfully",
+        relative_path.display()
+    )
+    .into())
+}
+
+#[cfg(unix)]
+// Keep the same fallible conversion shape as the unsupported-platform branch.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the unsupported-platform branch is fallible"
+)]
+fn os_str_bytes(value: &OsStr) -> Result<Vec<u8>, Box<dyn Error>> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(value.as_bytes().to_vec())
+}
+
+#[cfg(windows)]
+// Keep the same fallible conversion shape as the unsupported-platform branch.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the unsupported-platform branch is fallible"
+)]
+fn os_str_bytes(value: &OsStr) -> Result<Vec<u8>, Box<dyn Error>> {
+    use std::os::windows::ffi::OsStrExt;
+    Ok(value.encode_wide().flat_map(u16::to_le_bytes).collect())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_str_bytes(_value: &OsStr) -> Result<Vec<u8>, Box<dyn Error>> {
+    Err("cannot fingerprint symlink target bytes on this platform".into())
 }
 
 fn git(checkout_dir: &Path, args: &[&str]) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -284,7 +429,7 @@ fn fnv1a64_continue(mut hash: u64, bytes: &[u8]) -> u64 {
 /// The committed artifacts and generator location one provenance check runs
 /// against.
 #[derive(Debug)]
-pub struct ProvenanceInputs {
+pub(crate) struct ProvenanceInputs {
     pub committed_bindings: PathBuf,
     pub committed_report: PathBuf,
     pub gymnasium_version_pin: PathBuf,
@@ -296,7 +441,7 @@ impl ProvenanceInputs {
     /// The committed artifact set of the `gymnasium_sys` crate rooted at
     /// `crate_manifest_dir`, with the generator resolved from the
     /// environment.
-    pub fn from_env(crate_manifest_dir: &Path) -> Self {
+    pub(crate) fn from_env(crate_manifest_dir: &Path) -> Self {
         Self {
             committed_bindings: crate_manifest_dir.join(DEFAULT_OUTPUT),
             committed_report: crate_manifest_dir.join(DEFAULT_REPORT),
@@ -309,7 +454,7 @@ impl ProvenanceInputs {
 
 /// What a passing provenance check proved, for reporting.
 #[derive(Debug)]
-pub struct ProvenanceEvidence {
+pub(crate) struct ProvenanceEvidence {
     pub generator_revision: String,
     pub gymnasium_version: String,
 }
@@ -320,7 +465,7 @@ pub struct ProvenanceEvidence {
 /// compared for bytes, warnings, and normalized report content. Nothing
 /// skips; the check writes only temporary files and never modifies a
 /// committed artifact.
-pub fn check(inputs: &ProvenanceInputs) -> Result<ProvenanceEvidence, Box<dyn Error>> {
+pub(crate) fn check(inputs: &ProvenanceInputs) -> Result<ProvenanceEvidence, Box<dyn Error>> {
     let pinned_revision = read_required_pin(
         &inputs.generator_revision_pin,
         "pyo3_bindgen generator revision",
@@ -490,7 +635,7 @@ fn check_expected_warnings(report: &serde_json::Value) -> Result<(), Box<dyn Err
             ))
         })
         .collect::<Result<BTreeSet<_>, Box<dyn Error>>>()?;
-    let expected = EXPECTED_WARNINGS.into_iter().collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from(EXPECTED_WARNINGS);
     if actual != expected {
         return Err(format!(
             "generated-binding diagnostics changed and require review\nexpected: {expected:#?}\
@@ -532,7 +677,7 @@ fn normalized_report(mut report: serde_json::Value) -> serde_json::Value {
 /// top-level object rather than requiring the report schema to be modeled
 /// and re-serialized here (that schema lives upstream in the `pyo3_bindgen`
 /// checkout).
-pub fn augment_report_with_package_version(report: &Path) -> Result<String, Box<dyn Error>> {
+pub(crate) fn augment_report_with_package_version(report: &Path) -> Result<String, Box<dyn Error>> {
     let contents = fs::read_to_string(report)?;
     let value: serde_json::Value = serde_json::from_str(&contents)?;
     let python_executable = value

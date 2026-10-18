@@ -1,6 +1,6 @@
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
+    ResetOptions, ResetReturn, Scene, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
@@ -11,7 +11,8 @@ use super::contract::{ClassicState, decode_reset_request, reset_info, validate_p
 use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng, validate_observable_config,
+    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
+    scene_before_reset, seeded_rng, step_before_reset, validate_observable_config,
     validate_reset_range, validate_state_field, write_f64_observation,
 };
 
@@ -42,6 +43,13 @@ impl CartPoleState {
         }
     }
 
+    /// The observation tensor `[x, x_dot, theta, theta_dot]` of this state, narrowed to `f32`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always the four values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.x, self.x_dot, self.theta, self.theta_dot])
     }
@@ -193,6 +201,7 @@ pub(super) fn step_reward(
     }
 }
 
+#[derive(Debug)]
 pub struct CartPoleEnv {
     cfg: CartPoleConfig,
     action_space: DiscreteSpace,
@@ -208,10 +217,26 @@ impl CartPoleEnv {
         self.state
     }
 
+    /// Build the one-element discrete action tensor holding `action`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always `[1]`, so this does not fail in practice. `action` is not checked
+    /// against the action space here; [`Env::step`] refuses an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
         discrete_action(action)
     }
 
+    /// The registration spec: canonical ID, alias, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_alias`],
+    /// [`EnvSpec::with_max_episode_steps`], [`EnvSpec::with_reward_threshold`],
+    /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
+    /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(CART_POLE_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/cartpole")?
@@ -275,7 +300,7 @@ impl CartPoleEnv {
                 state.theta_dot,
                 super::visual::cart_pole_strip(state, &self.cfg.params),
             ),
-            None => "CartPole <needs reset>".to_string(),
+            None => needs_reset_text("CartPole"),
         }
     }
 }
@@ -339,9 +364,7 @@ impl Env for CartPoleEnv {
         Self: Sized,
     {
         let action = extract_discrete_action(&self.action_space, &action, "CartPole")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("CartPole step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("CartPole"))?;
 
         let step = Self::step_lane(
             &self.cfg.params,
@@ -388,11 +411,7 @@ impl Env for CartPoleEnv {
             CART_POLE_RENDER_SIZE,
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "CartPole scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("CartPole"))?;
                 Ok(super::visual::cart_pole_scene(state, &self.cfg.params))
             },
         )
@@ -403,28 +422,9 @@ impl Env for CartPoleEnv {
     }
 }
 
-/// CartPole's parameters, through the shared contract.
-impl ParameterizedEnv for CartPoleEnv {
-    type Params = CartPoleParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        CartPoleState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    /// CartPole's parameters, through the shared contract.
+    CartPoleEnv, CartPoleState, CartPoleParams
 }
 
 /// CartPole's per-lane dynamics, shared with [`super::batch::HostBatchEnv`].
@@ -517,6 +517,12 @@ impl LaneDynamics for CartPoleEnv {
     }
 }
 
+/// Register [`CartPoleEnv`] in `registry` under [`CartPoleEnv::spec`].
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if the canonical ID or its alias
+/// `rs/classic_control/cartpole` is already registered in `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<CartPoleEnv>(CartPoleEnv::spec()?)
 }

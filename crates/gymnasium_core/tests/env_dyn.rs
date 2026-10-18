@@ -3,9 +3,9 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use gymnasium_core::{
-    BoxDynEnv, DynEnvExt, Env, EnvConfig, EnvExt, EnvironmentOperation, GymnasiumError,
-    GymnasiumResult, Info, InfoValue, IntoInfo, MutationDisposition, RenderOutput, ResetOptions,
-    ResetReturn, StepReturn, space::BoxSpace,
+    BoxDynEnv, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn, Env, EnvConfig, EnvExt,
+    EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, InfoValue, IntoInfo,
+    MutationDisposition, RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -146,11 +146,11 @@ impl Env for UnitInfoEnv {
     type InfoType = ();
 
     fn action_space(&self) -> &Self::ActionSpace {
-        self.0.action_space()
+        Env::action_space(&self.0)
     }
 
     fn observation_space(&self) -> &Self::ObservationSpace {
-        self.0.observation_space()
+        Env::observation_space(&self.0)
     }
 
     fn new(cfg: Self::Config) -> GymnasiumResult<Self>
@@ -260,6 +260,9 @@ fn unit_info_erases_to_empty_dynamic_info() {
 struct BoundaryTrace {
     calls: Vec<&'static str>,
     mutations: usize,
+    preflight_calls: usize,
+    preflight_seed: Option<u64>,
+    preflight_info: BTreeMap<String, InfoValue>,
 }
 
 struct ProbeInfo {
@@ -283,6 +286,7 @@ struct BoundaryEnv {
     trace: Rc<RefCell<BoundaryTrace>>,
     fail_provider: Option<EnvironmentOperation>,
     fail_info: bool,
+    fail_preflight: bool,
 }
 
 impl BoundaryEnv {
@@ -344,6 +348,7 @@ impl Env for BoundaryEnv {
             trace: Rc::new(RefCell::new(BoundaryTrace::default())),
             fail_provider: None,
             fail_info: false,
+            fail_preflight: false,
         })
     }
 
@@ -365,6 +370,19 @@ impl Env for BoundaryEnv {
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
         assert_eq!(options.seed(), Some(73));
         self.reset_result("reset_with")
+    }
+
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        let mut trace = self.trace.borrow_mut();
+        trace.calls.push("preflight_reset_with");
+        trace.preflight_calls += 1;
+        trace.preflight_seed = options.seed();
+        trace.preflight_info = options.info().clone();
+        if self.fail_preflight {
+            Err(GymnasiumError::ValueError("preflight refused".into()))
+        } else {
+            Ok(())
+        }
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -464,6 +482,104 @@ fn boxed_provider_failures_preserve_source_without_retries_or_automatic_cleanup(
 }
 
 #[test]
+fn boxed_preflight_forwards_options_once_without_reset_or_error_wrapping() {
+    let options = ResetOptions::new()
+        .with_seed(73)
+        .with_info(BTreeMap::from([(
+            "difficulty".to_string(),
+            InfoValue::String("hard".to_string()),
+        )]));
+
+    let provider = BoundaryEnv::new(ScalarInfoConfig).unwrap();
+    let trace = Rc::clone(&provider.trace);
+    let env = provider.boxed_dyn();
+    env.preflight_reset_with(&options).unwrap();
+    {
+        let trace = trace.borrow();
+        assert_eq!(trace.preflight_calls, 1);
+        assert_eq!(trace.preflight_seed, Some(73));
+        assert_eq!(trace.preflight_info, options.info().clone());
+        assert_eq!(trace.mutations, 0);
+        assert_eq!(trace.calls, ["preflight_reset_with"]);
+    }
+
+    let mut provider = BoundaryEnv::new(ScalarInfoConfig).unwrap();
+    provider.fail_preflight = true;
+    let trace = Rc::clone(&provider.trace);
+    let env = provider.boxed_dyn();
+    match env.preflight_reset_with(&options).unwrap_err() {
+        GymnasiumError::ValueError(message) => assert_eq!(message, "preflight refused"),
+        other => panic!("preflight error was changed: {other:?}"),
+    }
+    let trace = trace.borrow();
+    assert_eq!(trace.preflight_calls, 1);
+    assert_eq!(trace.preflight_seed, Some(73));
+    assert_eq!(trace.preflight_info, options.info().clone());
+    assert_eq!(trace.mutations, 0);
+    assert_eq!(trace.calls, ["preflight_reset_with"]);
+}
+
+struct ManualDynEnv {
+    space: BoxSpace<f32>,
+    resets: usize,
+}
+
+impl DynEnv<f32, ArrayF32, f32, ArrayF32, f32> for ManualDynEnv {
+    fn action_space(&self) -> &dyn gymnasium_core::Space<f32, ArrayF32> {
+        &self.space
+    }
+
+    fn observation_space(&self) -> &dyn gymnasium_core::Space<f32, ArrayF32> {
+        &self.space
+    }
+
+    fn step(&mut self, action: ArrayF32) -> GymnasiumResult<DynStepReturn<ArrayF32, f32>> {
+        Ok(DynStepReturn {
+            observation: action,
+            reward: 0.0,
+            terminated: false,
+            truncated: false,
+            info: Info::new(),
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<DynResetReturn<ArrayF32>> {
+        self.resets += 1;
+        Ok(DynResetReturn {
+            observation: array(vec![0.0]),
+            info: Info::new(),
+        })
+    }
+
+    fn reset_with(&mut self, _options: ResetOptions) -> GymnasiumResult<DynResetReturn<ArrayF32>> {
+        self.reset()
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        Ok(RenderOutput::None)
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        None
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn manual_dyn_env_can_use_default_noop_preflight() {
+    let env = ManualDynEnv {
+        space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap(),
+        resets: 0,
+    };
+    env.preflight_reset_with(&ResetOptions::new().with_seed(73))
+        .unwrap();
+    assert_eq!(env.resets, 0);
+}
+
+#[test]
 fn boxed_conversion_failures_preserve_committed_provider_state_and_explicit_cleanup() {
     for call in [
         BoundaryCall::Step,
@@ -514,10 +630,9 @@ fn erased_conversion_failure_occurs_after_checked_reset_without_hidden_recovery(
     provider.fail_info = true;
     let trace = Rc::clone(&provider.trace);
     let mut checked = provider.checked();
-    let result =
-        <_ as gymnasium_core::DynEnv<f32, ArrayF32, f32, ArrayF32, f32>>::reset(&mut checked);
+    let result = <_ as DynEnv<f32, ArrayF32, f32, ArrayF32, f32>>::reset(&mut checked);
     assert_boundary_error(
-        result.err().unwrap(),
+        result.unwrap_err(),
         EnvironmentOperation::Reset,
         "info conversion refused",
     );

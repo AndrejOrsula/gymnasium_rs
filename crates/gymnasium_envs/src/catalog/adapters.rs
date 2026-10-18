@@ -377,17 +377,8 @@ const fn classic_capabilities(
 }
 
 const fn native_capabilities(fps: u32) -> NativeEnvCapabilities {
-    NativeEnvCapabilities::new(
-        CLASSIC_CONTROL_RENDER_MODES,
-        Some(fps),
-        NativeCapability::Supported,
-        VECTOR_PREVIEW_UNSUPPORTED,
-        dataset_capability(),
-        dataset_capability(),
-        dataset_capability(),
-        dataset_capability(),
-        NativeCapability::Supported,
-        NativeCapability::Supported,
+    classic_capabilities(
+        fps,
         NativeCapability::Unsupported {
             reason: "this environment has no device-resident implementation",
         },
@@ -442,7 +433,7 @@ impl CatalogRow for CartPoleEnv {
     );
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(50, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = CartPoleParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<CartPoleEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for MountainCarEnv {
@@ -453,7 +444,7 @@ impl CatalogRow for MountainCarEnv {
         per_element_box(&[2], &[(-1.2, 0.6), (-0.07, 0.07)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = MountainCarParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<MountainCarEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for AcrobotEnv {
@@ -473,7 +464,7 @@ impl CatalogRow for AcrobotEnv {
     );
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(5, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = AcrobotParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<AcrobotEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for PendulumEnv {
@@ -484,7 +475,7 @@ impl CatalogRow for PendulumEnv {
         per_element_box(&[3], &[(-1.0, 1.0), (-1.0, 1.0), (-8.0, 8.0)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(20, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = PendulumParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<PendulumEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for MountainCarContinuousEnv {
@@ -495,7 +486,7 @@ impl CatalogRow for MountainCarContinuousEnv {
         per_element_box(&[2], &[(-1.2, 0.6), (-0.07, 0.07)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = MountainCarContinuousParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<MountainCarContinuousEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for PointMassEnv {
@@ -506,7 +497,7 @@ impl CatalogRow for PointMassEnv {
         per_element_box(&[4], &[(-3.0, 3.0), (-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(20, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = PointMassParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<PointMassEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 /// Flappy is a 16x16 single-channel pixel environment with a two-action discrete space.
@@ -517,7 +508,7 @@ impl CatalogRow for FlappyEnv {
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[1, 16, 16], 0.0, 1.0);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = FlappyParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<FlappyEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for FrozenLakeEnv {
@@ -528,7 +519,7 @@ impl CatalogRow for FrozenLakeEnv {
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[16], 0.0, 1.0);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(10);
     const PARAMS_SCHEMA: fn() -> ParamSchema = FrozenLakeParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<FrozenLakeEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for CliffWalkingEnv {
@@ -539,7 +530,7 @@ impl CatalogRow for CliffWalkingEnv {
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], 0.0, 47.0);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(4);
     const PARAMS_SCHEMA: fn() -> ParamSchema = CliffWalkingParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<CliffWalkingEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for TaxiEnv {
@@ -550,7 +541,7 @@ impl CatalogRow for TaxiEnv {
         per_element_box(&[4], &[(0.0, 4.0), (0.0, 4.0), (0.0, 4.0), (0.0, 3.0)]);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(4);
     const PARAMS_SCHEMA: fn() -> ParamSchema = TaxiParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<TaxiEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for BlackjackEnv {
@@ -561,7 +552,7 @@ impl CatalogRow for BlackjackEnv {
         per_element_box(&[3], &[(0.0, 32.0), (1.0, 10.0), (0.0, 1.0)]);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(4);
     const PARAMS_SCHEMA: fn() -> ParamSchema = BlackjackParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<BlackjackEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for GridWorldEnv {
@@ -572,7 +563,7 @@ impl CatalogRow for GridWorldEnv {
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[5, 5, 5], 0.0, 1.0);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(10);
     const PARAMS_SCHEMA: fn() -> ParamSchema = GridWorldParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<GridWorldEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 impl CatalogRow for CartPoleSwingUpEnv {
@@ -592,7 +583,7 @@ impl CatalogRow for CartPoleSwingUpEnv {
     );
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
     const PARAMS_SCHEMA: fn() -> ParamSchema = CartPoleSwingUpParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<CartPoleSwingUpEnv>);
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
 #[cfg(feature = "rapier")]
@@ -777,14 +768,12 @@ where
     E::ObservationSpace: Clone,
 {
     let env_id = cfg.env_id();
-    let render_mode = cfg.render_mode().clone();
-    let overrides = cfg.params().clone();
+    let render_mode = cfg.render_mode();
+    let overrides = cfg.params();
     let env_fns = seeds.into_iter().map(move |seed| {
-        let render_mode = render_mode.clone();
-        let overrides = overrides.clone();
         move || {
             let mut env_cfg = E::Config::from_seed_render(seed, render_mode.clone());
-            apply_param_overrides(&mut env_cfg, &overrides)?;
+            apply_param_overrides(&mut env_cfg, overrides)?;
             registry.make::<E>(env_id, env_cfg)
         }
     });
@@ -799,8 +788,7 @@ fn make_host_batch<E>(
     max_episode_steps: Option<u64>,
 ) -> GymnasiumResult<AnyNativeBatchEnvInner>
 where
-    E: BatchRow,
-    E: Env,
+    E: BatchRow + Env,
     E::Config: ClassicConfig<Params = <E as LaneDynamics>::Params>,
 {
     let mut env_cfg = E::Config::from_seed_render(None, gymnasium_core::RenderMode::None);

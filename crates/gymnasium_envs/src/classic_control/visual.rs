@@ -242,12 +242,13 @@ fn mountain_scene(
     min_position: f64,
     max_position: f64,
 ) -> Scene {
+    const SAMPLES: usize = 40;
+
     let (min_position, max_position) = (min_position as f32, max_position as f32);
     let span = (max_position - min_position).max(f32::EPSILON);
     let norm_x = |pos: f32| (2.0 * (pos - min_position) / span - 1.0).clamp(-1.0, 1.0);
     let hill_y = |pos: f32| ((3.0 * pos).sin() * 0.6).clamp(-1.0, 1.0);
 
-    const SAMPLES: usize = 40;
     let mut points: Vec<(f32, f32)> = Vec::with_capacity(SAMPLES + 3);
     for index in 0..=SAMPLES {
         let t = index as f32 / SAMPLES as f32;
@@ -592,7 +593,7 @@ pub(super) fn flappy_frame_scene(frame: &[f32]) -> Option<Scene> {
         width: 0.01,
         color: TRACK_GREY,
     });
-    for (row, line) in frame.chunks_exact(FLAPPY_FRAME).enumerate() {
+    for (row, line) in frame.as_chunks::<FLAPPY_FRAME>().0.iter().enumerate() {
         for (col, &value) in line.iter().enumerate() {
             if lit(value) {
                 primitives.push(Primitive::Rect {

@@ -48,10 +48,10 @@ pub(crate) fn rasterize_scene(scene: &Scene) -> GymnasiumResult<RenderFrame> {
     } else {
         1.0
     };
-    #[allow(
+    #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "a finite positive f32 ratio times 400 is rounded, clamped to at least 1 and far below usize::MAX"
+        reason = "positive finite aspect is rounded and clamped to at least 1; an oversized cast saturates and the rasterizer rejects overflowing dimensions"
     )]
     let width = (aspect * SCENE_RASTER_HEIGHT as f64).round().max(1.0) as usize;
     scene.rasterize(width, SCENE_RASTER_HEIGHT, [0, 0, 0])
@@ -111,5 +111,12 @@ mod tests {
         assert_eq!(frame(1.5), (600, SCENE_RASTER_HEIGHT));
         assert_eq!(frame(f32::NAN), (400, SCENE_RASTER_HEIGHT));
         assert_eq!(frame(-2.0), (400, SCENE_RASTER_HEIGHT));
+        assert!(
+            rasterize_scene(&Scene {
+                primitives: Vec::new(),
+                aspect_ratio: f32::MAX,
+            })
+            .is_err()
+        );
     }
 }

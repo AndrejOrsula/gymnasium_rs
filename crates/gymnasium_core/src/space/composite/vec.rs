@@ -13,6 +13,7 @@ use std::borrow::Cow;
 ///
 /// Every member occupies a fixed segment of the flattened value, so sampling refuses members
 /// without a fixed tensor shape (see [`Space::fixed_tensor_shape`]).
+#[derive(Debug)]
 pub struct TupleSpace<A: DType, T: TensorLike<A>> {
     members: Vec<DynSpaceSampleUniform<A, T>>,
     member_shapes: Vec<Vec<usize>>,
@@ -80,7 +81,7 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
         let members = self
             .members
             .iter()
-            .map(|member| member.unbounded_like())
+            .map(Space::unbounded_like)
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             members,
@@ -153,11 +154,7 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
 
     fn semantics(&self) -> SpaceSemantics<A> {
         SpaceSemantics::Tuple {
-            members: self
-                .members
-                .iter()
-                .map(|member| member.semantics())
-                .collect(),
+            members: self.members.iter().map(Space::semantics).collect(),
         }
     }
 
@@ -295,21 +292,15 @@ where
     }
 
     for (index, (start, end)) in offsets.clone().enumerate() {
-        let expected = match checked_element_count(member_shape(index)) {
-            Some(expected) => expected,
-            None => {
-                return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
-                    reason: format!("composite member {index} shape element count overflows usize"),
-                }));
-            }
+        let Some(expected) = checked_element_count(member_shape(index)) else {
+            return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                reason: format!("composite member {index} shape element count overflows usize"),
+            }));
         };
-        let actual = match end.checked_sub(*start) {
-            Some(actual) => actual,
-            None => {
-                return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
-                    reason: format!("composite member {index} offset range is invalid"),
-                }));
-            }
+        let Some(actual) = end.checked_sub(*start) else {
+            return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                reason: format!("composite member {index} offset range is invalid"),
+            }));
         };
         if actual != expected {
             return Err(SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
@@ -323,13 +314,10 @@ where
     // is accepted or refused the same way inside a composite as on its own.
     let values = checked_tensor_values::<A, T>(value)?;
 
-    let expected_total = match checked_element_count(shape) {
-        Some(expected_total) => expected_total,
-        None => {
-            return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
-                reason: "composite tensor shape element count overflows usize".to_string(),
-            }));
-        }
+    let Some(expected_total) = checked_element_count(shape) else {
+        return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+            reason: "composite tensor shape element count overflows usize".to_string(),
+        }));
     };
     if values.len() != expected_total {
         return Err(SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {

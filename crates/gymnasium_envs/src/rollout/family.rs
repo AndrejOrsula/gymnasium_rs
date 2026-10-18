@@ -17,10 +17,24 @@ pub trait RecordableScalarEnv:
     Env<DType = f32, TensorLike = Observation, RewardType = f32, InfoType = Info> + Sized
 {
     /// Construct this family from the catalog, failing if the row is of the other family.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of this family's catalog door ([`NativeEnvCatalog::make_discrete`] or
+    /// [`NativeEnvCatalog::make_continuous`]), including
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
+    /// for a row of the other action family.
     fn make_from_catalog(catalog: &NativeEnvCatalog, cfg: NativeEnvConfig)
     -> GymnasiumResult<Self>;
 
-    /// Render one frame as text, or an empty string when the mode produces none.
+    /// Render one frame as text.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Env::render`] errors. The catalog implementations forward to
+    /// [`AnyNativeEnv::render_text`] and [`AnyNativeContinuousEnv::render_text`], which return
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
+    /// when the render mode produces no text.
     fn render_text_frame(&mut self) -> GymnasiumResult<String>;
 }
 
@@ -55,12 +69,27 @@ pub trait RecordableVectorEnv:
     VectorEnv<DType = f32, TensorLike = Observation, RewardType = f32> + Sized
 {
     /// Construct this family from the catalog, failing if the row is of the other family.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of this family's catalog door ([`NativeEnvCatalog::make_discrete_vector`]
+    /// or [`NativeEnvCatalog::make_continuous_vector`]), including
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
+    /// for a row of the other action family.
     fn make_from_catalog(
         catalog: &NativeEnvCatalog,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<Self>;
 
     /// Render one frame per lane as text.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`VectorEnv::render`] errors. The catalog implementations forward to
+    /// [`AnyNativeVectorEnv::render_texts`] and [`AnyNativeContinuousVectorEnv::render_texts`],
+    /// which return
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
+    /// if any lane's render output is not text.
     fn render_text_frames(&mut self) -> GymnasiumResult<Vec<String>>;
 }
 

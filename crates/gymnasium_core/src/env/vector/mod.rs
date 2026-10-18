@@ -186,6 +186,12 @@ impl VectorInfo {
         }
     }
 
+    /// Collect one [`Info`] per worker; the vector width is the number of infos.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic: every worker index it inserts comes from the collected infos' own range,
+    /// so the internal width check cannot fail.
     #[must_use]
     pub fn from_infos(infos: impl IntoIterator<Item = Info>) -> Self {
         let infos = infos.into_iter().collect::<Vec<_>>();
@@ -198,6 +204,12 @@ impl VectorInfo {
         vector_info
     }
 
+    /// Collect exactly `num_envs` optional worker infos; `None` leaves that worker's slots empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `infos` yields more or fewer than `num_envs`
+    /// entries. An overlong iterator is rejected as soon as the extra entry is observed.
     pub fn from_optional_infos(
         num_envs: usize,
         infos: impl IntoIterator<Item = Option<Info>>,
@@ -251,6 +263,12 @@ impl VectorInfo {
         self.values.is_empty()
     }
 
+    /// Insert or replace one key's per-worker column, returning the previous column.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `values.len()` differs from
+    /// [`Self::num_envs`]; the info is unchanged then.
     pub fn insert_column(
         &mut self,
         key: impl Into<String>,
@@ -266,6 +284,12 @@ impl VectorInfo {
         Ok(self.values.insert(key.into(), values))
     }
 
+    /// Merge one worker's info into the columns, creating missing columns as needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `worker_index` is not below
+    /// [`Self::num_envs`].
     pub fn insert_worker_info(&mut self, worker_index: usize, info: Info) -> Result<()> {
         if worker_index >= self.num_envs {
             return Err(GymnasiumError::ValueError(format!(
@@ -282,6 +306,12 @@ impl VectorInfo {
         Ok(())
     }
 
+    /// Reassemble one worker's info from the columns, skipping absent slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `worker_index` is not below
+    /// [`Self::num_envs`].
     pub fn worker_info(&self, worker_index: usize) -> Result<Info> {
         if worker_index >= self.num_envs {
             return Err(GymnasiumError::ValueError(format!(
@@ -302,6 +332,11 @@ impl VectorInfo {
             .collect())
     }
 
+    /// Reassemble every worker's info, in worker order.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic: it only requests worker indices below [`Self::num_envs`].
     pub fn to_infos(&self) -> Vec<Info> {
         (0..self.num_envs)
             .map(|worker_index| {
@@ -338,6 +373,40 @@ pub struct VectorStepReturn<V: VectorEnv> {
     /// Terminal-step infos of the masked workers; under `NextStep` and `Disabled`
     /// [`SyncVectorEnv`] also returns them in [`Self::infos`].
     pub final_infos: VectorInfo,
+}
+
+// Manual impls bound only the stored associated types, not the vector environment itself.
+impl<V: VectorEnv> std::fmt::Debug for VectorResetReturn<V>
+where
+    V::BatchedTensorLike: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VectorResetReturn")
+            .field("observations", &self.observations)
+            .field("infos", &self.infos)
+            .field("reset_mask", &self.reset_mask)
+            .finish()
+    }
+}
+
+impl<V: VectorEnv> std::fmt::Debug for VectorStepReturn<V>
+where
+    V::BatchedTensorLike: std::fmt::Debug,
+    V::RewardType: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VectorStepReturn")
+            .field("observations", &self.observations)
+            .field("rewards", &self.rewards)
+            .field("terminations", &self.terminations)
+            .field("truncations", &self.truncations)
+            .field("infos", &self.infos)
+            .field("auto_reset_mask", &self.auto_reset_mask)
+            .field("final_observation_mask", &self.final_observation_mask)
+            .field("final_observations", &self.final_observations)
+            .field("final_infos", &self.final_infos)
+            .finish()
+    }
 }
 
 /// Semantic classification of one worker's vector step result.
@@ -499,18 +568,46 @@ pub trait VectorEnv {
     /// mutating worker state. They must either consume every non-empty worker
     /// option or reject unsupported options through
     /// [`VectorResetPlan::require_empty_worker_options`].
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error, before touching any worker, when
+    /// [`VectorResetOptions::resolve`] rejects `options` or a worker option is unsupported
+    /// (for example through [`VectorResetPlan::require_empty_worker_options`]), and an error
+    /// when a worker reset fails or the batched result cannot be assembled. [`SyncVectorEnv`]
+    /// reports these as [`GymnasiumError::VectorOperationError`] whose disposition states
+    /// whether workers may have changed.
     fn reset(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>>
     where
         Self: Sized;
 
+    /// Step every worker with one batched action.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when a worker needs a reset or is closed, the batched
+    /// actions cannot be split or are invalid, a worker step or autoreset fails, or the batched
+    /// result cannot be assembled. [`SyncVectorEnv`] reports provider failures as
+    /// [`GymnasiumError::VectorOperationError`] whose disposition states whether workers may
+    /// have changed.
     fn step(&mut self, actions: Self::BatchedActionTensorLike) -> Result<VectorStepReturn<Self>>
     where
         Self: Sized;
 
+    /// Render every worker. The default returns no outputs.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when a worker's render fails.
     fn render(&mut self) -> Result<Vec<RenderOutput>> {
         Ok(Vec::new())
     }
 
+    /// Close every worker. The default does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when a worker's close fails.
     fn close(&mut self) -> Result<()> {
         Ok(())
     }

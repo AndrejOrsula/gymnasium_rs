@@ -522,9 +522,8 @@ fn vector_normalize_reward_reset_rejects_invalid_configuration_before_wrapper_mu
             .map(|env| env.state)
             .collect::<Vec<_>>();
 
-        let error = match vector.reset(VectorResetOptions::new()) {
-            Ok(_) => panic!("invalid configuration must reject reset"),
-            Err(error) => error,
+        let Err(error) = vector.reset(VectorResetOptions::new()) else {
+            panic!("invalid configuration must reject reset")
         };
 
         assert!(error.to_string().contains("must be"), "{error}");
@@ -556,8 +555,7 @@ fn vector_normalize_reward_step_rejects_invalid_configuration_before_worker_muta
 
         let error = vector
             .step(actions(&[0, 0]))
-            .err()
-            .expect("invalid configuration must reject step");
+            .expect_err("invalid configuration must reject step");
 
         assert!(error.to_string().contains("must be"), "{error}");
         assert_eq!(vector.wrapper.state(), wrapper_before);
@@ -583,8 +581,8 @@ fn vector_normalize_reward_rejects_gamma_outside_the_unit_interval() {
             "gamma {gamma} must be rejected by try_with_gamma"
         );
     }
-    assert!(Wrapper::new().try_with_gamma(0.0).is_ok());
-    assert!(Wrapper::new().try_with_gamma(0.99).is_ok());
+    Wrapper::new().try_with_gamma(0.0).unwrap();
+    Wrapper::new().try_with_gamma(0.99).unwrap();
 
     // A lenient builder value outside [0, 1) is rejected by the next wrapper
     // operation before any wrapper state changes.
@@ -593,9 +591,8 @@ fn vector_normalize_reward_rejects_gamma_outside_the_unit_interval() {
         VectorNormalizeReward::new().with_gamma(1.0),
     );
     let before = vector.wrapper.state();
-    let error = match vector.reset(VectorResetOptions::new()) {
-        Ok(_) => panic!("gamma = 1.0 must reject the wrapped reset"),
-        Err(error) => error,
+    let Err(error) = vector.reset(VectorResetOptions::new()) else {
+        panic!("gamma = 1.0 must reject the wrapped reset")
     };
     assert!(error.to_string().contains("gamma"), "{error}");
     assert_eq!(vector.wrapper.state(), before);

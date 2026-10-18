@@ -64,6 +64,13 @@ impl ParamSchema {
     /// `f32` step outside a domain that ends at the default range.
     /// A range narrower than one `f32` step contains no `f32`; it is published as the single
     /// nearest point, which widened back may lie that one step outside the range.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] when a searchable field's default range contains
+    /// NaN, which a schema passing [`Self::validate_schema`] never has, and
+    /// [`GymnasiumError::ValueError`] when storage for the per-dimension bound samplers cannot be
+    /// reserved.
     pub fn box_space(&self) -> Result<crate::space::BoxSpace<f32>> {
         let bounds: Vec<(f32, f32)> = self
             .searchable_fields()
@@ -113,6 +120,12 @@ impl ParamSchema {
     /// The state components are returned in level-schema order, and either all or none must be
     /// present: a partly specified initial state has no meaning, because the environment would
     /// have to invent the rest and the caller would not know which half it got.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `map` names a field this schema does not
+    /// declare, when an initial-state value fails [`ParamField::decode`], or when only some of
+    /// the initial-state fields are present. Parameter values are not decoded here.
     pub fn split_level_map(&self, map: &BTreeMap<String, InfoValue>) -> Result<SplitLevel> {
         let init_names: Vec<&'static str> = self
             .fields
@@ -216,6 +229,13 @@ impl ParamSchema {
     /// at a decode site: unique dot-free `snake_case` names and aliases, defaults inside their
     /// domain, default ranges inside their domain and correctly ordered, positive domains for
     /// `Log` fields, and exact defaults for `I64` and `Bool` fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] for an empty, non-`snake_case` or repeated
+    /// name or alias, a non-finite or crossed domain or default range, a default range outside
+    /// the domain, a `Log` field without a strictly positive domain, a `Bool` field whose domain
+    /// is not `[0, 1]`, or a default that fails [`ParamField::check`].
     pub fn validate_schema(&self) -> Result<()> {
         let mut seen: Vec<&str> = Vec::with_capacity(self.fields.len());
         for field in self.fields {
@@ -250,6 +270,11 @@ impl ParamSchema {
     ///
     /// Cross-field constraints are not expressible per field and belong to
     /// [`EnvParams::validate`](super::EnvParams::validate).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `values.len()` differs from the field count,
+    /// or when a value fails [`ParamField::check`].
     pub fn check_values(&self, values: &[f64]) -> Result<()> {
         if values.len() != self.fields.len() {
             return Err(GymnasiumError::ValueError(format!(
@@ -293,6 +318,12 @@ impl ParamSchema {
     /// `Static` fields, which is what the between-step and reset-time doors pass.
     /// Any error leaves `values` unchanged. Aliases assigning the same field retain map iteration
     /// order (last assignment wins); cross-field validation still belongs to [`EnvParams`](super::EnvParams).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `values.len()` differs from the field count,
+    /// a map key names no field or alias, `require_dynamic` is set and a key names a `Static`
+    /// field, or a value fails [`ParamField::decode`].
     pub fn apply_map(
         &self,
         values: &mut [f64],
@@ -344,6 +375,13 @@ impl ParamSchema {
     ///
     /// Any error leaves `values` unchanged. Repeated names and aliases retain text assignment
     /// order (last assignment wins); cross-field validation still belongs to [`EnvParams`](super::EnvParams).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `values.len()` differs from the field count,
+    /// an item is not in `name=value` form, a name matches no field or alias,
+    /// `require_dynamic` is set and a name is a `Static` field, or a literal fails
+    /// [`ParamField::parse`].
     pub fn apply_text(&self, values: &mut [f64], text: &str, require_dynamic: bool) -> Result<()> {
         if values.len() != self.fields.len() {
             return Err(GymnasiumError::ValueError(format!(

@@ -37,6 +37,14 @@ impl<'a> NativeResetRequest<'a> {
     /// The three reserved keys are the whole vocabulary; any other key is unsupported and is
     /// reported through [`GymnasiumError::UnsupportedResetOptions`] so an environment cannot
     /// silently ignore a caller's request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedResetOptions`] listing every key other than
+    /// [`PARAMS_KEY`], [`INITIAL_STATE_KEY`] and [`TAG_KEY`]. Returns
+    /// [`GymnasiumError::ValueError`] when `params` is not a map, `initial_state` is not a list
+    /// of `F64`, `I64` or `U64` numbers, or `tag` is not a string. Parameter values themselves
+    /// are not validated here.
     pub fn decode(seed: Option<u64>, info: &'a BTreeMap<String, InfoValue>) -> Result<Self> {
         Self::decode_inner(seed, info, true)
     }

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use gymnasium_core::metrics::{
     EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MAX_EPISODE_METRIC_ACCUMULATORS,
     MAX_EPISODE_METRICS, MAX_METRIC_NAME_BYTES, MAX_METRIC_PATH_SEGMENT_BYTES,
@@ -242,11 +244,7 @@ fn episode_metric_paths_are_explicit_segments_not_ambiguous_dotted_strings() {
     let mut metrics = EpisodeMetrics::new(vec![definition]).unwrap();
     let mut info = Info::from_iter([(
         "measurement.value".to_owned(),
-        InfoValue::Map(
-            [("é".to_owned(), InfoValue::F64(7.0))]
-                .into_iter()
-                .collect(),
-        ),
+        InfoValue::Map(BTreeMap::from([("é".to_owned(), InfoValue::F64(7.0))])),
     )]);
     metrics.record(0.0, false, false, &mut info).unwrap();
     assert_eq!(metrics.summary().values()[0].value(), Some(7.0));
@@ -358,7 +356,7 @@ fn episode_metric_catalog_and_paths_enforce_exact_boundaries() {
     let definitions = (0..MAX_EPISODE_METRICS)
         .map(|index| reward(&format!("metric_{index}"), MetricReduction::Sum))
         .collect::<Vec<_>>();
-    assert!(EpisodeMetrics::new(definitions.clone()).is_ok());
+    EpisodeMetrics::new(definitions.clone()).unwrap();
     let mut too_many = definitions;
     too_many.push(reward("extra", MetricReduction::Sum));
     assert!(EpisodeMetrics::new(too_many).is_err());

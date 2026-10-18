@@ -8,7 +8,7 @@ use ratatui_core::{
 };
 use ratatui_widgets::{block::Block, borders::Borders, paragraph::Paragraph};
 
-use crate::EnvGrid;
+use crate::{EnvGrid, grid::ceil_sqrt};
 
 /// Borrowed text tile rendered by [`render_text_grid`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -146,23 +146,6 @@ fn render_legacy_grid(tiles: &[HeadlessTextTile<'_>], area: Rect, buf: &mut Buff
             )
             .render(tile_area, buf);
     }
-}
-
-fn ceil_sqrt(value: usize) -> usize {
-    if value <= 1 {
-        return value;
-    }
-    let mut low = 1;
-    let mut high = value;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if middle >= value.div_ceil(middle) {
-            high = middle;
-        } else {
-            low = middle.saturating_add(1);
-        }
-    }
-    low
 }
 
 #[cfg(test)]

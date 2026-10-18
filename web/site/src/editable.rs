@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use gymnasium::{GymnasiumError, GymnasiumResult};
 
 use crate::pretrained::{self, ActionRule, Activation, ObsNorm, Preprocessing};
+use crate::wire::json_string;
 
 const MIN_VALUE: f32 = -100.0;
 const MAX_VALUE: f32 = 100.0;
@@ -100,8 +101,8 @@ impl EditablePolicy {
         Ok(result)
     }
 
-    pub(crate) fn info_json(&self) -> String {
-        self.info.clone()
+    pub(crate) fn info_json(&self) -> &str {
+        &self.info
     }
 
     pub(crate) fn values(&self) -> &[f32] {
@@ -489,21 +490,6 @@ fn small_weight(state: &mut u64) -> f32 {
     signed * 0.25
 }
 
-fn json_string(json: &mut String, value: &str) {
-    json.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => json.push_str("\\\""),
-            '\\' => json.push_str("\\\\"),
-            ch if u32::from(ch) < 0x20 => {
-                let _ = write!(json, "\\u{:04x}", u32::from(ch));
-            }
-            ch => json.push(ch),
-        }
-    }
-    json.push('"');
-}
-
 fn json_f32s(json: &mut String, values: &[f32]) {
     for (index, value) in values.iter().enumerate() {
         if index != 0 {
@@ -694,7 +680,7 @@ mod tests {
         changed[first.weight_offset + 314 * 6 + 4] = -2.5;
         changed[first.bias_offset + 3] = -0.25;
         editable.replace(&changed).unwrap();
-        let info: serde_json::Value = serde_json::from_str(&editable.info_json()).unwrap();
+        let info: serde_json::Value = serde_json::from_str(editable.info_json()).unwrap();
         assert_eq!(info["raw_input_dim"], 4);
         assert_eq!(info["feature_input_dim"], 500);
         assert_eq!(
@@ -836,8 +822,7 @@ mod tests {
         assert_eq!(raw_fallback.layers[0].input, 256);
         assert_eq!(raw_fallback.raw_input_dim(), 256);
         assert_eq!(raw_fallback.preprocessing(), Preprocessing::Identity);
-        let descriptor: serde_json::Value =
-            serde_json::from_str(&raw_fallback.info_json()).unwrap();
+        let descriptor: serde_json::Value = serde_json::from_str(raw_fallback.info_json()).unwrap();
         assert_eq!(descriptor["raw_input_dim"], 256);
         assert_eq!(descriptor["feature_input_dim"], 256);
         assert_eq!(descriptor["preprocessing"], "identity");
@@ -863,7 +848,7 @@ mod tests {
             )
         );
         assert_ne!(editable.model, raw_fallback.model);
-        let descriptor: serde_json::Value = serde_json::from_str(&editable.info_json()).unwrap();
+        let descriptor: serde_json::Value = serde_json::from_str(editable.info_json()).unwrap();
         assert_eq!(descriptor["raw_input_dim"], 256);
         assert_eq!(descriptor["feature_input_dim"], 6);
         assert_eq!(

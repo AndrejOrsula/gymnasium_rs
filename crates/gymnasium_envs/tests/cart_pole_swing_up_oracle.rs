@@ -350,7 +350,7 @@ fn edge_scene_keeps_cart_and_horizontal_pole_inside_cpu_raster_and_replays_exact
             ppm.extend_from_slice(&data);
             std::fs::write(directory.join(format!("swingup-edge-{side}.ppm")), ppm).unwrap();
         }
-        let pixels = data.chunks_exact(3).collect::<Vec<_>>();
+        let pixels = data.as_chunks::<3>().0.iter().collect::<Vec<_>>();
         let bounds_for = |color: [u8; 4]| {
             let positions = pixels
                 .iter()
@@ -409,7 +409,7 @@ fn scene_camera_contains_first_terminal_and_accepted_position_endpoints() {
             ppm.extend_from_slice(&data);
             std::fs::write(directory.join(capture_name), ppm).unwrap();
         }
-        let pixels = data.chunks_exact(3).collect::<Vec<_>>();
+        let pixels = data.as_chunks::<3>().0.iter().collect::<Vec<_>>();
         for (label, color) in [
             ("cart", [70, 130, 220]),
             ("pole", [230, 140, 40]),

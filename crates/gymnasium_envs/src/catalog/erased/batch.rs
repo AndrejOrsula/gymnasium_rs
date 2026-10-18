@@ -16,6 +16,7 @@ use crate::catalog::NativeActionKind;
 /// and failure contracts. The two step doors are the only family-typed calls: each refuses a row
 /// of the other action family with
 /// [`GymnasiumError::UnsupportedEnvironmentCapability`] and changes nothing.
+#[derive(Debug)]
 pub struct AnyNativeBatchEnv {
     spec: EnvSpec,
     inner: AnyNativeBatchEnvInner,
@@ -82,15 +83,38 @@ impl AnyNativeBatchEnv {
         dispatch_batch!(&self.inner, batch => batch.is_reset())
     }
 
+    /// Resets every lane; see
+    /// [`HostBatchEnv::reset`](crate::classic_control::batch::HostBatchEnv::reset).
+    ///
+    /// # Errors
+    ///
+    /// Never returns an error: every lane's reset draw is infallible.
     pub fn reset(&mut self) -> GymnasiumResult<()> {
         dispatch_batch!(&mut self.inner, batch => batch.reset())
     }
 
+    /// Resets one lane, reseeding it first when `seed` is given; see
+    /// [`HostBatchEnv::reset_lane`](crate::classic_control::batch::HostBatchEnv::reset_lane).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if called before [`Self::reset`], or
+    /// [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn reset_lane(&mut self, lane: usize, seed: Option<u64>) -> GymnasiumResult<()> {
         dispatch_batch!(&mut self.inner, batch => batch.reset_lane(lane, seed))
     }
 
     /// Step a discrete-action row; `actions` holds one index per lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] for a continuous-action row,
+    /// and otherwise the errors of
+    /// [`HostBatchEnv::step`](crate::classic_control::batch::HostBatchEnv::step): an
+    /// [`GymnasiumError::EnvLifecycleError`] before [`Self::reset`], for an ended lane under
+    /// [`VectorAutoResetMode::Disabled`], or when a lane's dynamics produce a state its scalar
+    /// environment rejects, and a [`GymnasiumError::ValueError`] for a wrong action count or an
+    /// index outside the action space. Nothing changes on error.
     pub fn step_discrete(&mut self, actions: &[usize]) -> GymnasiumResult<()> {
         self.inner
             .step_discrete(actions)
@@ -98,6 +122,16 @@ impl AnyNativeBatchEnv {
     }
 
     /// Step a continuous-action row; `actions` is lane-major, [`Self::action_dim`] per lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] for a discrete-action row,
+    /// and otherwise the errors of
+    /// [`HostBatchEnv::step`](crate::classic_control::batch::HostBatchEnv::step): an
+    /// [`GymnasiumError::EnvLifecycleError`] before [`Self::reset`], for an ended lane under
+    /// [`VectorAutoResetMode::Disabled`], or when a lane's dynamics produce a state its scalar
+    /// environment rejects, and a [`GymnasiumError::ValueError`] for a wrong element count or a
+    /// non-finite element. Nothing changes on error.
     pub fn step_continuous(&mut self, actions: &[f32]) -> GymnasiumResult<()> {
         self.inner
             .step_continuous(actions)
@@ -141,6 +175,11 @@ impl AnyNativeBatchEnv {
         dispatch_batch!(&self.inner, batch => batch.reset_mask())
     }
 
+    /// Steps lane `lane` has taken since its last reset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn elapsed_steps(&self, lane: usize) -> GymnasiumResult<u64> {
         dispatch_batch!(&self.inner, batch => batch.elapsed_steps(lane))
     }
@@ -150,10 +189,25 @@ impl AnyNativeBatchEnv {
         dispatch_batch!(&self.inner, batch => batch.params_schema())
     }
 
+    /// One lane's parameters as a map keyed by canonical name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn lane_params_map(&self, lane: usize) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
         dispatch_batch!(&self.inner, batch => batch.lane_params_map(lane))
     }
 
+    /// Applies a partial map of `Dynamic` parameters to one lane; see
+    /// [`HostBatchEnv::set_lane_params_map`](crate::classic_control::batch::HostBatchEnv::set_lane_params_map).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`] or if
+    /// `map` has an unknown name, a `Static` field, or a value outside its field's kind or
+    /// domain, and the parameter set's validation error (a
+    /// [`GymnasiumError::InvalidConfigError`] for the classic-control families) if the merged
+    /// set fails a cross-field rule. On error the lane keeps its parameters.
     pub fn set_lane_params_map(
         &mut self,
         lane: usize,
@@ -162,10 +216,21 @@ impl AnyNativeBatchEnv {
         dispatch_batch!(&mut self.inner, batch => batch.set_lane_params_map(lane, map))
     }
 
+    /// The drawable scene of one lane's current state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if called before [`Self::reset`], or
+    /// [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn lane_scene(&self, lane: usize) -> GymnasiumResult<Scene> {
         dispatch_batch!(&self.inner, batch => batch.lane_scene(lane))
     }
 
+    /// Frames per second for real-time display of one lane under its parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below [`Self::num_envs`].
     pub fn lane_frame_rate(&self, lane: usize) -> GymnasiumResult<u32> {
         dispatch_batch!(&self.inner, batch => batch.lane_frame_rate(lane))
     }

@@ -19,6 +19,7 @@ use crate::catalog::{NativeEnvCatalog, NativeEnvConfig, NativeEnvKind};
 use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
 
 /// Type-erased scalar Rust-native environment.
+#[derive(Debug)]
 pub struct AnyNativeEnv {
     spec: EnvSpec,
     inner: AnyNativeEnvInner,
@@ -62,6 +63,14 @@ impl AnyNativeEnv {
         self.inner.kind()
     }
 
+    /// Builds a one-element discrete action tensor for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns
+    /// [`GymnasiumError::NdarrayShapeError`](gymnasium_core::GymnasiumError::NdarrayShapeError)
+    /// only if `ndarray` rejects the one-element shape, which cannot happen for a single value.
+    /// `action` is not range-checked here; [`Env::step`] refuses an index outside the action space.
     pub fn discrete_action(&self, action: usize) -> GymnasiumResult<DiscreteAction> {
         // Every discrete native env encodes actions identically, so there is no
         // per-env variance to dispatch on.
@@ -73,6 +82,12 @@ impl AnyNativeEnv {
     /// Non-text render output (none/scene/RGB/opaque) is an
     /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
     /// error states that no environment state was mutated.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Env::render`], and returns
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
+    /// if the configured render mode produces no text.
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
         let output = self.render()?;
         text_frame(self.spec.id(), output)
@@ -99,11 +114,24 @@ impl AnyNativeEnv {
     /// Static fields, unknown names, and out-of-domain values are refused, and a refused write
     /// changes nothing. The rules are the typed environment's own; this door only erases the
     /// type.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's
+    /// [`ParameterizedEnv::set_params_map`]: it refuses every write after close, and refuses an
+    /// unknown name, a `Static` field, or an invalid value without changing anything.
     pub fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
         dispatch_discrete!(AnyNativeEnvInner, &mut self.inner, env => env.set_params_map(map))
     }
 
     /// Write parameters from the `name=value` text form, which is what a command line carries.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's
+    /// [`ParameterizedEnv::set_params_text`]: it refuses every write after close, and refuses
+    /// malformed text, an unknown name, a `Static` field, or an invalid value without changing
+    /// anything.
     pub fn set_params_text(&mut self, text: &str) -> GymnasiumResult<()> {
         dispatch_discrete!(AnyNativeEnvInner, &mut self.inner, env => env.set_params_text(text))
     }
@@ -187,6 +215,7 @@ impl Env for AnyNativeEnv {
 }
 
 /// Type-erased scalar Rust-native continuous-control environment.
+#[derive(Debug)]
 pub struct AnyNativeContinuousEnv {
     spec: EnvSpec,
     inner: AnyNativeContinuousEnvInner,
@@ -211,6 +240,15 @@ impl AnyNativeContinuousEnv {
         self.spec.id()
     }
 
+    /// Builds a one-element continuous action tensor for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns
+    /// [`GymnasiumError::NdarrayShapeError`](gymnasium_core::GymnasiumError::NdarrayShapeError)
+    /// only if `ndarray` rejects the one-element shape, which cannot happen for a single value. The
+    /// tensor is one-dimensional whatever the action space's shape; use
+    /// [`Self::continuous_action_values`] for multi-component actions.
     pub fn continuous_action(&self, action: f32) -> GymnasiumResult<ContinuousAction> {
         crate::classic_control::continuous_action(action)
     }
@@ -220,6 +258,13 @@ impl AnyNativeContinuousEnv {
     /// The scalar [`Self::continuous_action`] convenience remains one-dimensional for
     /// compatibility. Python and other shape-aware adapters use this helper when an
     /// environment advertises more than one action component.
+    ///
+    /// # Errors
+    ///
+    /// Returns
+    /// [`GymnasiumError::NdarrayShapeError`](gymnasium_core::GymnasiumError::NdarrayShapeError) if
+    /// `values.len()` differs from the element count of the action space's shape. Values are not
+    /// bounds-checked here.
     pub fn continuous_action_values(&self, values: Vec<f32>) -> GymnasiumResult<ContinuousAction> {
         gymnasium_core::backend::TensorLike::from_shape_vec(
             <Self as Env>::action_space(self).shape(),
@@ -232,6 +277,12 @@ impl AnyNativeContinuousEnv {
     /// Non-text render output (none/scene/RGB/opaque) is an
     /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
     /// error states that no environment state was mutated.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Env::render`], and returns
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
+    /// if the configured render mode produces no text.
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
         let output = self.render()?;
         text_frame(self.spec.id(), output)
@@ -257,6 +308,12 @@ impl AnyNativeContinuousEnv {
     ///
     /// Static fields, unknown names, and out-of-domain values are refused, and a refused write
     /// changes nothing. The rules are the typed environment's own; this door only erases the type.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's
+    /// [`ParameterizedEnv::set_params_map`]: it refuses every write after close, and refuses an
+    /// unknown name, a `Static` field, or an invalid value without changing anything.
     pub fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
         dispatch_continuous!(AnyNativeContinuousEnvInner, &mut self.inner, env => {
             env.set_params_map(map)
@@ -264,6 +321,13 @@ impl AnyNativeContinuousEnv {
     }
 
     /// Write parameters from the `name=value` text form, which is what a command line carries.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's
+    /// [`ParameterizedEnv::set_params_text`]: it refuses every write after close, and refuses
+    /// malformed text, an unknown name, a `Static` field, or an invalid value without changing
+    /// anything.
     pub fn set_params_text(&mut self, text: &str) -> GymnasiumResult<()> {
         dispatch_continuous!(AnyNativeContinuousEnvInner, &mut self.inner, env => {
             env.set_params_text(text)

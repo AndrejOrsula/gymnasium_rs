@@ -12,7 +12,7 @@ use gymnasium::{EnvSpec, RenderMode};
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyDictMethods};
+use pyo3::types::PyDict;
 #[cfg(feature = "envs")]
 use std::str::FromStr;
 
@@ -35,14 +35,14 @@ pub(crate) fn parse_auto_reset_mode(mode: &str) -> PyResult<VectorAutoResetMode>
     }
 }
 
-pub(crate) fn render_mode_to_python(render_mode: &RenderMode) -> Option<String> {
+pub(crate) fn render_mode_to_python(render_mode: &RenderMode) -> Option<&str> {
     match render_mode {
         RenderMode::None => None,
-        RenderMode::Human => Some("human".to_string()),
-        RenderMode::Image => Some("rgb_array".to_string()),
-        RenderMode::Text => Some("ansi".to_string()),
-        RenderMode::Scene => Some("scene".to_string()),
-        RenderMode::Other(mode) => Some(mode.clone()),
+        RenderMode::Human => Some("human"),
+        RenderMode::Image => Some("rgb_array"),
+        RenderMode::Text => Some("ansi"),
+        RenderMode::Scene => Some("scene"),
+        RenderMode::Other(mode) => Some(mode),
     }
 }
 

@@ -17,15 +17,12 @@ pub use fundamental::{
     TextSpace,
 };
 
-pub(crate) fn tensor_values<A, T>(value: &T) -> std::result::Result<Cow<'_, [A]>, String>
+pub(crate) fn tensor_values<A, T>(value: &T) -> std::result::Result<Vec<A>, String>
 where
     A: DType,
     T: TensorLike<A>,
 {
-    value
-        .to_vec()
-        .map(Cow::Owned)
-        .map_err(|err| err.to_string())
+    value.to_vec().map_err(|err| err.to_string())
 }
 
 /// Reserve space for values produced by a public space operation without allowing an allocator
@@ -152,6 +149,7 @@ where
     }
 
     tensor_values(value)
+        .map(Cow::Owned)
         .map_err(|reason| SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason }))
 }
 
@@ -179,7 +177,7 @@ where
     match value.with_host_read(&check) {
         Ok(Some(result)) => result,
         Ok(None) => match tensor_values(value) {
-            Ok(values) => check(values.as_ref()),
+            Ok(values) => check(&values),
             Err(reason) => SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason }),
         },
         Err(err) => SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
@@ -344,6 +342,15 @@ impl std::fmt::Display for SpaceBatchabilityIssue {
     }
 }
 
+impl std::error::Error for SpaceBatchabilityIssue {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::VariableLengthText { .. } => None,
+            Self::Nested { issue, .. } => Some(issue.as_ref()),
+        }
+    }
+}
+
 /// Interface for all spaces that specify the valid values of actions and observations for each
 /// environment.
 ///
@@ -479,6 +486,13 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     /// Existing external implementations are assumed to produce fixed tensors by default. A
     /// variable-length implementation must override this method with a typed rejection. Shapes
     /// containing zero dimensions remain valid fixed tensor shapes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SpaceBatchabilityIssue`] when samples do not share one fixed
+    /// shape: [`SpaceBatchabilityIssue::VariableLengthText`] for a variable-length
+    /// text space, or [`SpaceBatchabilityIssue::Nested`] when a composite member
+    /// cannot be batched. The default implementation never fails.
     fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
         Ok(self.shape())
     }
@@ -512,6 +526,13 @@ pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {
     /// # Returns
     ///
     /// A random value from the space.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the space cannot be sampled (for example
+    /// [`GymnasiumError::SpaceError`] for a [`BoxSpace`] with non-finite bounds or
+    /// an overflowing float span), when sample storage cannot be allocated, or when
+    /// the tensor backend rejects the sampled values.
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T>;
 
     /// Uniformly sample a random value from the space using a deterministic seed.
@@ -519,6 +540,10 @@ pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {
     /// This is a convenience wrapper around [`SpaceSampleUniform::sample`] for tests, examples,
     /// and reproducible smoke checks. Code that samples repeatedly should keep an RNG and pass it
     /// to [`SpaceSampleUniform::sample`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`SpaceSampleUniform::sample`].
     fn sample_seeded(&self, seed: u64) -> Result<T> {
         use rand::SeedableRng;
 
@@ -552,6 +577,12 @@ impl SpaceCheck {
         }
     }
 
+    /// Converts this check into a `Result`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] carrying the issue's message when the
+    /// check is [`SpaceCheck::Invalid`].
     pub fn into_result(self) -> Result<()> {
         match self {
             Self::Valid => Ok(()),
@@ -591,7 +622,7 @@ pub enum SpaceCheckIssue {
     },
     Nested {
         path: String,
-        issue: Box<SpaceCheckIssue>,
+        issue: Box<Self>,
     },
     Rejected,
 }
@@ -635,8 +666,28 @@ impl std::fmt::Display for SpaceCheckIssue {
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_element_count, sample_mask, sample_probability, validate_probability};
+    use super::{
+        SpaceBatchabilityIssue, TextAlphabet, checked_element_count, sample_mask,
+        sample_probability, validate_probability,
+    };
     use rand::SeedableRng;
+    use std::error::Error as _;
+
+    #[test]
+    fn nested_batchability_issue_exposes_its_member_issue_as_source() {
+        let leaf = SpaceBatchabilityIssue::VariableLengthText {
+            min_len: 1,
+            max_len: 4,
+            alphabet: TextAlphabet::AsciiAlphanumeric,
+        };
+        assert!(leaf.source().is_none());
+        let nested = SpaceBatchabilityIssue::Nested {
+            path: "[0]".to_owned(),
+            issue: Box::new(leaf.clone()),
+        };
+        let source = nested.source().expect("nested issue has a source");
+        assert_eq!(source.to_string(), leaf.to_string());
+    }
 
     #[test]
     fn sample_mask_draws_only_enabled_entries_uniformly() {

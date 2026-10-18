@@ -3,8 +3,9 @@ use gymnasium::{
 };
 
 use crate::{
-    CliResult, cleanup::run_with_cleanup, formatting::escape_terminal_text,
-    rollout::print_random_rollout,
+    CliResult,
+    cleanup::run_with_cleanup,
+    rollout::{print_check_report, print_random_rollout},
 };
 
 fn python_env_config(
@@ -63,19 +64,14 @@ where
     .with_seed(seed);
     let report = gymnasium::check_env(env, options)?;
 
-    outln!("env_id: {}", escape_terminal_text(env_id));
-    outln!(
-        "check: {}",
-        if report.is_ok() { "ok" } else { "issues-found" }
-    );
-    outln!("issues: {}", report.issues().len());
-    for issue in report.issues() {
-        outln!("issue: {}", escape_terminal_text(&issue.to_string()));
-    }
+    print_check_report(env_id, None, &report);
     Ok(())
 }
 
-#[allow(unused_mut)] // The shared fallback macro also serves the mutable checker path.
+#[expect(
+    unused_mut,
+    reason = "the shared fallback macro also serves the mutable checker path"
+)]
 pub(super) fn rollout(
     env_id: &str,
     steps: u64,

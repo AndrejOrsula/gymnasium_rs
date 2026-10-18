@@ -19,6 +19,18 @@ where
     /// replaced only after its complete writer has written and synchronized successfully; Unix
     /// parent-directory durability can still be reported as unknown after replacement through a
     /// typed error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the batch's dataset schema version
+    /// is unsupported. Every other failure is a
+    /// [`GymnasiumError::DatasetPublicationError`] wrapping the cause: a path
+    /// pinning or [`preflight_output_paths`](crate::dataset::preflight_output_paths)
+    /// refusal (nothing published), or a
+    /// JSONL or Arrow writer failure, which lists the destinations already
+    /// published and the one that failed. A
+    /// [`GymnasiumError::DatasetPublicationDurabilityUnknown`] cause counts its
+    /// destination as published, with no failed path.
     pub fn write_jsonl_and_arrow(
         &self,
         jsonl_path: Option<&Path>,
@@ -99,10 +111,7 @@ fn aggregate_dataset_publication_error(
     let failed_path = match &source {
         GymnasiumError::DatasetPublicationDurabilityUnknown { path, .. } => {
             let published_path = failed_path.as_ref().unwrap_or(path);
-            if !published_paths
-                .iter()
-                .any(|published| published == published_path)
-            {
+            if !published_paths.contains(published_path) {
                 published_paths.push(published_path.clone());
             }
             None

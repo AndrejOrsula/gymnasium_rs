@@ -244,6 +244,12 @@ impl ParamField {
     /// `F64` payloads are accepted for `I64` and `Bool` fields only when they are exactly
     /// representable in the target kind, so an optimiser that only speaks `f64` needs no shim
     /// while a lossy value is still refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `value` is not an `F64`, `I64`, `U64` or
+    /// `Bool` payload, when its `f64` transport fails [`Self::check`], or when an integer payload
+    /// for an `I64` field does not survive the `f64` round trip exactly.
     pub fn decode(&self, value: &InfoValue) -> Result<f64> {
         let raw = match value {
             InfoValue::F64(v) => *v,
@@ -276,6 +282,12 @@ impl ParamField {
     }
 
     /// Validate one `f64` against this field's kind and hard domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `value` is not finite, is not an exactly
+    /// representable `i64` for an `I64` field, is not `0` or `1` for a `Bool` field, or lies
+    /// outside the field's hard domain.
     pub fn check(&self, value: f64) -> Result<()> {
         if !value.is_finite() {
             return Err(GymnasiumError::ValueError(format!(
@@ -328,6 +340,13 @@ impl ParamField {
     }
 
     /// Parse one literal in the grammar [`ParamField::format`] emits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when the trimmed literal is not `true`, `false` or
+    /// an `f64` literal for a `Bool` field, or not an `f64` literal otherwise; when the parsed
+    /// value fails [`Self::check`]; or when an `I64` literal does not denote exactly that
+    /// integer.
     pub fn parse(&self, text: &str) -> Result<f64> {
         let text = text.trim();
         let raw = match self.kind {

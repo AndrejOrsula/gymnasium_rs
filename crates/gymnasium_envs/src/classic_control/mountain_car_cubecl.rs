@@ -54,7 +54,7 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentMountainCar<R> {
             &self.core,
             "MountainCar",
             2,
-            values.chunks_exact(2),
+            values.as_chunks::<2>().0,
             super::scene::mountain_car_state,
             super::visual::mountain_car_scene,
         )
@@ -70,7 +70,10 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentMountainCar<R> {
 /// binds 7 arrays; with CubeCL's metadata buffer, which also carries the scalar seed, that is 8
 /// storage buffers, WebGPU's default per-stage limit (see `resident::StepBuffers`).
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 fn mc_autoreset_step(
     in_state: &Array<f32>,
     in_action: &Array<u32>,
@@ -206,6 +209,7 @@ fn classify_and_pack_mc(
 ///
 /// f32 → seed-stable and within tolerance, not bit-exact. Constructors check lane extents and the
 /// u32 index limit; provider memory limits still apply.
+#[derive(Debug)]
 pub struct ResidentMountainCar<R: CubeClBackend> {
     /// Packed per-lane [position, velocity] state, counters, parameters and provider handles.
     /// The per-lane step counter that drives the 200-step-cap autoreset lives in this core's
@@ -231,6 +235,16 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     /// any state change. An inherent method because [`ResidentDiscreteEnv`] has no host-action
     /// door. The step behind it blocks on the validation readback, so this door is native-only;
     /// a browser caller uploads its row and awaits [`ResidentDiscreteEnv::step_device_async`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `actions.len()` differs from the lane count and
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while uploading the row, both before
+    /// any state change. Otherwise returns the errors of [`ResidentDiscreteEnv::step_device`],
+    /// which refuses an action outside `0..3` before any state change.
+    ///
+    /// [`GymnasiumError::DependencyError`]: gymnasium_core::GymnasiumError::DependencyError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
     pub fn step_host_actions(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep<R>> {
         family::step_host_discrete_actions(self, actions)
     }
@@ -248,11 +262,20 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     }
 
     /// Fallible constructor using the runtime's default device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_on`].
     pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
         Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
     /// Fallible constructor with an explicit device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_with_params_on`], called with the default
+    /// [`MountainCarParams`].
     pub fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
         Self::try_new_with_params_on(num_envs, seed, MountainCarParams::defaults(), device)
     }
@@ -261,6 +284,19 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     ///
     /// The parameters are the same [`MountainCarParams`] the host environment takes,
     /// cast once to `f32` for the device, and every lane starts at the same level.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain
+    /// or a `Static` field differs from its schema default, if `num_envs` is zero, or if the lane
+    /// layout overflows `usize` or the `u32` kernel-index limit, and returns the cross-field
+    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while acquiring the runtime or
+    /// allocating the initial buffers.
+    ///
+    /// [`GymnasiumError::DependencyError`]: gymnasium_core::GymnasiumError::DependencyError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
     pub fn try_new_with_params_on(
         num_envs: usize,
         seed: u64,
@@ -291,6 +327,24 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     /// A lane that autoresets on that launch draws its fresh state from the new bounds in the
     /// kernel, with no host synchronisation: the parameters never leave the device between the
     /// write and the draw.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain,
+    /// a `Static` field differs from its schema default, or a value is not finite once narrowed to
+    /// `f32`, and the cross-field [`GymnasiumError::InvalidConfigError`] of
+    /// [`EnvParams::validate`]. Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
+    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
+    /// or with [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which
+    /// gates the environment. On error no lane has changed.
+    ///
+    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_params(&mut self, params: MountainCarParams) -> GymnasiumResult<()> {
         family::set_params(self, params)
     }
@@ -300,6 +354,25 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below the lane count or if a field
+    /// of `params` is outside its schema domain, a `Static` field differs from its schema default,
+    /// or a value is not finite once narrowed to `f32`, and the cross-field
+    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::SetParams`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]), or with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
+    /// environment. On error no lane has changed.
+    ///
+    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lane_params(
         &mut self,
         lane: usize,
@@ -312,6 +385,26 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     ///
     /// All candidates and lane indices are validated before installation. Duplicate indices
     /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
+    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
+    /// before any candidate is checked. Returns [`GymnasiumError::ValueError`] if a lane index is
+    /// out of range or repeated, or if a candidate's field is outside its schema domain, a `Static`
+    /// field differs from its schema default, or a value is not finite once narrowed to `f32`, and
+    /// the cross-field [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`] for a
+    /// candidate that fails it. Returns [`GymnasiumError::EnvironmentOperationError`] with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
+    /// environment. On error no lane has changed.
+    ///
+    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lanes_params(
         &mut self,
         updates: &[(usize, MountainCarParams)],
@@ -335,6 +428,10 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
         let n = self.core.num_envs;
         let step = self
             .core
+            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
+            // the `StepBuffers` for this env's N lanes of 2 state values, `counter_len` counters
+            // and `MOUNTAIN_CAR_PARAM_COUNT` parameters per lane, and both `launch_step_handle`
+            // callers (the all-lanes reset and `step_device_unchecked`) pass an exact `[N]` action.
             .step(MC_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
                 mc_autoreset_step::launch::<R>(
                     client,
@@ -358,10 +455,14 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
             "MountainCar boundary classification and observation pack",
             || {
                 let client = self.core.client();
-                let out_terminated = client.empty(n * core::mem::size_of::<u32>());
-                let out_truncated = client.empty(n * core::mem::size_of::<u32>());
-                let out_obs = client.empty(n * 2 * core::mem::size_of::<f32>());
+                let out_terminated = client.empty(n * size_of::<u32>());
+                let out_truncated = client.empty(n * size_of::<u32>());
+                let out_obs = client.empty(n * 2 * size_of::<f32>());
                 let (cubes, dim) = launch_dims(&client, n as u32, MC_CUBE_BLOCK);
+                // SAFETY: the resident state holds N·2 values, the step's terminated flags N values
+                // and the counters N·3 (two slots plus autoreset flags), covering the N·2 read
+                // here, the params hold N·`MOUNTAIN_CAR_PARAM_COUNT` values; each output was just
+                // allocated above for the length passed.
                 unsafe {
                     classify_and_pack_mc::launch::<R>(
                         &client,
@@ -404,8 +505,10 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
         catch_provider_panic("MountainCar observation pack", || {
             let client = self.core.client();
             let n = self.core.num_envs;
-            let out = client.empty(n * 2 * core::mem::size_of::<f32>());
+            let out = client.empty(n * 2 * size_of::<f32>());
             let (cubes, dim) = launch_dims(&client, n as u32, MC_CUBE_BLOCK);
+            // SAFETY: the resident state holds N·2 values and `out` was just allocated above for
+            // the N·2 values the launch writes.
             unsafe {
                 pack_obs_mc::launch::<R>(
                     &client,
@@ -425,6 +528,21 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     /// lane `done`) and the returned transition handles are dropped, so nothing crosses to the
     /// host and this never triggers the wasm-unsafe blocking `read_one_unchecked`. A wasm caller
     /// reads the fresh state later via [`ResidentDiscreteEnv::obs_packed_buffer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]), or if replacing the autoreset
+    /// flags or the reset launch fails; that failure is classified
+    /// [`MutationDisposition::ProviderUnknown`] (or [`MutationDisposition::Poisoned`] once the
+    /// launch has committed state) and gates the environment until it is reconstructed.
+    ///
+    /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
         family::try_reset_device(self)
     }
@@ -444,7 +562,7 @@ impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentMountainCar<R> {
     /// Build a resident MountainCar for `num_envs` lanes with RNG `seed`. All lanes start
     /// "done", so the first [`Self::try_reset_device`] draws a fresh state.
     fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
-        ResidentMountainCar::<R>::try_new_on(num_envs, seed, device)
+        Self::try_new_on(num_envs, seed, device)
     }
 
     /// Number of parallel lanes.
@@ -457,11 +575,11 @@ impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentMountainCar<R> {
     }
 
     fn try_reset_device(&mut self) -> GymnasiumResult<()> {
-        ResidentMountainCar::<R>::try_reset_device(self)
+        Self::try_reset_device(self)
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
+        // SAFETY: `obs_packed_handle` allocates its output from THIS env's own
         // `self.core.client()`, whose selector is `self.core.device()` — the device recorded.
         unsafe {
             family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
@@ -504,7 +622,7 @@ impl<R: CubeClBackend> ResidentFamily for ResidentMountainCar<R> {
     }
 
     fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        ResidentMountainCar::<R>::launch_step_handle(self, action)
+        Self::launch_step_handle(self, action)
     }
 
     fn observation_handle(&self) -> GymnasiumResult<Handle> {
@@ -525,6 +643,23 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     /// classification, reward, autoreset, and packed observation stay on the selected CubeCL
     /// device; this method performs no host validation or device-to-host readback. Transition
     /// outputs remain fresh so existing [`DeviceStep`] leases stay valid after later steps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Step`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]); with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL fails while allocating or launching the
+    /// step; or with [`MutationDisposition::Poisoned`] if a failure follows the state commit
+    /// (assembling the transition's end flags or observation). The last two gate the environment
+    /// until it is reconstructed. Action values are not checked, so an invalid action is not
+    /// reported.
+    ///
+    /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     ///
     /// # Safety
     ///

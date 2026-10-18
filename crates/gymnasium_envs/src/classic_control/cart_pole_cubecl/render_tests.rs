@@ -217,7 +217,7 @@ fn render_all<R: Runtime>(
 ) -> (Vec<u8>, [Vec<u8>; 2]) {
     let num_envs = state.len() / OBS_DIM;
     let elems = num_envs * PIXELS_PER_LANE;
-    let bytes = elems * core::mem::size_of::<f32>();
+    let bytes = elems * size_of::<f32>();
     let state_h = client.create_from_slice(f32::as_bytes(state));
     let params_h = client.create_from_slice(f32::as_bytes(params));
 
@@ -305,7 +305,9 @@ fn assert_render_matches_reference<R: Runtime>() {
             assert!(pixels.iter().all(|&p| p == 0.0 || p == 1.0));
             lit_total += pixels.iter().filter(|&&p| p == 1.0).count();
             zoomed_lit += pixels
-                .chunks_exact(PIXELS_PER_LANE)
+                .as_chunks::<PIXELS_PER_LANE>()
+                .0
+                .iter()
                 .enumerate()
                 .filter(|(lane, _)| params[lane * CART_POLE_PARAM_COUNT + IDX_LENGTH] > 0.5)
                 .map(|(_, image)| image.iter().filter(|&&p| p == 1.0).count())

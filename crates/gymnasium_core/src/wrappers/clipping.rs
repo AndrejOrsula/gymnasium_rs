@@ -1,5 +1,6 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, cmp::Ordering};
 
+use super::update_host;
 use crate::{
     Env, GymnasiumError, Result, VectorEnv, VectorWrapper, Wrapper,
     backend::{DType, TensorLike},
@@ -15,6 +16,7 @@ use crate::{
 /// lies entirely outside the clip range, every clipped value collapses onto the nearer clip bound,
 /// so that coordinate publishes the singleton `[bound, bound]` rather than an empty (invalid)
 /// intersection or a range wider than what the wrapper can emit.
+#[derive(Debug)]
 pub struct ClipObservation<T: PartialOrd + Copy> {
     min: T,
     max: T,
@@ -22,23 +24,40 @@ pub struct ClipObservation<T: PartialOrd + Copy> {
 
 impl<T: PartialOrd + Copy> ClipObservation<T> {
     /// Create an observation clipper with ordered bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `min > max` or the bounds are
+    /// unordered (a NaN float bound).
     pub fn try_new(min: T, max: T) -> Result<Self> {
+        Self::ordered("ClipObservation", min, max)
+    }
+
+    /// Accept `[min, max]` only when the bounds are ordered, naming `wrapper` in the refusal.
+    fn ordered(wrapper: &str, min: T, max: T) -> Result<Self> {
         match min.partial_cmp(&max) {
-            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => Ok(Self { min, max }),
-            _ => Err(GymnasiumError::ValueError(
-                "ClipObservation requires ordered bounds".to_string(),
-            )),
+            Some(Ordering::Less | Ordering::Equal) => Ok(Self { min, max }),
+            _ => Err(GymnasiumError::ValueError(format!(
+                "{wrapper} requires ordered bounds"
+            ))),
         }
     }
 
     fn apply(&self, values: &mut [T]) {
-        values.iter_mut().for_each(|value| {
-            if *value < self.min {
-                *value = self.min;
-            } else if *value > self.max {
-                *value = self.max;
-            }
-        });
+        for value in values.iter_mut() {
+            *value = clamp_partial(*value, self.min, self.max);
+        }
+    }
+}
+
+/// Clamp `value` into `[min, max]`; an unordered value (NaN) compares false and is kept.
+pub(super) fn clamp_partial<T: PartialOrd + Copy>(value: T, min: T, max: T) -> T {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
     }
 }
 
@@ -49,15 +68,7 @@ where
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
-        if observation
-            .with_host_write(|values| self.apply(values))?
-            .is_some()
-        {
-            return Ok(());
-        }
-        let mut values = observation.to_vec()?;
-        self.apply(&mut values);
-        observation.replace_from_vec(values)
+        update_host(observation, |values| self.apply(values))
     }
 
     fn observation_space<'a>(
@@ -70,6 +81,7 @@ where
 }
 
 /// Clip scalar rewards to an inclusive interval.
+#[derive(Debug)]
 pub struct ClipReward<T: num_traits::Float> {
     min: Option<T>,
     max: Option<T>,
@@ -77,18 +89,33 @@ pub struct ClipReward<T: num_traits::Float> {
 
 impl<T: num_traits::Float> ClipReward<T> {
     /// Create a reward clipper with at least one inclusive bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if both bounds are `None`, either
+    /// bound is NaN, or `min > max`.
     pub fn try_new(min: Option<T>, max: Option<T>) -> Result<Self> {
-        if min.is_none() && max.is_none()
-            || min.is_some_and(num_traits::Float::is_nan)
-            || max.is_some_and(num_traits::Float::is_nan)
-            || min.zip(max).is_some_and(|(min, max)| min > max)
-        {
-            return Err(GymnasiumError::ValueError(
-                "ClipReward requires at least one non-NaN bound and min <= max".to_string(),
-            ));
-        }
+        validate_reward_bounds("ClipReward", min, max)?;
         Ok(Self { min, max })
     }
+}
+
+/// Require at least one non-NaN reward bound and `min <= max`, naming `wrapper` in the refusal.
+fn validate_reward_bounds<T: num_traits::Float>(
+    wrapper: &str,
+    min: Option<T>,
+    max: Option<T>,
+) -> Result<()> {
+    if min.is_none() && max.is_none()
+        || min.is_some_and(num_traits::Float::is_nan)
+        || max.is_some_and(num_traits::Float::is_nan)
+        || min.zip(max).is_some_and(|(min, max)| min > max)
+    {
+        return Err(GymnasiumError::ValueError(format!(
+            "{wrapper} requires at least one non-NaN bound and min <= max"
+        )));
+    }
+    Ok(())
 }
 
 impl<E: Env<RewardType = T>, T: num_traits::Float> Wrapper<E> for ClipReward<T> {
@@ -105,20 +132,22 @@ impl<E: Env<RewardType = T>, T: num_traits::Float> Wrapper<E> for ClipReward<T> 
 /// observation with that worker's raw primary observation, and the whole final batch is validated
 /// against the clipped batched space. Clipping is stateless and idempotent, so such a row equals
 /// the worker's already-clipped primary observation.
+#[derive(Debug)]
 pub struct VectorClipObservation<T: PartialOrd + Copy> {
-    min: T,
-    max: T,
+    clip: ClipObservation<T>,
 }
 
 impl<T: PartialOrd + Copy> VectorClipObservation<T> {
     /// Create a vector observation clipper with ordered bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `min > max` or the bounds are
+    /// unordered (a NaN float bound).
     pub fn try_new(min: T, max: T) -> Result<Self> {
-        match min.partial_cmp(&max) {
-            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => Ok(Self { min, max }),
-            _ => Err(GymnasiumError::ValueError(
-                "VectorClipObservation requires ordered bounds".to_string(),
-            )),
-        }
+        Ok(Self {
+            clip: ClipObservation::ordered("VectorClipObservation", min, max)?,
+        })
     }
 }
 
@@ -137,19 +166,7 @@ where
         _env: &V,
         observations: &mut V::BatchedTensorLike,
     ) -> Result<()> {
-        let clip = ClipObservation {
-            min: self.min,
-            max: self.max,
-        };
-        if observations
-            .with_host_write(|values| clip.apply(values))?
-            .is_some()
-        {
-            return Ok(());
-        }
-        let mut values = observations.to_vec()?;
-        clip.apply(&mut values);
-        observations.replace_from_vec(values)
+        update_host(observations, |values| self.clip.apply(values))
     }
     fn wrap_final_observations(
         &mut self,
@@ -157,18 +174,15 @@ where
         observations: &mut V::BatchedTensorLike,
         mask: &[bool],
     ) -> Result<()> {
-        let clip = ClipObservation {
-            min: self.min,
-            max: self.max,
-        };
+        let clip = &self.clip;
         let num_envs = env.num_envs();
         if let Some(result) =
-            observations.with_host_write(|values| clip_final_rows(values, num_envs, mask, &clip))?
+            observations.with_host_write(|values| clip_final_rows(values, num_envs, mask, clip))?
         {
             return result;
         }
         let mut values = observations.to_vec()?;
-        clip_final_rows(&mut values, num_envs, mask, &clip)?;
+        clip_final_rows(&mut values, num_envs, mask, clip)?;
         observations.replace_from_vec(values)
     }
 
@@ -177,7 +191,7 @@ where
         _env: &'a V,
         space: Cow<'a, BoxSpace<T>>,
     ) -> Cow<'a, BoxSpace<T>> {
-        clipped_box_space(space, self.min, self.max)
+        clipped_box_space(space, self.clip.min, self.clip.max)
     }
 
     fn batched_observation_space<'a>(
@@ -185,7 +199,11 @@ where
         env: &'a V,
         space: Cow<'a, BatchSpace<BoxSpace<T>>>,
     ) -> Cow<'a, BatchSpace<BoxSpace<T>>> {
-        let single = clipped_box_space(Cow::Borrowed(space.single_space()), self.min, self.max);
+        let single = clipped_box_space(
+            Cow::Borrowed(space.single_space()),
+            self.clip.min,
+            self.clip.max,
+        );
         match BatchSpace::new::<T, V::BatchedTensorLike>(single.into_owned(), env.num_envs()) {
             Ok(batched) => Cow::Owned(batched),
             Err(_) => space,
@@ -215,20 +233,12 @@ fn clip_final_rows<T: PartialOrd + Copy>(
 /// The image of `space` under clipping to `[min, max]`: each inner bound is clamped into the clip
 /// range per element. Clamping is monotone and `min <= max`, so every clamped pair stays ordered
 /// and the result is never empty; see [`ClipObservation`] for the disjoint-range case.
-fn clipped_box_space<'a, T>(space: Cow<'a, BoxSpace<T>>, min: T, max: T) -> Cow<'a, BoxSpace<T>>
+fn clipped_box_space<T>(space: Cow<'_, BoxSpace<T>>, min: T, max: T) -> Cow<'_, BoxSpace<T>>
 where
     T: DType + PartialOrd + std::fmt::Debug + Copy + rand::distr::uniform::SampleUniform,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
-    let clamp = |value: T| {
-        if value < min {
-            min
-        } else if value > max {
-            max
-        } else {
-            value
-        }
-    };
+    let clamp = |value: T| clamp_partial(value, min, max);
     let bounds = match space.bounds() {
         BoxBounds::Identical((low, high)) => BoxBounds::Identical((clamp(*low), clamp(*high))),
         BoxBounds::Independent(bounds) => BoxBounds::Independent(
@@ -244,6 +254,7 @@ where
 }
 
 /// Clip each reward in a vector step to an inclusive interval.
+#[derive(Debug)]
 pub struct VectorClipReward<T: num_traits::Float> {
     min: Option<T>,
     max: Option<T>,
@@ -251,16 +262,13 @@ pub struct VectorClipReward<T: num_traits::Float> {
 
 impl<T: num_traits::Float> VectorClipReward<T> {
     /// Create a vector reward clipper with at least one inclusive bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if both bounds are `None`, either
+    /// bound is NaN, or `min > max`.
     pub fn try_new(min: Option<T>, max: Option<T>) -> Result<Self> {
-        if min.is_none() && max.is_none()
-            || min.is_some_and(num_traits::Float::is_nan)
-            || max.is_some_and(num_traits::Float::is_nan)
-            || min.zip(max).is_some_and(|(min, max)| min > max)
-        {
-            return Err(GymnasiumError::ValueError(
-                "VectorClipReward requires at least one non-NaN bound and min <= max".to_string(),
-            ));
-        }
+        validate_reward_bounds("VectorClipReward", min, max)?;
         Ok(Self { min, max })
     }
 }
@@ -275,15 +283,13 @@ impl<V: VectorEnv<RewardType = T>, T: num_traits::Float> VectorWrapper<V> for Ve
 }
 
 fn clip_value<T: PartialOrd + Copy>(value: T, min: Option<T>, max: Option<T>) -> T {
-    let value = if min.is_some_and(|min| value < min) {
-        min.expect("bound checked as present")
-    } else {
-        value
+    let value = match min {
+        Some(min) if value < min => min,
+        _ => value,
     };
-    if max.is_some_and(|max| value > max) {
-        max.expect("bound checked as present")
-    } else {
-        value
+    match max {
+        Some(max) if value > max => max,
+        _ => value,
     }
 }
 
@@ -295,6 +301,7 @@ fn clip_value<T: PartialOrd + Copy>(value: T, min: Option<T>, max: Option<T>) ->
 /// without such a counterpart remain unchanged. An unbounded box checks membership but cannot be
 /// sampled, unlike Gymnasium's, which samples a normal distribution: a random policy samples
 /// the inner environment's action space instead.
+#[derive(Debug)]
 pub struct ActionClipping<T: PartialOrd + Copy> {
     /// Minimum value for each action.
     min: T,
@@ -330,6 +337,11 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
     /// (a NaN float bound compares as unordered and is rejected). Infinite
     /// float bounds remain valid so one-sided clipping (e.g. `[0, +inf)`) stays
     /// expressible.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `min > max` or the bounds are
+    /// unordered (a NaN float bound).
     pub fn try_new(min: T, max: T) -> Result<Self> {
         let clipping = Self { min, max };
         clipping.validate_bounds()?;
@@ -341,8 +353,8 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
     /// misconfigured wrapper fails instead of silently mis-clipping.
     fn validate_bounds(&self) -> Result<()> {
         match self.min.partial_cmp(&self.max) {
-            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => Ok(()),
-            Some(std::cmp::Ordering::Greater) => Err(GymnasiumError::ValueError(
+            Some(Ordering::Less | Ordering::Equal) => Ok(()),
+            Some(Ordering::Greater) => Err(GymnasiumError::ValueError(
                 "ActionClipping bounds are inverted (min > max); the action was not modified"
                     .to_string(),
             )),
@@ -357,13 +369,9 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
 impl<T: PartialOrd + Copy> ActionClipping<T> {
     /// Clamps every element of `values` into `[min, max]`.
     fn clamp_slice(&self, values: &mut [T]) {
-        values.iter_mut().for_each(|a| {
-            if *a < self.min {
-                *a = self.min;
-            } else if *a > self.max {
-                *a = self.max;
-            }
-        });
+        for a in values.iter_mut() {
+            *a = clamp_partial(*a, self.min, self.max);
+        }
     }
 }
 
@@ -398,16 +406,7 @@ impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for Actio
         // hand out an empty view without probing writeability, so an empty
         // read-only tensor returns here instead of rebinding through
         // `replace_from_vec`. Clamping no elements is a no-op either way.
-        if action
-            .with_host_write(|values| self.clamp_slice(values))?
-            .is_some()
-        {
-            return Ok(());
-        }
-
-        let mut values = action.to_vec()?;
-        self.clamp_slice(&mut values);
-        action.replace_from_vec(values)
+        update_host(action, |values| self.clamp_slice(values))
     }
 }
 
@@ -430,10 +429,7 @@ mod transform_tests {
         let inner = BoxSpace::new_identical_bounds(vec![2], -10.0_f32, 10.0).unwrap();
         let published = clipped_box_space(Cow::Borrowed(&inner), -1.0, 1.0);
         assert_eq!(published.shape(), &[2]);
-        assert_eq!(
-            published.bounds(),
-            &crate::space::BoxBounds::Identical((-1.0, 1.0))
-        );
+        assert_eq!(published.bounds(), &BoxBounds::Identical((-1.0, 1.0)));
     }
 
     #[test]

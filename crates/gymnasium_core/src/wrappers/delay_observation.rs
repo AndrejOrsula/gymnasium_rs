@@ -32,6 +32,7 @@ type ZeroFrame<V> = (Vec<usize>, Vec<V>);
 /// space. An observation whose shape differs from that space is refused before the queue changes.
 ///
 /// Like Gymnasium's, this wrapper has no vector counterpart.
+#[derive(Debug)]
 pub struct DelayObservation<E: Env> {
     delay: usize,
     /// Closest-to-zero member of the wrapped space, with its shape, or the reason the space hook

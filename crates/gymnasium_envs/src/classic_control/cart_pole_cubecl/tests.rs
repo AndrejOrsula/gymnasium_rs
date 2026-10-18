@@ -353,7 +353,7 @@ fn host_cartpole_observation_spaces_follow_construction_thresholds() {
 
 fn assert_malformed_output_is_provider_unknown<P: CartPolePhysics>() {
     let mut env = CartPoleCubeVectorEnv::<P>::new(
-        super::CartPoleConfig::default(),
+        CartPoleConfig::default(),
         2,
         VectorAutoResetMode::Disabled,
     )
@@ -362,9 +362,8 @@ fn assert_malformed_output_is_provider_unknown<P: CartPolePhysics>() {
         .expect("valid malformed-output test reset");
     let before = env.states.clone();
 
-    let error = match env.step(action()) {
-        Ok(_) => panic!("malformed provider output unexpectedly returned a step"),
-        Err(error) => error,
+    let Err(error) = env.step(action()) else {
+        panic!("malformed provider output unexpectedly returned a step")
     };
     match error {
         GymnasiumError::EnvironmentOperationError {
@@ -385,9 +384,8 @@ fn assert_malformed_output_is_provider_unknown<P: CartPolePhysics>() {
     );
     assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
 
-    let retry = match env.step(action()) {
-        Ok(_) => panic!("provider-unknown host env unexpectedly retried"),
-        Err(error) => error,
+    let Err(retry) = env.step(action()) else {
+        panic!("provider-unknown host env unexpectedly retried")
     };
     assert!(matches!(
         retry,
@@ -409,7 +407,7 @@ fn malformed_short_and_long_provider_outputs_are_typed_before_indexing() {
 #[test]
 fn non_finite_provider_output_is_typed_before_state_commit() {
     let mut env = CartPoleCubeVectorEnv::<NonFinitePhysics>::new(
-        super::CartPoleConfig::default(),
+        CartPoleConfig::default(),
         2,
         VectorAutoResetMode::Disabled,
     )
@@ -418,9 +416,8 @@ fn non_finite_provider_output_is_typed_before_state_commit() {
         .expect("valid non-finite-output test reset");
     let before = env.states.clone();
 
-    let error = match env.step(action()) {
-        Ok(_) => panic!("non-finite provider output unexpectedly returned a step"),
-        Err(error) => error,
+    let Err(error) = env.step(action()) else {
+        panic!("non-finite provider output unexpectedly returned a step")
     };
     assert!(matches!(
         error,
@@ -440,7 +437,7 @@ fn non_finite_provider_output_is_typed_before_state_commit() {
 #[test]
 fn provider_output_beyond_the_f32_range_is_typed_before_state_commit() {
     let mut env = CartPoleCubeVectorEnv::<OverflowingPhysics>::new(
-        super::CartPoleConfig::default(),
+        CartPoleConfig::default(),
         2,
         VectorAutoResetMode::Disabled,
     )
@@ -449,9 +446,8 @@ fn provider_output_beyond_the_f32_range_is_typed_before_state_commit() {
         .expect("valid overflow-output test reset");
     let before = env.states.clone();
 
-    let error = match env.step(action()) {
-        Ok(_) => panic!("an infinite observation was published"),
-        Err(error) => error,
+    let Err(error) = env.step(action()) else {
+        panic!("an infinite observation was published")
     };
     assert!(
         error.to_string().contains("x_dot[1] outside the f32"),
@@ -477,7 +473,7 @@ fn default_try_step_contains_legacy_provider_panic_without_cpu_jit() {
 #[test]
 fn host_cartpole_step_reuses_all_input_scratch_vectors() {
     let mut env = CartPoleCubeVectorEnv::<EchoPhysics>::new(
-        super::CartPoleConfig::default(),
+        CartPoleConfig::default(),
         2,
         VectorAutoResetMode::Disabled,
     )
@@ -557,9 +553,8 @@ fn host_cartpole_contains_custom_physics_panic_before_state_commit() {
         .expect("valid panic-provider test reset");
     let before = env.states.clone();
 
-    let error = match env.step(action()) {
-        Ok(_) => panic!("provider panic unexpectedly returned a step"),
-        Err(error) => error,
+    let Err(error) = env.step(action()) else {
+        panic!("provider panic unexpectedly returned a step")
     };
     match error {
         GymnasiumError::EnvironmentOperationError {
@@ -579,9 +574,8 @@ fn host_cartpole_contains_custom_physics_panic_before_state_commit() {
         "provider panic must stick to the host health owner"
     );
 
-    let second_step = match env.step(action()) {
-        Ok(_) => panic!("provider-unknown host env unexpectedly stepped"),
-        Err(error) => error,
+    let Err(second_step) = env.step(action()) else {
+        panic!("provider-unknown host env unexpectedly stepped")
     };
     assert!(matches!(
         second_step,
@@ -591,9 +585,8 @@ fn host_cartpole_contains_custom_physics_panic_before_state_commit() {
             ..
         }
     ));
-    let reset = match env.reset(VectorResetOptions::default()) {
-        Ok(_) => panic!("provider-unknown host env unexpectedly reset"),
-        Err(error) => error,
+    let Err(reset) = env.reset(VectorResetOptions::default()) else {
+        panic!("provider-unknown host env unexpectedly reset")
     };
     assert!(matches!(
         reset,
@@ -625,9 +618,8 @@ fn host_cartpole_classifies_custom_physics_error_as_provider_unknown() {
         .expect("valid error-provider test reset");
     let before = env.states.clone();
 
-    let error = match env.step(action()) {
-        Ok(_) => panic!("provider error unexpectedly returned a step"),
-        Err(error) => error,
+    let Err(error) = env.step(action()) else {
+        panic!("provider error unexpectedly returned a step")
     };
     match error {
         GymnasiumError::EnvironmentOperationError {
@@ -642,9 +634,8 @@ fn host_cartpole_classifies_custom_physics_error_as_provider_unknown() {
         "provider error must not commit host state"
     );
     assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
-    let second_step = match env.step(action()) {
-        Ok(_) => panic!("provider-unknown host env unexpectedly stepped"),
-        Err(error) => error,
+    let Err(second_step) = env.step(action()) else {
+        panic!("provider-unknown host env unexpectedly stepped")
     };
     assert!(matches!(
         second_step,
@@ -654,9 +645,8 @@ fn host_cartpole_classifies_custom_physics_error_as_provider_unknown() {
             ..
         }
     ));
-    let reset = match env.reset(VectorResetOptions::default()) {
-        Ok(_) => panic!("provider-unknown host env unexpectedly reset"),
-        Err(error) => error,
+    let Err(reset) = env.reset(VectorResetOptions::default()) else {
+        panic!("provider-unknown host env unexpectedly reset")
     };
     assert!(matches!(
         reset,
@@ -689,9 +679,8 @@ fn host_cartpole_post_commit_failure_is_poisoned_and_terminally_gated() {
         .expect("valid post-commit failure test reset");
     env.fail_post_commit_after_worker = Some(0);
 
-    let error = match env.step(action()) {
-        Ok(_) => panic!("injected post-commit failure unexpectedly returned a step"),
-        Err(error) => error,
+    let Err(error) = env.step(action()) else {
+        panic!("injected post-commit failure unexpectedly returned a step")
     };
     assert!(matches!(
         error,
@@ -704,9 +693,8 @@ fn host_cartpole_post_commit_failure_is_poisoned_and_terminally_gated() {
     assert_eq!(env.disposition(), MutationDisposition::Poisoned);
 
     env.fail_post_commit_after_worker = None;
-    let retry = match env.step(action()) {
-        Ok(_) => panic!("a poisoned host env unexpectedly retried the provider"),
-        Err(error) => error,
+    let Err(retry) = env.step(action()) else {
+        panic!("a poisoned host env unexpectedly retried the provider")
     };
     assert!(matches!(
         retry,
@@ -716,9 +704,8 @@ fn host_cartpole_post_commit_failure_is_poisoned_and_terminally_gated() {
             ..
         }
     ));
-    let reset = match env.reset(VectorResetOptions::default()) {
-        Ok(_) => panic!("a poisoned host env unexpectedly reset"),
-        Err(error) => error,
+    let Err(reset) = env.reset(VectorResetOptions::default()) else {
+        panic!("a poisoned host env unexpectedly reset")
     };
     assert!(matches!(
         reset,
@@ -746,9 +733,8 @@ fn host_cartpole_post_commit_panics_are_poisoned_at_every_batch_position() {
             .expect("valid post-commit panic test reset");
         env.panic_post_commit_after_worker = Some(worker_index);
 
-        let error = match env.step(action_for(3)) {
-            Ok(_) => panic!("injected post-commit panic unexpectedly returned a step"),
-            Err(error) => error,
+        let Err(error) = env.step(action_for(3)) else {
+            panic!("injected post-commit panic unexpectedly returned a step")
         };
         assert!(matches!(
             error,

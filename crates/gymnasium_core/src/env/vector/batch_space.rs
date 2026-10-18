@@ -18,6 +18,14 @@ pub struct BatchSpace<S> {
 }
 
 impl<S> BatchSpace<S> {
+    /// Repeat `single` across a leading dimension of `num_envs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] when `num_envs` is zero,
+    /// [`GymnasiumError::SpaceError`] when `single` has no fixed tensor shape, and
+    /// [`GymnasiumError::ValueError`] when the batched shape's rank overflows or its storage
+    /// cannot be reserved.
     pub fn new<A, T>(single: S, num_envs: usize) -> Result<Self>
     where
         A: DType,

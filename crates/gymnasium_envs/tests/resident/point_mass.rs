@@ -38,12 +38,12 @@ fn pm_scalar_step(state: [f32; 4], a: [f32; 2]) -> ([f32; 4], f32) {
 }
 
 fn read_f32(h: cubecl::server::Handle) -> Vec<f32> {
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     f32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }
 
 fn read_u32(h: cubecl::server::Handle) -> Vec<u32> {
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     u32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }
 
@@ -144,7 +144,7 @@ fn resident_point_mass_reset_obs_is_ring_state() {
 fn resident_point_mass_matches_scalar_oracle() {
     let mut env = PointMass::new(1, 123);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     let obs0 = read_lease_f32(env.obs_packed_buffer());
     let mut oracle = [obs0[0], obs0[1], obs0[2], obs0[3]];
@@ -190,7 +190,7 @@ fn resident_point_mass_matches_scalar_oracle() {
 fn resident_point_mass_truncates_at_step_cap_and_autoresets() {
     let mut env = PointMass::new(1, 17);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     for step_i in 0..PointMass::MAX_EPISODE_STEPS {
         let step = env
@@ -231,7 +231,7 @@ fn resident_point_mass_validates_actions_per_dimension() {
     let n = 2usize;
     let mut env = PointMass::new(n, 43);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let before = read_lease_f32(env.obs_packed_buffer());
 
     // In-bounds per dim (dim 1 exceeds dim 0's bound — legal there).
@@ -266,7 +266,7 @@ fn resident_point_mass_is_run_to_run_deterministic() {
         let n = 4usize;
         let mut env = PointMass::new(n, 31);
         env.reset();
-        let client = Rt::client(&Default::default());
+        let client = Rt::client(&Dev::default());
         let mut trace: Vec<u8> = Vec::new();
         for i in 0..60usize {
             let base = (i % 3) as f32 - 1.0; // -1.0, 0.0, 1.0, ...
@@ -309,7 +309,7 @@ fn resident_point_mass_tiles_beyond_one_workgroup() {
         "the last tiled lane must draw a valid ring init state, got {last:?}"
     );
 
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let dstep = env
         .step_device(thrust(&client, &vec![0.0f32; n * 2]))
         .expect("typed resident step");

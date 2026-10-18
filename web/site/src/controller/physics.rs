@@ -206,7 +206,7 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
     if obs.iter().any(|v| !v.is_finite()) || values.iter().any(|v| !v.is_finite()) {
         return false;
     }
-    match env {
+    let success = match env {
         "cartpoleswingup" if obs.len() == 5 && values.len() == SWING_UP.len() => {
             let [x, x_dot, cos, sin, theta_dot] = [obs[0], obs[1], obs[2], obs[3], obs[4]];
             let [pump_gain, capture_cos, angle_gain, rate_gain, center_gain] =
@@ -291,6 +291,12 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
             true
         }
         _ => false,
+    };
+    if success && action.iter().all(|value| value.is_finite()) {
+        true
+    } else {
+        action.clear();
+        false
     }
 }
 
@@ -454,11 +460,23 @@ mod tests {
     fn malformed_inputs_fail_with_an_empty_action() {
         let mut action = vec![42.0];
         assert!(!act("reacher", &[0.0; 14], &[0.0; 4], &mut action));
-        assert!(action.is_empty());
+        assert_eq!(action, [] as [f32; 0]);
         assert!(!act("pusher", &[f32::NAN; 10], &[0.0; 4], &mut action));
-        assert!(action.is_empty());
+        assert_eq!(action, [] as [f32; 0]);
         assert!(!act("lander", &[0.0; 8], &[0.0; 5], &mut action));
-        assert!(action.is_empty());
+        assert_eq!(action, [] as [f32; 0]);
+    }
+
+    #[test]
+    fn finite_extreme_observations_fail_with_an_empty_action() {
+        let mut action = vec![42.0];
+        assert!(!act(
+            "pusher",
+            &[0.0, 0.0, 0.0, 0.0, -f32::MAX, 0.0, 0.0, 0.0, f32::MAX, 0.0,],
+            &[0.18, 1.7, 1.3, 0.86],
+            &mut action,
+        ));
+        assert_eq!(action, [] as [f32; 0]);
     }
 
     #[test]

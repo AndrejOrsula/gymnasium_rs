@@ -29,10 +29,7 @@ use std::{
 
 use gymnasium_tui::{
     rendering::{Buffer, Rect, clear_area},
-    runner::{
-        RunnerAction, RunnerConfig, RunnerMode, RunnerState, TerminalApp, run_stdout,
-        validate_stdout_terminal,
-    },
+    runner::{RunnerAction, RunnerConfig, RunnerMode, RunnerState, TerminalApp},
 };
 
 use self::{
@@ -46,6 +43,7 @@ use crate::{
     CliError, CliResult, ViewRender, WatchFormat, WatchRequest,
     formatting::escape_terminal_text,
     picture::{color_mode, pixel_mode},
+    run_terminal_app,
 };
 
 const REPLAY_INTERVAL: Duration = Duration::from_millis(250);
@@ -127,7 +125,7 @@ pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
 
     let file = File::open(request.path)?;
     let reader = BufReader::new(file);
-    let mut app = match format {
+    let app = match format {
         WatchFormat::Trajectory => WatchApp::Trajectory(Box::new(
             TrajectoryWatch::from_reader_with_limits(reader, limits)?
                 .with_picture(replay_picture(&request)),
@@ -139,9 +137,7 @@ pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
         WatchFormat::Arrow => unreachable!("Arrow returns before constructing a replay app"),
     };
 
-    validate_stdout_terminal().map_err(|error| CliError::unsupported(error.to_string()))?;
-    run_stdout(&mut app, RunnerConfig::default())
-        .map_err(|error| CliError::unsupported(error.to_string()))
+    run_terminal_app(RunnerConfig::default(), || Ok(app))
 }
 
 /// `watch` always runs in a terminal, so unset or `auto` colour is detected, as in interactive

@@ -79,6 +79,72 @@ pub(crate) fn validate_params_and_state<S: ClassicState>(
     }
 }
 
+/// The scalar `ParameterizedEnv::validate_params` rule: schema domain, the set's own validation,
+/// and no change to a `Static` field.
+pub(crate) fn validate_write<P: EnvParams>(current: &P, next: &P) -> GymnasiumResult<()> {
+    let schema = P::schema();
+    let values = next.to_values();
+    schema.check_values(&values)?;
+    next.validate()?;
+    let current = current.to_values();
+    schema.check_values(&current)?;
+    for ((field, value), previous) in schema.fields().iter().zip(values).zip(current) {
+        if !field.mutability.is_dynamic() && value != previous {
+            return Err(GymnasiumError::ValueError(format!(
+                "parameter `{}` is static and is fixed at construction",
+                field.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A reset request for an environment whose configured initial state stands in for a missing
+/// requested one, decoded and validated but not yet published.
+#[cfg(feature = "rapier")]
+pub(crate) struct ConfiguredReset<'a, S: ClassicState> {
+    /// The current parameters with the request's partial map applied.
+    pub(crate) params: S::Params,
+    /// Whether the request carried a parameter map.
+    pub(crate) params_supplied: bool,
+    /// The requested state, else the configured one.
+    pub(crate) state: Option<S>,
+    pub(crate) seed: Option<u64>,
+    pub(crate) tag: Option<&'a str>,
+}
+
+/// Decode and validate a scalar reset request against `current` parameters, falling back to the
+/// `configured` initial state when the request names none.
+///
+/// The order is part of the contract: reserved-key decoding, the partial parameter map, the
+/// `initial_state` shape, then [`validate_params_and_state`] on the resulting pair.
+#[cfg(feature = "rapier")]
+pub(crate) fn decode_configured_reset<S: ClassicState>(
+    options: &ResetOptions,
+    current: S::Params,
+    configured: Option<S>,
+) -> GymnasiumResult<ConfiguredReset<'_, S>> {
+    let request = options.native_scalar_reset()?;
+    let mut params = current;
+    if let Some(map) = request.params {
+        params.apply_map(map, true)?;
+    }
+    let requested = request
+        .initial_state
+        .as_deref()
+        .map(S::from_values)
+        .transpose()?;
+    let state = requested.or(configured);
+    validate_params_and_state(&params, state)?;
+    Ok(ConfiguredReset {
+        params,
+        params_supplied: request.params.is_some(),
+        state,
+        seed: request.seed,
+        tag: request.tag,
+    })
+}
+
 /// A scalar reset request that has been decoded and validated but not yet published.
 pub(crate) struct ResetCandidate<'a, S, P> {
     seed: Option<u64>,

@@ -16,7 +16,8 @@ use crate::classic_control::contract::{ClassicState, decode_reset_request, reset
 use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use crate::classic_control::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, observation, seeded_rng,
+    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation,
+    scene_before_reset, seeded_rng, step_before_reset,
 };
 
 pub const BLACKJACK_ID: &str = "rs/toy_text/blackjack";
@@ -30,7 +31,7 @@ const PARAM_FIELDS: &[ParamField] = &[
 ];
 
 /// Blackjack's rule switches. Both are dynamic; `sab` takes precedence over `natural`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlackjackParams {
     pub natural: bool,
     pub sab: bool,
@@ -105,6 +106,13 @@ impl BlackjackState {
         }
     }
 
+    /// Encodes the public `[player_sum, dealer_upcard, usable_ace]` observation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// rank-1 shape, which always equals the value count, so this does not fail in
+    /// practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([
             f64::from(self.player_sum),
@@ -258,6 +266,7 @@ impl BlackjackConfig {
 
 impl_classic_config!(BlackjackConfig, BlackjackState, BlackjackParams);
 
+#[derive(Debug)]
 pub struct BlackjackEnv {
     cfg: BlackjackConfig,
     action_space: DiscreteSpace,
@@ -273,10 +282,23 @@ impl BlackjackEnv {
     }
 
     /// Build a one-element action tensor: `0` sticks and `1` requests a hit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// one-element shape, which cannot happen for a single value. The value is not
+    /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
         discrete_action(action)
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(BLACKJACK_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(BLACKJACK_MAX_EPISODE_STEPS)?
@@ -311,7 +333,7 @@ impl BlackjackEnv {
                 state.dealer_upcard,
                 u8::from(state.player_usable_ace)
             ),
-            None => "Blackjack <needs reset>".to_string(),
+            None => needs_reset_text("Blackjack"),
         }
     }
 }
@@ -354,9 +376,7 @@ impl Env for BlackjackEnv {
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_discrete_action(&self.action_space, &action, "Blackjack")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("Blackjack step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("Blackjack"))?;
         let step = <Self as LaneDynamics>::step_lane(
             &self.cfg.params,
             state,
@@ -404,11 +424,7 @@ impl Env for BlackjackEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "Blackjack scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("Blackjack"))?;
                 scene_from_observation(&observation_values(state), None).ok_or_else(|| {
                     GymnasiumError::EnvLifecycleError(
                         "Blackjack scene could not be built".to_string(),
@@ -431,27 +447,8 @@ fn observation_values(state: BlackjackState) -> [f32; 3] {
     ]
 }
 
-impl ParameterizedEnv for BlackjackEnv {
-    type Params = BlackjackParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        BlackjackState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    BlackjackEnv, BlackjackState, BlackjackParams
 }
 
 impl LaneDynamics for BlackjackEnv {
@@ -543,7 +540,7 @@ impl LaneDynamics for BlackjackEnv {
     }
 
     fn scene(_params: &Self::Params, state: &Self::State) -> Scene {
-        scene_from_observation(&observation_values(*state), None).expect("valid Blackjack scene")
+        draw_scene(observation_values(*state))
     }
 }
 
@@ -597,6 +594,12 @@ pub(crate) fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Opt
     {
         return None;
     }
+    Some(draw_scene([player_sum, dealer_upcard, usable_ace]))
+}
+
+/// Draw the scene of an observation `scene_from_observation` accepts; a live state's
+/// observation always qualifies.
+fn draw_scene([player_sum, dealer_upcard, usable_ace]: [f32; 3]) -> Scene {
     let green = [7, 99, 36, 255];
     let white = [255, 255, 255, 255];
     let red = [190, 45, 45, 255];
@@ -652,12 +655,18 @@ pub(crate) fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Opt
             color: [20, 20, 20, 255],
         });
     }
-    Some(Scene {
+    Scene {
         primitives,
         aspect_ratio: 1.2,
-    })
+    }
 }
 
+/// Registers [`BlackjackEnv`] under [`BLACKJACK_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`BlackjackEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<BlackjackEnv>(BlackjackEnv::spec()?)
 }
@@ -665,7 +674,6 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gymnasium_core::Env;
     use rand::SeedableRng;
 
     fn hand_state(

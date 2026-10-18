@@ -205,17 +205,21 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
     for descriptor in catalog.host_descriptors().unwrap() {
         let env_id = descriptor.id();
         let (expected_width, expected_height) = match env_id {
-            CART_POLE_ID | MOUNTAIN_CAR_ID | MOUNTAIN_CAR_CONTINUOUS_ID => (600, 400),
-            PENDULUM_ID | ACROBOT_ID => (500, 500),
-            POINT_MASS_ID | FLAPPY_ID => (400, 400),
-            "rs/toy_text/frozen_lake" => (400, 400),
+            CART_POLE_ID
+            | MOUNTAIN_CAR_ID
+            | MOUNTAIN_CAR_CONTINUOUS_ID
+            | "rs/classic_control/cart_pole_swing_up"
+            | "rs/physics/lander"
+            | "rs/physics/lander_continuous" => (600, 400),
+            PENDULUM_ID
+            | ACROBOT_ID
+            | "rs/toy_text/grid_world"
+            | "rs/physics/reacher"
+            | "rs/physics/pusher" => (500, 500),
+            POINT_MASS_ID | FLAPPY_ID | "rs/toy_text/frozen_lake" => (400, 400),
             "rs/toy_text/cliff_walking" => (1200, 400),
             "rs/toy_text/taxi" => (550, 350),
             "rs/toy_text/blackjack" => (600, 500),
-            "rs/toy_text/grid_world" => (500, 500),
-            "rs/classic_control/cart_pole_swing_up" => (600, 400),
-            "rs/physics/lander" | "rs/physics/lander_continuous" => (600, 400),
-            "rs/physics/reacher" | "rs/physics/pusher" => (500, 500),
             other => panic!("missing RGB dimensions for {other}"),
         };
         let config = NativeEnvConfig::new(env_id)
@@ -251,7 +255,10 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             "{env_id}"
         );
         assert!(
-            data.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]),
+            data.as_chunks::<3>()
+                .0
+                .iter()
+                .any(|&pixel| pixel != [0, 0, 0]),
             "{env_id} is blank"
         );
         if matches!(
@@ -265,7 +272,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
                 | FLAPPY_ID
         ) {
             assert!(
-                data.chunks_exact(3).any(|pixel| pixel == [0, 0, 0]),
+                data.as_chunks::<3>().0.contains(&[0, 0, 0]),
                 "{env_id} lacks black background"
             );
         }
@@ -295,7 +302,12 @@ fn host_cart_pole_vector_rgb_returns_one_frame_per_lane() {
             panic!("host vector lane must return RGB pixels");
         };
         assert_eq!((width, height), (600, 400));
-        assert!(data.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]));
+        assert!(
+            data.as_chunks::<3>()
+                .0
+                .iter()
+                .any(|&pixel| pixel != [0, 0, 0])
+        );
     }
     env.close().unwrap();
 }
@@ -465,10 +477,6 @@ fn unknown_render_modes_are_rejected_before_construction_with_exact_diagnostics(
 
 #[test]
 fn every_classic_control_env_renders_its_own_labelled_text() {
-    // Each env is checked for its own label and for a numeric field, so an empty
-    // string, a constant, or another env's output all fail.
-    let catalog = NativeEnvCatalog::new().unwrap();
-
     fn label_for(env_id: &str) -> &'static str {
         match env_id {
             CART_POLE_ID => "CartPole x=",
@@ -517,6 +525,10 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             ),
         }
     }
+
+    // Each env is checked for its own label and for a numeric field, so an empty
+    // string, a constant, or another env's output all fail.
+    let catalog = NativeEnvCatalog::new().unwrap();
 
     // Discrete and continuous families construct through different doors, so
     // both are walked from the catalog's own id lists rather than a hand-kept

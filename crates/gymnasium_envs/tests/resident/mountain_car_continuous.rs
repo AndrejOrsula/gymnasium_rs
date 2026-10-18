@@ -35,12 +35,12 @@ fn mcc_scalar_step(pos: f32, vel: f32, a0: f32) -> (f32, f32, f32, bool) {
 }
 
 fn read_f32(h: cubecl::server::Handle) -> Vec<f32> {
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     f32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }
 
 fn read_u32(h: cubecl::server::Handle) -> Vec<u32> {
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     u32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }
 
@@ -107,7 +107,7 @@ fn resident_mcc_reset_obs_is_pos_vel_in_bounds() {
 fn resident_mcc_matches_scalar_oracle_to_goal() {
     let mut env = MountainCar::new(1, 123);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     let obs0 = read_lease_f32(env.obs_packed_buffer());
     let (mut opos, mut ovel) = (obs0[0], obs0[1]);
@@ -206,7 +206,7 @@ fn resident_mcc_matches_scalar_oracle_to_goal() {
 fn resident_mcc_distinguishes_step_cap_from_goal() {
     let mut env = MountainCar::new(1, 17);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     for step_i in 0..999usize {
         let step = env
@@ -248,7 +248,7 @@ fn resident_mcc_distinguishes_step_cap_from_goal() {
 fn resident_mcc_reports_a_goal_on_the_capped_step_as_terminated_and_truncated() {
     let mut env = MountainCar::new(1, 17);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     for _ in 0..998usize {
         let step = env
@@ -292,11 +292,11 @@ fn resident_mcc_is_run_to_run_deterministic() {
         let n = 4usize;
         let mut env = MountainCar::new(n, 31);
         env.reset();
-        let client = Rt::client(&Default::default());
+        let client = Rt::client(&Dev::default());
         let mut trace: Vec<u8> = Vec::new();
         for i in 0..60usize {
             let base = (i % 3) as f32 - 1.0; // -1.0, 0.0, 1.0, ...
-            let acts = vec![base, -base, 0.5, -0.5];
+            let acts = [base, -base, 0.5, -0.5];
             let dstep = env
                 .step_device(force(&client, &acts))
                 .expect("typed resident step");
@@ -330,7 +330,7 @@ fn resident_mcc_tiles_beyond_one_workgroup() {
         "the last tiled lane must draw a valid init state, got ({last_pos}, {last_vel})"
     );
 
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let dstep = env
         .step_device(force(&client, &vec![1.0f32; n]))
         .expect("typed resident step");

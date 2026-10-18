@@ -39,9 +39,8 @@ fn action_lease(handle: Handle, shape: Vec<usize>) -> gymnasium_core::GymnasiumR
 
 #[test]
 fn resident_constructor_is_fallible_and_device_explicit() {
-    let error = match CartPole::try_new(0, 1) {
-        Err(error) => error,
-        Ok(_) => panic!("zero resident lanes must be rejected without initializing a provider"),
+    let Err(error) = CartPole::try_new(0, 1) else {
+        panic!("zero resident lanes must be rejected without initializing a provider")
     };
     assert!(error.to_string().contains("num_envs must be at least 1"));
 
@@ -50,9 +49,8 @@ fn resident_constructor_is_fallible_and_device_explicit() {
 
     let render_width = CartPole::RENDER_C * CartPole::RENDER_H * CartPole::RENDER_W;
     let too_many_for_render = (u32::MAX as usize / render_width) + 1;
-    let error = match CartPole::try_new(too_many_for_render, 1) {
-        Err(error) => error,
-        Ok(_) => panic!("render launch counts beyond u32 must fail before allocating"),
+    let Err(error) = CartPole::try_new(too_many_for_render, 1) else {
+        panic!("render launch counts beyond u32 must fail before allocating")
     };
     assert!(
         error.to_string().contains("CartPole render element count")
@@ -148,7 +146,7 @@ fn resident_host_actions_are_checked_atomically() {
     let n = 4usize;
     let mut env = CartPole::new(n, 43);
     env.reset_device();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
     let before = read(obs_handle(&env));
 
@@ -188,7 +186,7 @@ fn resident_obs_packed_buffer_matches_per_dim_state() {
     assert_eq!(lease.shape(), &[n, CartPole::OBS_DIM]);
     assert_eq!(lease.dtype(), DeviceDType::F32);
     assert_eq!(lease.device(), &Dev::default());
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let packed = f32::from_bytes(&client.read_one_unchecked(lease.into_handle())).to_vec();
     assert_eq!(packed.len(), n * 4, "packed obs must be [N, OBS_DIM]");
 
@@ -214,7 +212,7 @@ fn resident_step_device_advances_from_device_action_lease() {
     let n = 4usize;
     let mut env = CartPole::new(n, 3);
     let _ = env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     let read = |h| f32::from_bytes(&client.read_one_unchecked(h)).to_vec();
     let obs_before = read(obs_handle(&env));
@@ -256,7 +254,7 @@ fn resident_typed_pixel_step_rejects_wrong_actions_without_mutation() {
     let n = 4usize;
     let mut env = CartPole::new(n, 29);
     let _ = env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
     let before = read(obs_handle(&env));
 
@@ -278,7 +276,7 @@ fn resident_typed_pixel_step_rejects_wrong_actions_without_mutation() {
     );
 
     let mut invalid_offset_action = client.create_from_slice(u32::as_bytes(&vec![1u32; n]));
-    invalid_offset_action.offset_start = Some((n * core::mem::size_of::<u32>() + 1) as u64);
+    invalid_offset_action.offset_start = Some((n * size_of::<u32>() + 1) as u64);
     let error = action_lease(invalid_offset_action, vec![n])
         .expect_err("invalid raw handle offsets must fail without arithmetic underflow");
     assert!(
@@ -337,7 +335,7 @@ fn resident_typed_pixel_buffers_preserve_transport_metadata() {
     let n = 2usize;
     let mut env = CartPole::new(n, 37);
     let _ = env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     let render = ResidentPixelEnv::render_packed_buffer(&env)
         .expect("resident render metadata must match allocation");
@@ -446,7 +444,7 @@ fn resident_render_encodes_cart_position() {
     let (c, h, w) = (CartPole::RENDER_C, CartPole::RENDER_H, CartPole::RENDER_W);
     let mut env = CartPole::new(n, 1);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
 
     let img0 = read(render_handle(&env));
@@ -497,7 +495,7 @@ fn resident_render_2d_grid_covers_all_lanes() {
     let (c, h, w) = (CartPole::RENDER_C, CartPole::RENDER_H, CartPole::RENDER_W);
     let mut env = CartPole::new(n, 2);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let img = f32::from_bytes(&client.read_one_unchecked(render_handle(&env))).to_vec();
 
     assert_eq!(img.len(), n * c * h * w);
@@ -529,7 +527,7 @@ fn resident_signal_lease_shares_the_step_handle_until_the_step_drops() {
 
     let mut env = CartPole::new(3, 7);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let action = action_lease(
         client.create_from_slice(u32::as_bytes(&[1u32, 0, 1])),
         vec![3],

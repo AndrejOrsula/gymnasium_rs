@@ -50,7 +50,7 @@ pub enum ScalarSeriesError {
 }
 
 /// Result of attempting to append one sample.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushOutcome {
     Accepted,
     RejectedNonFinite,
@@ -80,6 +80,14 @@ pub struct ScalarSeries {
 }
 
 impl ScalarSeries {
+    /// Creates an empty series with [`DEFAULT_RECENT_CAPACITY`] and
+    /// [`DEFAULT_HISTORY_CAPACITY`].
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: it panics only if the default capacities violate the
+    /// [`Self::with_capacities`] minimums (recent at least one, history at least
+    /// two), which the constants satisfy.
     #[must_use]
     pub fn new(key: SeriesKey, label: impl Into<String>) -> Self {
         Self::with_capacities(
@@ -91,6 +99,15 @@ impl ScalarSeries {
         .expect("default capacities are valid")
     }
 
+    /// Creates an empty series with explicit recent-ring and decimated-history
+    /// capacities.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScalarSeriesError::RecentCapacityTooSmall`] if
+    /// `recent_capacity` is zero, or
+    /// [`ScalarSeriesError::HistoryCapacityTooSmall`] if `history_capacity` is
+    /// less than two. The recent capacity is checked first.
     pub fn with_capacities(
         key: SeriesKey,
         label: impl Into<String>,
@@ -183,6 +200,12 @@ impl ScalarSeries {
     }
 
     /// Appends one finite sample with an exactly increasing `u64` x coordinate.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: it panics only if the recent ring were full yet
+    /// empty, which the constructor's `recent_capacity >= 1` invariant rules
+    /// out.
     pub fn push(&mut self, x: u64, value: f64) -> PushOutcome {
         if !value.is_finite() {
             self.non_finite_warnings = self.non_finite_warnings.saturating_add(1);
@@ -208,23 +231,26 @@ impl ScalarSeries {
             self.push_history(displaced);
         }
         self.recent.push_back(sample);
-        self.bounds = Some(match self.bounds {
-            Some((minimum, maximum)) => (minimum.min(value), maximum.max(value)),
-            None => (value, value),
-        });
+        self.bounds = Some(self.bounds.map_or((value, value), |(minimum, maximum)| {
+            (minimum.min(value), maximum.max(value))
+        }));
         PushOutcome::Accepted
     }
 
     /// Returns sorted, non-overlapping decimated history followed by recent data.
     #[must_use]
     pub fn points(&self) -> Vec<ScalarPoint> {
+        self.points_iter().copied().collect()
+    }
+
+    /// Borrows stored points in sorted, non-overlapping history/recent order.
+    pub(crate) fn points_iter(&self) -> impl Iterator<Item = &ScalarPoint> + '_ {
         let recent_start = self.recent.front().map(|sample| sample.point.x);
         self.history
             .iter()
-            .filter(|sample| recent_start.is_none_or(|x| sample.point.x < x))
+            .filter(move |sample| recent_start.is_none_or(|x| sample.point.x < x))
             .chain(self.recent.iter())
-            .map(|sample| sample.point)
-            .collect()
+            .map(|sample| &sample.point)
     }
 
     pub fn recent_points(&self) -> impl Iterator<Item = ScalarPoint> + '_ {

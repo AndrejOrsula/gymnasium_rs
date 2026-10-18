@@ -96,7 +96,7 @@ impl Adapter {
 }
 
 /// One registered WebGPU device, shared by every resident batch built on its adapter.
-pub struct Connection {
+pub(crate) struct Connection {
     pub device: WgpuDevice,
     /// The adapter's self-description; browsers may leave it empty.
     pub label: String,
@@ -105,7 +105,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn failure(&self) -> Option<String> {
+    pub(crate) fn failure(&self) -> Option<String> {
         self.failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -148,7 +148,7 @@ async fn request_adapter(
 /// The connection for `adapter`, requesting the adapter and its device on first use, and again
 /// once the cached device has failed (lost, or hit an uncaptured error). Every failure is an
 /// error, never a panic: CubeCL's own adapter selection panics when none exists.
-pub async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> {
+pub(crate) async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> {
     let healthy = |connection: &Rc<Connection>| connection.failure().is_none();
     if let Some(connection) = CONNECTIONS.with(|slots| slots.borrow()[adapter.index()].clone())
         && healthy(&connection)
@@ -235,7 +235,7 @@ pub async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> {
 }
 
 /// One step's host copy: every lane's state row, then its transition signals.
-pub struct Readback {
+pub(crate) struct Readback {
     pub observations: Vec<f32>,
     pub rewards: Vec<f32>,
     pub terminated: Vec<bool>,
@@ -246,7 +246,7 @@ pub struct Readback {
 }
 
 /// One catalog row's resident twin.
-pub enum ResidentBatch {
+pub(crate) enum ResidentBatch {
     CartPole(WgpuResidentCartPole),
     MountainCar(WgpuResidentMountainCar),
     Acrobot(WgpuResidentAcrobot),
@@ -291,7 +291,7 @@ macro_rules! each {
 impl ResidentBatch {
     /// Build `lanes` lanes of the row `short_name` (a page short name) on `device` at the schema
     /// defaults, seeded with `seed`, and reset them.
-    pub fn new(
+    pub(crate) fn new(
         short_name: &str,
         lanes: usize,
         seed: u64,
@@ -319,7 +319,7 @@ impl ResidentBatch {
     }
 
     /// Values in one lane's state row: the observation, or for Flappy its pixel frame.
-    pub fn row_width(&self) -> usize {
+    pub(crate) fn row_width(&self) -> usize {
         match self {
             Self::CartPole(_) => <WgpuResidentCartPole as ResidentDiscreteEnv>::OBS_DIM,
             Self::MountainCar(_) => <WgpuResidentMountainCar as ResidentDiscreteEnv>::OBS_DIM,
@@ -336,13 +336,16 @@ impl ResidentBatch {
 
     /// Reset every lane on the device. The draw replays the construction's first-episode starts
     /// (keyed by seed, lane and episode), under each lane's current parameters.
-    pub fn reset(&mut self) -> GymnasiumResult<()> {
+    pub(crate) fn reset(&mut self) -> GymnasiumResult<()> {
         each!(self, env, _P => env.try_reset_device())
     }
 
     /// Install each `(lane, values)` pair, values in schema order, with one upload. Every pair is
     /// checked first, so a refusal changes no lane.
-    pub fn set_lanes_params(&mut self, updates: &[(usize, Vec<f64>)]) -> GymnasiumResult<()> {
+    pub(crate) fn set_lanes_params(
+        &mut self,
+        updates: &[(usize, Vec<f64>)],
+    ) -> GymnasiumResult<()> {
         each!(self, env, P => {
             let typed = updates
                 .iter()
@@ -369,7 +372,7 @@ impl ResidentBatch {
     }
 
     /// Read every lane's state row back.
-    pub async fn observe(&self) -> GymnasiumResult<Vec<f32>> {
+    pub(crate) async fn observe(&self) -> GymnasiumResult<Vec<f32>> {
         let state = self.state_lease()?;
         let mut bytes = read(self.device(), vec![state.clone_handle()]).await?;
         Ok(f32s(&bytes.remove(0)))
@@ -378,8 +381,11 @@ impl ResidentBatch {
     /// Step every lane with `actions`: discrete indices for a discrete row, else `[lanes, dims]`
     /// lane-major values inside the action bounds. A wrong length or an out-of-domain value is
     /// refused before any device work, so callers clip first.
-    #[allow(unsafe_code)]
-    pub async fn step(&mut self, actions: &[f32]) -> GymnasiumResult<Readback> {
+    #[expect(
+        unsafe_code,
+        reason = "each arm discharges its row's unchecked-step contract below"
+    )]
+    pub(crate) async fn step(&mut self, actions: &[f32]) -> GymnasiumResult<Readback> {
         // Each arm discharges its row's `step_device_unchecked` contract: the action lease is a
         // fresh allocation (nothing else retains it, so it aliases no environment buffer) made by
         // the environment's own device client, and `discrete_action`/`continuous_action` checked
@@ -468,7 +474,14 @@ async fn read(
     let bytes = client.read_async(handles).await.map_err(|error| {
         GymnasiumError::EnvLifecycleError(format!("CubeCL readback failed: {error:?}"))
     })?;
-    Ok(bytes.into_iter().map(|bytes| bytes.to_vec()).collect())
+    Ok(bytes
+        .into_iter()
+        .map(|bytes| {
+            bytes
+                .try_into_vec::<u8>()
+                .unwrap_or_else(|bytes| bytes.to_vec())
+        })
+        .collect())
 }
 
 fn f32s(bytes: &[u8]) -> Vec<f32> {
@@ -542,7 +555,10 @@ fn continuous_action<E: ResidentContinuousEnv>(
 }
 
 /// Upload `bytes` as a typed lease on `device`.
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "the lease constructor's provider-origin contract is discharged below"
+)]
 fn lease(
     bytes: &[u8],
     shape: Vec<usize>,

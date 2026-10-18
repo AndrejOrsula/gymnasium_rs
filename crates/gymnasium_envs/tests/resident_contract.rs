@@ -28,7 +28,7 @@ mod wgpu {
 
 #[cfg(feature = "cubecl-wgpu")]
 #[test]
-#[allow(deprecated)]
+#[expect(deprecated, reason = "the test pins the deprecated host aliases")]
 fn host_cartpole_aliases_compile_with_distinct_device_resident_name() {
     use gymnasium_core::VectorAutoResetMode;
     use gymnasium_envs::{CartPoleConfig, WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv};

@@ -436,10 +436,10 @@ fn validate_block_span(
     })
 }
 
-fn parse_arrow_message<'a>(
-    metadata: &'a [u8],
+fn parse_arrow_message(
+    metadata: &[u8],
     batch_index: usize,
-) -> GymnasiumResult<arrow_ipc::Message<'a>> {
+) -> GymnasiumResult<arrow_ipc::Message<'_>> {
     let prefix_len = if metadata.len() >= 4 && metadata[..4] == [0xff; 4] {
         8
     } else {
@@ -619,11 +619,9 @@ fn validate_record_batch_descriptors(
                     "values",
                     &mut previous_buffer_end,
                 )?;
-                let required_bytes = row_count
-                    .checked_mul(std::mem::size_of::<u64>())
-                    .ok_or_else(|| {
-                        arrow_block_error(batch_index, "UInt64 buffer length overflows")
-                    })?;
+                let required_bytes = row_count.checked_mul(size_of::<u64>()).ok_or_else(|| {
+                    arrow_block_error(batch_index, "UInt64 buffer length overflows")
+                })?;
                 if value_bytes < required_bytes {
                     return Err(arrow_block_error(
                         batch_index,
@@ -646,11 +644,9 @@ fn validate_record_batch_descriptors(
                     "values",
                     &mut previous_buffer_end,
                 )?;
-                let required_bytes = row_count
-                    .checked_mul(std::mem::size_of::<f64>())
-                    .ok_or_else(|| {
-                        arrow_block_error(batch_index, "Float64 buffer length overflows")
-                    })?;
+                let required_bytes = row_count.checked_mul(size_of::<f64>()).ok_or_else(|| {
+                    arrow_block_error(batch_index, "Float64 buffer length overflows")
+                })?;
                 if value_bytes < required_bytes {
                     return Err(arrow_block_error(
                         batch_index,
@@ -710,9 +706,8 @@ fn validate_record_batch_descriptors(
                 let offset_count = row_count
                     .checked_add(1)
                     .ok_or_else(|| arrow_block_error(batch_index, "Utf8 offset count overflows"))?;
-                let required_offset_bytes = offset_count
-                    .checked_mul(std::mem::size_of::<i32>())
-                    .ok_or_else(|| {
+                let required_offset_bytes =
+                    offset_count.checked_mul(size_of::<i32>()).ok_or_else(|| {
                         arrow_block_error(batch_index, "Utf8 offset buffer length overflows")
                     })?;
                 if offset_bytes < required_offset_bytes {
@@ -799,17 +794,14 @@ fn validate_utf8_offsets(
 ) -> GymnasiumResult<()> {
     let mut previous = 0_usize;
     for offset_index in 0..=row_count {
-        let byte_offset = offset
-            .checked_add(
-                offset_index
-                    .checked_mul(std::mem::size_of::<i32>())
-                    .ok_or_else(|| {
-                        arrow_block_error(batch_index, "Utf8 offset position overflows")
-                    })?,
-            )
-            .ok_or_else(|| arrow_block_error(batch_index, "Utf8 offset position overflows"))?;
+        let byte_offset =
+            offset
+                .checked_add(offset_index.checked_mul(size_of::<i32>()).ok_or_else(|| {
+                    arrow_block_error(batch_index, "Utf8 offset position overflows")
+                })?)
+                .ok_or_else(|| arrow_block_error(batch_index, "Utf8 offset position overflows"))?;
         let byte_end = byte_offset
-            .checked_add(std::mem::size_of::<i32>())
+            .checked_add(size_of::<i32>())
             .ok_or_else(|| arrow_block_error(batch_index, "Utf8 offset position overflows"))?;
         let bytes = body.get(byte_offset..byte_end).ok_or_else(|| {
             arrow_block_error(

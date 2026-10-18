@@ -321,13 +321,14 @@ fn a_rejected_construction_override_constructs_nothing() {
 #[test]
 #[cfg(feature = "cubecl-wgpu")]
 fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
+    use cubecl::wgpu::WgpuDevice;
     use gymnasium_envs::NativeResidentEnvConfig;
 
     let catalog = catalog();
     let cfg = NativeResidentEnvConfig::new("rs/classic_control/flappy", 2, 5)
         .with_param("gravity", 0.9_f64);
     let env = catalog
-        .make_resident_flappy(&cfg, Default::default())
+        .make_resident_flappy(&cfg, WgpuDevice::default())
         .expect("resident Flappy constructs on this host");
     drop(env);
 
@@ -336,7 +337,7 @@ fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
     // builds, because the door chooses the parameter type and a different row would have its
     // override map resolved against the wrong schema.
     let host = NativeResidentEnvConfig::new("rs/classic_control/cart_pole", 2, 5);
-    let Err(error) = catalog.make_resident_flappy(&host, Default::default()) else {
+    let Err(error) = catalog.make_resident_flappy(&host, WgpuDevice::default()) else {
         panic!("a host row is not the resident Flappy row");
     };
     assert!(
@@ -352,7 +353,7 @@ fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
 
     let Err(unknown) = catalog.make_resident_flappy(
         &NativeResidentEnvConfig::new("rs/classic_control/flappy", 2, 5).with_param("nope", 1.0),
-        Default::default(),
+        WgpuDevice::default(),
     ) else {
         panic!("an unknown parameter is refused");
     };

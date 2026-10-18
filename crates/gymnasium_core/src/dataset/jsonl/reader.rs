@@ -23,6 +23,7 @@ use std::{
 /// a rejected header or record cannot admit subsequent episodes under an invalid
 /// batch context. The first error retains its original details and location.
 /// Use [`Self::into_inner`] for inspection or explicit reader reconstruction.
+#[derive(Debug)]
 pub struct JsonlTrajectoryReader<B: BufRead> {
     reader: B,
     line: Vec<u8>,
@@ -36,6 +37,7 @@ pub struct JsonlTrajectoryReader<B: BufRead> {
     pending_metadata: Option<(DatasetMetadata, JsonlRecordLocation)>,
 }
 
+#[derive(Debug)]
 enum JsonlReadFailure {
     Physical,
     Record,
@@ -101,6 +103,10 @@ where
     /// This is the re-read seam for lazily-indexed consumers; it validates the
     /// record payload (including metadata schema versions) but cannot enforce
     /// stream-order rules for a single line.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::parse_line_with_limits`] with [`DatasetLimits::default`].
     pub fn parse_line(line: &str) -> GymnasiumResult<Self> {
         Self::parse_line_with_limits(line, DatasetLimits::default())
     }
@@ -115,6 +121,15 @@ where
     /// by the configured record and structural budgets; custom `O`, `A`, or
     /// `R` deserializers may impose additional allocations outside this
     /// contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::DatasetLimitExceeded`] if the line exceeds a
+    /// record, depth, element, string, tensor, or transition budget, or `limits`
+    /// admits no record (or no episode, for an episode record). Returns
+    /// [`GymnasiumError::ValueError`] if the line is not a valid trajectory
+    /// record, fails tensor or transition validation, or carries an unsupported
+    /// metadata schema version.
     pub fn parse_line_with_limits(
         line: &str,
         limits: impl Into<DatasetLimits>,
@@ -138,11 +153,19 @@ where
 
 impl JsonlTrajectoryReader<BufReader<File>> {
     /// Opens a trajectory JSONL file for buffered streaming reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::IoError`] if the file cannot be opened.
     pub fn open(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
         Self::open_with_limits(path, DatasetLimits::default())
     }
 
     /// Opens a trajectory JSONL file with an explicit resource budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::IoError`] if the file cannot be opened.
     pub fn open_with_limits(
         path: impl AsRef<Path>,
         limits: impl Into<DatasetLimits>,
@@ -284,6 +307,15 @@ where
     /// A metadata record starts a batch and the next metadata record starts the
     /// following batch. EOF returns the active final batch once, then `None`.
     /// A returned error prevents all further record or batch reads on this reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::IoError`] if the underlying reader fails,
+    /// [`GymnasiumError::DatasetLimitExceeded`] if a line or the stream exceeds
+    /// this reader's [`DatasetLimits`], and [`GymnasiumError::ValueError`] if a
+    /// line is not UTF-8 or not a valid trajectory record, an episode appears
+    /// before any metadata, a metadata record has an unsupported schema version,
+    /// or an earlier read already failed.
     pub fn next_batch<O, A, R>(&mut self) -> GymnasiumResult<Option<TrajectoryBatch<O, A, R>>>
     where
         O: serde::de::DeserializeOwned,
@@ -349,6 +381,10 @@ where
     /// the locations and later re-read individual records through
     /// [`JsonlTrajectoryRecord::parse_line`].
     /// A returned error prevents all further record or batch reads on this reader.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::next_batch`].
     pub fn next_record<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedJsonlRecord<O, A, R>>>
     where
         O: serde::de::DeserializeOwned,
@@ -1069,7 +1105,7 @@ mod jsonl_reader_tests {
             reader.next_batch::<i64, i64, f64>().unwrap(),
             Some(expected)
         );
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1143,7 +1179,7 @@ mod jsonl_reader_tests {
         let mut bytes = write_batches(&[&valid]);
         bytes.extend_from_slice(serde_json::to_string(&invalid).unwrap().as_bytes());
         bytes.push(b'\n');
-        let invalid_line = bytes.iter().filter(|byte| **byte == b'\n').count();
+        let invalid_line = bytes.as_slice().lines().count();
         let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
 
         assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(valid));
@@ -1390,7 +1426,7 @@ mod jsonl_reader_tests {
         let mut invalid_metadata = DatasetMetadata::new("future", "rs/test");
         invalid_metadata.schema_version = DATASET_SCHEMA_VERSION + 1;
         let invalid: JsonlRecord<DatasetMetadata, Episode<i64, i64, f64>> =
-            JsonlRecord::Metadata(invalid_metadata.clone());
+            JsonlRecord::Metadata(invalid_metadata);
         let line = serde_json::to_string(&invalid).unwrap();
         let mut reader = JsonlTrajectoryReader::new(Cursor::new(format!("{line}\n")));
         let error = reader.next_record::<i64, i64, f64>().unwrap_err();
@@ -1415,7 +1451,7 @@ mod jsonl_reader_tests {
     #[test]
     fn jsonl_into_inner_returns_the_underlying_reader() {
         let bytes = write_batches(&[&batch("inner", 1, 1.0)]);
-        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes.clone()));
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
         reader.next_record::<i64, i64, f64>().unwrap().unwrap();
         let cursor = reader.into_inner();
         assert!(cursor.position() > 0);

@@ -10,14 +10,17 @@
 
 // The stubs keep the wrappers' exact signatures, receivers and `PyResult`s
 // included, so neither build needs a per-call-site gate.
-#![allow(clippy::unused_self, clippy::unnecessary_wraps)]
+#![expect(
+    clippy::unused_self,
+    clippy::unnecessary_wraps,
+    reason = "the stubs keep the real wrappers' receivers and `PyResult` signatures"
+)]
 
 use std::collections::BTreeMap;
 
 use gymnasium::{EnvSpec, InfoValue, RenderMode};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyAny;
 
 pub(crate) fn envs_unavailable_error() -> PyErr {
     PyRuntimeError::new_err(
@@ -26,7 +29,7 @@ pub(crate) fn envs_unavailable_error() -> PyErr {
 }
 
 /// Stand-in for the scalar family handle; only unit tests build one.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "only unit tests construct the stand-in")]
 pub(crate) enum NativeEnv {
     Unavailable,
 }
@@ -109,7 +112,7 @@ pub(crate) fn make_native_env(
 }
 
 /// Stand-in for the vector family handle; only unit tests build one.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "only unit tests construct the stand-in")]
 pub(crate) enum NativeVecEnv {
     Unavailable,
 }

@@ -27,6 +27,7 @@ use crate::{
 };
 
 /// An environment that draws a fresh parameter set at every reset.
+#[derive(Debug)]
 pub struct DomainRandomization<E>
 where
     E: Env + ParameterizedEnv,
@@ -333,7 +334,7 @@ where
         self.env.params()
     }
 
-    fn validate_params(&self, params: &Self::Params) -> crate::Result<()> {
+    fn validate_params(&self, params: &Self::Params) -> Result<()> {
         self.env.validate_params(params)
     }
 
@@ -341,7 +342,7 @@ where
         &self,
         params: &Self::Params,
         initial_state: Option<&[f64]>,
-    ) -> crate::Result<()> {
+    ) -> Result<()> {
         self.env.validate_reset_candidate(params, initial_state)
     }
 

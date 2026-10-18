@@ -23,6 +23,23 @@ pub struct WrappedEnv<E: Env> {
     lifecycle: StackLifecycle,
 }
 
+impl<E> std::fmt::Debug for WrappedEnv<E>
+where
+    E: Env + std::fmt::Debug,
+    E::ActionSpace: std::fmt::Debug,
+    E::ObservationSpace: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WrappedEnv")
+            .field("env", &self.env)
+            .field("wrapper_count", &self.wrappers.len())
+            .field("action_space", &self.action_space)
+            .field("observation_space", &self.observation_space)
+            .field("lifecycle", &self.lifecycle)
+            .finish()
+    }
+}
+
 impl<E: Env> WrappedEnv<E> {
     /// Create a new [`WrappedEnv`] around the given [`Env`] instance. The [`WrappedEnv`] is
     /// initialized with no [`Wrapper`] instances.
@@ -91,6 +108,12 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Fallibly add one wrapper, refusing mutation after close or an unknown provider failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if close has started or a
+    /// prior lifecycle operation left the provider state unknown (see
+    /// [`Self::disposition`]).
     pub fn try_add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) -> Result<()> {
         self.try_add_wrapper_inner(wrapper)
     }
@@ -111,6 +134,11 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Add multiple [`Wrapper`] instances to the end of the sequence of wrappers.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`Self::add_wrapper`]; use
+    /// [`Self::try_add_wrapper`] when the failure must be handled as a result.
     pub fn add_wrappers(&mut self, wrappers: Vec<impl Wrapper<E> + 'static>) {
         for wrapper in wrappers {
             self.add_wrapper(wrapper);
@@ -118,12 +146,24 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Add a single [`Wrapper`] instance to the end of the sequence of wrappers. Chainable.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`Self::add_wrapper`]; use
+    /// [`Self::try_add_wrapper`] when the failure must be handled as a result.
+    #[must_use]
     pub fn with_wrapper(mut self, wrapper: impl Wrapper<E> + 'static) -> Self {
         self.add_wrapper(wrapper);
         self
     }
 
     /// Add multiple [`Wrapper`] instances to the end of the sequence of wrappers. Chainable.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`Self::add_wrapper`]; use
+    /// [`Self::try_add_wrapper`] when the failure must be handled as a result.
+    #[must_use]
     pub fn with_wrappers(mut self, wrappers: Vec<impl Wrapper<E> + 'static>) -> Self {
         self.add_wrappers(wrappers);
         self
@@ -140,6 +180,19 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Wrapper for [`Env::step()`] that applies all [`Wrapper`] instances in sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`] with [`MutationDisposition::Closed`] after
+    /// close has started, or with the current disposition while the provider state
+    /// is unknown. A refusal reporting [`MutationDisposition::Unchanged`] from the
+    /// inner [`Env::step`], a [`Wrapper::pre_step`] hook, or a
+    /// [`Wrapper::wrap_action`] hook (whose plain errors are classified as
+    /// `Unchanged`) is returned as-is and leaves the stack usable. Any other hook
+    /// or inner error, including a caught panic (reported as
+    /// [`GymnasiumError::ValueError`]), is wrapped with
+    /// [`MutationDisposition::ProviderUnknown`] and requires a reset.
     pub fn step(&mut self, action: E::ActionTensorLike) -> Result<StepReturn<E>> {
         self.lifecycle.ensure(EnvironmentOperation::Step)?;
         let mut inner_refused = false;
@@ -193,6 +246,16 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Wrapper for [`Env::reset()`] that applies all [`Wrapper`] instances in sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Reset`] with [`MutationDisposition::Closed`] after
+    /// close has started. A refusal reporting [`MutationDisposition::Unchanged`]
+    /// (or [`GymnasiumError::UnsupportedResetOptions`]) raised before the inner
+    /// reset completes is returned as-is; any other error from a reset hook or
+    /// [`Env::reset`], including a caught panic, is wrapped with
+    /// [`MutationDisposition::ProviderUnknown`].
     pub fn reset(&mut self) -> Result<ResetReturn<E>> {
         self.lifecycle.ensure(EnvironmentOperation::Reset)?;
         let mut inner_reset_completed = false;
@@ -234,6 +297,11 @@ impl<E: Env> WrappedEnv<E> {
 
     /// Wrapper for [`Env::reset_with()`] that applies all [`Wrapper`] instances in sequence,
     /// forwarding `options` to the inner [`Env`] instead of dropping them.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::reset`], with errors from [`Env::reset_with`] in place of
+    /// [`Env::reset`].
     pub fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<E>> {
         self.lifecycle.ensure(EnvironmentOperation::Reset)?;
         let mut inner_reset_completed = false;
@@ -249,6 +317,14 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Wrapper for [`Env::render()`] that applies all [`Wrapper`] instances in sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Render`] with [`MutationDisposition::Closed`] after
+    /// close has started, or with the current disposition while the provider state
+    /// is unknown. Any error from a render hook or [`Env::render`], including a
+    /// caught panic, is wrapped with [`MutationDisposition::ProviderUnknown`].
     pub fn render(&mut self) -> Result<RenderOutput> {
         self.lifecycle.ensure(EnvironmentOperation::Render)?;
         match catch_provider_call(EnvironmentOperation::Render, || self.render_inner()) {
@@ -273,6 +349,19 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Wrapper for [`Env::close()`] that applies all [`Wrapper`] instances in sequence.
+    ///
+    /// # Errors
+    ///
+    /// The first call attempts every `pre_close` hook, [`Env::close`], and every
+    /// `post_close` hook even after a failure. One failing stage is reported as
+    /// [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Close`] with
+    /// [`MutationDisposition::ProviderUnknown`] and a
+    /// [`GymnasiumError::DependencyError`] source naming the stage; several are
+    /// reported as [`GymnasiumError::PrimaryAndCleanupError`]. Closing again
+    /// returns `Ok(())` after a clean close and an
+    /// [`GymnasiumError::EnvironmentOperationError`] with
+    /// [`MutationDisposition::Closed`] after a failed one.
     pub fn close(&mut self) -> Result<()> {
         // Every push registers its close stages, so no wrapper can be skipped below.
         debug_assert_eq!(self.wrappers.len(), self.lifecycle.wrapper_count());
@@ -316,7 +405,7 @@ impl<E: Env> Env for WrappedEnv<E> {
     where
         Self: Sized,
     {
-        let step = WrappedEnv::step(self, action)?;
+        let step = Self::step(self, action)?;
         Ok(StepReturn {
             observation: step.observation,
             reward: step.reward,
@@ -330,7 +419,7 @@ impl<E: Env> Env for WrappedEnv<E> {
     where
         Self: Sized,
     {
-        let reset = WrappedEnv::reset(self)?;
+        let reset = Self::reset(self)?;
         Ok(ResetReturn {
             observation: reset.observation,
             info: reset.info,
@@ -341,7 +430,7 @@ impl<E: Env> Env for WrappedEnv<E> {
     where
         Self: Sized,
     {
-        let reset = WrappedEnv::reset_with(self, options)?;
+        let reset = Self::reset_with(self, options)?;
         Ok(ResetReturn {
             observation: reset.observation,
             info: reset.info,
@@ -354,7 +443,7 @@ impl<E: Env> Env for WrappedEnv<E> {
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        WrappedEnv::render(self)
+        Self::render(self)
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -362,7 +451,7 @@ impl<E: Env> Env for WrappedEnv<E> {
     }
 
     fn close(&mut self) -> Result<()> {
-        WrappedEnv::close(self)
+        Self::close(self)
     }
 }
 
@@ -421,7 +510,7 @@ impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for WrappedEnv<E>
         self.env.params()
     }
 
-    fn validate_params(&self, params: &Self::Params) -> crate::Result<()> {
+    fn validate_params(&self, params: &Self::Params) -> Result<()> {
         self.env.validate_params(params)
     }
 
@@ -429,7 +518,7 @@ impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for WrappedEnv<E>
         &self,
         params: &Self::Params,
         initial_state: Option<&[f64]>,
-    ) -> crate::Result<()> {
+    ) -> Result<()> {
         self.env.validate_reset_candidate(params, initial_state)
     }
 

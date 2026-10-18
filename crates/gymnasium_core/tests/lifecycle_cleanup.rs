@@ -111,9 +111,7 @@ impl Env for TrackedEnv {
         self.close_log
             .borrow_mut()
             .push(format!("inner:{}", self.worker));
-        if self.panic_close {
-            panic!("worker {} close panicked", self.worker);
-        }
+        assert!(!self.panic_close, "worker {} close panicked", self.worker);
         if self.fail_close {
             Err(GymnasiumError::ValueError(format!(
                 "worker {} close failed",
@@ -177,10 +175,12 @@ fn vector_factory_failure_combines_primary_and_cleanup_errors() {
 
     let result =
         SyncVectorEnv::<TrackedEnv>::from_env_fns(factories, VectorAutoResetMode::Disabled);
-    let error = match result {
-        Ok(_) => panic!("factory must fail"),
-        Err(error) => error,
+    let Err(error) = result else {
+        panic!("factory must fail")
     };
+    // The primary failure is the error's cause; the cleanup failure stays in the message.
+    let cause = std::error::Error::source(&error).expect("primary failure is the source");
+    assert!(cause.to_string().contains("factory failed"));
     match error {
         GymnasiumError::PrimaryAndCleanupError { primary, cleanup } => {
             assert!(primary.to_string().contains("factory failed"));
@@ -215,9 +215,8 @@ fn vector_cleanup_catches_a_middle_close_panic_and_continues() {
         tracked_env(2, 3, &close_log),
     ];
 
-    let error = match SyncVectorEnv::from_envs(envs, VectorAutoResetMode::Disabled) {
-        Ok(_) => panic!("worker 2 incompatibility must fail construction"),
-        Err(error) => error,
+    let Err(error) = SyncVectorEnv::from_envs(envs, VectorAutoResetMode::Disabled) else {
+        panic!("worker 2 incompatibility must fail construction")
     };
     assert!(error.to_string().contains("close provider panicked"));
     assert_eq!(*close_log.borrow(), vec!["inner:0", "inner:1", "inner:2"]);
@@ -326,9 +325,7 @@ impl CloseHook {
 impl Wrapper<TrackedEnv> for CloseHook {
     fn pre_close(&mut self, _env: &TrackedEnv) -> GymnasiumResult<()> {
         self.events.borrow_mut().push(format!("pre:{}", self.id));
-        if self.panic_pre {
-            panic!("pre hook {} panicked", self.id);
-        }
+        assert!(!self.panic_pre, "pre hook {} panicked", self.id);
         if self.fail_pre {
             Err(GymnasiumError::ValueError(format!(
                 "pre hook {} failed",
@@ -341,9 +338,7 @@ impl Wrapper<TrackedEnv> for CloseHook {
 
     fn post_close(&mut self, _env: &TrackedEnv) -> GymnasiumResult<()> {
         self.events.borrow_mut().push(format!("post:{}", self.id));
-        if self.panic_post {
-            panic!("post hook {} panicked", self.id);
-        }
+        assert!(!self.panic_post, "post hook {} panicked", self.id);
         if self.fail_post {
             Err(GymnasiumError::ValueError(format!(
                 "post hook {} failed",
@@ -557,9 +552,7 @@ struct VectorCloseHook {
 impl<V: VectorEnv> VectorWrapper<V> for VectorCloseHook {
     fn pre_close(&mut self, _env: &V) -> GymnasiumResult<()> {
         self.events.borrow_mut().push(format!("pre:{}", self.name));
-        if self.panic_pre {
-            panic!("{} vector pre hook panicked", self.name);
-        }
+        assert!(!self.panic_pre, "{} vector pre hook panicked", self.name);
         if self.fail_pre {
             Err(GymnasiumError::ValueError(format!(
                 "{} vector pre hook failed",
@@ -572,9 +565,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorCloseHook {
 
     fn post_close(&mut self, _env: &V) -> GymnasiumResult<()> {
         self.events.borrow_mut().push(format!("post:{}", self.name));
-        if self.panic_post {
-            panic!("{} vector post hook panicked", self.name);
-        }
+        assert!(!self.panic_post, "{} vector post hook panicked", self.name);
         if self.fail_post {
             Err(GymnasiumError::ValueError(format!(
                 "{} vector post hook failed",
@@ -770,9 +761,7 @@ fn construction_drop_closes_acquired_workers_after_factory_panic() {
             move |worker| {
                 let close_log = Rc::clone(&close_log);
                 move || {
-                    if worker == 1 {
-                        panic!("factory panic")
-                    }
+                    assert!(worker != 1, "factory panic");
                     Ok(tracked_env(0, 2, &close_log))
                 }
             }

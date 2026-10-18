@@ -1,3 +1,4 @@
+use super::num_elements;
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
     with_checked_tensor_values,
@@ -25,7 +26,7 @@ where
 
 impl<V> BoxSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd,
+    V: DType + rand::distr::uniform::SampleUniform + PartialOrd,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     /// Value-only membership test shared by [`Space::check`] and
@@ -71,7 +72,7 @@ where
 impl<T, V> Space<V, T> for BoxSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
+    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn shape(&self) -> &[usize] {
@@ -161,11 +162,11 @@ fn infinite_float_pair<V: DType>() -> Option<(V, V)> {
 impl<T, V> SpaceSampleUniform<V, T> for BoxSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
+    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let num_elements = num_elements(&self.shape)?;
+        let num_elements = num_elements("Box", &self.shape)?;
         match &self.dist {
             BoxDistribution::Identical(sampler) => {
                 let data = match sampler {
@@ -211,7 +212,7 @@ where
 
 impl<V> BoxSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug + Copy,
+    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug + Copy,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     /// Create a Box space from validated bounds.
@@ -235,9 +236,17 @@ where
     ///   and also rejected by uniform sampling. Python Gymnasium samples a
     ///   float32 `Box` in float64 and so can draw from such a span; it cannot
     ///   for float64 either.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if any bound pair has `low > high` or
+    /// a NaN float bound, the shape's element count overflows `usize`, or
+    /// [`BoxBounds::Independent`] does not hold exactly one pair per element.
+    /// Returns [`GymnasiumError::ValueError`] if the per-element samplers cannot be
+    /// allocated.
     pub fn new(shape: Vec<usize>, bounds: BoxBounds<V>) -> Result<Self> {
         bounds.validate()?;
-        let num_elements = num_elements(&shape)?;
+        let num_elements = num_elements("Box", &shape)?;
 
         let dist = match &bounds {
             BoxBounds::Identical((low, high)) => {
@@ -270,10 +279,21 @@ where
         })
     }
 
+    /// Creates a Box space whose elements all share the bounds `[low, high]`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new`] with [`BoxBounds::Identical`].
     pub fn new_identical_bounds(shape: Vec<usize>, low: V, high: V) -> Result<Self> {
         Self::new(shape, BoxBounds::Identical((low, high)))
     }
 
+    /// Creates a Box space with one `(low, high)` pair per element, in row-major
+    /// order.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new`] with [`BoxBounds::Independent`].
     pub fn new_independent_bounds(shape: Vec<usize>, bounds: Vec<(V, V)>) -> Result<Self> {
         Self::new(shape, BoxBounds::Independent(bounds))
     }
@@ -297,7 +317,7 @@ where
 /// stay byte-identical.
 fn make_bound_sampler<V>(low: V, high: V) -> BoundSampler<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
+    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     if has_non_finite_float_bound(&low, &high) {
@@ -387,15 +407,7 @@ where
     false
 }
 
-fn num_elements(shape: &[usize]) -> Result<usize> {
-    crate::space::checked_element_count(shape).ok_or_else(|| {
-        GymnasiumError::SpaceError(format!(
-            "Box space shape element count overflows usize ({shape:?})"
-        ))
-    })
-}
-
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoxBounds<V> {
     Identical((V, V)),
     Independent(Vec<(V, V)>),
@@ -484,7 +496,7 @@ impl<V> std::fmt::Debug for BoxSpace<V>
 where
     V: DType
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + num_traits::ConstZero
         + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -503,7 +515,6 @@ where
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
-    use crate::space::SpaceSampleUniform;
 
     type F32Tensor = ndarray::Array<f32, ndarray::IxDyn>;
     type UsizeTensor = ndarray::Array<usize, ndarray::IxDyn>;

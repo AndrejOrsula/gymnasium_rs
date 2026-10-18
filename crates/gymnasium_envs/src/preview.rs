@@ -2,7 +2,7 @@ use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, RenderMode};
 use rand::SeedableRng;
 
 use crate::{
-    catalog::{NativeEnvCatalog, NativeEnvConfig},
+    catalog::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig},
     cleanup::{derive_seed, run_with_cleanup},
 };
 
@@ -135,6 +135,25 @@ pub struct NativeTextPreview {
 }
 
 impl NativeTextPreview {
+    /// Renders `cfg.count()` tiles of `cfg.env_id()`. Tile `i` builds its own environment
+    /// seeded `cfg.seed() + i` in text render mode, resets it, takes one sampled step, renders
+    /// it, and closes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `cfg.count()` is zero, if
+    /// `cfg.focus()` is not below `cfg.count()`, or if a tile seed overflows `u64`.
+    /// Construction errors propagate from [`NativeEnvCatalog::make_family`] (including an
+    /// unknown ID, a resident-only row, or a row that does not declare text rendering), and the
+    /// reset, step, and text-render errors of each tile propagate. Each tile's environment is
+    /// closed even on failure; a close failure is a
+    /// [`GymnasiumError::EnvironmentOperationError`], or a
+    /// [`GymnasiumError::PrimaryAndCleanupError`] if the tile had also failed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no tile was rendered. Validation rejects a zero `cfg.count()` first, so this
+    /// does not happen.
     pub fn render(
         catalog: &NativeEnvCatalog,
         cfg: NativeTextPreviewConfig,
@@ -156,10 +175,7 @@ impl NativeTextPreview {
                     .with_render_mode(RenderMode::Text)
                     .with_params_map(cfg.params().clone()),
             )?;
-            let instance_spec = env.spec().clone();
-            if spec.is_none() {
-                spec = Some(instance_spec.clone());
-            }
+            spec.get_or_insert_with(|| env.spec().clone());
             let frame = run_with_cleanup(
                 env,
                 |env| {
@@ -172,12 +188,12 @@ impl NativeTextPreview {
                     }
 
                     Ok(NativeTextFrame {
-                        title: format!("{} #{index}", instance_spec.id()),
+                        title: format!("{} #{index}", env.spec().id()),
                         text,
                         focused: cfg.focus() == Some(index),
                     })
                 },
-                |env| env.close(),
+                AnyNativeFamilyEnv::close,
             )?;
             frames.push(frame);
         }

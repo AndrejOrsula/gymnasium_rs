@@ -1,10 +1,8 @@
 //! Native compatibility and admission tests for asynchronous resident stepping.
-#![allow(deprecated)]
 
 use super::{Rt, foreign_device};
 use std::{
     fmt::Debug,
-    future::Future,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
@@ -72,9 +70,7 @@ impl Wake for ThreadWaker {
 /// Drive a non-`Send` resident future and record whether its provider readback yielded once.
 fn drive<F: Future>(future: F) -> (F::Output, bool) {
     let current = thread::current();
-    let waker = Waker::from(Arc::new(ThreadWaker {
-        thread: current.clone(),
-    }));
+    let waker = Waker::from(Arc::new(ThreadWaker { thread: current }));
     let mut context = Context::from_waker(&waker);
     let mut future = Box::pin(future);
     let mut saw_pending = false;

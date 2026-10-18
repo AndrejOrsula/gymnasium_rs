@@ -8,10 +8,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runFilter, stopOwnedProcess } from "./run_resident_webgpu.mjs";
+import vm from "node:vm";
+import { ADAPTER_EVIDENCE_EXPRESSION, runFilter, stopOwnedProcess } from "./run_resident_webgpu.mjs";
 
 let syntheticMode = "healthy";
 let syntheticMarker;
+let syntheticAdapter;
+
+function evaluateAdapterEvidence(adapter) {
+  return vm.runInNewContext(ADAPTER_EVIDENCE_EXPRESSION, {
+    navigator: { gpu: { requestAdapter: async () => adapter } },
+  });
+}
 
 class FakeWebSocket {
   static OPEN = 1;
@@ -40,28 +48,24 @@ class FakeWebSocket {
     const message = JSON.parse(raw);
     const expression = message.params?.expression ?? "";
     let result = {};
+    let response = Promise.resolve(result);
     let adapterProbe = false;
     if (message.method === "Runtime.evaluate" && expression.includes("document.getElementById")) {
       result = { result: { value: "test result: ok. 1 passed; 0 failed;" } };
-    } else if (message.method === "Runtime.evaluate" && expression.includes("navigator.gpu.requestAdapter")) {
+    } else if (message.method === "Runtime.evaluate" && expression.includes("requestAdapter")) {
       adapterProbe = true;
-      result = { result: { value: {
-        vendor: "nvidia",
-        architecture: "lovelace",
-        device: "",
-        description: "",
-        isFallbackAdapter: false,
-      } } };
+      response = evaluateAdapterEvidence(syntheticAdapter).then((value) => ({ result: { value } }));
     } else if (message.method === "SystemInfo.getInfo") {
       result = { gpu: { devices: [{ driverVendor: "NVIDIA" }], featureStatus: { webgpu: "enabled_readback" } } };
     }
+    if (!adapterProbe) response = Promise.resolve(result);
     if (message.method === "Runtime.evaluate" && expression.includes("document.getElementById")
       && syntheticMode === "stalled-main-thread") return;
     const responseDelay = message.method === "Runtime.evaluate"
       && expression.includes("document.getElementById") && syntheticMode === "slow-main-thread"
       ? 16_000 : 0;
-    setTimeout(() => {
-      this.emit("message", { data: JSON.stringify({ id: message.id, result }) });
+    response.then((responseResult) => setTimeout(() => {
+      this.emit("message", { data: JSON.stringify({ id: message.id, result: responseResult }) });
       if (adapterProbe && syntheticMode === "exception") {
         setTimeout(() => this.emit("message", {
           data: JSON.stringify({
@@ -73,7 +77,7 @@ class FakeWebSocket {
       if (adapterProbe && syntheticMode === "runner-exit") {
         setTimeout(() => fs.writeFileSync(syntheticMarker, "runner-exit-requested"), 0);
       }
-    }, responseDelay);
+    }, responseDelay));
   }
 
   close() {
@@ -82,8 +86,12 @@ class FakeWebSocket {
   }
 }
 
-async function runSyntheticFilter(mode, timeoutSeconds = 5) {
+async function runSyntheticFilter(mode, timeoutSeconds = 5, adapter = {
+  info: { vendor: "nvidia", architecture: "lovelace" },
+  isFallbackAdapter: false,
+}) {
   syntheticMode = mode;
+  syntheticAdapter = adapter;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "resident-runfilter-test-"));
   const wasm = path.join(root, "fake-wasm.js");
   const runner = path.join(root, "fake-runner.mjs");
@@ -186,8 +194,47 @@ process.on("SIGINT", () => process.exit(0));
     else process.env.RUNNER_STOP_MODE = previousStopMode;
     fs.rmSync(root, { recursive: true, force: true });
     syntheticMarker = undefined;
+    syntheticAdapter = undefined;
   }
 }
+
+test("browser adapter expression reads current info and legacy fallback status", async () => {
+  const adapterInfo = { vendor: "nvidia", architecture: "lovelace" };
+  assert.equal((await evaluateAdapterEvidence({ info: { ...adapterInfo, isFallbackAdapter: false }, isFallbackAdapter: true })).isFallbackAdapter, false);
+  assert.equal((await evaluateAdapterEvidence({ info: { ...adapterInfo, isFallbackAdapter: true }, isFallbackAdapter: false })).isFallbackAdapter, true);
+  assert.equal((await evaluateAdapterEvidence({ info: adapterInfo, isFallbackAdapter: false })).isFallbackAdapter, false);
+  assert.equal((await evaluateAdapterEvidence({ info: adapterInfo, isFallbackAdapter: true })).isFallbackAdapter, true);
+  assert.equal((await evaluateAdapterEvidence({ info: adapterInfo })).isFallbackAdapter, null);
+});
+
+test("missing fallback status fails closed and retains cleanup evidence", { concurrency: false, timeout: 15_000 }, async () => {
+  const { report, persisted } = await runSyntheticFilter("healthy", 5, {
+    info: { vendor: "nvidia", architecture: "lovelace" },
+  });
+  assert.equal(report.outcome, "failed");
+  assert.match(report.error, /did not explicitly identify a physical WebGPU adapter/);
+  assert.equal(report.cleanup.ok, true);
+  assert.equal(persisted.adapter.isFallbackAdapter, null);
+  assert.equal(persisted.cleanup.ok, true);
+});
+
+test("physical validation honors info status before the legacy property", { concurrency: false, timeout: 30_000 }, async () => {
+  const infoFalseWins = await runSyntheticFilter("healthy", 5, {
+    info: { vendor: "nvidia", architecture: "lovelace", isFallbackAdapter: false },
+    isFallbackAdapter: true,
+  });
+  assert.equal(infoFalseWins.report.outcome, "passed");
+  const infoTrueWins = await runSyntheticFilter("healthy", 5, {
+    info: { vendor: "nvidia", architecture: "lovelace", isFallbackAdapter: true },
+    isFallbackAdapter: false,
+  });
+  assert.equal(infoTrueWins.report.outcome, "failed");
+  const legacyTrue = await runSyntheticFilter("healthy", 5, {
+    info: { vendor: "nvidia", architecture: "lovelace" },
+    isFallbackAdapter: true,
+  });
+  assert.equal(legacyTrue.report.outcome, "failed");
+});
 
 test("late browser exceptions fail after cleanup", { concurrency: false, timeout: 15_000 }, async () => {
   const { report, persisted } = await runSyntheticFilter("exception");

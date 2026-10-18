@@ -40,16 +40,15 @@ fn action(client: &ComputeClient<Rt>, values: &[u32]) -> Lease {
     .expect("typed pixel action")
 }
 
-/// Read a typed device lease back to the host as raw bytes.
-fn lease_bytes(lease: GymnasiumResult<Lease>) -> Vec<u8> {
-    let client = Rt::client(&Default::default());
-    client
-        .read_one_unchecked(
-            lease
-                .expect("device lease metadata must match its allocation")
-                .into_handle(),
-        )
-        .to_vec()
+/// Read a typed device lease back to the host as `T` values.
+fn read_lease<T: CubeElement>(lease: GymnasiumResult<Lease>) -> Vec<T> {
+    let client = Rt::client(&Dev::default());
+    let bytes = client.read_one_unchecked(
+        lease
+            .expect("device lease metadata must match its allocation")
+            .into_handle(),
+    );
+    T::from_bytes(&bytes).to_vec()
 }
 
 #[test]
@@ -58,15 +57,16 @@ fn resident_flappy_steps_terminates_autoresets() {
     let mut env = Flappy::new(n, 42);
     assert_eq!(env.num_envs(), n);
     env.reset_env();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     // No-flap: gravity pulls the bird into the floor within a few steps → crash → autoreset.
     let k = 120usize;
     let mut any_term = false;
     let mut any_reset = false;
+    let no_flap = vec![0u32; n];
     for step_index in 0..k {
         let step = env
-            .step_device(action(&client, &vec![0u32; n]))
+            .step_device(action(&client, &no_flap))
             .expect("typed resident step");
         if step_index == 0 {
             assert_eq!(step.num_envs(), n);
@@ -78,10 +78,10 @@ fn resident_flappy_steps_terminates_autoresets() {
             assert!(step.infos().is_empty());
             assert!(step.final_infos().is_empty());
         }
-        let reward = f32::from_bytes(&lease_bytes(step.reward_buffer())).to_vec();
-        let term = u32::from_bytes(&lease_bytes(step.terminated_buffer())).to_vec();
-        let trunc = u32::from_bytes(&lease_bytes(step.truncated_buffer())).to_vec();
-        let first = u32::from_bytes(&lease_bytes(step.first_buffer())).to_vec();
+        let reward = read_lease::<f32>(step.reward_buffer());
+        let term = read_lease::<u32>(step.terminated_buffer());
+        let trunc = read_lease::<u32>(step.truncated_buffer());
+        let first = read_lease::<u32>(step.first_buffer());
         assert!(
             trunc.iter().all(|&flag| flag == 0),
             "Flappy has no TimeLimit truncation"
@@ -120,8 +120,9 @@ fn resident_flappy_render_shape_and_motion() {
     let n = 4usize;
     let mut env = Flappy::new(n, 1);
     env.reset_env();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
+    let no_flap = vec![0u32; n];
 
     let img0 = read(render_handle(&env));
     assert_eq!(img0.len(), n * C * H * W, "render is [N, 1, 16, 16]");
@@ -137,7 +138,7 @@ fn resident_flappy_render_shape_and_motion() {
     // A few no-flap steps: the bird falls and the pipe scrolls, so the frame must change.
     for _ in 0..4 {
         let _ = env
-            .step_device(action(&client, &vec![0u32; n]))
+            .step_device(action(&client, &no_flap))
             .expect("typed resident step");
     }
     let img1 = read(render_handle(&env));
@@ -155,9 +156,10 @@ fn resident_flappy_tiles_beyond_one_workgroup() {
     let n = 2048usize;
     let mut env = Flappy::new(n, 5);
     env.reset_env();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
-    let img = f32::from_bytes(&client.read_one_unchecked(render_handle(&env))).to_vec();
+    let img_bytes = client.read_one_unchecked(render_handle(&env));
+    let img = f32::from_bytes(&img_bytes);
     assert_eq!(img.len(), n * C * H * W);
     let last = &img[(n - 1) * C * H * W..];
     assert!(
@@ -169,7 +171,7 @@ fn resident_flappy_tiles_beyond_one_workgroup() {
     let step = env
         .step_device(action(&client, &vec![0u32; n]))
         .expect("typed resident step");
-    let reward = f32::from_bytes(&lease_bytes(step.reward_buffer())).to_vec();
+    let reward = read_lease::<f32>(step.reward_buffer());
     assert!(
         reward.iter().all(|&r| r == 1.0),
         "all {n} tiled lanes must step live on step 0"

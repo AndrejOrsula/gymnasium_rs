@@ -104,8 +104,7 @@ pub fn lease_frames(
     }
 
     let mut frames = Vec::with_capacity(num_envs);
-    for lane in 0..num_envs {
-        let lane_values = &values[lane * per_lane..(lane + 1) * per_lane];
+    for lane_values in values.chunks_exact(per_lane) {
         let mut data = Vec::with_capacity(rgb_bytes);
         for pixel in 0..plane {
             let first = lane_values[pixel];

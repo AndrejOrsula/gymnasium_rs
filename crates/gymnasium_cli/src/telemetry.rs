@@ -7,7 +7,7 @@ use tracing_subscriber::EnvFilter;
 /// Libraries only emit tracing events; the process boundary owns filtering and
 /// formatting. `RUST_LOG` controls verbosity and defaults to warnings so
 /// successful command output remains stable for scripts.
-pub fn init() -> Result<(), String> {
+pub(crate) fn init() -> Result<(), String> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .compact()

@@ -325,36 +325,53 @@ fn act_with_values(
     if obs.iter().any(|value| !value.is_finite()) {
         return false;
     }
-    match (env, obs) {
+    let success = match (env, obs) {
         ("cartpole", &[x, x_dot, theta, theta_dot]) => {
             action.push(cart_pole(x, x_dot, theta, theta_dot, values));
+            true
         }
         ("mountaincar", &[_, velocity]) => {
             action.push(if velocity >= values[0] { 2.0 } else { 0.0 });
+            true
         }
         ("mountaincarcontinuous", &[position, velocity]) => {
             action.push(mountain_car_continuous(position, velocity, values));
+            true
         }
-        ("acrobot", &[_, _, _, _, dtheta1, _]) => action.push(acrobot(dtheta1, values)),
-        ("pendulum", &[cos, sin, theta_dot]) => action.push(pendulum(cos, sin, theta_dot, values)),
+        ("acrobot", &[_, _, _, _, dtheta1, _]) => {
+            action.push(acrobot(dtheta1, values));
+            true
+        }
+        ("pendulum", &[cos, sin, theta_dot]) => {
+            action.push(pendulum(cos, sin, theta_dot, values));
+            true
+        }
         ("pointmass", &[x, y, vx, vy]) => {
             action.extend([point_mass(x, vx, values), point_mass(y, vy, values)]);
+            true
         }
         ("flappy", frame) if frame.len() == FLAPPY_FRAME * FLAPPY_FRAME => {
             action.push(flappy(frame, memory, FlappyTurn::Plan(scratch), values));
+            true
         }
         ("frozenlake" | "cliffwalking" | "taxi" | "blackjack" | "gridworld", _) => {
             if let Some(plan) = toy_plan {
-                return toy::act_prepared(env, obs, plan, action);
+                toy::act_prepared(env, obs, plan, action)
+            } else {
+                toy::act(env, obs, values, action)
             }
-            return toy::act(env, obs, values, action);
         }
         ("cartpoleswingup" | "lander" | "landercontinuous" | "reacher" | "pusher", _) => {
-            return physics::act(env, obs, values, action);
+            physics::act(env, obs, values, action)
         }
-        _ => return false,
+        _ => false,
+    };
+    if success && action.iter().all(|value| value.is_finite()) {
+        true
+    } else {
+        action.clear();
+        false
     }
-    true
 }
 
 /// Fold a step whose `action` another policy chose (the visitor, random play) into
@@ -686,7 +703,7 @@ enum FlappyTurn<'a> {
 }
 
 /// Fold in `frame`, then take the flap `turn` names.
-fn flappy(frame: &[f32], memory: &mut Memory, turn: FlappyTurn, values: &[f32]) -> f32 {
+fn flappy(frame: &[f32], memory: &mut Memory, turn: FlappyTurn<'_>, values: &[f32]) -> f32 {
     let hint = match memory {
         Memory::Flappy(state) => Some(state.gap),
         Memory::Empty => None,
@@ -814,6 +831,32 @@ mod tests {
             &mut configured
         ));
         assert_eq!(legacy, configured, "flappy");
+    }
+
+    #[test]
+    fn finite_extreme_observations_fail_with_an_empty_action() {
+        let mut action = vec![42.0];
+        let observation = [f32::MAX, 0.0, -f32::MAX, 0.0];
+        assert!(!act(
+            "pointmass",
+            &observation,
+            &mut Memory::default(),
+            &mut Scratch::default(),
+            &mut action,
+        ));
+        assert_eq!(action, [] as [f32; 0]);
+
+        let config = Config::new("pointmass").unwrap();
+        action.push(42.0);
+        assert!(!act_configured(
+            "pointmass",
+            &observation,
+            &config,
+            &mut Memory::default(),
+            &mut Scratch::default(),
+            &mut action,
+        ));
+        assert_eq!(action, [] as [f32; 0]);
     }
 
     #[test]

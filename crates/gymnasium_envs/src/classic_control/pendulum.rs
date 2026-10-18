@@ -1,8 +1,8 @@
 use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
+    Env, EnvSpec, GymnasiumResult, Info, Registry, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Scene, StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 
@@ -11,7 +11,8 @@ use super::lanes::{LaneDynamics, LaneStep, admit_finite};
 use super::pendulum_params::PendulumParams;
 use super::{
     ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
+    scene_before_reset, seeded_rng, step_before_reset, validate_finite_config,
     validate_state_field, write_f64_observation,
 };
 
@@ -43,6 +44,13 @@ impl PendulumState {
         Self { theta, thetadot }
     }
 
+    /// The observation tensor `[cos theta, sin theta, thetadot]` of this state, narrowed to `f32`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always the three values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         let (sin_theta, cos_theta) = super::separate_sin_cos(self.theta);
         observation([cos_theta, sin_theta, self.thetadot])
@@ -112,6 +120,7 @@ impl PendulumConfig {
 
 impl_classic_config!(PendulumConfig, PendulumState, PendulumParams);
 
+#[derive(Debug)]
 pub struct PendulumEnv {
     cfg: PendulumConfig,
     action_space: BoxSpace<f32>,
@@ -126,10 +135,25 @@ impl PendulumEnv {
         self.state
     }
 
+    /// Build the one-element continuous action tensor holding `torque`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always `[1]`, so this does not fail in practice. `torque` is not checked here;
+    /// [`Env::step`] refuses a non-finite value and clips one outside the bounds.
     pub fn action(torque: f32) -> GymnasiumResult<ContinuousAction> {
         continuous_action(torque)
     }
 
+    /// The registration spec: canonical ID, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_max_episode_steps`],
+    /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
+    /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(PENDULUM_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(PENDULUM_MAX_EPISODE_STEPS)?
@@ -200,7 +224,7 @@ impl PendulumEnv {
                 state.thetadot,
                 super::visual::pendulum_strip(state),
             ),
-            None => "Pendulum <needs reset>".to_string(),
+            None => needs_reset_text("Pendulum"),
         }
     }
 }
@@ -257,9 +281,7 @@ impl Env for PendulumEnv {
         Self: Sized,
     {
         let torque = extract_continuous_action(&action, "Pendulum")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("Pendulum step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("Pendulum"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[torque], &mut self.rng)?;
         self.state = Some(step.state);
@@ -306,11 +328,7 @@ impl Env for PendulumEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "Pendulum scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("Pendulum"))?;
                 Ok(super::visual::pendulum_scene(state, &self.cfg.params))
             },
         )
@@ -323,32 +341,13 @@ impl Env for PendulumEnv {
     }
 }
 
-/// Pendulum's parameters are readable and writable through the shared contract.
-///
-/// Writes take effect on the next step for the physics fields and on the next reset for the
-/// reset-distribution fields. Neither touches the state nor the random number generator, so an
-/// outer loop can retarget a live environment without perturbing the trajectory it is scoring.
-impl ParameterizedEnv for PendulumEnv {
-    type Params = PendulumParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        PendulumState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    /// Pendulum's parameters are readable and writable through the shared contract.
+    ///
+    /// Writes take effect on the next step for the physics fields and on the next reset for the
+    /// reset-distribution fields. Neither touches the state nor the random number generator, so an
+    /// outer loop can retarget a live environment without perturbing the trajectory it is scoring.
+    PendulumEnv, PendulumState, PendulumParams
 }
 
 fn sample_initial_state(params: &PendulumParams, rng: &mut StdRng) -> PendulumState {
@@ -451,6 +450,13 @@ impl LaneDynamics for PendulumEnv {
     }
 }
 
+/// Register [`PendulumEnv`] in `registry` under [`PendulumEnv::spec`].
+///
+/// # Errors
+///
+/// Returns
+/// [`GymnasiumError::RegistrationError`](gymnasium_core::GymnasiumError::RegistrationError) if
+/// the canonical ID is already registered in `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<PendulumEnv>(PendulumEnv::spec()?)
 }

@@ -123,16 +123,34 @@ enum CliError {
     Gymnasium(GymnasiumError),
     Io(std::io::Error),
     Unsupported(String),
+    /// An unsupported-operation message that already embeds the text of its cause, `source`.
+    #[cfg(any(feature = "arrow", feature = "ratatui"))]
+    Context {
+        message: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[cfg(any(feature = "envs", feature = "python"))]
     PrimaryAndCleanup {
-        primary: Box<CliError>,
-        cleanup: Box<CliError>,
+        primary: Box<Self>,
+        cleanup: Box<Self>,
     },
 }
 
 impl CliError {
     fn unsupported(message: impl Into<String>) -> Self {
         Self::Unsupported(message.into())
+    }
+
+    /// Wraps `source` behind `message`; `Display` shows only `message`, so it must embed `source`.
+    #[cfg(any(feature = "arrow", feature = "ratatui"))]
+    fn context(
+        message: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Context {
+            message: message.into(),
+            source: Box::new(source),
+        }
     }
 }
 
@@ -152,28 +170,64 @@ impl Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Gymnasium(err) => {
-                write!(f, "{}", formatting::escape_terminal_text(&err.to_string()))
+                f.write_str(&formatting::escape_terminal_text(&err.to_string()))
             }
-            Self::Io(err) => write!(f, "{}", formatting::escape_terminal_text(&err.to_string())),
-            Self::Unsupported(message) => {
-                write!(f, "{}", formatting::escape_terminal_text(message))
+            Self::Io(err) => f.write_str(&formatting::escape_terminal_text(&err.to_string())),
+            Self::Unsupported(message) => f.write_str(&formatting::escape_terminal_text(message)),
+            #[cfg(any(feature = "arrow", feature = "ratatui"))]
+            Self::Context { message, .. } => {
+                f.write_str(&formatting::escape_terminal_text(message))
             }
             #[cfg(any(feature = "envs", feature = "python"))]
             Self::PrimaryAndCleanup { primary, cleanup } => {
                 let message =
                     format!("operation failed: {primary}; cleanup also failed: {cleanup}");
-                write!(f, "{}", formatting::escape_terminal_text(&message))
+                f.write_str(&formatting::escape_terminal_text(&message))
             }
         }
     }
 }
 
-impl std::error::Error for CliError {}
+impl std::error::Error for CliError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Gymnasium(err) => Some(err),
+            Self::Io(err) => Some(err),
+            Self::Unsupported(_) => None,
+            #[cfg(any(feature = "arrow", feature = "ratatui"))]
+            Self::Context { source, .. } => Some(source.as_ref()),
+            #[cfg(any(feature = "envs", feature = "python"))]
+            Self::PrimaryAndCleanup { primary, .. } => Some(primary.as_ref()),
+        }
+    }
+}
 
 type CliResult<T> = Result<T, CliError>;
 
+/// Runs one interactive terminal app on stdout, reporting runner failures as unsupported.
+///
+/// Stdout is checked to be a terminal before `app` builds the app, so a caller that opens
+/// resources in `app` opens none when the check fails.
+#[cfg(feature = "ratatui")]
+fn run_terminal_app<A: gymnasium_tui::runner::TerminalApp>(
+    config: gymnasium_tui::runner::RunnerConfig,
+    app: impl FnOnce() -> CliResult<A>,
+) -> CliResult<()> {
+    gymnasium_tui::runner::validate_stdout_terminal()
+        .map_err(|error| CliError::context(error.to_string(), error))?;
+    let mut app = app()?;
+    gymnasium_tui::runner::run_stdout(&mut app, config)
+        .map_err(|error| CliError::context(error.to_string(), error))
+}
+
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(all(feature = "envs", feature = "ratatui")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "envs", feature = "ratatui")),
+    allow(
+        dead_code,
+        reason = "only the native terminal viewer uses this request"
+    )
+)]
 struct ViewRequest<'a> {
     env_id: &'a str,
     /// Construction-time parameter overrides applied to every rendered tile.
@@ -195,7 +249,13 @@ struct ViewRequest<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(all(feature = "dataset", feature = "ratatui")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "dataset", feature = "ratatui")),
+    allow(
+        dead_code,
+        reason = "only the terminal dataset watcher uses this request"
+    )
+)]
 struct WatchRequest<'a> {
     path: &'a std::path::Path,
     format: Option<WatchFormat>,
@@ -251,8 +311,8 @@ fn run(args: Args) -> CliResult<()> {
                     .unwrap_or(DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS),
                 max_active_episode_bytes: max_active_episode_bytes
                     .unwrap_or(DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES),
-                record_path: record.as_ref(),
-                arrow_path: arrow.as_ref(),
+                record_path: record.as_deref(),
+                arrow_path: arrow.as_deref(),
                 params: &param,
             })
         }
@@ -279,8 +339,8 @@ fn run(args: Args) -> CliResult<()> {
             chunk_episodes,
             max_active_episode_transitions,
             max_active_episode_bytes,
-            record_path: Some(&path),
-            arrow_path: arrow.as_ref(),
+            record_path: Some(path.as_path()),
+            arrow_path: arrow.as_deref(),
             params: &param,
         }),
         Command::Dataset { command } => match command {
@@ -391,7 +451,10 @@ fn routes_to_native(env_id: &str) -> CliResult<bool> {
 /// (reserved by `EnvSpec::new_rs`) report the missing feature instead of being
 /// routed to the Python provider.
 #[cfg(not(feature = "envs"))]
-#[allow(clippy::unnecessary_wraps)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the fallible native router built with `envs`"
+)]
 fn routes_to_native(env_id: &str) -> CliResult<bool> {
     Ok(env_id.starts_with("rs/"))
 }

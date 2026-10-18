@@ -331,7 +331,10 @@ impl NativeEnvCatalog {
     /// Shared by every resident constructor door so the refusal for an unknown name, a wrong
     /// kind, or an out-of-domain value reads the same as it does for a host row, and so the
     /// typed constructor still owns the resident-specific `Static` rule.
-    #[cfg_attr(not(feature = "cubecl-wgpu"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "cubecl-wgpu"),
+        allow(dead_code, reason = "only resident WGPU construction calls this")
+    )]
     fn resident_params<P: gymnasium_core::EnvParams>(
         &self,
         cfg: &NativeResidentEnvConfig,
@@ -356,6 +359,16 @@ impl NativeEnvCatalog {
     ///
     /// The lane count and seed come from the config; the WGPU device selector is the caller's,
     /// because choosing a device is a deployment decision this catalog has no basis to make.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias, and
+    /// [`GymnasiumError::InvalidConfigError`] if it names a row other than Flappy. A parameter
+    /// override with an unknown name, a wrong kind, or an out-of-domain value is a
+    /// [`GymnasiumError::ValueError`], and a set that fails a cross-field rule returns that
+    /// validation error. Otherwise propagates the errors of
+    /// [`ResidentFlappy::try_new_with_params_on`](crate::ResidentFlappy::try_new_with_params_on),
+    /// which applies the resident `Static` rule and validates the lane count and device buffers.
     #[cfg(feature = "cubecl-wgpu")]
     pub fn make_resident_flappy(
         &self,
@@ -365,7 +378,7 @@ impl NativeEnvCatalog {
         // Checked against the ONE row this door builds, not merely against "is resident-only":
         // the parameter type is chosen here, so a different resident row would have its override
         // map resolved against Flappy's schema and would silently get a Flappy environment.
-        let requested = self.descriptor(cfg.env_id())?.id().to_string();
+        let requested = self.descriptor(cfg.env_id())?.id();
         if requested != crate::classic_control::FLAPPY_ID {
             return Err(GymnasiumError::InvalidConfigError(format!(
                 "Environment '{requested}' is not '{}'; this door builds only the resident Flappy \
@@ -386,10 +399,26 @@ impl NativeEnvCatalog {
 
 impl NativeEnvCatalog {
     /// Compatibility alias for [`Self::make_discrete`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::make_discrete`].
     pub fn make(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
         self.make_discrete(cfg)
     }
 
+    /// Construct a scalar discrete-action environment from `cfg`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] if `cfg.env_id()` names a
+    /// resident-only row or a continuous-action row, [`GymnasiumError::ValueError`] if it is
+    /// neither a registered ID nor an alias, and [`GymnasiumError::InvalidConfigError`] if the
+    /// spec does not declare `cfg.render_mode()`. A parameter override with an unknown name, a
+    /// wrong kind, or an out-of-domain value is a [`GymnasiumError::ValueError`], and a set that
+    /// fails a cross-field rule returns that validation error. Otherwise propagates
+    /// [`Registry::make`](gymnasium_core::Registry::make) errors, including the environment's own
+    /// configuration checks. No environment survives a failed call.
     pub fn make_discrete(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
@@ -410,6 +439,18 @@ impl NativeEnvCatalog {
         AnyNativeEnv::from_parts(registered_spec, inner)
     }
 
+    /// Construct a scalar continuous-action environment from `cfg`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] if `cfg.env_id()` names a
+    /// resident-only row or a discrete-action row, [`GymnasiumError::ValueError`] if it is
+    /// neither a registered ID nor an alias, and [`GymnasiumError::InvalidConfigError`] if the
+    /// spec does not declare `cfg.render_mode()`. A parameter override with an unknown name, a
+    /// wrong kind, or an out-of-domain value is a [`GymnasiumError::ValueError`], and a set that
+    /// fails a cross-field rule returns that validation error. Otherwise propagates
+    /// [`Registry::make`](gymnasium_core::Registry::make) errors, including the environment's own
+    /// configuration checks. No environment survives a failed call.
     pub fn make_continuous(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnv> {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
@@ -431,6 +472,10 @@ impl NativeEnvCatalog {
     }
 
     /// Compatibility alias for [`Self::make_discrete_vector`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::make_discrete_vector`].
     pub fn make_vector(&self, cfg: NativeVectorEnvConfig) -> GymnasiumResult<AnyNativeVectorEnv> {
         self.make_discrete_vector(cfg)
     }
@@ -448,6 +493,18 @@ impl NativeEnvCatalog {
         validate_vector_count(num_envs)
     }
 
+    /// Construct a sync vector of `cfg.num_envs()` discrete-action environments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] if `cfg.env_id()` names a
+    /// resident-only row or a continuous-action row, [`GymnasiumError::ValueError`] if it is
+    /// neither a registered ID nor an alias, and [`GymnasiumError::InvalidConfigError`] if
+    /// `cfg.num_envs()` is zero, if explicit worker seeds do not number `cfg.num_envs()`, if
+    /// base seed plus worker index overflows `u64`, or if the spec does not declare
+    /// `cfg.render_mode()`. Parameter overrides fail as for [`Self::make_discrete`], and worker
+    /// construction failures propagate from
+    /// [`SyncVectorEnv::from_env_fns`](gymnasium_core::SyncVectorEnv::from_env_fns).
     pub fn make_discrete_vector(
         &self,
         cfg: NativeVectorEnvConfig,
@@ -476,6 +533,18 @@ impl NativeEnvCatalog {
         AnyNativeVectorEnv::from_parts(registered_spec, inner)
     }
 
+    /// Construct a sync vector of `cfg.num_envs()` continuous-action environments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] if `cfg.env_id()` names a
+    /// resident-only row or a discrete-action row, [`GymnasiumError::ValueError`] if it is
+    /// neither a registered ID nor an alias, and [`GymnasiumError::InvalidConfigError`] if
+    /// `cfg.num_envs()` is zero, if explicit worker seeds do not number `cfg.num_envs()`, if
+    /// base seed plus worker index overflows `u64`, or if the spec does not declare
+    /// `cfg.render_mode()`. Parameter overrides fail as for [`Self::make_continuous`], and worker
+    /// construction failures propagate from
+    /// [`SyncVectorEnv::from_env_fns`](gymnasium_core::SyncVectorEnv::from_env_fns).
     pub fn make_continuous_vector(
         &self,
         cfg: NativeVectorEnvConfig,
@@ -513,6 +582,17 @@ impl NativeEnvCatalog {
     /// [`HostBatchEnv`](crate::classic_control::batch::HostBatchEnv) for what a batch leaves out.
     /// A batch renders scenes through `lane_scene` only, so the render mode must be
     /// [`RenderMode::None`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] if `cfg.env_id()` names a
+    /// resident-only row or a row with no host batch adapter (the Rapier physics rows),
+    /// [`GymnasiumError::ValueError`] if it is neither a registered ID nor an alias, and
+    /// [`GymnasiumError::InvalidConfigError`] if `cfg.num_envs()` is zero, if the seeds are
+    /// invalid as for [`Self::make_discrete_vector`], or if the render mode is not
+    /// [`RenderMode::None`]. Parameter overrides fail as for [`Self::make_discrete`], and the
+    /// remaining errors propagate from
+    /// [`HostBatchEnv::new`](crate::classic_control::batch::HostBatchEnv::new).
     pub fn make_batch(&self, cfg: NativeVectorEnvConfig) -> GymnasiumResult<AnyNativeBatchEnv> {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(

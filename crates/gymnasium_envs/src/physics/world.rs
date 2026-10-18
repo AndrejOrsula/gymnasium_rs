@@ -25,6 +25,16 @@ pub(super) struct PhysicsWorld {
     ccd_solver: CCDSolver,
 }
 
+impl std::fmt::Debug for PhysicsWorld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhysicsWorld")
+            .field("gravity", &self.gravity)
+            .field("bodies", &self.bodies.len())
+            .field("colliders", &self.colliders.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl PhysicsWorld {
     /// Create an isolated physics world with a fixed, finite, positive timestep.
     pub(super) fn new(gravity: Vector, dt: f64) -> Self {

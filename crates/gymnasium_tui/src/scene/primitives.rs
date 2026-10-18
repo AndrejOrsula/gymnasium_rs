@@ -174,7 +174,8 @@ fn clip_line_segment(
         return None;
     }
 
-    let mut candidates: Vec<(f64, f64)> = Vec::with_capacity(6);
+    let mut candidates = [(0.0, 0.0); 6];
+    let mut candidate_count = 0;
     let mut add_candidate = |point: (f64, f64)| {
         let between = |value: f64, a: f64, b: f64| {
             let tolerance = 1.0e-12 * (1.0 + value.abs());
@@ -201,10 +202,11 @@ fn clip_line_segment(
                 point.0.clamp(bounds.left, bounds.right),
                 point.1.clamp(bounds.bottom, bounds.top),
             );
-            if !candidates.iter().any(|&(x, y)| {
+            if !candidates[..candidate_count].iter().any(|&(x, y)| {
                 (x - point.0).abs() <= bounds_tolerance && (y - point.1).abs() <= bounds_tolerance
             }) {
-                candidates.push(point);
+                candidates[candidate_count] = point;
+                candidate_count += 1;
             }
         }
     };
@@ -236,13 +238,13 @@ fn clip_line_segment(
         }
     }
 
-    match candidates.as_slice() {
+    match &candidates[..candidate_count] {
         [] => None,
         [point] => Some((*point, *point)),
         _ => {
             let mut furthest = (0, 1, -1.0);
-            for first in 0..candidates.len() {
-                for second in (first + 1)..candidates.len() {
+            for first in 0..candidate_count {
+                for second in (first + 1)..candidate_count {
                     let dx = candidates[first].0 - candidates[second].0;
                     let dy = candidates[first].1 - candidates[second].1;
                     let distance = dx.mul_add(dx, dy * dy);

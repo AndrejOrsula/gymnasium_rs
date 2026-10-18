@@ -15,6 +15,7 @@ use gymnasium_core::{
 };
 
 use super::contract::MAGNITUDE_MAX;
+use super::f64_param_values;
 
 use std::f64::consts::PI;
 
@@ -271,38 +272,19 @@ impl EnvParams for AcrobotParams {
         Self::default()
     }
 
-    fn to_values(&self) -> Vec<f64> {
-        vec![
-            self.link_length_1,
-            self.link_mass_1,
-            self.link_mass_2,
-            self.link_com_pos_1,
-            self.link_com_pos_2,
-            self.link_moi,
-            self.gravity,
-            self.reset_bound,
-            self.dt,
-            self.max_vel_1,
-            self.max_vel_2,
-            self.torque_magnitude,
-        ]
-    }
-
-    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
-        Ok(Self {
-            link_length_1: values[IDX_LINK_LENGTH_1],
-            link_mass_1: values[IDX_LINK_MASS_1],
-            link_mass_2: values[IDX_LINK_MASS_2],
-            link_com_pos_1: values[IDX_LINK_COM_POS_1],
-            link_com_pos_2: values[IDX_LINK_COM_POS_2],
-            link_moi: values[IDX_LINK_MOI],
-            gravity: values[IDX_GRAVITY],
-            reset_bound: values[IDX_RESET_BOUND],
-            dt: values[IDX_DT],
-            max_vel_1: values[IDX_MAX_VEL_1],
-            max_vel_2: values[IDX_MAX_VEL_2],
-            torque_magnitude: values[IDX_TORQUE_MAGNITUDE],
-        })
+    f64_param_values! {
+        link_length_1 => IDX_LINK_LENGTH_1,
+        link_mass_1 => IDX_LINK_MASS_1,
+        link_mass_2 => IDX_LINK_MASS_2,
+        link_com_pos_1 => IDX_LINK_COM_POS_1,
+        link_com_pos_2 => IDX_LINK_COM_POS_2,
+        link_moi => IDX_LINK_MOI,
+        gravity => IDX_GRAVITY,
+        reset_bound => IDX_RESET_BOUND,
+        dt => IDX_DT,
+        max_vel_1 => IDX_MAX_VEL_1,
+        max_vel_2 => IDX_MAX_VEL_2,
+        torque_magnitude => IDX_TORQUE_MAGNITUDE,
     }
 
     fn validate(&self) -> GymnasiumResult<()> {

@@ -166,11 +166,8 @@ fn python_object_tensor_construction_rejects_lying_shape_metadata() {
                 None,
             )
             .unwrap();
-        let error = match PyTensor::<f32>::from_py_any(&object) {
-            Ok(_) => panic!(
-                "a shape attribute that disagrees with the realized structure must be rejected"
-            ),
-            Err(error) => error,
+        let Err(error) = PyTensor::<f32>::from_py_any(&object) else {
+            panic!("a shape attribute that disagrees with the realized structure must be rejected")
         };
         assert!(error.to_string().contains("shape"), "{error}");
     });
@@ -184,11 +181,12 @@ fn python_object_tensor_rejects_identity_cycles_and_excessive_depth() {
 
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
         let self_cycle = PyList::empty(py);
         self_cycle.append(self_cycle.as_any()).unwrap();
         let error = PyTensor::<f32>::from_py_any(self_cycle.as_any())
-            .err()
-            .expect("self-cycle must be rejected");
+            .expect_err("self-cycle must be rejected");
         assert!(error.to_string().contains("cyclic"), "{error}");
 
         let first = PyList::empty(py);
@@ -196,11 +194,9 @@ fn python_object_tensor_rejects_identity_cycles_and_excessive_depth() {
         first.append(second.as_any()).unwrap();
         second.append(first.as_any()).unwrap();
         let error = PyTensor::<f32>::from_py_any(first.as_any())
-            .err()
-            .expect("mutual cycle must be rejected");
+            .expect_err("mutual cycle must be rejected");
         assert!(error.to_string().contains("cyclic"), "{error}");
 
-        use pyo3::ffi::c_str;
         let nested = py
             .eval(
                 c_str!("__import__('functools').reduce(lambda value, _: [value], range(70), 0.0)"),
@@ -208,9 +204,8 @@ fn python_object_tensor_rejects_identity_cycles_and_excessive_depth() {
                 None,
             )
             .unwrap();
-        let error = PyTensor::<f32>::from_py_any(&nested)
-            .err()
-            .expect("excessive depth must be rejected");
+        let error =
+            PyTensor::<f32>::from_py_any(&nested).expect_err("excessive depth must be rejected");
         assert!(error.to_string().contains("depth"), "{error}");
     });
 }
@@ -238,8 +233,7 @@ fn python_object_tensor_preflights_huge_declared_shape_before_tolist() {
             )
             .unwrap();
         let error = PyTensor::<f32>::from_py_any(&object)
-            .err()
-            .expect("huge declared shape must be rejected");
+            .expect_err("huge declared shape must be rejected");
         assert!(error.to_string().contains("budget"), "{error}");
         assert_eq!(
             object.getattr("calls").unwrap().extract::<usize>().unwrap(),
@@ -255,11 +249,11 @@ fn python_object_tensor_rejects_large_zero_product_shape_before_building_lists()
 
     pyo3::Python::initialize();
 
-    let error =
-        match <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[1_000_000, 0], Vec::new()) {
-            Ok(_) => panic!("a zero-product shape must not amplify into a million Python lists"),
-            Err(error) => error,
-        };
+    let Err(error) =
+        <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[1_000_000, 0], Vec::new())
+    else {
+        panic!("a zero-product shape must not amplify into a million Python lists")
+    };
     assert!(error.to_string().contains("structural element"), "{error}");
     assert!(error.to_string().contains("budget"), "{error}");
 }
@@ -319,6 +313,8 @@ fn python_info_rejects_cycles_depth_and_string_budget() {
 
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
         let self_cycle = PyDict::new(py);
         self_cycle.set_item("self", self_cycle.as_any()).unwrap();
         let error = self_cycle
@@ -327,7 +323,6 @@ fn python_info_rejects_cycles_depth_and_string_budget() {
             .expect_err("self-cycle info must be rejected");
         assert!(error.to_string().contains("cyclic"), "{error}");
 
-        use pyo3::ffi::c_str;
         let nested = py
             .eval(
                 c_str!(

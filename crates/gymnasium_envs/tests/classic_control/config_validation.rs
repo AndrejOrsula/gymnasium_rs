@@ -18,9 +18,8 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
     let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
     pendulum.reset().unwrap();
     let pendulum_state = pendulum.state().unwrap();
-    let error = match pendulum.step(PendulumEnv::action(f32::NAN).unwrap()) {
-        Ok(_) => panic!("Pendulum accepted a NaN action"),
-        Err(error) => error,
+    let Err(error) = pendulum.step(PendulumEnv::action(f32::NAN).unwrap()) else {
+        panic!("Pendulum accepted a NaN action")
     };
     assert!(error.to_string().contains("must be finite"));
     assert_eq!(pendulum.state().unwrap(), pendulum_state);
@@ -30,9 +29,9 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
             .unwrap();
     mountain_car.reset().unwrap();
     let mountain_car_state = mountain_car.state().unwrap();
-    let error = match mountain_car.step(MountainCarContinuousEnv::action(f32::INFINITY).unwrap()) {
-        Ok(_) => panic!("MountainCarContinuous accepted an infinite action"),
-        Err(error) => error,
+    let Err(error) = mountain_car.step(MountainCarContinuousEnv::action(f32::INFINITY).unwrap())
+    else {
+        panic!("MountainCarContinuous accepted an infinite action")
     };
     assert!(error.to_string().contains("must be finite"));
     assert_eq!(mountain_car.state().unwrap(), mountain_car_state);
@@ -42,9 +41,8 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
     let mut point_mass = PointMassEnv::new(PointMassConfig::default().with_seed(13)).unwrap();
     point_mass.reset().unwrap();
     let point_mass_state = point_mass.state().unwrap();
-    let error = match point_mass.step(PointMassEnv::action(0.0, f32::NAN).unwrap()) {
-        Ok(_) => panic!("PointMass accepted a NaN action component"),
-        Err(error) => error,
+    let Err(error) = point_mass.step(PointMassEnv::action(0.0, f32::NAN).unwrap()) else {
+        panic!("PointMass accepted a NaN action component")
     };
     assert!(error.to_string().contains("must be finite"));
     assert_eq!(point_mass.state().unwrap(), point_mass_state);
@@ -53,9 +51,8 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
         f32,
     >>::from_shape_vec(&[1], vec![0.5])
     .unwrap();
-    let error = match point_mass.step(wrong_shape) {
-        Ok(_) => panic!("PointMass accepted a 1-dim action"),
-        Err(error) => error,
+    let Err(error) = point_mass.step(wrong_shape) else {
+        panic!("PointMass accepted a 1-dim action")
     };
     assert!(error.to_string().contains("shape [2]"));
     assert_eq!(point_mass.state().unwrap(), point_mass_state);
@@ -69,9 +66,8 @@ fn cart_pole_rejects_nonfinite_next_state_without_mutating_state() {
     cart_pole.reset().unwrap();
 
     for attempt in 0..2 {
-        let error = match cart_pole.step(CartPoleEnv::action(1).unwrap()) {
-            Ok(_) => panic!("CartPole accepted a non-finite next state on attempt {attempt}"),
-            Err(error) => error,
+        let Err(error) = cart_pole.step(CartPoleEnv::action(1).unwrap()) else {
+            panic!("CartPole accepted a non-finite next state on attempt {attempt}")
         };
         assert!(
             matches!(error, gymnasium_core::GymnasiumError::EnvLifecycleError(_)),
@@ -91,8 +87,7 @@ fn cart_pole_refuses_an_initial_velocity_beyond_the_f32_observation_range() {
         CartPoleState::new(0.0, 0.0, 0.0, -1e39),
     ] {
         let error = CartPoleEnv::new(CartPoleConfig::default().with_initial_state(state))
-            .err()
-            .expect("an unrepresentable initial velocity constructs nothing");
+            .expect_err("an unrepresentable initial velocity constructs nothing");
         assert!(
             error.to_string().contains("f32 observation range"),
             "{error}"

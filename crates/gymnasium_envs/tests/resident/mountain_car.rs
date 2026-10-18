@@ -8,6 +8,7 @@ use gymnasium_core::{CubeClBuffer, DeviceDType};
 use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
 use gymnasium_envs::{ResidentDiscreteEnv, ResidentMountainCar};
 
+type Dev = <Rt as Runtime>::Device;
 type Env = ResidentMountainCar<Rt>;
 
 /// Read a typed `f32` device lease back to the host.
@@ -24,7 +25,7 @@ fn read_u32(lease: CubeClBuffer<Rt>) -> Vec<u32> {
 
 /// A typed `[N]` `u32` action lease over freshly uploaded host values.
 fn action(values: &[u32]) -> CubeClBuffer<Rt> {
-    let device = Default::default();
+    let device = Dev::default();
     let client = Rt::client(&device);
     // SAFETY: the upload and lease use the same device, exact extent and dtype.
     unsafe {

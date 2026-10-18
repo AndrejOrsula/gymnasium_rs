@@ -168,6 +168,13 @@ pub trait Env {
     /// [`Env::reset_with`]. Randomization wrappers call it before sampling or
     /// writing a level; an unvalidated provider still owns the final reset
     /// decision and any later failure is reported at that boundary.
+    ///
+    /// # Errors
+    ///
+    /// Overrides return the error the matching [`Env::reset_with`] call would report for these
+    /// options, typically [`GymnasiumError::UnsupportedResetOptions`] or
+    /// [`GymnasiumError::ValueError`], without mutating the environment. The default accepts all
+    /// options.
     fn preflight_reset_with(&self, options: &ResetOptions) -> Result<()> {
         let _ = options;
         Ok(())
@@ -323,6 +330,11 @@ impl ResetOptions {
     /// reserved parameter keys as well; an environment that understands them calls
     /// [`ResetOptions::native_scalar_reset`] instead. Keeping both means adding parameter support
     /// to one environment never silently widens what its siblings accept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedResetOptions`] listing every info key, reserved or
+    /// not, when the info map is non-empty.
     pub fn native_scalar_seed(&self) -> Result<Option<u64>> {
         if self.info.is_empty() {
             Ok(self.seed)
@@ -338,8 +350,13 @@ impl ResetOptions {
     ///
     /// The vocabulary is exactly [`PARAMS_KEY`], [`INITIAL_STATE_KEY`], and [`TAG_KEY`]; any
     /// other info key is reported as unsupported rather than ignored.
-    pub fn native_scalar_reset(&self) -> Result<params::NativeResetRequest<'_>> {
-        params::NativeResetRequest::decode(self.seed, &self.info)
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`NativeResetRequest::decode`]: unsupported keys and wrongly typed
+    /// reserved values.
+    pub fn native_scalar_reset(&self) -> Result<NativeResetRequest<'_>> {
+        NativeResetRequest::decode(self.seed, &self.info)
     }
 
     /// Decode reserved scalar-reset fields while preserving provider-specific options.
@@ -347,14 +364,14 @@ impl ResetOptions {
     /// Wrappers use this only after the wrapped provider's preflight hook has accepted the full
     /// map. Native environments should call [`Self::native_scalar_reset`] instead so unknown
     /// options remain errors at their owner.
-    pub(crate) fn native_scalar_reset_reserved(&self) -> Result<params::NativeResetRequest<'_>> {
-        params::NativeResetRequest::decode_reserved(self.seed, &self.info)
+    pub(crate) fn native_scalar_reset_reserved(&self) -> Result<NativeResetRequest<'_>> {
+        NativeResetRequest::decode_reserved(self.seed, &self.info)
     }
 
     /// Drop the reserved parameter map once its level has been installed. Callers own the
     /// options they forward, so the map is edited in place rather than copied.
     pub(crate) fn without_reserved_params(mut self) -> Self {
-        self.info.remove(params::PARAMS_KEY);
+        self.info.remove(PARAMS_KEY);
         self
     }
 

@@ -8,7 +8,7 @@ use gymnasium::DatasetLimits;
 use crate::CliError;
 
 #[derive(Clone, Copy, Debug)]
-#[allow(clippy::struct_field_names)]
+#[expect(clippy::struct_field_names, reason = "every field is a `max_*` limit")]
 pub(super) struct MetricsLimits {
     pub(super) max_record_bytes: usize,
     pub(super) max_total_bytes: u64,

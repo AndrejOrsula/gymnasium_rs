@@ -126,8 +126,7 @@ fn dyn_step_conversion_failure_reports_provider_unknown_after_mutation() {
         &mut env,
         arr0(0_usize).into_dyn(),
     )
-    .err()
-    .expect("conversion must fail");
+    .expect_err("conversion must fail");
 
     assert_eq!(env.steps, 1);
     assert_provider_unknown(error, EnvironmentOperation::Step);
@@ -141,8 +140,7 @@ fn dyn_reset_conversion_failure_reports_provider_unknown_after_mutation() {
     .unwrap();
 
     let error = <MutationEnv as DynEnv<f32, Observation, usize, Action, f32>>::reset(&mut env)
-        .err()
-        .expect("conversion must fail");
+        .expect_err("conversion must fail");
 
     assert_eq!(env.resets, 1);
     assert_provider_unknown(error, EnvironmentOperation::Reset);

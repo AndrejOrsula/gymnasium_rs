@@ -169,7 +169,6 @@ fn flappy_step_reference(params: FlappyParams, state: [f32; 4], action: u32) -> 
     let outside_gap = ny < state[3] - params.gap_half_height as f32
         || ny > state[3] + params.gap_half_height as f32;
     // Ordered comparisons intentionally leave NaN unclassified, matching the kernel.
-    #[allow(clippy::manual_range_contains)]
     let outside_world = ny < 0.0 || ny > 16.0;
     let crashed = (in_x && outside_gap) || outside_world;
     ([ny, vy, rpx, state[3]], u32::from(crashed))

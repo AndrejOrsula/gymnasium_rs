@@ -29,8 +29,8 @@ pub(super) fn reset_info_to_py<'py>(
     })
 }
 
-fn info_value_to_py<'py>(
-    py: Python<'py>,
+fn info_value_to_py(
+    py: Python<'_>,
     value: &InfoValue,
     budget: &mut PythonConversionBudget,
 ) -> Result<Py<PyAny>> {
@@ -61,7 +61,7 @@ fn info_value_to_py<'py>(
         InfoValue::String(value) => {
             budget.charge_elements(1, "reset options")?;
             budget.charge_string_bytes(value.len(), "reset options")?;
-            Ok(infallible(value.clone().into_pyobject(py))
+            Ok(infallible(value.as_str().into_pyobject(py))
                 .into_any()
                 .unbind())
         }
@@ -97,7 +97,7 @@ pub(super) fn extract_info(
     index: usize,
     method: &str,
 ) -> Result<Py<PyDict>> {
-    let info: Bound<PyDict> = output.get_item(index)?.cast_into().map_err(|err| {
+    let info: Bound<'_, PyDict> = output.get_item(index)?.cast_into().map_err(|err| {
         GymnasiumError::TypeError(format!(
             "Python Gymnasium {method} info is not a dict: {err}"
         ))

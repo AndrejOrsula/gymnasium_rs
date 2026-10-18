@@ -80,7 +80,7 @@ where
 
 impl<V> FlatSpace for BoxSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug + Copy,
+    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug + Copy,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     type Element = V;
@@ -96,7 +96,7 @@ impl<A: DType, T: TensorLike<A>> FlatSpace for TupleSpace<A, T> {
     type Element = A;
     fn flat_semantics(&self) -> SpaceSemantics<A> {
         SpaceSemantics::Tuple {
-            members: self.iter().map(|member| member.semantics()).collect(),
+            members: self.iter().map(Space::semantics).collect(),
         }
     }
 }
@@ -137,6 +137,12 @@ impl<T> FlatElement for T where
 }
 
 /// Return the flattened element count of a supported fixed space.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::SpaceError`] if the space (or a composite member)
+/// is a nested text, external-shape, or batch space, a `MultiDiscrete` count
+/// does not fit `usize`, or the total dimension overflows `usize`.
 pub fn flatdim<S: FlatSpace>(space: &S) -> Result<usize>
 where
     S::Element: ToPrimitive,
@@ -157,6 +163,16 @@ where
 ///
 /// A text value is a rank-one tensor of at most `max_len` alphanumeric character codes, of any
 /// length (the minimum length is not enforced, as in Gymnasium).
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] if `value` does not have the space's
+/// shape (a text value must be rank one with at most `max_len` ASCII
+/// alphanumeric codes), a `Discrete` or `MultiDiscrete` element lies outside
+/// its range, or the output cannot be allocated. Returns
+/// [`GymnasiumError::SpaceError`] under the conditions of [`flatdim`] or if the
+/// text charset size does not fit the element type. Propagates tensor errors
+/// from [`TensorLike::to_vec`] and [`TensorLike::from_vec`].
 pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
     space: &S,
     value: &T,
@@ -175,6 +191,18 @@ pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
     }
     let dim = flatdim_semantics(&semantics)?;
     let values = value.to_vec()?;
+    if let SpaceSemantics::Box { shape, .. } | SpaceSemantics::MultiBinary { shape, .. } =
+        &semantics
+    {
+        let n = checked_element_count(shape).ok_or_else(dimension_overflow)?;
+        if values.len() != n {
+            return Err(invalid_value(format!(
+                "expected {n} source values, got {}",
+                values.len()
+            )));
+        }
+        return T::from_vec(values);
+    }
     let mut output = try_reserve_space(dim, "flattened values")?;
     flatten_into(&semantics, &values, &mut output)?;
     T::from_vec(output)
@@ -186,6 +214,16 @@ pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
 /// skipping the padding index wherever it appears, as Gymnasium does; an index outside the
 /// flattened box `[0, charset size]` is refused where Gymnasium would skip it or index from the
 /// end.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] if `value` does not hold exactly the
+/// flattened dimension of elements, a one-hot segment is all zero (otherwise
+/// its first non-zero entry selects the index), a decoded index does not fit
+/// the element type, a flattened text index lies outside `[0, 62]`, or the
+/// output cannot be allocated. Returns [`GymnasiumError::SpaceError`] under the
+/// conditions of [`flatdim`]. Propagates tensor errors from
+/// [`TensorLike::to_vec`] and [`TensorLike::from_shape_vec`].
 pub fn unflatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
     space: &S,
     value: &T,
@@ -203,6 +241,12 @@ pub fn unflatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
             values.len()
         )));
     }
+    if matches!(
+        &semantics,
+        SpaceSemantics::Box { .. } | SpaceSemantics::MultiBinary { .. }
+    ) {
+        return T::from_shape_vec(space.shape(), values);
+    }
     let mut output = try_reserve_space(native_dim(&semantics)?, "unflattened values")?;
     unflatten_into(&semantics, &values, &mut output)?;
     T::from_shape_vec(space.shape(), output)
@@ -216,6 +260,13 @@ pub fn unflatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
 /// independent bounds. Every bound vector is reserved fallibly, so a space too
 /// large to materialize returns [`GymnasiumError::ValueError`] instead of
 /// panicking.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::SpaceError`] under the conditions of [`flatdim`] or
+/// if the text charset size does not fit the element type, and
+/// [`GymnasiumError::ValueError`] if the bound vector cannot be allocated.
+/// Propagates errors from [`BoxSpace::new_independent_bounds`].
 pub fn flatten_space<S: FlatSpace>(space: &S) -> Result<BoxSpace<S::Element>>
 where
     S::Element: FlatElement + rand::distr::uniform::SampleUniform + std::fmt::Debug,
@@ -615,10 +666,7 @@ fn push_flat_bounds<A: FlatElement>(
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
-    use crate::space::{
-        DiscreteSpace, DynSpaceSampleUniform, MultiDiscreteSpace, SpaceSampleUniform,
-        fundamental::BoxSpace,
-    };
+    use crate::space::{DynSpaceSampleUniform, SpaceSampleUniform};
     use ndarray::{ArrayD, IxDyn};
 
     fn tensor<T>(shape: &[usize], values: Vec<T>) -> ArrayD<T> {
@@ -866,7 +914,7 @@ mod tests {
         );
         let mut binary_rng = rand::rngs::StdRng::seed_from_u64(12);
         let mut expected_binary_rng = rand::rngs::StdRng::seed_from_u64(12);
-        let binary = crate::space::MultiBinarySpace::new(vec![3]).expect("valid space");
+        let binary = MultiBinarySpace::new(vec![3]).expect("valid space");
         assert_eq!(
             values(
                 &binary
@@ -945,7 +993,7 @@ mod tests {
         assert_eq!(flat.len(), 4);
         assert_eq!((flat[0], flat[2], flat[3]), (2.0, -1.0, f32::INFINITY));
         assert!(flat[1].is_nan());
-        let binary = crate::space::MultiBinarySpace::new(vec![3]).expect("space");
+        let binary = MultiBinarySpace::new(vec![3]).expect("space");
         assert_eq!(
             values(&flatten(&binary, &tensor(&[3], vec![0u8, 3, 1])).expect("flatten")),
             vec![0, 3, 1]
@@ -984,7 +1032,7 @@ mod tests {
         use rand::SeedableRng;
         let discrete = DiscreteSpace::new_at(2, 7).expect("space");
         let multi = MultiDiscreteSpace::new_at(vec![3i64, 5, 2], vec![-4, 0, 9]).expect("space");
-        let binary = crate::space::MultiBinarySpace::new(vec![2, 3]).expect("space");
+        let binary = MultiBinarySpace::new(vec![2, 3]).expect("space");
         let mut masked = rand::rngs::StdRng::seed_from_u64(21);
         let mut plain = rand::rngs::StdRng::seed_from_u64(21);
         for _ in 0..500 {
@@ -1051,7 +1099,7 @@ mod tests {
         );
         assert_eq!(multi_counts[1], 0);
         assert!((850..=1150).contains(&multi_counts[0]), "{multi_counts:?}");
-        let binary = crate::space::MultiBinarySpace::new(vec![2]).expect("space");
+        let binary = MultiBinarySpace::new(vec![2]).expect("space");
         let mut ones = 0usize;
         for _ in 0..4000 {
             let value = values(
@@ -1097,7 +1145,7 @@ mod tests {
                 Err(GymnasiumError::ValueError(_))
             ));
         }
-        let binary = crate::space::MultiBinarySpace::new(vec![2]).expect("space");
+        let binary = MultiBinarySpace::new(vec![2]).expect("space");
         for (mask, probability) in [
             (Some(&[2u8, 2][..]), Some(&[0.5, 0.5][..])),
             (Some(&[2u8][..]), None),
@@ -1117,7 +1165,7 @@ mod tests {
     fn rejected_component_inputs_leave_the_rng_stream_unchanged() {
         use rand::SeedableRng;
         let multi = MultiDiscreteSpace::new(vec![2u32, 3, 2]).expect("space");
-        let binary = crate::space::MultiBinarySpace::new(vec![3]).expect("space");
+        let binary = MultiBinarySpace::new(vec![3]).expect("space");
         let mut rng = rand::rngs::StdRng::seed_from_u64(77);
         // The first component would draw before the invalid last component is reached.
         assert!(

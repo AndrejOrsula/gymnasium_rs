@@ -146,14 +146,7 @@ env = Env()
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
 fn python_object_python_envs_apply_configured_seed_only_on_first_reset() {
-    use gymnasium_core::{
-        Env, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig, PythonMultiBinaryActionEnv,
-        PythonMultiDiscreteActionEnv, RenderMode,
-    };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::{ffi::c_str, types::PyDict};
 
     pyo3::Python::initialize();
 
@@ -204,63 +197,7 @@ multidiscrete_env = SeedTrackingEnv(multidiscrete_action)
         )
         .unwrap();
 
-        let seeded_config = |env_id: &str| PythonEnvConfig {
-            env_id: env_id.to_string(),
-            seed: Some(13),
-            render_mode: RenderMode::None,
-        };
-
-        let assert_seeded_once_then_unseeded = |py_env: &pyo3::Bound<'_, pyo3::PyAny>| {
-            let seeds_seen: Vec<Option<u64>> =
-                py_env.getattr("seeds_seen").unwrap().extract().unwrap();
-            assert_eq!(seeds_seen, vec![Some(13), None]);
-        };
-
-        let continuous_object = locals.get_item("continuous_env").unwrap().unwrap().unbind();
-        let mut continuous_env =
-            PythonEnv::<f32>::from_py_env(seeded_config("seed-once-continuous"), continuous_object)
-                .unwrap();
-        continuous_env.reset().unwrap();
-        continuous_env.reset().unwrap();
-        assert_seeded_once_then_unseeded(continuous_env.env.bind(py));
-
-        let discrete_object = locals.get_item("discrete_env").unwrap().unwrap().unbind();
-        let mut discrete_env = PythonDiscreteActionEnv::<f32>::from_py_env(
-            seeded_config("seed-once-discrete"),
-            discrete_object,
-        )
-        .unwrap();
-        discrete_env.reset().unwrap();
-        discrete_env.reset().unwrap();
-        assert_seeded_once_then_unseeded(discrete_env.env.bind(py));
-
-        let multibinary_object = locals
-            .get_item("multibinary_env")
-            .unwrap()
-            .unwrap()
-            .unbind();
-        let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
-            seeded_config("seed-once-multibinary"),
-            multibinary_object,
-        )
-        .unwrap();
-        multibinary_env.reset().unwrap();
-        multibinary_env.reset().unwrap();
-        assert_seeded_once_then_unseeded(multibinary_env.env.bind(py));
-
-        let multidiscrete_object = locals
-            .get_item("multidiscrete_env")
-            .unwrap()
-            .unwrap()
-            .unbind();
-        let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
-            seeded_config("seed-once-multidiscrete"),
-            multidiscrete_object,
-        )
-        .unwrap();
-        multidiscrete_env.reset().unwrap();
-        multidiscrete_env.reset().unwrap();
-        assert_seeded_once_then_unseeded(multidiscrete_env.env.bind(py));
+        crate::assert_python_adapters_seed_only_first_reset(py, &locals);
     });
 }
 
@@ -725,16 +662,15 @@ bad_env = DiscreteActionEnv()
         assert!(closed);
 
         let bad_env_object = locals.get_item("bad_env").unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "bad-env".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             bad_env_object,
-        ) {
-            Ok(_) => panic!("Discrete action space should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("Discrete action space should be rejected")
         };
         assert!(
             err.to_string()
@@ -836,9 +772,8 @@ bad_env = Float32ImageEnv()
         )
         .unwrap();
 
-        let err = match bad_env.render() {
-            Ok(_) => panic!("float32 render output should be rejected, not silently coerced"),
-            Err(err) => err,
+        let Err(err) = bad_env.render() else {
+            panic!("float32 render output should be rejected, not silently coerced")
         };
         assert!(
             err.to_string().contains("float32"),

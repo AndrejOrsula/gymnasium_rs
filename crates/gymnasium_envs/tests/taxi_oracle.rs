@@ -40,13 +40,10 @@ fn oracle_step(state: OracleState, action: usize) -> OracleStep {
         0 => next.row = (state.row + 1).min(4),
         1 => next.row = state.row.saturating_sub(1),
         2 if state.col < 4 && EAST_PASSAGES[state.row][state.col] => next.col += 1,
-        2 => {}
         3 if state.col > 0 && EAST_PASSAGES[state.row][state.col - 1] => next.col -= 1,
-        3 => {}
         4 if state.passenger < 4 && LANDMARKS[state.passenger] == (state.row, state.col) => {
             next.passenger = 4;
         }
-        4 => reward = -10.0,
         5 if state.passenger == 4 => {
             if let Some(location) = LANDMARKS
                 .iter()
@@ -61,7 +58,9 @@ fn oracle_step(state: OracleState, action: usize) -> OracleStep {
                 reward = -10.0;
             }
         }
-        5 => reward = -10.0,
+        // Blocked moves keep the state; failed pickups and dropoffs are illegal.
+        2 | 3 => {}
+        4 | 5 => reward = -10.0,
         _ => unreachable!("oracle only receives actions 0..=5"),
     }
 

@@ -83,6 +83,13 @@ pub enum TileVisual {
 
 impl TileVisual {
     /// Converts normalized grayscale pixels into an owned tile visual.
+    ///
+    /// # Errors
+    ///
+    /// Propagates every [`ImageViewError`] from
+    /// [`ImageView::gray8_from_f32`](crate::ImageView::gray8_from_f32): zero,
+    /// overflowing, or unsupported dimensions, or a `values` length other than
+    /// `width * height`.
     pub fn gray8_from_f32(
         values: &[f32],
         width: usize,

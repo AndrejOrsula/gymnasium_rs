@@ -2,6 +2,7 @@
 
 use std::{borrow::Cow, cell::RefCell};
 
+use super::{clipping::clamp_partial, update_host};
 use crate::{
     Env, GymnasiumError, Result, Wrapper,
     backend::{DType, TensorLike},
@@ -29,6 +30,7 @@ use crate::{
 /// [`SyncVectorEnv`](crate::SyncVectorEnv): every float worker publishes the unbounded box, so the
 /// batched action space admits out-of-bounds rows, and each worker clips its own row. Integer
 /// workers keep their bounded box, so the batched space still refuses out-of-bounds rows.
+#[derive(Debug)]
 pub struct ClipAction<E: Env> {
     /// Shape and bounds of the wrapped box, re-read from the incoming space by
     /// [`Wrapper::action_space`]. A box's independent bounds always hold one pair per element of
@@ -58,11 +60,7 @@ where
 
 /// Clamp `value` into `[low, high]`; an unordered value (NaN) compares false and is kept.
 fn clamp_element<V: PartialOrd + Copy>(value: &mut V, (low, high): (V, V)) {
-    if *value < low {
-        *value = low;
-    } else if *value > high {
-        *value = high;
-    }
+    *value = clamp_partial(*value, low, high);
 }
 
 impl<E, V> Wrapper<E> for ClipAction<E>
@@ -106,12 +104,7 @@ where
 
         // Borrowed-host fast path, as in `ActionClipping`: `Ok(None)` means the backend has no
         // sound borrowed path, so fall back to the owned export/import.
-        if action.with_host_write(clip)?.is_some() {
-            return Ok(());
-        }
-        let mut values = action.to_vec()?;
-        clip(&mut values);
-        action.replace_from_vec(values)
+        update_host(action, clip)
     }
 }
 

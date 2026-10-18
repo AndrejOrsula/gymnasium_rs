@@ -105,16 +105,15 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
     let mut rejected_info = BTreeMap::new();
     rejected_info.insert("reject".to_string(), InfoValue::Bool(true));
 
-    let error = match env.reset(
+    let Err(error) = env.reset(
         VectorResetOptions::new()
             .with_reset_mask([false, true])
             .with_worker_options([
                 ResetOptions::new(),
                 ResetOptions::new().with_info(rejected_info),
             ]),
-    ) {
-        Ok(_) => panic!("worker reset rejection should fail"),
-        Err(error) => error,
+    ) else {
+        panic!("worker reset rejection should fail")
     };
     match error {
         GymnasiumError::VectorOperationError {
@@ -169,9 +168,8 @@ fn sync_vector_reset_batching_failure_keeps_publication_atomic() {
     let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
     env.envs_mut()[1].malformed_reset_observation = true;
 
-    let error = match env.reset(VectorResetOptions::new()) {
-        Ok(_) => panic!("a malformed reset observation must fail batching"),
-        Err(error) => error,
+    let Err(error) = env.reset(VectorResetOptions::new()) else {
+        panic!("a malformed reset observation must fail batching")
     };
     match error {
         GymnasiumError::VectorOperationError {

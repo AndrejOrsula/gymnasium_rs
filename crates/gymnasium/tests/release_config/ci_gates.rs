@@ -388,12 +388,12 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
 
 #[test]
 fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
-    let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     const BUILD_CONDITION: &str =
         "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}";
     const DEFERRED_CONDITION: &str = "if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms) }}";
 
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     let dispatch = workflow
         .split_once("\n  workflow_dispatch:\n")
         .expect("Python workflow should support manual runs")
@@ -454,10 +454,10 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
 
 #[test]
 fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
-    let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     const TOOLCHAIN: &str = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87";
 
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     for (job, cargo_marker) in [
         ("pytest", "maturin build --release --locked"),
         ("wheels_sdist", "PyO3/maturin-action@"),
@@ -608,6 +608,8 @@ fn linux_wheel_job_uses_private_rust_home_and_runner_owned_output_parent() {
 
 #[test]
 fn release_publication_fails_closed_and_verifies_every_registry_result() {
+    const MATURIN_ACTION_REVISION: &str = "e83996d129638aa358a18fbd1dfb82f0b0fb5d3b";
+
     let root = workspace_root();
     let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
     let python_workflow =
@@ -738,7 +740,6 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         .map(|(_, revision)| revision.split_whitespace().next().unwrap())
         .collect();
     assert_ne!(maturin_action_shas, [] as [&str; 0]);
-    const MATURIN_ACTION_REVISION: &str = "e83996d129638aa358a18fbd1dfb82f0b0fb5d3b";
     assert!(
         python_workflow
             .contains("PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0"),
@@ -1222,7 +1223,7 @@ fn dependabot_remains_read_only_until_required_checks_are_established() {
     let active: String = workflow
         .lines()
         .filter(|line| !line.trim_start().starts_with('#'))
-        .map(|line| format!("{line}\n"))
+        .flat_map(|line| [line, "\n"])
         .collect();
 
     assert!(

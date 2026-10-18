@@ -83,7 +83,7 @@ fn wide_pendulum_reset_angles_preserve_reward_geometry() {
             reset_thetadot_bound: 0.0,
             ..PendulumParams::defaults()
         };
-        let mut env = Pendulum::try_new_with_params_on(8, 42, params, Default::default())
+        let mut env = Pendulum::try_new_with_params_on(8, 42, params, Dev::default())
             .expect("every declared reset-angle bound is admitted");
         env.try_reset_device().expect("explicit reset");
         if bound != 0.0 {
@@ -125,7 +125,7 @@ fn resident_pendulum_steps_and_autoresets() {
     let mut env = Pendulum::new(n, 42);
     assert_eq!(env.num_envs(), n);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     // Pendulum never self-terminates → a lane resets at the 200-step cap. Run > 200 steps.
     let k = 250usize;
@@ -174,7 +174,7 @@ fn resident_pendulum_obs_is_cos_sin_thetadot() {
     let n = 8usize;
     let mut env = Pendulum::new(n, 7);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let obs = f32::from_bytes(&client.read_one_unchecked(obs_handle(&env))).to_vec();
     assert_eq!(obs.len(), n * Pendulum::OBS_DIM, "obs is [N, 3]");
     for i in 0..n {
@@ -194,7 +194,7 @@ fn resident_pendulum_tiles_beyond_one_workgroup() {
     let n = 2048usize;
     let mut env = Pendulum::new(n, 5);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     let obs = f32::from_bytes(&client.read_one_unchecked(obs_handle(&env))).to_vec();
     assert_eq!(obs.len(), n * 3);
@@ -230,7 +230,7 @@ fn resident_typed_continuous_step_rejects_wrong_actions_without_mutation() {
     let n = 3usize;
     let mut env = Pendulum::new(n, 41);
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
     let before = read(obs_handle(&env));
 
@@ -291,7 +291,7 @@ fn resident_typed_continuous_buffers_use_matrix_action_shape() {
         (Pendulum::ACTION_LOW_PER_DIM, Pendulum::ACTION_HIGH_PER_DIM)
     );
     env.reset();
-    let client = Rt::client(&Default::default());
+    let client = Rt::client(&Dev::default());
 
     let observation = env
         .obs_packed_buffer()

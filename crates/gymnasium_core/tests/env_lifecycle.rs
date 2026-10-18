@@ -145,9 +145,8 @@ fn default_reset_with_forwards_empty_options_and_rejects_non_empty_options() {
 
     for (options, expected_seed_requested, expected_info_keys) in cases {
         assert!(!options.is_empty());
-        let error = match env.reset_with(options) {
-            Ok(_) => panic!("expected non-empty reset options to be rejected"),
-            Err(error) => error,
+        let Err(error) = env.reset_with(options) else {
+            panic!("expected non-empty reset options to be rejected")
         };
         assert_eq!(env.reset_calls, 1, "rejected options must not reset");
         match error {
@@ -303,11 +302,9 @@ fn wrapped_env_wrapper_errors_propagate_before_env_step() {
 
     let result = wrapped.step(array(vec![0.5]));
 
-    assert!(result.is_err());
     assert!(
         result
-            .err()
-            .unwrap()
+            .unwrap_err()
             .to_string()
             .contains("wrapper pre_step failed")
     );
@@ -321,8 +318,7 @@ fn wrapped_env_step_error_skips_post_step_wrappers() {
 
     let result = wrapped.step(array(vec![0.5]));
 
-    assert!(result.is_err());
-    assert!(result.err().unwrap().to_string().contains("step failed"));
+    assert!(result.unwrap_err().to_string().contains("step failed"));
 
     let events = events.borrow();
     assert_eq!(events.pre_step, 1);
@@ -462,7 +458,7 @@ fn action_clipping_rejects_invalid_bounds_before_mutating_the_action() {
 #[test]
 fn time_limit_rejects_a_zero_step_budget_before_counting() {
     assert!(TimeLimit::try_new(0).is_err());
-    assert!(TimeLimit::try_new(1).is_ok());
+    TimeLimit::try_new(1).unwrap();
 
     let env = TestEnv::new_with_failures(false, false, false, false);
     let mut wrapper = TimeLimit::new(0);

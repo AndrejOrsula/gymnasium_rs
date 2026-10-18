@@ -12,14 +12,17 @@ use gymnasium::{
     split_batched_tensor,
 };
 use gymnasium_tui::{
-    EnvGrid, EnvTile, EpisodeProgress, TileStatus, TileVisual,
-    rendering::{Buffer, Rect, Widget},
+    EpisodeProgress, TileStatus, TileVisual,
+    rendering::{Buffer, Rect},
     runner::{RunnerMode, RunnerState, TerminalApp},
 };
 use rand::{SeedableRng, rngs::StdRng};
 
-use super::support::{Presentation, close_once, render_interval, tile_seed, visual_from_output};
-use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
+use super::support::{
+    Presentation, close_after_initialization_error, close_once, render_interval, render_tiles,
+    tile_seed, tile_title, visual_from_output,
+};
+use crate::{CliError, CliResult};
 
 struct VectorWorker {
     index: usize,
@@ -137,7 +140,7 @@ impl VectorLiveApp {
             .enumerate()
             .map(|(index, ((observation, visual), seed))| VectorWorker {
                 index,
-                title: escape_terminal_text(&format!("{env_id} #{index}")),
+                title: tile_title(&env_id, index),
                 observation,
                 rng: StdRng::seed_from_u64(seed),
                 progress: EpisodeProgress::new(),
@@ -218,20 +221,15 @@ impl TerminalApp for VectorLiveApp {
     }
 
     fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
-        let tiles = self
-            .workers
-            .iter()
-            .map(|worker| {
-                EnvTile::new(&worker.title, worker.visual.content())
-                    .status(worker.status())
-                    .pixel_mode(self.presentation.pixels)
-                    .color_mode(self.presentation.color)
-            })
-            .collect::<Vec<_>>();
-        let grid = EnvGrid::new(&tiles)
-            .focused_index(Some(state.focus()))
-            .zoom_to_focused(state.is_zoomed());
-        grid.render(area, buffer);
+        render_tiles(
+            self.workers
+                .iter()
+                .map(|worker| (worker.title.as_str(), &worker.visual, worker.status())),
+            &self.presentation,
+            state,
+            area,
+            buffer,
+        );
     }
 
     fn step(&mut self) -> Result<(), Self::Error> {
@@ -309,16 +307,16 @@ fn vector_visuals(
         .collect()
 }
 
+/// [`close_after_initialization_error`] for the vector environment.
 fn close_after_vector_initialization_error(
     env: gymnasium::envs::AnyNativeFamilyVectorEnv,
     primary: CliError,
 ) -> CliError {
-    cleanup::run_with_cleanup(
+    close_after_initialization_error(
         env,
-        |_| Err::<(), _>(primary),
+        primary,
         gymnasium::envs::AnyNativeFamilyVectorEnv::close,
     )
-    .expect_err("injected vector initialization failure must remain an error")
 }
 
 #[cfg(test)]
@@ -326,7 +324,7 @@ mod tests {
     use gymnasium::{TensorLike, batch_tensors};
 
     use super::*;
-    use crate::view::support::DEFAULT_FALLBACK_FPS;
+    use crate::{cleanup, view::support::DEFAULT_FALLBACK_FPS};
 
     #[test]
     fn vector_live_catalog_is_seeded_next_step_and_deterministic() {
@@ -626,8 +624,8 @@ mod tests {
 
         let error = cleanup::run_with_cleanup(
             (),
-            |_| Err::<(), _>(CliError::unsupported("vector construction failed")),
-            |_| {
+            |()| Err::<(), _>(CliError::unsupported("vector construction failed")),
+            |()| {
                 attempts += 1;
                 Err(gymnasium::GymnasiumError::ValueError(
                     "injected close failure".to_string(),

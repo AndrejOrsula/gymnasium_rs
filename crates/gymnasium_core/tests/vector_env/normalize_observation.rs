@@ -36,8 +36,7 @@ fn vector_normalize_observation_reset_rejects_invalid_config_before_worker_mutat
 
     let error = vector
         .reset(VectorResetOptions::new())
-        .err()
-        .expect("invalid configuration must reject reset");
+        .expect_err("invalid configuration must reject reset");
 
     assert!(error.to_string().contains("epsilon"), "{error}");
     assert_eq!(
@@ -62,8 +61,7 @@ fn vector_normalize_observation_step_rejects_invalid_config_before_worker_mutati
 
     let error = vector
         .step(actions(&[0, 0]))
-        .err()
-        .expect("invalid configuration must reject step");
+        .expect_err("invalid configuration must reject step");
 
     assert!(error.to_string().contains("epsilon"), "{error}");
     assert_eq!(

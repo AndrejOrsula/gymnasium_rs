@@ -34,6 +34,11 @@ impl RewardRange {
     ///
     /// Infinite bounds stay representable (an unbounded reward range is
     /// meaningful metadata); only NaN carries no ordering information at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if either bound is NaN or if both
+    /// bounds are present and `min > max`.
     pub fn new(min: Option<f64>, max: Option<f64>) -> Result<Self> {
         for (name, bound) in [("minimum", min), ("maximum", max)] {
             if bound.is_some_and(f64::is_nan) {
@@ -87,6 +92,11 @@ impl EnvSpec {
     /// Rust IDs are intentionally strict: they must be lowercase snake_case paths under `rs/`,
     /// for example `rs/classic_control/cart_pole`. Version suffixes belong in package metadata,
     /// not in canonical IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id` fails
+    /// [`validate_rust_env_id`].
     pub fn new_rs(id: impl Into<String>, entry_point: impl Into<String>) -> Result<Self> {
         let id = id.into();
         validate_rust_env_id(&id)?;
@@ -94,6 +104,10 @@ impl EnvSpec {
     }
 
     /// Create a Python Gymnasium environment spec without normalizing the Python ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id` is empty or only whitespace.
     pub fn new_python(id: impl Into<String>, entry_point: impl Into<String>) -> Result<Self> {
         let id = id.into();
         validate_external_env_id(&id)?;
@@ -105,6 +119,11 @@ impl EnvSpec {
     }
 
     /// Create an externally-provided environment spec.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id` or `provider` is empty or
+    /// only whitespace.
     pub fn new_external(
         id: impl Into<String>,
         entry_point: impl Into<String>,
@@ -204,16 +223,22 @@ impl EnvSpec {
         self.reward_semantics
     }
 
+    /// Records the package version that provides this environment.
+    #[must_use]
     pub fn with_package_version(mut self, version: impl Into<String>) -> Self {
         self.package_version = Some(version.into());
         self
     }
 
+    /// Records the provider that registers this environment.
+    #[must_use]
     pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
         self.provider = Some(provider.into());
         self
     }
 
+    /// Sets the supported render modes; an empty list means [`RenderMode::None`].
+    #[must_use]
     pub fn with_render_modes(mut self, render_modes: impl Into<Vec<RenderMode>>) -> Self {
         self.render_modes = render_modes.into();
         if self.render_modes.is_empty() {
@@ -222,11 +247,26 @@ impl EnvSpec {
         self
     }
 
+    /// Adds one alias that resolves to this spec's canonical ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `alias` is invalid for this
+    /// spec's [`EnvSource`] (a Rust spec requires [`validate_rust_env_id`]; other
+    /// sources reject empty or whitespace-only aliases), or
+    /// [`GymnasiumError::RegistrationError`] if `alias` equals the canonical ID or
+    /// is already listed.
     pub fn with_alias(mut self, alias: impl Into<String>) -> Result<Self> {
         self.push_alias(alias.into())?;
         Ok(self)
     }
 
+    /// Adds each alias in order, as [`Self::with_alias`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error [`Self::with_alias`] would return for any alias,
+    /// including an alias repeated within `aliases`.
     pub fn with_aliases<I, S>(mut self, aliases: I) -> Result<Self>
     where
         I: IntoIterator<Item = S>,
@@ -238,6 +278,12 @@ impl EnvSpec {
         Ok(self)
     }
 
+    /// Sets the step limit that [`Registry::make`] enforces with a
+    /// [`TimeLimit`] wrapper.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `max_episode_steps` is zero.
     pub fn with_max_episode_steps(mut self, max_episode_steps: u64) -> Result<Self> {
         if max_episode_steps == 0 {
             return Err(GymnasiumError::ValueError(
@@ -251,6 +297,11 @@ impl EnvSpec {
     /// Declare the episode return at which the task counts as solved.
     ///
     /// The threshold must be finite: an infinite or NaN return cannot be reached or compared.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `reward_threshold` is infinite or
+    /// NaN.
     pub fn with_reward_threshold(mut self, reward_threshold: f64) -> Result<Self> {
         if !reward_threshold.is_finite() {
             return Err(GymnasiumError::ValueError(format!(
@@ -261,6 +312,12 @@ impl EnvSpec {
         Ok(self)
     }
 
+    /// Sets the declared reward range.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] under the same conditions as
+    /// [`RewardRange::new`].
     pub fn with_reward_range(mut self, min: Option<f64>, max: Option<f64>) -> Result<Self> {
         self.reward_range = Some(RewardRange::new(min, max)?);
         Ok(self)
@@ -269,6 +326,10 @@ impl EnvSpec {
     /// Set time between externally visible decisions.
     ///
     /// Zero is rejected because it cannot describe elapsed simulation time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `decision_interval` is zero.
     pub fn with_decision_interval(mut self, decision_interval: Duration) -> Result<Self> {
         if decision_interval.is_zero() {
             return Err(GymnasiumError::ValueError(
@@ -298,7 +359,7 @@ impl EnvSpec {
                 "Alias '{alias}' duplicates canonical environment ID",
             )));
         }
-        if self.aliases.iter().any(|existing| existing == &alias) {
+        if self.aliases.contains(&alias) {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Alias '{alias}' is already listed for environment ID '{}'",
                 self.id
@@ -310,40 +371,28 @@ impl EnvSpec {
 }
 
 /// Validate a canonical Rust-native environment ID.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] if `id` does not start with `rs/`,
+/// contains an empty path segment, has a segment that starts or ends with `_`,
+/// contains `__`, uses characters other than lowercase ASCII letters,
+/// digits, and `_`, or is a version suffix such as `v1` or `cart_pole_v1`.
 pub fn validate_rust_env_id(id: &str) -> Result<()> {
-    if !id.starts_with("rs/") {
+    let Some(path) = id.strip_prefix("rs/") else {
         return Err(GymnasiumError::ValueError(format!(
             "Rust environment ID '{id}' must start with 'rs/'",
         )));
-    }
-
-    let mut segments = id.split('/');
-    let Some(prefix) = segments.next() else {
-        return Err(GymnasiumError::ValueError(
-            "Rust environment ID cannot be empty".to_string(),
-        ));
     };
-    if prefix != "rs" {
-        return Err(GymnasiumError::ValueError(format!(
-            "Rust environment ID '{id}' must start with 'rs/'",
-        )));
-    }
 
-    let mut has_env_segment = false;
-    for segment in segments {
-        has_env_segment = true;
+    // Splitting never yields zero segments, so a bare "rs/" fails as an empty segment.
+    for segment in path.split('/') {
         validate_snake_segment(id, segment)?;
         if looks_like_version_suffix(segment) {
             return Err(GymnasiumError::ValueError(format!(
                 "Rust environment ID '{id}' must not include version suffix segment '{segment}'",
             )));
         }
-    }
-
-    if !has_env_segment {
-        return Err(GymnasiumError::ValueError(format!(
-            "Rust environment ID '{id}' must include at least one path segment after 'rs/'",
-        )));
     }
 
     Ok(())
@@ -398,7 +447,7 @@ fn looks_like_version_suffix(segment: &str) -> bool {
     !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct RegistryEntry {
     spec: EnvSpec,
     constructor: Constructor,
@@ -414,6 +463,14 @@ struct Constructor {
 
 type ErasedBuild = dyn Fn(Box<dyn Any>) -> Box<dyn Any> + Send + Sync;
 
+impl std::fmt::Debug for Constructor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Constructor")
+            .field("env_type", &self.env_type)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Creates one concrete environment from its typed configuration.
 ///
 /// This seam keeps runtime behavior on [`Env`] while allowing construction to
@@ -426,6 +483,12 @@ where
     E: Env,
 {
     /// Builds one environment from its complete typed configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns the implementation's construction error. The blanket impl for
+    /// closures returns the closure's error unchanged; [`Registry::register`]
+    /// uses [`Env::new`] as the factory, so its errors are those of `Env::new`.
     fn create(&self, config: E::Config) -> GymnasiumResult<E>;
 }
 
@@ -444,7 +507,7 @@ where
 /// Use this as the primary API when tests, libraries, or applications need explicit control over
 /// registered environments. The crate-level free functions use a shared global registry for
 /// quickstarts.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Registry {
     entries: HashMap<String, RegistryEntry>,
     aliases: HashMap<String, String>,
@@ -456,6 +519,11 @@ impl Registry {
     }
 
     /// Register an environment constructor with explicit metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::RegistrationError`] if the spec's ID or any of its
+    /// aliases is already registered as an ID or alias.
     pub fn register<E>(&mut self, spec: EnvSpec) -> Result<()>
     where
         E: Env + 'static,
@@ -467,6 +535,12 @@ impl Registry {
     ///
     /// The factory is invoked after registry lookup and, for the process-wide
     /// registry, after its lock has been released.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::RegistrationError`] if the spec's ID or any of its
+    /// aliases is already registered as an ID or alias. The factory is not called
+    /// during registration.
     pub fn register_with_factory<E, F>(&mut self, spec: EnvSpec, factory: F) -> Result<()>
     where
         E: Env + 'static,
@@ -476,16 +550,15 @@ impl Registry {
 
         let expected_config = type_name::<E::Config>();
         let build = Arc::new(move |cfg: Box<dyn Any>| -> Box<dyn Any> {
-            let cfg = match cfg.downcast::<E::Config>() {
-                Ok(cfg) => *cfg,
-                Err(_) => {
-                    let error: Result<E> = Err(GymnasiumError::TypeError(format!(
-                        "Wrong config type for environment '{}': expected {}",
-                        type_name::<E>(),
-                        expected_config,
-                    )));
-                    return Box::new(error);
-                }
+            let cfg = if let Ok(cfg) = cfg.downcast::<E::Config>() {
+                *cfg
+            } else {
+                let error: Result<E> = Err(GymnasiumError::TypeError(format!(
+                    "Wrong config type for environment '{}': expected {}",
+                    type_name::<E>(),
+                    expected_config,
+                )));
+                return Box::new(error);
             };
             Box::new(factory.create(cfg))
         });
@@ -510,6 +583,12 @@ impl Registry {
     }
 
     /// Register an environment with a minimal Rust-native spec derived from the concrete type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id` fails
+    /// [`validate_rust_env_id`], or [`GymnasiumError::RegistrationError`] if `id`
+    /// is already registered as an ID or alias.
     pub fn register_id<E>(&mut self, id: &str) -> Result<()>
     where
         E: Env + 'static,
@@ -518,6 +597,13 @@ impl Registry {
     }
 
     /// Build an environment and apply registry-level wrappers such as `TimeLimit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id` is neither a registered ID
+    /// nor an alias, [`GymnasiumError::TypeError`] if `id` was registered for a
+    /// type other than `E`, and propagates any error from the registered
+    /// [`EnvFactory::create`] (by default [`Env::new`]).
     pub fn make<E>(&self, id: &str, cfg: E::Config) -> Result<WrappedEnv<E>>
     where
         E: Env + 'static,
@@ -527,6 +613,10 @@ impl Registry {
     }
 
     /// Build an environment without applying registry-level wrappers.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::make`].
     pub fn make_raw<E>(&self, id: &str, cfg: E::Config) -> Result<E>
     where
         E: Env + 'static,
@@ -537,6 +627,11 @@ impl Registry {
 
     /// Build an environment from an erased config. This is mainly useful for CLI and interop
     /// paths that have already parsed dynamic config data.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::make`], plus [`GymnasiumError::TypeError`] if `cfg` does not
+    /// hold the registered environment's `Config` type.
     pub fn make_raw_boxed_config<E>(&self, id: &str, cfg: Box<dyn Any>) -> Result<E>
     where
         E: Env + 'static,
@@ -546,6 +641,10 @@ impl Registry {
     }
 
     /// Build an object-safe environment and apply registry-level wrappers.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::make`].
     pub fn make_dyn<E>(&self, id: &str, cfg: E::Config) -> Result<BoxDynEnvFor<E>>
     where
         E: Env + 'static,
@@ -554,6 +653,12 @@ impl Registry {
         Ok(self.make::<E>(id, cfg)?.boxed_dyn())
     }
 
+    /// Returns the spec registered under a canonical ID or alias.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a
+    /// registered ID nor an alias.
     pub fn spec(&self, id_or_alias: &str) -> Result<&EnvSpec> {
         let canonical_id = self.resolve_id(id_or_alias)?;
         Ok(&self.entries[canonical_id].spec)
@@ -681,8 +786,8 @@ where
     }
     let output = (constructor.build)(cfg);
     result = output.downcast::<Result<E>>();
-    match result {
-        Ok(env) => match *env {
+    if let Ok(env) = result {
+        match *env {
             Ok(env) => {
                 tracing::debug!("environment construction completed");
                 Ok((spec, env))
@@ -691,16 +796,15 @@ where
                 tracing::warn!(error = ?error, "environment factory returned an error");
                 Err(error)
             }
-        },
-        Err(_) => {
-            tracing::warn!("environment constructor returned an incompatible type");
-            Err(GymnasiumError::TypeError(format!(
-                "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
-                spec.id(),
-                spec.entry_point(),
-                type_name::<E>(),
-            )))
         }
+    } else {
+        tracing::warn!("environment constructor returned an incompatible type");
+        Err(GymnasiumError::TypeError(format!(
+            "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
+            spec.id(),
+            spec.entry_point(),
+            type_name::<E>(),
+        )))
     }
 }
 
@@ -734,6 +838,11 @@ fn registry_write(registry: &RwLock<Registry>) -> Result<RwLockWriteGuard<'_, Re
 }
 
 /// Register a Rust-native environment in the global registry using a minimal type-derived spec.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistryLockPoisoned`] if the global registry lock
+/// is poisoned; otherwise as [`Registry::register_id`].
 pub fn register<E>(id: &str) -> Result<()>
 where
     E: Env + 'static,
@@ -742,6 +851,11 @@ where
 }
 
 /// Register an environment with explicit metadata in the global registry.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistryLockPoisoned`] if the global registry lock
+/// is poisoned; otherwise as [`Registry::register`].
 pub fn register_with_spec<E>(spec: EnvSpec) -> Result<()>
 where
     E: Env + 'static,
@@ -750,6 +864,11 @@ where
 }
 
 /// Register an environment with an explicit factory in the global registry.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistryLockPoisoned`] if the global registry lock
+/// is poisoned; otherwise as [`Registry::register_with_factory`].
 pub fn register_with_factory<E, F>(spec: EnvSpec, factory: F) -> Result<()>
 where
     E: Env + 'static,
@@ -766,6 +885,11 @@ where
 /// construction can be expensive and, if it is reentrant (e.g. it calls back into
 /// `registration::make`/`register` on this same global registry from the same thread), holding
 /// the guard across the call would deadlock against `std::sync::RwLock`, which is not reentrant.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistryLockPoisoned`] if the global registry lock
+/// is poisoned; otherwise as [`Registry::make`].
 pub fn make<E>(id: &str, cfg: E::Config) -> Result<WrappedEnv<E>>
 where
     E: Env + 'static,
@@ -783,6 +907,11 @@ where
 /// Build a global-registry environment without registry-level wrappers.
 ///
 /// See [`make`] for why the lock guard must be (and here is) dropped before construction.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistryLockPoisoned`] if the global registry lock
+/// is poisoned; otherwise as [`Registry::make`].
 pub fn make_raw<E>(id: &str, cfg: E::Config) -> Result<E>
 where
     E: Env + 'static,
@@ -799,6 +928,10 @@ where
 /// Build an object-safe global-registry environment and apply registry-level wrappers.
 ///
 /// Delegates to [`make`], which already drops the lock guard before construction.
+///
+/// # Errors
+///
+/// Same as [`make`].
 pub fn make_dyn<E>(id: &str, cfg: E::Config) -> Result<BoxDynEnvFor<E>>
 where
     E: Env + 'static,
@@ -808,6 +941,12 @@ where
 }
 
 /// Fetch a cloned spec from the global registry.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistryLockPoisoned`] if the global registry lock
+/// is poisoned, or [`GymnasiumError::ValueError`] if `id_or_alias` is neither a
+/// registered ID nor an alias.
 pub fn spec(id_or_alias: &str) -> Result<EnvSpec> {
     registry_read(global_registry())?.spec(id_or_alias).cloned()
 }
@@ -830,18 +969,16 @@ mod tests {
         }));
         assert!(panic.is_err());
 
-        let read_error = match registry_read(&registry) {
-            Ok(_) => panic!("poisoned registry read should fail"),
-            Err(error) => error,
+        let Err(read_error) = registry_read(&registry) else {
+            panic!("poisoned registry read should fail")
         };
         assert!(matches!(
             read_error,
             GymnasiumError::RegistryLockPoisoned { operation: "read" }
         ));
 
-        let write_error = match registry_write(&registry) {
-            Ok(_) => panic!("poisoned registry write should fail"),
-            Err(error) => error,
+        let Err(write_error) = registry_write(&registry) else {
+            panic!("poisoned registry write should fail")
         };
         assert!(matches!(
             write_error,

@@ -143,6 +143,17 @@ fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() 
 /// too-small return/length at the first termination), which the bite arm below demonstrates.
 #[test]
 fn vector_wrapper_stack_mid_episode_state_round_trip_reproduces_a_bit_identical_continuation() {
+    /// A stack whose inner env is stepped to the snapshot point BEFORE the wrappers attach, so
+    /// wrapper state exists only if `set_state` installs it.
+    fn aligned_stack() -> RecommendedStack {
+        let mut inner = split_env(5, 7, VectorAutoResetMode::NextStep);
+        inner.reset(VectorResetOptions::new()).unwrap();
+        for _ in 0..3 {
+            inner.step(actions(&[0, 0])).unwrap();
+        }
+        recommended_stack(inner)
+    }
+
     // Lane 0 terminates at step 5, lane 1 at step 7; after 3 steps both are strictly mid-episode.
     let mut original = recommended_stack(split_env(5, 7, VectorAutoResetMode::NextStep));
     original.reset(VectorResetOptions::new()).unwrap();
@@ -163,17 +174,6 @@ fn vector_wrapper_stack_mid_episode_state_round_trip_reproduces_a_bit_identical_
         "the snapshot must be taken mid-episode, or the counter restore proves nothing"
     );
     assert_eq!(statistics_snapshot.episode_returns, vec![6.0, 6.0]);
-
-    /// A stack whose inner env is stepped to the snapshot point BEFORE the wrappers attach, so
-    /// wrapper state exists only if `set_state` installs it.
-    fn aligned_stack() -> RecommendedStack {
-        let mut inner = split_env(5, 7, VectorAutoResetMode::NextStep);
-        inner.reset(VectorResetOptions::new()).unwrap();
-        for _ in 0..3 {
-            inner.step(actions(&[0, 0])).unwrap();
-        }
-        recommended_stack(inner)
-    }
 
     let mut restored = aligned_stack();
     restored

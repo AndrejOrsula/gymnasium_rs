@@ -519,6 +519,21 @@ async function waitForTerminal(page, state, deadline, interrupted) {
   throw new Error("browser test did not publish a test result before its deadline");
 }
 
+export const ADAPTER_EVIDENCE_EXPRESSION = `(async () => {
+  const gpu = globalThis.navigator?.gpu;
+  if (!gpu) return null;
+  const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) return null;
+  const info = adapter.info || {};
+  return {
+    vendor: info.vendor ?? "",
+    architecture: info.architecture ?? "",
+    device: info.device ?? "",
+    description: info.description ?? "",
+    isFallbackAdapter: info.isFallbackAdapter ?? adapter.isFallbackAdapter ?? null,
+  };
+})()`;
+
 function adapterIsSoftware(adapter, gpuInfo) {
   const text = JSON.stringify({ adapter, gpuInfo }).toLowerCase();
   return ["swiftshader", "llvmpipe", "software rasterizer", "software adapter", "microsoft basic render"]
@@ -530,19 +545,7 @@ async function readAdapterEvidence(page, browser, deadline) {
   const adapterResult = await page.send(
     "Runtime.evaluate",
     {
-      expression: `(async () => {
-        if (!navigator.gpu) return null;
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-        if (!adapter) return null;
-        const info = adapter.info || {};
-        return {
-          vendor: info.vendor ?? "",
-          architecture: info.architecture ?? "",
-          device: info.device ?? "",
-          description: info.description ?? "",
-          isFallbackAdapter: adapter.isFallbackAdapter ?? null,
-        };
-      })()`,
+      expression: ADAPTER_EVIDENCE_EXPRESSION,
       awaitPromise: true,
       returnByValue: true,
     },
@@ -557,7 +560,9 @@ async function readAdapterEvidence(page, browser, deadline) {
 function validatePhysicalAdapter(evidence, expectedVendor) {
   const adapter = evidence.adapter;
   if (!adapter) throw new Error("page did not expose a WebGPU adapter");
-  if (adapter.isFallbackAdapter === true) throw new Error("Chrome selected a software WebGPU fallback adapter");
+  if (adapter.isFallbackAdapter !== false) {
+    throw new Error("Chrome did not explicitly identify a physical WebGPU adapter");
+  }
   const vendor = String(adapter.vendor ?? "").toLowerCase();
   if (vendor !== expectedVendor.toLowerCase()) {
     throw new Error(`WebGPU adapter vendor ${JSON.stringify(adapter.vendor)} does not match expected ${JSON.stringify(expectedVendor)}`);

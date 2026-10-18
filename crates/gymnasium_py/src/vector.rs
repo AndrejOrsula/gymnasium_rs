@@ -11,12 +11,11 @@ use gymnasium::{VectorEnv as RustVectorEnv, VectorResetOptions, envs::AnyNativeF
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyAny;
 #[cfg(feature = "envs")]
-use pyo3::types::{PyAnyMethods, PyBool, PyList, PyListMethods, PyTuple, PyTupleMethods};
+use pyo3::types::{PyBool, PyList};
 
 #[cfg(feature = "envs")]
-use crate::convert::limits::{PythonConversionBudget, optional_shape};
+use crate::convert::limits::{ListOrTuple, PythonConversionBudget, convert_tolist};
 #[cfg(feature = "envs")]
 use crate::convert::{
     batched_box_space_f32_to_py, batched_continuous_actions, batched_discrete_actions,
@@ -113,7 +112,7 @@ impl PyNativeVectorEnv {
     }
 
     #[getter]
-    fn render_mode(&self) -> Option<String> {
+    fn render_mode(&self) -> Option<&str> {
         render_mode_to_python(&self.render_mode)
     }
 
@@ -269,23 +268,16 @@ impl NativeVecEnv {
             }
         }
         let worker_params = parse_worker_params(params, num_envs)?;
-        let mut options = VectorResetOptions::new();
-        if let Some(reset_mask) = reset_mask {
-            options = options.with_reset_mask(reset_mask);
-        }
-        if let Some(seeds) = seeds.clone() {
-            options = options.with_worker_seeds(seeds);
-        }
-        if let Some(worker_params) = worker_params {
-            // Worker options carry both halves, so a per-lane seed and a per-lane parameter
-            // write in the same call reach the same lane together instead of one silently
-            // replacing the other.
-            let worker_options = worker_params
+        // Worker options carry both halves, so a per-lane seed and a per-lane parameter
+        // write in the same call reach the same lane together instead of one silently
+        // replacing the other.
+        let worker_options = worker_params.map(|worker_params| {
+            worker_params
                 .into_iter()
                 .enumerate()
                 .map(|(lane, params)| {
                     let mut lane_options = gymnasium::ResetOptions::new();
-                    if let Some(Some(seed)) = seeds.as_ref().map(|seeds| seeds[lane]) {
+                    if let Some(seed) = seeds.as_ref().and_then(|seeds| seeds[lane]) {
                         lane_options = lane_options.with_seed(seed);
                     }
                     match params {
@@ -300,7 +292,16 @@ impl NativeVecEnv {
                         _ => lane_options,
                     }
                 })
-                .collect::<Vec<_>>();
+                .collect::<Vec<_>>()
+        });
+        let mut options = VectorResetOptions::new();
+        if let Some(reset_mask) = reset_mask {
+            options = options.with_reset_mask(reset_mask);
+        }
+        if let Some(seeds) = seeds {
+            options = options.with_worker_seeds(seeds);
+        }
+        if let Some(worker_options) = worker_options {
             options = options.with_worker_options(worker_options);
         }
         let (observations, infos, _) = self
@@ -419,45 +420,32 @@ fn parse_vector_seed_bounded(
         budget.charge_elements(num_envs, "vector seed")?;
         let seeds = (0..num_envs)
             .map(|worker_index| {
-                base_seed.checked_add(worker_index as u64).ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "Vector seed overflows u64 when adding worker index {worker_index}"
-                    ))
-                })
+                base_seed
+                    .checked_add(worker_index as u64)
+                    .map(Some)
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "Vector seed overflows u64 when adding worker index {worker_index}"
+                        ))
+                    })
             })
-            .map(|seed| seed.map(Some))
             .collect::<PyResult<Vec<_>>>()?;
         return Ok(Some(seeds));
     }
 
-    if let Ok(list) = seed.cast::<PyList>() {
+    if let Some(sequence) = ListOrTuple::cast(seed) {
         return parse_seed_sequence_bounded(
-            list.len(),
+            sequence.len(),
             num_envs,
-            |index| list.get_item(index),
-            budget,
-        )
-        .map(Some);
-    }
-
-    if let Ok(tuple) = seed.cast::<PyTuple>() {
-        return parse_seed_sequence_bounded(
-            tuple.len(),
-            num_envs,
-            |index| tuple.get_item(index),
+            |index| sequence.get_item(index),
             budget,
         )
         .map(Some);
     }
 
     if seed.hasattr("tolist")? {
-        let shape = optional_shape(seed, "vector seed", budget)?;
-        return budget.with_object(seed, "vector seed", |budget| {
-            let value = seed.call_method0("tolist")?;
-            if let Some(shape) = shape {
-                budget.validate_shape(&shape, "vector seed")?;
-            }
-            parse_vector_seed_bounded(Some(&value), num_envs, budget)
+        return convert_tolist(seed, "vector seed", budget, |value, budget| {
+            parse_vector_seed_bounded(Some(value), num_envs, budget)
         });
     }
 
@@ -496,8 +484,7 @@ fn parse_seed_sequence_bounded<'py>(
                     "Vector seed at index {index} must be an int or None, got {}",
                     item.get_type()
                         .name()
-                        .map(|name| name.to_string())
-                        .unwrap_or_else(|_| "<unknown>".to_string())
+                        .map_or_else(|_| "<unknown>".to_string(), |name| name.to_string())
                 ))
             })
         })
@@ -597,34 +584,19 @@ fn parse_reset_mask_bounded(
         return Ok(None);
     }
 
-    if let Ok(list) = reset_mask.cast::<PyList>() {
+    if let Some(sequence) = ListOrTuple::cast(reset_mask) {
         return parse_bool_sequence_bounded(
-            list.len(),
+            sequence.len(),
             num_envs,
-            |index| list.get_item(index),
-            budget,
-        )
-        .map(Some);
-    }
-
-    if let Ok(tuple) = reset_mask.cast::<PyTuple>() {
-        return parse_bool_sequence_bounded(
-            tuple.len(),
-            num_envs,
-            |index| tuple.get_item(index),
+            |index| sequence.get_item(index),
             budget,
         )
         .map(Some);
     }
 
     if reset_mask.hasattr("tolist")? {
-        let shape = optional_shape(reset_mask, "reset mask", budget)?;
-        return budget.with_object(reset_mask, "reset mask", |budget| {
-            let value = reset_mask.call_method0("tolist")?;
-            if let Some(shape) = shape {
-                budget.validate_shape(&shape, "reset mask")?;
-            }
-            parse_reset_mask_bounded(Some(&value), num_envs, budget)
+        return convert_tolist(reset_mask, "reset mask", budget, |value, budget| {
+            parse_reset_mask_bounded(Some(value), num_envs, budget)
         });
     }
 
@@ -655,8 +627,7 @@ fn parse_bool_sequence_bounded<'py>(
                     "reset_mask entry {index} must be bool, got {}",
                     item.get_type()
                         .name()
-                        .map(|name| name.to_string())
-                        .unwrap_or_else(|_| "<unknown>".to_string())
+                        .map_or_else(|_| "<unknown>".to_string(), |name| name.to_string())
                 ))
             })
         })
@@ -678,9 +649,8 @@ mod parameter_budget_tests {
             let map = PyDict::new(py);
             map.set_item("x".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES / 2 + 1), 1.0)
                 .unwrap();
-            let error = match parse_worker_params(Some(map.as_any()), 2) {
-                Ok(_) => panic!("broadcast copies must share the string budget"),
-                Err(error) => error,
+            let Err(error) = parse_worker_params(Some(map.as_any()), 2) else {
+                panic!("broadcast copies must share the string budget")
             };
             assert!(error.is_instance_of::<PyValueError>(py));
             assert!(error.to_string().contains("string byte budget exceeded"));
@@ -695,9 +665,8 @@ mod parameter_budget_tests {
             map.set_item("x".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES / 2 + 1), 1.0)
                 .unwrap();
             let lanes = PyList::new(py, [&map, &map]).unwrap();
-            let error = match parse_worker_params(Some(lanes.as_any()), 2) {
-                Ok(_) => panic!("per-lane maps must share the string budget"),
-                Err(error) => error,
+            let Err(error) = parse_worker_params(Some(lanes.as_any()), 2) else {
+                panic!("per-lane maps must share the string budget")
             };
             assert!(error.is_instance_of::<PyValueError>(py));
             assert!(error.to_string().contains("string byte budget exceeded"));
@@ -709,11 +678,11 @@ mod parameter_budget_tests {
         Python::initialize();
         Python::attach(|py| {
             let map = PyDict::new(py);
-            let error =
-                match parse_worker_params(Some(map.as_any()), PYTHON_CONVERSION_MAX_ELEMENTS + 1) {
-                    Ok(_) => panic!("outer lane slots must fit the element budget"),
-                    Err(error) => error,
-                };
+            let Err(error) =
+                parse_worker_params(Some(map.as_any()), PYTHON_CONVERSION_MAX_ELEMENTS + 1)
+            else {
+                panic!("outer lane slots must fit the element budget")
+            };
             assert!(error.is_instance_of::<PyValueError>(py));
             assert!(error.to_string().contains("element budget exceeded"));
         });
@@ -811,7 +780,6 @@ mod parameter_budget_tests {
 mod tests {
     use super::*;
     use pyo3::exceptions::PyRuntimeError;
-    use pyo3::types::PyAnyMethods;
 
     #[test]
     fn unavailable_reset_does_not_inspect_recursive_python_values() {

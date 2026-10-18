@@ -92,7 +92,7 @@ mod sweep {
         t.elapsed().as_secs_f64()
     }
 
-    pub fn run<R: CubeClBackend>() {
+    pub(crate) fn run<R: CubeClBackend>() {
         assert_eq!(
             (C, H, W),
             (

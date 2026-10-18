@@ -15,12 +15,9 @@ use std::collections::BTreeMap;
 use gymnasium::{InfoValue, ParamSchema};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{
-    PyAny, PyBool, PyDict, PyDictMethods, PyFloat, PyInt, PyList, PyString, PyStringMethods,
-    PyTuple,
-};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 
-use crate::convert::limits::PythonConversionBudget;
+use crate::convert::limits::{ListOrTuple, PythonConversionBudget};
 use gymnasium::backend::python::{
     PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
 };
@@ -83,8 +80,7 @@ fn parameter_name_from_py(
     let value = value
         .cast::<PyString>()
         .map_err(|_| PyTypeError::new_err("parameter names must be strings"))?;
-    let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(value.as_ptr()) };
-    let code_points = usize::try_from(code_points).map_err(|_| PyErr::fetch(value.py()))?;
+    let code_points = unicode_code_points(value)?;
     let remaining = budget.remaining_string_bytes();
     let limit = budget.limits().max_string_bytes();
     if code_points > remaining {
@@ -106,11 +102,8 @@ fn parameter_name_from_py(
 /// admission happens before any values are copied, and booleans stay excluded
 /// from the numeric state contract even though Python treats them as integers.
 pub(crate) fn initial_state_from_py(value: &Bound<'_, PyAny>) -> PyResult<Vec<InfoValue>> {
-    if let Ok(list) = value.cast::<PyList>() {
-        return decode_initial_state(list.len(), |index| list.get_item(index));
-    }
-    if let Ok(tuple) = value.cast::<PyTuple>() {
-        return decode_initial_state(tuple.len(), |index| tuple.get_item(index));
+    if let Some(sequence) = ListOrTuple::cast(value) {
+        return decode_initial_state(sequence.len(), |index| sequence.get_item(index));
     }
     Err(PyTypeError::new_err(
         "reset option `initial_state` must be a list or tuple of numbers",
@@ -124,10 +117,7 @@ pub(crate) fn initial_state_from_py(value: &Bound<'_, PyAny>) -> PyResult<Vec<In
 /// runs before copying the borrowed text into Rust ownership.
 pub(crate) fn tag_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
     let tag = value.cast::<PyString>()?;
-    // `PyAnyMethods::len()` dispatches the Python `__len__` hook, so use the
-    // CPython Unicode length primitive for a string-subclass-safe bound.
-    let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(tag.as_ptr()) };
-    let code_points = usize::try_from(code_points).map_err(|_| PyErr::fetch(tag.py()))?;
+    let code_points = unicode_code_points(tag)?;
     if code_points > PYTHON_CONVERSION_MAX_STRING_BYTES {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "Python reset tag string byte budget exceeded: observed at least {code_points}, \
@@ -143,6 +133,18 @@ pub(crate) fn tag_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
         )));
     }
     Ok(tag.to_owned())
+}
+
+/// Count the code points of `value` without running Python code.
+///
+/// `PyAnyMethods::len()` dispatches the Python `__len__` hook, so use the
+/// CPython Unicode length primitive for a string-subclass-safe bound. A
+/// negative result means CPython raised; that exception is returned.
+fn unicode_code_points(value: &Bound<'_, PyString>) -> PyResult<usize> {
+    // SAFETY: `PyString` establishes a live Unicode object under the attached
+    // interpreter, and the checked C API prepares legacy strings itself.
+    let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(value.as_ptr()) };
+    usize::try_from(code_points).map_err(|_| PyErr::fetch(value.py()))
 }
 
 fn decode_initial_state<'py>(
@@ -205,20 +207,17 @@ pub(crate) fn params_to_py(
 /// of the search space's axes, so a consumer can zip it against a sampled
 /// vector without re-deriving the order.
 pub(crate) fn schema_to_py(py: Python<'_>, schema: &ParamSchema) -> PyResult<Py<PyAny>> {
-    let fields = pyo3::types::PyList::empty(py);
+    let fields = PyList::empty(py);
     for field in schema.fields() {
         let entry = PyDict::new(py);
         entry.set_item("name", field.name)?;
-        entry.set_item("aliases", field.aliases.to_vec())?;
+        entry.set_item("aliases", field.aliases)?;
         entry.set_item("kind", field.kind.as_str())?;
         entry.set_item("mutability", field.mutability.as_str())?;
         entry.set_item("scale", field.scale.as_str())?;
         entry.set_item("default", field.default)?;
-        entry.set_item("domain", (field.domain.0, field.domain.1))?;
-        entry.set_item(
-            "default_range",
-            (field.default_range.0, field.default_range.1),
-        )?;
+        entry.set_item("domain", field.domain)?;
+        entry.set_item("default_range", field.default_range)?;
         entry.set_item("doc", field.doc)?;
         fields.append(entry)?;
     }

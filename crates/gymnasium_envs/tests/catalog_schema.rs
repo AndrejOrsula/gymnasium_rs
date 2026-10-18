@@ -99,14 +99,18 @@ fn assert_independent_bounds(space: &BoxSpace<f32>, expected: &[(f32, f32)], con
         BoxBounds::Independent(actual) => {
             assert_eq!(actual.as_slice(), expected, "{context} bounds");
         }
-        other => panic!("{context} expected independent bounds, got {other:?}"),
+        other @ BoxBounds::Identical(_) => {
+            panic!("{context} expected independent bounds, got {other:?}")
+        }
     }
 }
 
 fn assert_identical_bounds(space: &BoxSpace<f32>, expected: (f32, f32), context: &str) {
     match space.bounds() {
         BoxBounds::Identical(actual) => assert_eq!(*actual, expected, "{context} bounds"),
-        other => panic!("{context} expected identical bounds, got {other:?}"),
+        other @ BoxBounds::Independent(_) => {
+            panic!("{context} expected identical bounds, got {other:?}")
+        }
     }
 }
 
@@ -173,16 +177,20 @@ fn assert_render_output(
             assert!(width > 0 && height > 0, "{context}: empty image dimensions");
             assert_eq!(data.len(), width * height * 3, "{context}: RGB byte count");
             assert!(
-                data.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]),
+                data.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .any(|&pixel| pixel != [0, 0, 0]),
                 "{context}: blank image"
             );
             assert!(
-                data.chunks_exact(3)
-                    .any(|pixel| pixel == expected_background),
+                data.as_chunks::<3>().0.contains(&expected_background),
                 "{context}: missing expected background {expected_background:?}"
             );
         }
-        other => panic!("{context}: unsupported declared render mode {other}"),
+        other @ RenderMode::Other(_) => {
+            panic!("{context}: unsupported declared render mode {other}")
+        }
     }
 }
 
@@ -426,8 +434,7 @@ fn assert_vector_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
             );
             assert_eq!(
                 batched_observation_shape(env.batched_observation_space()),
-                &[WORKERS]
-                    .into_iter()
+                &std::iter::once(WORKERS)
                     .chain(descriptor.observation_schema().shape().iter().copied())
                     .collect::<Vec<_>>(),
                 "{id} batched observation shape"

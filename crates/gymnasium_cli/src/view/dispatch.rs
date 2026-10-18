@@ -9,19 +9,18 @@ use std::{num::NonZeroU32, time::Duration};
 use gymnasium_tui::{
     EnvTile, HeadlessTextTile, render_text_grid,
     rendering::{Buffer, Rect},
-    runner::{
-        RunnerConfig, RunnerMode, RunnerState, TerminalApp, run_stdout, validate_stdout_terminal,
-    },
+    runner::{RunnerConfig, RunnerMode, RunnerState, TerminalApp},
 };
 
 use super::ViewState;
 use super::scalar::ScalarLiveApp;
-use super::support::Presentation;
+use super::support::{Presentation, tile_title};
 use super::vector::VectorLiveApp;
 use crate::picture::{color_mode, pixel_mode};
 use crate::{
     CliError, CliResult,
     formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines},
+    run_terminal_app,
 };
 
 /// Both variants are boxed: each live model owns per-tile or per-lane state whose size is
@@ -200,15 +199,12 @@ fn render_configured_headless_view(
             |env| {
                 env.reset()?;
                 gymnasium_tui::TileVisual::from_render_output(env.render()?).map_err(|error| {
-                    CliError::unsupported(format!("headless view render failed: {error}"))
+                    CliError::context(format!("headless view render failed: {error}"), error)
                 })
             },
             gymnasium::envs::AnyNativeFamilyEnv::close,
         )?;
-        titles.push(crate::formatting::escape_terminal_text(&format!(
-            "{} #{index}",
-            state.env_id
-        )));
+        titles.push(tile_title(&state.env_id, index));
         visuals.push(visual);
     }
     let tiles = titles
@@ -233,16 +229,13 @@ pub(super) fn run_interactive_view(
     vector: bool,
     fallback_fps: NonZeroU32,
 ) -> CliResult<()> {
-    validate_stdout_terminal().map_err(|error| CliError::unsupported(error.to_string()))?;
-    let mut app = LiveViewApp::new(catalog, state, vector, fallback_fps)?;
-    run_stdout(
-        &mut app,
+    run_terminal_app(
         RunnerConfig {
             focus: state.focus,
             ..RunnerConfig::default()
         },
+        || LiveViewApp::new(catalog, state, vector, fallback_fps),
     )
-    .map_err(|error| CliError::unsupported(error.to_string()))
 }
 
 /// Run the interactive device-resident view through the same runner every other live view uses.
@@ -252,16 +245,14 @@ pub(super) fn run_interactive_view(
 /// RUNNER is the part that matters, and that is what this does.
 #[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
 pub(super) fn run_resident_view<R: gymnasium::backend::CubeClBackend>(
-    app: &mut super::resident::ResidentLiveApp<R>,
+    app: super::resident::ResidentLiveApp<R>,
     focus: usize,
 ) -> CliResult<()> {
-    validate_stdout_terminal().map_err(|error| CliError::unsupported(error.to_string()))?;
-    run_stdout(
-        app,
+    run_terminal_app(
         RunnerConfig {
             focus,
             ..RunnerConfig::default()
         },
+        || Ok(app),
     )
-    .map_err(|error| CliError::unsupported(error.to_string()))
 }

@@ -10,8 +10,8 @@
 use std::time::Duration;
 
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue, ParamField,
-    ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
+    ParamMutability, ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput,
     ResetOptions, ResetReturn, Scene, StepReturn,
     env::IS_SUCCESS_KEY,
     space::{BoxSpace, DiscreteSpace},
@@ -19,10 +19,13 @@ use gymnasium_core::{
 use rand::{RngExt, rngs::StdRng};
 use rapier2d_f64::{
     math::{Pose, Vector},
-    prelude::{ColliderBuilder, ColliderHandle, RigidBodyBuilder, RigidBodyHandle},
+    prelude::{ColliderBuilder, ColliderHandle, ContactPair, RigidBodyBuilder, RigidBodyHandle},
 };
 
-use crate::classic_control::{contract::ClassicState, finish_spec, seeded_rng};
+use crate::classic_control::contract::{
+    ClassicState, decode_configured_reset, reset_info, validate_params_and_state,
+};
+use crate::classic_control::{RenderSize, finish_spec, render_frame, seeded_rng};
 
 use super::world::PhysicsWorld;
 
@@ -307,6 +310,7 @@ fn make_observation_space() -> GymnasiumResult<BoxSpace<f32>> {
     )
 }
 
+#[derive(Debug)]
 struct LanderCore {
     params: LanderParams,
     rng: StdRng,
@@ -406,6 +410,55 @@ impl LanderCore {
         self.steps = 0;
     }
 
+    /// Rebuild the world at `state` and publish its reset observation and info.
+    fn reset_return<E>(
+        &mut self,
+        state: LanderState,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<E>>
+    where
+        E: Env<TensorLike = Observation, InfoType = Info>,
+    {
+        self.reset(state);
+        Ok(ResetReturn {
+            observation: state.observation(false, false)?,
+            info: reset_info(&self.params, tag),
+        })
+    }
+
+    /// The plain reset: the configured state, else one drawn from the episode generator.
+    fn reset_configured<E>(
+        &mut self,
+        configured: Option<LanderState>,
+    ) -> GymnasiumResult<ResetReturn<E>>
+    where
+        E: Env<TensorLike = Observation, InfoType = Info>,
+    {
+        let state = configured.unwrap_or_else(|| Self::sample_state(&mut self.rng));
+        self.reset_return(state, None)
+    }
+
+    /// The optioned reset: decode and validate the whole request, then reseed, draw any state
+    /// the request and configuration leave open, and install the candidate parameters.
+    fn reset_with<E>(
+        &mut self,
+        options: &ResetOptions,
+        configured: Option<LanderState>,
+    ) -> GymnasiumResult<ResetReturn<E>>
+    where
+        E: Env<TensorLike = Observation, InfoType = Info>,
+    {
+        let candidate = decode_configured_reset(options, self.params, configured)?;
+        if let Some(seed) = candidate.seed {
+            self.rng = seeded_rng(Some(seed));
+        }
+        let state = candidate
+            .state
+            .unwrap_or_else(|| Self::sample_state(&mut self.rng));
+        self.params = candidate.params;
+        self.reset_return(state, candidate.tag)
+    }
+
     fn sample_state(rng: &mut StdRng) -> LanderState {
         LanderState::new(
             rng.random_range(-2.0..2.0),
@@ -433,14 +486,14 @@ impl LanderCore {
         self.world
             .narrow_phase
             .contact_pair(self.ground, foot)
-            .is_some_and(|pair| pair.has_any_active_contact())
+            .is_some_and(ContactPair::has_any_active_contact)
     }
 
     fn hull_contact(&self) -> bool {
         self.world
             .narrow_phase
             .contact_pairs_with(self.hull)
-            .any(|pair| pair.has_any_active_contact())
+            .any(ContactPair::has_any_active_contact)
     }
 
     fn hull_over_floor(state: LanderState) -> bool {
@@ -466,8 +519,12 @@ impl LanderCore {
             + state.omega.abs() * 0.1
     }
 
-    fn step_controls(&mut self, throttle: f64, torque: f64) -> (LanderState, f32, bool, Info) {
-        let before = self.state.expect("step admission verifies reset");
+    fn step_controls(
+        &mut self,
+        before: LanderState,
+        throttle: f64,
+        torque: f64,
+    ) -> (LanderState, f32, bool, Info) {
         let old_potential = Self::potential(before);
         let impulse = throttle * self.params.main_thrust * self.params.dt;
         let mut hull_collision = Self::hull_over_floor(before) || self.hull_contact();
@@ -547,6 +604,7 @@ impl LanderCore {
     }
 }
 
+#[derive(Debug)]
 pub struct LanderEnv {
     cfg: LanderConfig,
     action_space: DiscreteSpace,
@@ -554,6 +612,7 @@ pub struct LanderEnv {
     core: LanderCore,
 }
 
+#[derive(Debug)]
 pub struct LanderContinuousEnv {
     cfg: LanderContinuousConfig,
     action_space: BoxSpace<f32>,
@@ -562,10 +621,24 @@ pub struct LanderContinuousEnv {
 }
 
 impl LanderEnv {
+    /// Builds a one-element discrete action tensor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// one-element shape, which cannot happen for a single value. The value is not
+    /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(value: usize) -> GymnasiumResult<DiscreteAction> {
         gymnasium_core::backend::TensorLike::from_shape_vec(&[1], vec![value])
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         lander_spec(LANDER_ID, Self::type_name())
     }
@@ -578,24 +651,28 @@ impl LanderEnv {
     pub fn state(&self) -> Option<LanderState> {
         self.core.state
     }
-    fn reset_return(
-        &mut self,
-        state: LanderState,
-        tag: Option<&str>,
-    ) -> GymnasiumResult<ResetReturn<Self>> {
-        self.core.reset(state);
-        Ok(ResetReturn {
-            observation: self.core.state.unwrap().observation(false, false)?,
-            info: reset_info(&self.core.params, tag),
-        })
-    }
 }
 
 impl LanderContinuousEnv {
+    /// Builds a `[throttle, torque]` continuous action tensor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// two-element shape, which cannot happen for two values. Values are not
+    /// checked here; [`Env::step`] rejects non-finite components and clips finite
+    /// ones to the action bounds.
     pub fn action(throttle: f32, torque: f32) -> GymnasiumResult<ContinuousAction> {
         gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![throttle, torque])
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         lander_spec(LANDER_CONTINUOUS_ID, Self::type_name())
     }
@@ -607,17 +684,6 @@ impl LanderContinuousEnv {
     }
     pub fn state(&self) -> Option<LanderState> {
         self.core.state
-    }
-    fn reset_return(
-        &mut self,
-        state: LanderState,
-        tag: Option<&str>,
-    ) -> GymnasiumResult<ResetReturn<Self>> {
-        self.core.reset(state);
-        Ok(ResetReturn {
-            observation: self.core.state.unwrap().observation(false, false)?,
-            info: reset_info(&self.core.params, tag),
-        })
     }
 }
 
@@ -681,7 +747,7 @@ impl Env for LanderEnv {
         &self.observation_space
     }
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
-        validate_config(&cfg.params, cfg.initial_state)?;
+        validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let core = LanderCore::new(cfg.params, cfg.seed);
         Ok(Self {
             cfg,
@@ -692,16 +758,16 @@ impl Env for LanderEnv {
     }
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_discrete(&action)?;
-        if self.core.state.is_none() {
+        let Some(before) = self.core.state else {
             return Err(lifecycle_error(NAME));
-        }
+        };
         let (throttle, torque) = match action {
             0 => (0.0, 0.0),
             1 => (0.0, -1.0),
             2 => (1.0, 0.0),
             _ => (0.0, 1.0),
         };
-        let (state, reward, terminated, info) = self.core.step_controls(throttle, torque);
+        let (state, reward, terminated, info) = self.core.step_controls(before, throttle, torque);
         Ok(StepReturn {
             observation: state.observation(self.core.left_contact, self.core.right_contact)?,
             reward,
@@ -711,38 +777,13 @@ impl Env for LanderEnv {
         })
     }
     fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
-        let state = self
-            .cfg
-            .initial_state
-            .unwrap_or_else(|| LanderCore::sample_state(&mut self.core.rng));
-        self.reset_return(state, None)
+        self.core.reset_configured(self.cfg.initial_state)
     }
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        lander_reset_candidate(options, self.core.params, self.cfg.initial_state).map(|_| ())
+        decode_configured_reset(options, self.core.params, self.cfg.initial_state).map(drop)
     }
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let candidate = lander_reset_candidate(&options, self.core.params, self.cfg.initial_state)?;
-        let params = candidate.params;
-        let (state, seeded_rng) = match candidate.seed {
-            Some(seed) => {
-                let mut rng = seeded_rng(Some(seed));
-                let state = candidate
-                    .state
-                    .unwrap_or_else(|| LanderCore::sample_state(&mut rng));
-                (state, Some(rng))
-            }
-            None => {
-                let state = candidate
-                    .state
-                    .unwrap_or_else(|| LanderCore::sample_state(&mut self.core.rng));
-                (state, None)
-            }
-        };
-        self.core.params = params;
-        if let Some(rng) = seeded_rng {
-            self.core.rng = rng;
-        }
-        self.reset_return(state, candidate.tag.as_deref())
+        self.core.reset_with(&options, self.cfg.initial_state)
     }
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         render(
@@ -775,7 +816,7 @@ impl Env for LanderContinuousEnv {
         &self.observation_space
     }
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
-        validate_config(&cfg.params, cfg.initial_state)?;
+        validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let core = LanderCore::new(cfg.params, cfg.seed);
         Ok(Self {
             cfg,
@@ -786,10 +827,11 @@ impl Env for LanderContinuousEnv {
     }
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let [throttle, torque] = extract_continuous(&action)?;
-        if self.core.state.is_none() {
+        let Some(before) = self.core.state else {
             return Err(lifecycle_error(CONTINUOUS_NAME));
-        }
+        };
         let (state, reward, terminated, info) = self.core.step_controls(
+            before,
             f64::from(throttle.clamp(0.0, 1.0)),
             f64::from(torque.clamp(-1.0, 1.0)),
         );
@@ -802,38 +844,13 @@ impl Env for LanderContinuousEnv {
         })
     }
     fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
-        let state = self
-            .cfg
-            .initial_state
-            .unwrap_or_else(|| LanderCore::sample_state(&mut self.core.rng));
-        self.reset_return(state, None)
+        self.core.reset_configured(self.cfg.initial_state)
     }
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        lander_reset_candidate(options, self.core.params, self.cfg.initial_state).map(|_| ())
+        decode_configured_reset(options, self.core.params, self.cfg.initial_state).map(drop)
     }
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let candidate = lander_reset_candidate(&options, self.core.params, self.cfg.initial_state)?;
-        let params = candidate.params;
-        let (state, seeded_rng) = match candidate.seed {
-            Some(seed) => {
-                let mut rng = seeded_rng(Some(seed));
-                let state = candidate
-                    .state
-                    .unwrap_or_else(|| LanderCore::sample_state(&mut rng));
-                (state, Some(rng))
-            }
-            None => {
-                let state = candidate
-                    .state
-                    .unwrap_or_else(|| LanderCore::sample_state(&mut self.core.rng));
-                (state, None)
-            }
-        };
-        self.core.params = params;
-        if let Some(rng) = seeded_rng {
-            self.core.rng = rng;
-        }
-        self.reset_return(state, candidate.tag.as_deref())
+        self.core.reset_with(&options, self.cfg.initial_state)
     }
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         render(
@@ -849,103 +866,38 @@ impl Env for LanderContinuousEnv {
     }
 }
 
-impl ParameterizedEnv for LanderEnv {
-    type Params = LanderParams;
-    fn params(&self) -> &Self::Params {
-        &self.core.params
-    }
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        validate_config(params, state.map(LanderState::from_values).transpose()?)
-    }
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        validate_config(&params, None)?;
-        self.core.params = params;
-        self.core.world.gravity = Vector::new(0.0, -params.gravity);
-        Ok(())
-    }
+/// The parameter contract both Lander tasks share through their [`LanderCore`].
+macro_rules! impl_lander_parameterized {
+    ($env:ty) => {
+        impl ParameterizedEnv for $env {
+            type Params = LanderParams;
+            fn params(&self) -> &Self::Params {
+                &self.core.params
+            }
+            fn validate_reset_candidate(
+                &self,
+                params: &Self::Params,
+                state: Option<&[f64]>,
+            ) -> GymnasiumResult<()> {
+                let state = state.map(LanderState::from_values).transpose()?;
+                validate_params_and_state(params, state)
+            }
+            fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+                self.validate_params(&params)?;
+                validate_params_and_state::<LanderState>(&params, None)?;
+                self.core.params = params;
+                self.core.world.gravity = Vector::new(0.0, -params.gravity);
+                Ok(())
+            }
+        }
+    };
 }
 
-impl ParameterizedEnv for LanderContinuousEnv {
-    type Params = LanderParams;
-    fn params(&self) -> &Self::Params {
-        &self.core.params
-    }
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        validate_config(params, state.map(LanderState::from_values).transpose()?)
-    }
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        validate_config(&params, None)?;
-        self.core.params = params;
-        self.core.world.gravity = Vector::new(0.0, -params.gravity);
-        Ok(())
-    }
-}
-
-fn validate_config(params: &LanderParams, state: Option<LanderState>) -> GymnasiumResult<()> {
-    LanderParams::schema().check_values(&params.to_values())?;
-    params.validate()?;
-    if let Some(state) = state {
-        state.validate(params)?;
-    }
-    Ok(())
-}
-
-struct LanderResetCandidate {
-    params: LanderParams,
-    state: Option<LanderState>,
-    seed: Option<u64>,
-    tag: Option<String>,
-}
-
-fn lander_reset_candidate(
-    options: &ResetOptions,
-    current_params: LanderParams,
-    configured_state: Option<LanderState>,
-) -> GymnasiumResult<LanderResetCandidate> {
-    let request = options.native_scalar_reset()?;
-    let mut params = current_params;
-    if let Some(map) = request.params {
-        params.apply_map(map, true)?;
-    }
-    let requested = request
-        .initial_state
-        .as_deref()
-        .map(LanderState::from_values)
-        .transpose()?;
-    let state = requested.or(configured_state);
-    validate_config(&params, state)?;
-    Ok(LanderResetCandidate {
-        params,
-        state,
-        seed: request.seed,
-        tag: request.tag.map(str::to_owned),
-    })
-}
+impl_lander_parameterized!(LanderEnv);
+impl_lander_parameterized!(LanderContinuousEnv);
 
 fn lifecycle_error(name: &str) -> GymnasiumError {
     GymnasiumError::EnvLifecycleError(format!("{name} step called before reset"))
-}
-
-fn reset_info(params: &LanderParams, tag: Option<&str>) -> Info {
-    let mut info = Info::new();
-    let values = params.to_non_default_map();
-    if !values.is_empty() {
-        info.insert(gymnasium_core::PARAMS_KEY, InfoValue::Map(values));
-    }
-    if let Some(tag) = tag {
-        info.insert(gymnasium_core::TAG_KEY, tag);
-    }
-    info
 }
 
 fn render(
@@ -955,43 +907,29 @@ fn render(
     left: bool,
     right: bool,
 ) -> GymnasiumResult<RenderOutput> {
-    if matches!(mode, RenderMode::None) {
-        return Ok(RenderOutput::None);
-    }
-    if let RenderMode::Other(name) = mode
-        && name != "ansi"
-    {
-        return Err(GymnasiumError::ValueError(format!(
-            "{env_name} render mode '{name}' is not supported"
-        )));
-    }
-    let Some(state) = state else {
-        return match mode {
-            RenderMode::Scene | RenderMode::Image => Err(GymnasiumError::EnvLifecycleError(
-                format!("{env_name} scene render requires reset before render"),
-            )),
-            RenderMode::Human | RenderMode::Text | RenderMode::Other(_) => {
-                Ok(RenderOutput::Text(format!("{env_name} <needs reset>")))
-            }
-            RenderMode::None => unreachable!("None render mode returned above"),
-        };
-    };
-    let text = format!(
-        "{env_name} x={:.2} height={:.2} vx={:.2} vy={:.2} angle={:.2} contacts=[{},{}]",
-        state.x, state.height, state.vx, state.vy, state.angle, left, right
-    );
-    match mode {
-        RenderMode::None => unreachable!("None render mode returned above"),
-        RenderMode::Human | RenderMode::Text => Ok(RenderOutput::Text(text)),
-        RenderMode::Other(name) if name == "ansi" => Ok(RenderOutput::Text(text)),
-        RenderMode::Other(_) => unreachable!("unknown render modes returned above"),
-        RenderMode::Scene => Ok(RenderOutput::Scene(scene_for(state, left, right)?)),
-        RenderMode::Image => {
-            let scene = scene_for(state, left, right)?;
-            let frame = scene.rasterize(600, 400, [0, 0, 0])?;
-            Ok(frame.into())
-        }
-    }
+    render_frame(
+        mode,
+        env_name,
+        RenderSize::Fixed {
+            width: 600,
+            height: 400,
+        },
+        || match state {
+            Some(state) => format!(
+                "{env_name} x={:.2} height={:.2} vx={:.2} vy={:.2} angle={:.2} contacts=[{},{}]",
+                state.x, state.height, state.vx, state.vy, state.angle, left, right
+            ),
+            None => format!("{env_name} <needs reset>"),
+        },
+        || {
+            let state = state.ok_or_else(|| {
+                GymnasiumError::EnvLifecycleError(format!(
+                    "{env_name} scene render requires reset before render"
+                ))
+            })?;
+            scene_for(state, left, right)
+        },
+    )
 }
 
 fn scene_for(state: LanderState, left: bool, right: bool) -> GymnasiumResult<Scene> {
@@ -1005,6 +943,8 @@ fn scene_for(state: LanderState, left: bool, right: bool) -> GymnasiumResult<Sce
 /// Build a normalized lander scene from the documented nine-value observation.
 #[must_use]
 pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    const SCENE_TOLERANCE: f32 = 1e-4;
+
     if observation.len() != 9 || observation.iter().any(|v| !v.is_finite()) {
         return None;
     }
@@ -1013,7 +953,6 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     }
     let x = observation[0];
     let height = observation[1];
-    const SCENE_TOLERANCE: f32 = 1e-4;
     let sin = observation[4];
     let cos = observation[5];
     let norm_squared = sin * sin + cos * cos;
@@ -1160,15 +1099,37 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     })
 }
 
+/// Registers [`LanderEnv`] under [`LANDER_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`LanderEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<LanderEnv>(LanderEnv::spec()?)
 }
+/// Registers [`LanderContinuousEnv`] under [`LANDER_CONTINUOUS_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`LanderContinuousEnv::spec`] errors.
 pub fn register_continuous(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<LanderContinuousEnv>(LanderContinuousEnv::spec()?)
 }
+/// Alias of [`register`].
+///
+/// # Errors
+///
+/// Returns the same errors as [`register`].
 pub fn register_lander(registry: &mut Registry) -> GymnasiumResult<()> {
     register(registry)
 }
+/// Alias of [`register_continuous`].
+///
+/// # Errors
+///
+/// Returns the same errors as [`register_continuous`].
 pub fn register_lander_continuous(registry: &mut Registry) -> GymnasiumResult<()> {
     register_continuous(registry)
 }
@@ -1176,7 +1137,7 @@ pub fn register_lander_continuous(registry: &mut Registry) -> GymnasiumResult<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gymnasium_core::{Env, ParameterizedEnv, ResetOptions, Space};
+    use gymnasium_core::{InfoValue, Space};
 
     #[test]
     fn discrete_and_continuous_action_families_share_state_transition() {

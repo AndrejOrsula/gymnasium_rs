@@ -11,6 +11,8 @@ pub(super) fn checked_next_length(
     length.checked_add(1).ok_or_else(error)
 }
 
+/// Adds a reward converted to `f64`; an unavailable conversion contributes `0.0`.
+/// Floating-point NaN converts successfully and remains NaN in the accumulated return.
 pub(super) fn add_reward<R: ToPrimitive>(episode_return: &mut f64, reward: &R) {
     *episode_return += reward.to_f64().unwrap_or(0.0);
 }

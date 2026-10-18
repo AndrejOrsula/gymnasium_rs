@@ -185,6 +185,15 @@ where
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
 {
+    /// Build a vector environment from already constructed workers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] when there are no workers or a worker's
+    /// action or observation space is incompatible with worker 0's, and propagates errors from
+    /// [`BatchSpace::new`] for either space. Every acquired worker is closed before the error is
+    /// returned; if any close fails, the result is [`GymnasiumError::PrimaryAndCleanupError`]
+    /// whose cleanup is a [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Close`].
     pub fn from_envs(envs: Vec<E>, auto_reset_mode: VectorAutoResetMode) -> Result<Self> {
         let guard = ConstructionGuard::new(envs);
         Self::from_construction_guard(guard, auto_reset_mode)
@@ -217,6 +226,16 @@ where
         })
     }
 
+    /// Build a vector environment by calling each factory in order.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the first factory error, after closing the workers built so far.
+    /// Otherwise returns [`GymnasiumError::InvalidConfigError`] when there are no workers or a worker's
+    /// action or observation space is incompatible with worker 0's, and propagates errors from
+    /// [`BatchSpace::new`] for either space. Every acquired worker is closed before the error is
+    /// returned; if any close fails, the result is [`GymnasiumError::PrimaryAndCleanupError`]
+    /// whose cleanup is a [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Close`].
     pub fn from_env_fns<I, F>(env_fns: I, auto_reset_mode: VectorAutoResetMode) -> Result<Self>
     where
         I: IntoIterator<Item = F>,

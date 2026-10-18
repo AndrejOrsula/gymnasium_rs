@@ -43,7 +43,10 @@ pub use host_vector::CartPoleCubeVectorEnv;
 #[cfg(feature = "cubecl-cpu")]
 pub use host_vector::{CpuHostCartPoleVectorEnv, CubeCartPoleVectorEnv};
 #[cfg(feature = "cubecl-wgpu")]
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "the deprecated host aliases stay exported for compatibility"
+)]
 pub use host_vector::{WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv};
 #[cfg(feature = "cubecl-cpu")]
 pub use physics::CpuPhysics;

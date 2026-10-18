@@ -23,6 +23,7 @@ import { createServer } from "node:http";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { openPolicyDetails, runPolicyEditorGate } from "./check_policy_editor.mjs";
+import { runResidentFailureGate } from "./check_resident_failure.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -2829,6 +2830,21 @@ try {
     hidden: document.getElementById("lab-sim").closest(".field").hidden,
     probing: window.__lab.probing,
   }));
+  // The public build may hide CubeCL controls while retaining the real WASM resident bridge.
+  // The physical failure-ownership probe addresses that bridge directly in either case.
+  if (hardwareWebgpu) {
+    const residentBrowser = await chromium.launch({ executablePath: browserPath, args: HARDWARE_WEBGPU_ARGS });
+    try {
+      await runResidentFailureGate({
+        browser: residentBrowser,
+        baseUrl: origin + BASE,
+        check: (name, ok, detail) => check(`resident failure: ${name}`, ok, typeof detail === "string" ? detail : JSON.stringify(detail)),
+        unavailable: (name, reason) => unavailable(`resident failure: ${name}`, reason),
+      });
+    } finally {
+      await residentBrowser.close();
+    }
+  }
   if (simOffer.sims.length === 1) {
     check("the lab offers only the Rust simulator and hides the choice", simOffer.sims[0] === "rust" && simOffer.hidden && simOffer.probing === null, JSON.stringify(simOffer));
     const rpage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });

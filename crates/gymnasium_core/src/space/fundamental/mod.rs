@@ -9,3 +9,14 @@ pub use discrete::DiscreteSpace;
 pub use multi_binary::MultiBinarySpace;
 pub use multi_discrete::MultiDiscreteSpace;
 pub use text::{AlphanumericSpace, TextSpace};
+
+use crate::{GymnasiumError, Result};
+
+/// Element count of a `kind` space's `shape`, refusing a product that overflows `usize`.
+fn num_elements(kind: &str, shape: &[usize]) -> Result<usize> {
+    crate::space::checked_element_count(shape).ok_or_else(|| {
+        GymnasiumError::SpaceError(format!(
+            "{kind} space shape element count overflows usize ({shape:?})"
+        ))
+    })
+}

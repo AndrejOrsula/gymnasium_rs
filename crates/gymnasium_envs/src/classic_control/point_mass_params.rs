@@ -10,6 +10,7 @@ use gymnasium_core::{
 };
 
 use super::contract::MAGNITUDE_MAX;
+use super::f64_param_values;
 
 pub(crate) const DEFAULT_ARENA_BOUND: f64 = 3.0;
 pub(crate) const DEFAULT_MAX_SPEED: f64 = 5.0;
@@ -258,36 +259,18 @@ impl EnvParams for PointMassParams {
         Self::default()
     }
 
-    fn to_values(&self) -> Vec<f64> {
-        vec![
-            self.drag,
-            self.action_cost,
-            self.reset_radius_low,
-            self.reset_radius_high,
-            self.arena_bound,
-            self.max_speed,
-            self.dt,
-            self.action_low_x,
-            self.action_low_y,
-            self.action_high_x,
-            self.action_high_y,
-        ]
-    }
-
-    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
-        Ok(Self {
-            drag: values[IDX_DRAG],
-            action_cost: values[IDX_ACTION_COST],
-            reset_radius_low: values[IDX_RESET_RADIUS_LOW],
-            reset_radius_high: values[IDX_RESET_RADIUS_HIGH],
-            arena_bound: values[IDX_ARENA_BOUND],
-            max_speed: values[IDX_MAX_SPEED],
-            dt: values[IDX_DT],
-            action_low_x: values[IDX_ACTION_LOW_X],
-            action_low_y: values[IDX_ACTION_LOW_Y],
-            action_high_x: values[IDX_ACTION_HIGH_X],
-            action_high_y: values[IDX_ACTION_HIGH_Y],
-        })
+    f64_param_values! {
+        drag => IDX_DRAG,
+        action_cost => IDX_ACTION_COST,
+        reset_radius_low => IDX_RESET_RADIUS_LOW,
+        reset_radius_high => IDX_RESET_RADIUS_HIGH,
+        arena_bound => IDX_ARENA_BOUND,
+        max_speed => IDX_MAX_SPEED,
+        dt => IDX_DT,
+        action_low_x => IDX_ACTION_LOW_X,
+        action_low_y => IDX_ACTION_LOW_Y,
+        action_high_x => IDX_ACTION_HIGH_X,
+        action_high_y => IDX_ACTION_HIGH_Y,
     }
 
     fn validate(&self) -> GymnasiumResult<()> {

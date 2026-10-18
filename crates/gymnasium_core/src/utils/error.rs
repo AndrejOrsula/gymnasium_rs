@@ -8,9 +8,9 @@ use thiserror::Error;
 pub(crate) fn catch_provider_call<T, F>(
     operation: EnvironmentOperation,
     call: F,
-) -> std::result::Result<T, GymnasiumError>
+) -> Result<T, GymnasiumError>
 where
-    F: FnOnce() -> std::result::Result<T, GymnasiumError>,
+    F: FnOnce() -> Result<T, GymnasiumError>,
 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
         Ok(result) => result,
@@ -354,7 +354,7 @@ pub enum GymnasiumError {
         operation: &'static str,
         worker_index: usize,
         #[source]
-        source: Box<GymnasiumError>,
+        source: Box<Self>,
     },
     #[error(
         "Vector {operation} failed at worker {failed_worker:?} after committed workers {committed_workers:?}; mutation disposition: {disposition}: {source}"
@@ -365,19 +365,20 @@ pub enum GymnasiumError {
         committed_workers: Vec<usize>,
         disposition: MutationDisposition,
         #[source]
-        source: Box<GymnasiumError>,
+        source: Box<Self>,
     },
     #[error("Environment {operation} failed; mutation disposition: {disposition}: {source}")]
     EnvironmentOperationError {
         operation: EnvironmentOperation,
         disposition: MutationDisposition,
         #[source]
-        source: Box<GymnasiumError>,
+        source: Box<Self>,
     },
     #[error("Operation failed: {primary}; cleanup also failed: {cleanup}")]
     PrimaryAndCleanupError {
-        primary: Box<GymnasiumError>,
-        cleanup: Box<GymnasiumError>,
+        #[source]
+        primary: Box<Self>,
+        cleanup: Box<Self>,
     },
     #[cfg(feature = "dataset")]
     #[error(
@@ -387,7 +388,7 @@ pub enum GymnasiumError {
         published_paths: Vec<PathBuf>,
         failed_path: Option<PathBuf>,
         #[source]
-        source: Box<GymnasiumError>,
+        source: Box<Self>,
     },
     #[cfg(feature = "dataset")]
     /// The destination replacement completed, but parent-directory durability could not be confirmed.
@@ -397,7 +398,7 @@ pub enum GymnasiumError {
     DatasetPublicationDurabilityUnknown {
         path: PathBuf,
         #[source]
-        source: Box<GymnasiumError>,
+        source: Box<Self>,
     },
     #[cfg(feature = "dataset")]
     #[error(
@@ -406,7 +407,7 @@ pub enum GymnasiumError {
     StreamedRolloutError {
         chunks_written: usize,
         #[source]
-        source: Box<GymnasiumError>,
+        source: Box<Self>,
     },
     #[error("Environment registry {operation} lock is poisoned")]
     RegistryLockPoisoned { operation: &'static str },

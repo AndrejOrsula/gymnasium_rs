@@ -367,7 +367,7 @@ fn box_space_rejects_independent_bounds_with_wrong_element_count() {
     let err = BoxSpace::new(vec![2, 3], BoxBounds::Independent(vec![(0.0, 1.0); 5]))
         .expect_err("bounds length must match shape product");
 
-    assert!(err.to_string().contains("6"));
+    assert!(err.to_string().contains('6'));
 }
 
 #[test]
@@ -456,7 +456,7 @@ fn box_space_validate_accepts_equal_bounds_but_rejects_low_greater_than_high() {
     assert!(space.contains(&array_f32(&[1], vec![1.0])));
     assert!(!space.contains(&array_f32(&[1], vec![1.1])));
 
-    assert!(BoxSpace::new(vec![1], BoxBounds::Independent(vec![(2.0, 2.0)])).is_ok());
+    BoxSpace::new(vec![1], BoxBounds::Independent(vec![(2.0, 2.0)])).unwrap();
     assert!(BoxSpace::new_identical_bounds(vec![1], 2.0, 1.0).is_err());
     assert!(BoxSpace::new(vec![1], BoxBounds::Independent(vec![(2.0, 1.0)])).is_err());
 }

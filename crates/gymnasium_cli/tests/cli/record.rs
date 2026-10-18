@@ -126,7 +126,7 @@ fn record_output_escapes_path_controls() {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
-    assert!(stdout.contains(r"recorded: ") && stdout.contains(r"\u{1b}"));
+    assert!(stdout.contains("recorded: ") && stdout.contains(r"\u{1b}"));
     assert!(
         stdout
             .lines()
@@ -235,7 +235,11 @@ fn record_undeclared_render_mode_fails_before_writer_or_stdout() {
         "stderr: {}",
         stderr(&output)
     );
-    assert!(!path.exists(), "invalid render mode opened {path:?}");
+    assert!(
+        !path.exists(),
+        "invalid render mode opened {:?}",
+        path.path()
+    );
 }
 
 #[test]

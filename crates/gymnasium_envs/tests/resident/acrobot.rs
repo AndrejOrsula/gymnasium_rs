@@ -9,6 +9,7 @@ use gymnasium_core::{CubeClBuffer, DeviceDType};
 use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::{ResidentAcrobot, ResidentDiscreteEnv};
 
+type Dev = <Rt as Runtime>::Device;
 type Env = ResidentAcrobot<Rt>;
 
 /// Absolute tolerance between the kernel and the f32 oracle after ONE step. The only divergence
@@ -29,7 +30,7 @@ fn read_u32(lease: CubeClBuffer<Rt>) -> Vec<u32> {
 
 /// A typed `[N]` `u32` action lease over freshly uploaded host values.
 fn action(values: &[u32]) -> CubeClBuffer<Rt> {
-    let device = Default::default();
+    let device = Dev::default();
     let client = Rt::client(&device);
     // SAFETY: the upload and lease use the same device, exact extent and dtype.
     unsafe {
@@ -146,7 +147,7 @@ fn reset_draws_all_four_components_inside_the_reset_bound() {
     env.try_reset_device().unwrap();
     let obs = read_f32(env.obs_packed_buffer().unwrap());
     assert_eq!(obs.len(), n * Env::OBS_DIM, "obs is [N, 6]");
-    for (lane, row) in obs.chunks_exact(Env::OBS_DIM).enumerate() {
+    for (lane, row) in obs.as_chunks::<{ Env::OBS_DIM }>().0.iter().enumerate() {
         assert_reset_row(row, 0.1, &format!("lane {lane}"));
     }
 }
@@ -245,8 +246,8 @@ fn cap_truncates_and_a_goal_on_the_capped_step_reports_both_flags() {
         reset_bound: 1e-6,
         ..Default::default()
     };
-    let mut env = Env::try_new_with_params_on(1, 7, p, Default::default()).unwrap();
-    let mut cap_only = Env::try_new_with_params_on(1, 7, p, Default::default()).unwrap();
+    let mut env = Env::try_new_with_params_on(1, 7, p, Dev::default()).unwrap();
+    let mut cap_only = Env::try_new_with_params_on(1, 7, p, Dev::default()).unwrap();
     env.try_reset_device().unwrap();
     cap_only.try_reset_device().unwrap();
     for i in 1..=500 {
@@ -296,7 +297,7 @@ fn deterministic_tiled_and_invalid_action() {
     b.try_reset_device().unwrap();
     let first = read_f32(a.obs_packed_buffer().unwrap());
     assert_eq!(first, read_f32(b.obs_packed_buffer().unwrap()));
-    for (lane, row) in first.chunks_exact(Env::OBS_DIM).enumerate() {
+    for (lane, row) in first.as_chunks::<{ Env::OBS_DIM }>().0.iter().enumerate() {
         assert_reset_row(row, 0.1, &format!("lane {lane}"));
     }
     let actions: Vec<_> = (0..n).map(|i| (i % 3) as u32).collect();

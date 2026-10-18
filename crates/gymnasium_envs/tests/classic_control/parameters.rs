@@ -9,6 +9,7 @@ use gymnasium_core::{
     CheckOptions, Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions,
     check_parameterized_env, check_params_reset_stability,
 };
+use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 use gymnasium_envs::{PendulumConfig, PendulumEnv};
 
@@ -83,7 +84,7 @@ fn zero_reset_widths_are_singletons_at_every_parameter_door() {
         }
     }
     for door in ["constructor", "setter", "reset"] {
-        let params = gymnasium_envs::classic_control::acrobot_params::AcrobotParams {
+        let params = AcrobotParams {
             reset_bound: 0.0,
             ..Default::default()
         };
@@ -113,7 +114,7 @@ fn zero_reset_widths_are_singletons_at_every_parameter_door() {
             env.state().unwrap(),
             gymnasium_envs::AcrobotState::new(0.0, 0.0, 0.0, 0.0)
         );
-        env.set_params(Default::default()).unwrap();
+        env.set_params(AcrobotParams::default()).unwrap();
         let mut control = AcrobotEnv::new(AcrobotConfig::default().with_seed(7)).unwrap();
         assert_eq!(
             env.reset().unwrap().observation,
@@ -125,7 +126,6 @@ fn zero_reset_widths_are_singletons_at_every_parameter_door() {
 #[test]
 fn acrobot_rejects_nonfinite_integration_without_changing_state() {
     use gymnasium_core::GymnasiumError;
-    use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
     use gymnasium_envs::{AcrobotConfig, AcrobotEnv, AcrobotState};
 
     let unstable = AcrobotParams {
@@ -159,8 +159,7 @@ fn acrobot_rejects_nonfinite_integration_without_changing_state() {
         for _ in 0..2 {
             let error = env
                 .step(AcrobotEnv::action(1).unwrap())
-                .err()
-                .expect("non-finite integration must fail");
+                .expect_err("non-finite integration must fail");
             assert!(
                 matches!(error, GymnasiumError::EnvLifecycleError(_)),
                 "{error}"
@@ -540,19 +539,18 @@ mod cart_pole {
 
         let mut refused = false;
         for _ in 0..8 {
-            match env.step(CartPoleEnv::action(1).unwrap()) {
-                Ok(step) => assert!(
+            if let Ok(step) = env.step(CartPoleEnv::action(1).unwrap()) {
+                assert!(
                     step.observation
                         .to_vec()
                         .unwrap()
                         .iter()
                         .all(|value| value.is_finite()),
                     "published a non-finite observation"
-                ),
-                Err(_) => {
-                    refused = true;
-                    break;
-                }
+                );
+            } else {
+                refused = true;
+                break;
             }
         }
         assert!(refused, "the runaway state was never refused");
@@ -793,7 +791,6 @@ mod point_mass {
 
 mod acrobot {
     use super::*;
-    use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
     use gymnasium_envs::{AcrobotConfig, AcrobotEnv};
 
     fn env() -> AcrobotEnv {

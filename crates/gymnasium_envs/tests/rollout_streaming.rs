@@ -608,7 +608,7 @@ fn vector_rollout_step_summaries_retain_primary_and_final_transition_payloads() 
         .episodes()
         .iter()
         .filter(|episode| episode.worker_index() == Some(worker))
-        .flat_map(|episode| episode.transitions())
+        .flat_map(Episode::transitions)
         .filter_map(|transition| transition.final_observation())
         .any(|final_observation| final_observation.values() == lane);
     assert!(

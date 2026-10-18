@@ -349,9 +349,7 @@ fn cube_cart_pole_rejects_keeping_a_lane_that_was_never_reset() {
     let cfg = CartPoleConfig::default().with_seed(1);
     let mut env = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::NextStep).unwrap();
     let result = env.reset(VectorResetOptions::new().with_reset_mask(vec![false, false]));
-    let error = result
-        .err()
-        .expect("keeping a never-reset lane must be rejected");
+    let error = result.expect_err("keeping a never-reset lane must be rejected");
     assert!(
         error.to_string().contains("has no cached observation"),
         "{error}"
@@ -362,9 +360,8 @@ fn cube_cart_pole_rejects_keeping_a_lane_that_was_never_reset() {
 fn cube_cart_pole_explicitly_rejects_unsupported_worker_reset_options() {
     let cfg = CartPoleConfig::default().with_seed(1);
     let mut env = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::NextStep).unwrap();
-    let error = match env.reset(VectorResetOptions::new().with_worker_seeds([Some(3), None])) {
-        Ok(_) => panic!("CubeCL vector reset options should be rejected"),
-        Err(error) => error,
+    let Err(error) = env.reset(VectorResetOptions::new().with_worker_seeds([Some(3), None])) else {
+        panic!("CubeCL vector reset options should be rejected")
     };
 
     match error {

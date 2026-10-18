@@ -22,7 +22,7 @@ use super::{
     },
     write_line,
 };
-use crate::{CliError, CliResult, formatting::escape_terminal_text, picture::rasterize_scene};
+use crate::{CliError, CliResult, picture::rasterize_scene};
 
 /// Index entry for one episode record: physical location plus the summary
 /// scalars needed for cursor math and charts. No tensor payloads are retained.
@@ -48,9 +48,10 @@ where
     }
 
     let start = source.stream_position().map_err(|error| {
-        CliError::unsupported(format!(
-            "failed to position trajectory JSONL for physical preflight: {error}"
-        ))
+        CliError::context(
+            format!("failed to position trajectory JSONL for physical preflight: {error}"),
+            error,
+        )
     })?;
     let mut line = Vec::new();
     let mut line_number = 0_usize;
@@ -88,9 +89,10 @@ where
     }
 
     source.seek(SeekFrom::Start(start)).map_err(|error| {
-        CliError::unsupported(format!(
-            "failed to rewind trajectory JSONL after physical preflight: {error}"
-        ))
+        CliError::context(
+            format!("failed to rewind trajectory JSONL after physical preflight: {error}"),
+            error,
+        )
     })?;
     Ok(())
 }
@@ -116,9 +118,10 @@ impl Write for LogicalByteCounter {
 fn decoded_episode_logical_bytes(episode: &Episode<Value, Value, f64>) -> CliResult<usize> {
     let mut counter = LogicalByteCounter { bytes: 0 };
     serde_json::to_writer(&mut counter, episode).map_err(|error| {
-        CliError::unsupported(format!(
-            "failed to measure decoded trajectory episode logical bytes: {error}"
-        ))
+        CliError::context(
+            format!("failed to measure decoded trajectory episode logical bytes: {error}"),
+            error,
+        )
     })?;
     Ok(counter.bytes)
 }
@@ -199,7 +202,7 @@ where
 
         loop {
             let record = reader.next_record::<Value, Value, f64>().map_err(|error| {
-                CliError::unsupported(format!("failed to read trajectory JSONL: {error}"))
+                CliError::context(format!("failed to read trajectory JSONL: {error}"), error)
             })?;
             let Some((location, record)) = record else {
                 break;
@@ -380,27 +383,30 @@ where
         self.source
             .seek(SeekFrom::Start(location.byte_offset()))
             .map_err(|error| {
-                CliError::unsupported(format!(
-                    "failed to seek to trajectory episode {slot}: {error}"
-                ))
+                CliError::context(
+                    format!("failed to seek to trajectory episode {slot}: {error}"),
+                    error,
+                )
             })?;
         let mut line = String::with_capacity(location.byte_len());
         (&mut self.source)
             .take(location.byte_len() as u64)
             .read_to_string(&mut line)
             .map_err(|error| {
-                CliError::unsupported(format!(
-                    "failed to re-read trajectory episode {slot}: {error}"
-                ))
+                CliError::context(
+                    format!("failed to re-read trajectory episode {slot}: {error}"),
+                    error,
+                )
             })?;
         let record = JsonlTrajectoryRecord::<Value, Value, f64>::parse_line_with_limits(
             &line,
             self.limits.trajectory,
         )
         .map_err(|error| {
-            CliError::unsupported(format!(
-                "failed to re-read trajectory episode {slot}: {error}"
-            ))
+            CliError::context(
+                format!("failed to re-read trajectory episode {slot}: {error}"),
+                error,
+            )
         })?;
         let JsonlTrajectoryRecord::Episode(episode) = record else {
             return Err(CliError::unsupported(format!(
@@ -491,11 +497,10 @@ where
         match action {
             RunnerAction::FocusNext => return self.advance(),
             RunnerAction::FocusPrevious => {
-                self.cursor = if self.cursor == 0 {
-                    self.total_frames - 1
-                } else {
-                    self.cursor - 1
-                };
+                self.cursor = self
+                    .cursor
+                    .checked_sub(1)
+                    .unwrap_or_else(|| self.total_frames - 1);
             }
             RunnerAction::FocusFirst => self.cursor = 0,
             RunnerAction::FocusLast => self.cursor = self.total_frames - 1,
@@ -659,11 +664,11 @@ fn scene_from_record(
         .collect::<CliResult<Vec<_>>>()?;
 
     gymnasium::envs::scene_from_obs(env_id, &values).ok_or_else(|| {
-        CliError::unsupported(escape_terminal_text(&format!(
+        CliError::unsupported(format!(
             "trajectory {} cannot reconstruct a supported scene for env ID '{env_id}' from observation shape {:?}",
             context(),
             observation.shape()
-        )))
+        ))
     })
 }
 
@@ -671,6 +676,7 @@ fn scene_from_record(
 mod tests {
     use super::*;
     use crate::watch::test_support::TRAJECTORY_FIXTURE;
+    use gymnasium_tui::rendering::Cell;
     use std::io::Cursor;
 
     const UNKNOWN_ENV_FIXTURE: &str = include_str!("../../tests/fixtures/watch_unknown_env.jsonl");
@@ -692,9 +698,8 @@ mod tests {
             trajectory.render_picture(&scene, area, &mut buffer);
             buffer
         };
-        let symbols = |buffer: &Buffer| -> String {
-            buffer.content().iter().map(|cell| cell.symbol()).collect()
-        };
+        let symbols =
+            |buffer: &Buffer| -> String { buffer.content().iter().map(Cell::symbol).collect() };
 
         // The default matches the scene widget's own defaults.
         let default = draw(ReplayPicture::default());
@@ -859,9 +864,8 @@ mod tests {
 
     #[test]
     fn watch_trajectory_rejects_unknown_env_with_reset_context() {
-        let error = match TrajectoryWatch::from_reader(Cursor::new(UNKNOWN_ENV_FIXTURE)) {
-            Ok(_) => panic!("unknown environment must be rejected"),
-            Err(error) => error,
+        let Err(error) = TrajectoryWatch::from_reader(Cursor::new(UNKNOWN_ENV_FIXTURE)) else {
+            panic!("unknown environment must be rejected")
         };
         let error = error.to_string();
 
@@ -881,10 +885,9 @@ mod tests {
 
     #[test]
     fn watch_trajectory_rejects_shape_discontinuity_at_ingress_with_line_context() {
-        let error = match TrajectoryWatch::from_reader(Cursor::new(WRONG_OBSERVATION_SHAPE_FIXTURE))
-        {
-            Ok(_) => panic!("wrong observation shape must be rejected"),
-            Err(error) => error,
+        let Err(error) = TrajectoryWatch::from_reader(Cursor::new(WRONG_OBSERVATION_SHAPE_FIXTURE))
+        else {
+            panic!("wrong observation shape must be rejected")
         };
         let error = error.to_string();
 
@@ -901,10 +904,9 @@ mod tests {
 
     #[test]
     fn watch_trajectory_rejects_non_numeric_values_with_transition_context() {
-        let error = match TrajectoryWatch::from_reader(Cursor::new(NON_NUMERIC_OBSERVATION_FIXTURE))
-        {
-            Ok(_) => panic!("non-numeric observation values must be rejected"),
-            Err(error) => error,
+        let Err(error) = TrajectoryWatch::from_reader(Cursor::new(NON_NUMERIC_OBSERVATION_FIXTURE))
+        else {
+            panic!("non-numeric observation values must be rejected")
         };
         let error = error.to_string();
 
@@ -925,12 +927,11 @@ mod tests {
             max_total_bytes: first_line_bytes as u64,
             ..Default::default()
         };
-        let error = match TrajectoryWatch::from_reader_with_limits(
+        let Err(error) = TrajectoryWatch::from_reader_with_limits(
             Cursor::new(TRAJECTORY_FIXTURE),
             WatchLimits::from_args(&args),
-        ) {
-            Ok(_) => panic!("total-byte limit must reject the fixture"),
-            Err(error) => error,
+        ) else {
+            panic!("total-byte limit must reject the fixture")
         };
         assert!(error.to_string().contains("total bytes"), "{error}");
 
@@ -939,12 +940,11 @@ mod tests {
             max_cache_bytes: episode_line_bytes.saturating_sub(1),
             ..Default::default()
         };
-        let error = match TrajectoryWatch::from_reader_with_limits(
+        let Err(error) = TrajectoryWatch::from_reader_with_limits(
             Cursor::new(TRAJECTORY_FIXTURE),
             WatchLimits::from_args(&args),
-        ) {
-            Ok(_) => panic!("cache-byte limit must reject the fixture"),
-            Err(error) => error,
+        ) else {
+            panic!("cache-byte limit must reject the fixture")
         };
         assert!(
             error.to_string().contains("cache bytes limit exceeded"),
@@ -956,12 +956,11 @@ mod tests {
             max_indexed_frames: 3,
             ..Default::default()
         };
-        let error = match TrajectoryWatch::from_reader_with_limits(
+        let Err(error) = TrajectoryWatch::from_reader_with_limits(
             Cursor::new(TRAJECTORY_FIXTURE),
             WatchLimits::from_args(&args),
-        ) {
-            Ok(_) => panic!("frame-count limit must reject the fixture"),
-            Err(error) => error,
+        ) else {
+            panic!("frame-count limit must reject the fixture")
         };
         assert!(
             error
@@ -985,12 +984,11 @@ mod tests {
             ..Default::default()
         };
 
-        let error = match TrajectoryWatch::from_reader_with_limits(
+        let Err(error) = TrajectoryWatch::from_reader_with_limits(
             Cursor::new(input),
             WatchLimits::from_args(&args),
-        ) {
-            Ok(_) => panic!("physical cache admission must reject the oversized row"),
-            Err(error) => error,
+        ) else {
+            panic!("physical cache admission must reject the oversized row")
         };
         assert!(
             error.to_string().contains("cache bytes limit exceeded"),
@@ -1011,12 +1009,11 @@ mod tests {
             max_records: 1,
             ..Default::default()
         };
-        let error = match TrajectoryWatch::from_reader_with_limits(
+        let Err(error) = TrajectoryWatch::from_reader_with_limits(
             Cursor::new(TRAJECTORY_FIXTURE),
             WatchLimits::from_args(&args),
-        ) {
-            Ok(_) => panic!("record-count limit must reject the fixture"),
-            Err(error) => error,
+        ) else {
+            panic!("record-count limit must reject the fixture")
         };
         assert!(error.to_string().contains("record count"), "{error}");
 
@@ -1024,12 +1021,11 @@ mod tests {
             max_episodes: 1,
             ..Default::default()
         };
-        let error = match TrajectoryWatch::from_reader_with_limits(
+        let Err(error) = TrajectoryWatch::from_reader_with_limits(
             Cursor::new(TRAJECTORY_FIXTURE),
             WatchLimits::from_args(&args),
-        ) {
-            Ok(_) => panic!("episode-count limit must reject the fixture"),
-            Err(error) => error,
+        ) else {
+            panic!("episode-count limit must reject the fixture")
         };
         assert!(error.to_string().contains("episode count"), "{error}");
 
@@ -1037,12 +1033,11 @@ mod tests {
             max_transitions_per_episode: 0,
             ..Default::default()
         };
-        let error = match TrajectoryWatch::from_reader_with_limits(
+        let Err(error) = TrajectoryWatch::from_reader_with_limits(
             Cursor::new(TRAJECTORY_FIXTURE),
             WatchLimits::from_args(&args),
-        ) {
-            Ok(_) => panic!("transition-count limit must reject the fixture"),
-            Err(error) => error,
+        ) else {
+            panic!("transition-count limit must reject the fixture")
         };
         assert!(
             error.to_string().contains("transitions per episode"),

@@ -24,6 +24,7 @@ use gymnasium_core::{
 };
 
 use super::contract::MAGNITUDE_MAX;
+use super::f64_param_values;
 
 /// Gymnasium-parity defaults, kept as named constants so the schema and the struct cannot drift.
 pub(crate) const DEFAULT_DT: f64 = 0.05;
@@ -209,30 +210,15 @@ impl EnvParams for PendulumParams {
         Self::default()
     }
 
-    fn to_values(&self) -> Vec<f64> {
-        vec![
-            self.gravity,
-            self.mass,
-            self.length,
-            self.reset_theta_bound,
-            self.reset_thetadot_bound,
-            self.dt,
-            self.max_speed,
-            self.max_torque,
-        ]
-    }
-
-    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
-        Ok(Self {
-            gravity: values[IDX_GRAVITY],
-            mass: values[IDX_MASS],
-            length: values[IDX_LENGTH],
-            reset_theta_bound: values[IDX_RESET_THETA_BOUND],
-            reset_thetadot_bound: values[IDX_RESET_THETADOT_BOUND],
-            dt: values[IDX_DT],
-            max_speed: values[IDX_MAX_SPEED],
-            max_torque: values[IDX_MAX_TORQUE],
-        })
+    f64_param_values! {
+        gravity => IDX_GRAVITY,
+        mass => IDX_MASS,
+        length => IDX_LENGTH,
+        reset_theta_bound => IDX_RESET_THETA_BOUND,
+        reset_thetadot_bound => IDX_RESET_THETADOT_BOUND,
+        dt => IDX_DT,
+        max_speed => IDX_MAX_SPEED,
+        max_torque => IDX_MAX_TORQUE,
     }
 
     fn validate(&self) -> GymnasiumResult<()> {
@@ -293,7 +279,7 @@ mod tests {
         assert_eq!(params.gravity, 10.0);
         assert_eq!(params.mass, 1.0);
         assert_eq!(params.length, 1.0);
-        assert_eq!(params.reset_theta_bound, std::f64::consts::PI);
+        assert_eq!(params.reset_theta_bound, PI);
         assert_eq!(params.reset_thetadot_bound, 1.0);
         assert_eq!(params.dt, 0.05);
         assert_eq!(params.max_speed, 8.0);

@@ -113,7 +113,7 @@ fn github_action_pins_track_current_release_gate_lines() {
     for workflow in workflows {
         for line in workflow.lines().filter(|line| line.contains("uses:")) {
             let reference = line
-                .split_once("@")
+                .split_once('@')
                 .and_then(|(_, value)| value.split_whitespace().next())
                 .expect("workflow action should have an @ reference");
             assert_eq!(

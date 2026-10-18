@@ -162,7 +162,7 @@ fn numpy_host_views_read_write_and_refuse_noncontiguous() {
             .unwrap()
             .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
             .unwrap();
-        let mut strided = view.to_owned().unbind();
+        let mut strided = view.clone().unbind();
         assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&strided));
         assert_eq!(strided.with_host_read(<[f64]>::to_vec).unwrap(), None);
         assert_eq!(
@@ -375,7 +375,7 @@ fn numpy_fortran_contiguous_array_has_no_borrowed_host_view() {
             .unwrap()
             .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
             .unwrap();
-        let mut tensor = view.to_owned().unbind();
+        let mut tensor = view.clone().unbind();
 
         // Precondition: the raw memory IS borrowable, it is just in the wrong order.
         assert!(PyUntypedArrayMethods::is_fortran_contiguous(&view));

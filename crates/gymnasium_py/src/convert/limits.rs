@@ -3,11 +3,12 @@
 //! A provider without bounded `shape` metadata may still own arbitrary
 //! `tolist()` code. Rust can enforce this budget only after that call returns;
 //! it therefore bounds Rust traversal and retained results, not provider-side
-//! peak memory during that call.
+//! peak memory during that call. The `list`/`tuple` dispatch and the
+//! `tolist()` path the owners share live here beside the budget they charge.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods};
+use pyo3::types::{PyList, PyTuple};
 
 use gymnasium::backend::python::{
     PYTHON_CONVERSION_MAX_DEPTH, PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
@@ -15,7 +16,10 @@ use gymnasium::backend::python::{
 
 /// Finite defaults for one extension conversion operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(clippy::struct_field_names)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "every field is a `max_*` bound named like its public limit"
+)]
 pub(crate) struct PythonConversionLimits {
     max_depth: usize,
     max_elements: usize,
@@ -197,7 +201,10 @@ impl PythonConversionBudget {
         Ok(elements)
     }
 
-    #[allow(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "the error constructor stays a method beside the limit checks that call it"
+    )]
     fn limit_error(&self, context: &str, resource: &str, observed: usize, limit: usize) -> PyErr {
         PyValueError::new_err(format!(
             "Python {context} {resource} budget exceeded: observed {observed}, limit {limit}"
@@ -211,6 +218,59 @@ impl Default for PythonConversionBudget {
     }
 }
 
+/// An exact Python `list` or `tuple`, the two sequence forms the conversion
+/// owners index directly.
+pub(crate) enum ListOrTuple<'a, 'py> {
+    List(&'a Bound<'py, PyList>),
+    Tuple(&'a Bound<'py, PyTuple>),
+}
+
+impl<'a, 'py> ListOrTuple<'a, 'py> {
+    /// Classifies `object`, checking `list` before `tuple`; `None` for every
+    /// other type.
+    pub(crate) fn cast(object: &'a Bound<'py, PyAny>) -> Option<Self> {
+        if let Ok(list) = object.cast::<PyList>() {
+            return Some(Self::List(list));
+        }
+        object.cast::<PyTuple>().ok().map(Self::Tuple)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::List(list) => list.len(),
+            Self::Tuple(tuple) => tuple.len(),
+        }
+    }
+
+    pub(crate) fn get_item(&self, index: usize) -> PyResult<Bound<'py, PyAny>> {
+        match self {
+            Self::List(list) => list.get_item(index),
+            Self::Tuple(tuple) => tuple.get_item(index),
+        }
+    }
+}
+
+/// Convert an array-like through its `tolist()` result.
+///
+/// A declared `shape` is read and admitted before `tolist()` runs and checked
+/// again once it returns; the call and `convert` run inside one
+/// [`PythonConversionBudget::with_object`] frame for `object`.
+pub(crate) fn convert_tolist<'py, T>(
+    object: &Bound<'py, PyAny>,
+    context: &str,
+    budget: &mut PythonConversionBudget,
+    convert: impl FnOnce(&Bound<'py, PyAny>, &mut PythonConversionBudget) -> PyResult<T>,
+) -> PyResult<T> {
+    let shape = optional_shape(object, context, budget)?;
+    budget.with_object(object, context, |budget| {
+        let value = object.call_method0("tolist")?;
+        if let Some(shape) = shape {
+            budget.validate_shape(&shape, context)?;
+        }
+        convert(&value, budget)
+    })
+}
+
 /// Read a shape sequence without first allocating an unbounded `Vec`.
 pub(crate) fn optional_shape(
     object: &Bound<'_, PyAny>,
@@ -221,13 +281,14 @@ pub(crate) fn optional_shape(
         return Ok(None);
     }
     let shape = object.getattr("shape")?;
-    if let Ok(list) = shape.cast::<PyList>() {
-        return extract_shape_sequence(list.len(), |index| list.get_item(index), context, budget)
-            .map(Some);
-    }
-    if let Ok(tuple) = shape.cast::<PyTuple>() {
-        return extract_shape_sequence(tuple.len(), |index| tuple.get_item(index), context, budget)
-            .map(Some);
+    if let Some(sequence) = ListOrTuple::cast(&shape) {
+        return extract_shape_sequence(
+            sequence.len(),
+            |index| sequence.get_item(index),
+            context,
+            budget,
+        )
+        .map(Some);
     }
     Err(PyValueError::new_err(format!(
         "Python {context} shape must be a sequence of non-negative integers"

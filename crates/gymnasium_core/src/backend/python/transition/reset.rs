@@ -94,8 +94,7 @@ pub(crate) fn expect_reset_output(output: Bound<'_, PyAny>) -> Result<Bound<'_, 
     let output_len = output.len()?;
     if output_len != 2 {
         return Err(GymnasiumError::ValueError(format!(
-            "Python Gymnasium env.reset must return 2 values, got {}",
-            output_len
+            "Python Gymnasium env.reset must return 2 values, got {output_len}"
         )));
     }
 

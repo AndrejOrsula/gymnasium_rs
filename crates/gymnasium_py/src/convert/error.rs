@@ -38,49 +38,40 @@ fn python_exception_kind(error: &GymnasiumError) -> PythonExceptionKind {
 }
 
 #[cfg(feature = "envs")]
-fn structured_gymnasium_error_to_py(error: &GymnasiumError, source: &GymnasiumError) -> PyErr {
-    let message = error.to_string();
-    match python_exception_kind(source) {
-        PythonExceptionKind::Type => PyTypeError::new_err(message),
-        PythonExceptionKind::Value => PyValueError::new_err(message),
-        PythonExceptionKind::Import => PyImportError::new_err(message),
-        PythonExceptionKind::Runtime => PyRuntimeError::new_err(message),
+impl PythonExceptionKind {
+    fn new_err(self, message: String) -> PyErr {
+        match self {
+            Self::Type => PyTypeError::new_err(message),
+            Self::Value => PyValueError::new_err(message),
+            Self::Import => PyImportError::new_err(message),
+            Self::Runtime => PyRuntimeError::new_err(message),
+        }
     }
 }
 
+/// Raise `err` as the Python class [`python_exception_kind`] selects.
+///
+/// Plain-message variants carry their bare message; every other variant,
+/// including structured operation errors (classed by their source), carries
+/// its full display text. A wrapped Python exception is returned unchanged.
 #[cfg(feature = "envs")]
 pub(crate) fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
-    match err {
-        GymnasiumError::TypeError(message) => PyTypeError::new_err(message),
-        GymnasiumError::ValueError(message)
+    let kind = python_exception_kind(&err);
+    let message = match err {
+        GymnasiumError::TypeError(message)
+        | GymnasiumError::ValueError(message)
         | GymnasiumError::SpaceError(message)
         | GymnasiumError::InvalidConfigError(message)
-        | GymnasiumError::RegistrationError(message) => PyValueError::new_err(message),
-        error @ GymnasiumError::UnsupportedResetOptions { .. } => {
-            PyValueError::new_err(error.to_string())
-        }
-        error @ GymnasiumError::UnsupportedPythonSpace { .. } => {
-            PyValueError::new_err(error.to_string())
-        }
-        error @ GymnasiumError::UnsupportedEnvironmentCapability { .. } => {
-            PyValueError::new_err(error.to_string())
-        }
-        ref error @ GymnasiumError::VectorWorkerError { ref source, .. }
-        | ref error @ GymnasiumError::VectorOperationError { ref source, .. }
-        | ref error @ GymnasiumError::EnvironmentOperationError { ref source, .. } => {
-            structured_gymnasium_error_to_py(error, source)
-        }
-        GymnasiumError::DependencyError(message) => PyImportError::new_err(message),
-        GymnasiumError::EnvLifecycleError(message)
+        | GymnasiumError::RegistrationError(message)
+        | GymnasiumError::DependencyError(message)
+        | GymnasiumError::EnvLifecycleError(message)
         | GymnasiumError::EnvCheckError(message)
-        | GymnasiumError::VersionMismatchError(message) => PyRuntimeError::new_err(message),
-        GymnasiumError::IoError(err) => PyRuntimeError::new_err(err.to_string()),
+        | GymnasiumError::VersionMismatchError(message) => message,
         #[cfg(feature = "python")]
-        GymnasiumError::PyError(err) => err,
-        #[cfg(feature = "ndarray")]
-        GymnasiumError::NdarrayShapeError(err) => PyValueError::new_err(err.to_string()),
-        error => PyRuntimeError::new_err(error.to_string()),
-    }
+        GymnasiumError::PyError(err) => return err,
+        error => error.to_string(),
+    };
+    kind.new_err(message)
 }
 
 #[cfg(all(test, feature = "envs"))]
@@ -96,6 +87,21 @@ mod tests {
             ));
             assert!(error.is_instance_of::<PyRuntimeError>(py));
             assert!(error.to_string().contains("generated bindings are stale"));
+        });
+    }
+
+    #[test]
+    fn plain_and_io_errors_keep_their_class_and_bare_message() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = gymnasium_error_to_py(GymnasiumError::TypeError("bad".to_owned()));
+            assert!(error.is_instance_of::<PyTypeError>(py));
+            assert_eq!(error.value(py).to_string(), "bad");
+
+            let io = std::io::Error::other("disk gone");
+            let error = gymnasium_error_to_py(GymnasiumError::IoError(io));
+            assert!(error.is_instance_of::<PyRuntimeError>(py));
+            assert_eq!(error.value(py).to_string(), "disk gone");
         });
     }
 

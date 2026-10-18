@@ -23,7 +23,7 @@ pub(super) fn rasterize(
         GymnasiumError::ValueError("scene raster buffer size is not allocatable".to_owned())
     })?;
     data.resize(byte_len, 0);
-    for pixel in data.chunks_exact_mut(3) {
+    for pixel in data.as_chunks_mut::<3>().0 {
         pixel.copy_from_slice(&background);
     }
 
@@ -147,13 +147,18 @@ fn clip_segment(
     let a = start.1 - end.1;
     let b = end.0 - start.0;
     let c = start.0 * end.1 - end.0 * start.1;
-    let mut points = Vec::with_capacity(6);
-    points.extend([start, end].into_iter().filter(|&point| inside(point)));
+    let mut points = [(0.0, 0.0); 6];
+    let mut point_count = 0;
+    for point in [start, end].into_iter().filter(|&point| inside(point)) {
+        points[point_count] = point;
+        point_count += 1;
+    }
     if b != 0.0 {
         for x in [-half.0, half.0] {
             let y = -(a * x + c) / b;
             if within(x, start.0, end.0) && within(y, start.1, end.1) && y.abs() <= half.1 {
-                points.push((x, y));
+                points[point_count] = (x, y);
+                point_count += 1;
             }
         }
     }
@@ -161,10 +166,12 @@ fn clip_segment(
         for y in [-half.1, half.1] {
             let x = -(b * y + c) / a;
             if within(x, start.0, end.0) && within(y, start.1, end.1) && x.abs() <= half.0 {
-                points.push((x, y));
+                points[point_count] = (x, y);
+                point_count += 1;
             }
         }
     }
+    let points = &points[..point_count];
     let first = *points.first()?;
     let distance = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2);
     let mut best = (first, first, 0.0);
@@ -476,7 +483,7 @@ mod tests {
                     .rasterize(8, 8, [0, 0, 0])
                     .unwrap(),
             );
-            assert!(frame.chunks_exact(3).any(|pixel| pixel == [1, 2, 3]));
+            assert!(frame.as_chunks::<3>().0.contains(&[1, 2, 3]));
         }
     }
 
@@ -532,7 +539,7 @@ mod tests {
                 .rasterize(10, 10, [0, 0, 0])
                 .unwrap(),
         );
-        assert!(frame.chunks_exact(3).any(|pixel| pixel == [255, 0, 0]));
+        assert!(frame.as_chunks::<3>().0.contains(&[255, 0, 0]));
 
         let translucent = Primitive::Polygon {
             points: vec![(-0.6, -0.6), (0.6, -0.6), (0.6, 0.6), (-0.6, 0.6)],
@@ -545,8 +552,10 @@ mod tests {
         );
         assert!(
             frame
-                .chunks_exact(3)
-                .all(|pixel| pixel == [20, 40, 60] || pixel == [120, 90, 60])
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|&pixel| pixel == [20, 40, 60] || pixel == [120, 90, 60])
         );
     }
 
@@ -617,9 +626,11 @@ mod tests {
 
     fn lit(frame: &[u8], width: usize) -> Vec<(usize, usize)> {
         frame
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .enumerate()
-            .filter(|(_, pixel)| pixel != &[0, 0, 0])
+            .filter(|&(_, &pixel)| pixel != [0, 0, 0])
             .map(|(index, _)| (index % width, index / width))
             .collect()
     }
@@ -680,7 +691,12 @@ mod tests {
                 .rasterize(2, 6, [9, 8, 7])
                 .unwrap(),
         );
-        let rows: Vec<_> = frame.chunks_exact(6).map(|row| row[..3].to_vec()).collect();
+        let rows: Vec<_> = frame
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|row| row[..3].to_vec())
+            .collect();
         assert_eq!(
             rows,
             [

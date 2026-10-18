@@ -75,6 +75,7 @@ enum Pass<'a> {
 /// write succeeds. Non-finite values in primary or final observation batches are rejected before
 /// either the batch or running statistics are changed (updating mode; the frozen mode of
 /// [`VectorNormalizeObservation::set_update_running_mean`] instead passes NaN through untouched).
+#[derive(Debug)]
 pub struct VectorNormalizeObservation<V: VectorEnv> {
     stats: StagedEstimator,
     epsilon: f64,
@@ -114,6 +115,11 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     }
 
     /// Set epsilon while rejecting non-finite or non-positive values immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `epsilon` is not finite or not
+    /// greater than zero.
     pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
         validate_epsilon(epsilon)?;
         self.epsilon = epsilon;
@@ -193,6 +199,14 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     ///
     /// A wrapper that has not yet observed anything has no established dimensionality yet, so it
     /// accepts any internally consistent state and adopts its dimensionality.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`], leaving the current statistics
+    /// untouched, if `state.mean` and `state.m2` differ in length, any mean is
+    /// non-finite, any `m2` is non-finite or negative, `count` is zero while some
+    /// mean or `m2` is non-zero, `count` is non-zero with no dimensions, or the
+    /// state's width differs from an already established row dimensionality.
     pub fn set_state(&mut self, state: NormalizeObservationState) -> Result<()> {
         let staged = RunningMeanStd::from_parts(state.mean, state.m2, state.count)?;
         let established = self.stats.live().mean().len();
@@ -219,6 +233,12 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     /// instead of surfacing later as a normalization mismatch. Empty statistic vectors declare
     /// no width and are accepted against any `expected_dimensions`. Explicitly sized zero-count
     /// vectors still establish that width.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `expected_dimensions` is zero, if
+    /// a non-empty `state.mean` does not have `expected_dimensions` elements, or
+    /// under any condition of [`VectorNormalizeObservation::set_state`].
     pub fn set_state_checked(
         &mut self,
         state: NormalizeObservationState,

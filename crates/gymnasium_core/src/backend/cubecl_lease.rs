@@ -71,8 +71,8 @@ impl DeviceDType {
     #[must_use]
     pub const fn size_bytes(self) -> usize {
         match self {
-            Self::F32 => core::mem::size_of::<f32>(),
-            Self::U32 => core::mem::size_of::<u32>(),
+            Self::F32 => size_of::<f32>(),
+            Self::U32 => size_of::<u32>(),
         }
     }
 }
@@ -405,7 +405,7 @@ mod cpu_tests {
             metadata.device,
             DeviceKind::Provider {
                 backend: "cubecl-cpu",
-                device: format!("{:?}", CpuDevice),
+                device: format!("{CpuDevice:?}"),
             }
         );
         buf.expect(&[2, 3], DeviceDType::F32, &CpuDevice)

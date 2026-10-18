@@ -18,11 +18,15 @@
 //! catalog scalar lanes for rows without host batches; the adapter applies `SameStep` resets while
 //! preserving catalog-registered time limits. `device` holds the WebGPU
 //! connection and the resident batch; `lane` one lane's seed, action stream and statistics;
-//! `params` the parameter-value rules; `wire` the packed-scene and schema-JSON encodings; `rng`
-//! the seeded generator; `bindings` the wasm-bindgen surface.
+//! `params` the parameter-value rules and all-or-nothing lane writes; `wire` the packed-scene and
+//! schema-JSON encodings; `rng` the seeded generator; `bindings` the wasm-bindgen surface.
 
 pub mod controller;
 
+#[allow(
+    unreachable_pub,
+    reason = "wasm-bindgen exports form the JavaScript API, not a Rust one"
+)]
 mod bindings;
 #[cfg(target_arch = "wasm32")]
 mod device;

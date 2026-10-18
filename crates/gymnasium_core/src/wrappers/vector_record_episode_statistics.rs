@@ -70,6 +70,9 @@ use crate::{
 /// stacking it outside e.g.
 /// [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward) records
 /// normalized ones. Neither is more correct; the stack order chooses.
+/// Rewards that cannot be converted to `f64` contribute `0.0`; a floating-point NaN reward
+/// propagates to the reported return.
+#[derive(Debug)]
 pub struct VectorRecordEpisodeStatistics<V: VectorEnv> {
     /// One episode-return accumulator per lane, lazily sized to `num_envs` on first use.
     episode_returns: Vec<f64>,
@@ -131,6 +134,8 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
 
     /// Restore previously snapshotted per-lane episode counters, e.g. when resuming training from
     /// a mid-episode checkpoint.
+    ///
+    /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] instead of panicking when `state` cannot be
     /// installed, leaving this wrapper unchanged:

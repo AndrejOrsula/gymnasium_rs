@@ -47,20 +47,14 @@ pub(crate) fn make_env<'py>(
     );
     let _entered = span.enter();
     check_gymnasium_version(py)?;
-    if *render_mode == RenderMode::None {
-        Ok(gymnasium_sys::registration::make(
-            py, env_id, None, None, None,
-        )?)
+    let kwargs = if *render_mode == RenderMode::None {
+        None
     } else {
-        let kwargs = [("render_mode", render_mode.to_string_py())].into_py_dict(py)?;
-        Ok(gymnasium_sys::registration::make(
-            py,
-            env_id,
-            None,
-            None,
-            Some(kwargs),
-        )?)
-    }
+        Some([("render_mode", render_mode.to_string_py())].into_py_dict(py)?)
+    };
+    Ok(gymnasium_sys::registration::make(
+        py, env_id, None, None, kwargs,
+    )?)
 }
 
 fn python_render_mode_label(render_mode: &RenderMode) -> &'static str {

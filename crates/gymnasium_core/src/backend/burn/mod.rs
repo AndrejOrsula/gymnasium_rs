@@ -57,6 +57,10 @@ where
     /// Materialise the stored data as a ranked Burn tensor on backend `B`'s default device.
     ///
     /// Prefer [`Self::into_ranked_on`] when device placement matters.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Self::into_ranked_on`].
     pub fn into_ranked<B: Backend, const D: usize>(self) -> Result<::burn::tensor::Tensor<B, D>>
     where
         B::Device: Default,
@@ -168,7 +172,7 @@ where
     }
 
     fn device(&self) -> DeviceKind {
-        let device = ::burn::tensor::Tensor::device(self);
+        let device = Self::device(self);
         DeviceKind::Provider {
             backend: ::std::any::type_name::<B>(),
             device: format!("{device:?}"),
@@ -176,7 +180,7 @@ where
     }
 
     fn shape(&self) -> Cow<'_, [usize]> {
-        Cow::Owned(::burn::tensor::Tensor::shape(self).dims::<D>().to_vec())
+        Cow::Owned(Self::shape(self).dims::<D>().to_vec())
     }
 
     fn from_shape_vec(shape: &[usize], data: Vec<T>) -> Result<Self>
@@ -208,9 +212,9 @@ where
                 self.dtype()
             )));
         }
-        let shape = ::burn::tensor::Tensor::shape(self).dims::<D>().to_vec();
+        let shape = Self::shape(self).dims::<D>().to_vec();
         validate_shape_data_len(&shape, data.len())?;
-        let device = ::burn::tensor::Tensor::device(self);
+        let device = Self::device(self);
         let data = ::burn::tensor::TensorData::new(data, shape);
         *self = Self::from_data(data, (&device, dtype));
         Ok(())

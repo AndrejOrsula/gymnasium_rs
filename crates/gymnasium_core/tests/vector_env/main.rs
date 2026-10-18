@@ -144,9 +144,10 @@ impl Env for CounterEnv {
         }
 
         *state += 1;
-        if self.panic_step {
-            panic!("injected step panic after provider mutation");
-        }
+        assert!(
+            !self.panic_step,
+            "injected step panic after provider mutation"
+        );
         let terminated = *state >= self.terminal_at;
         let observation = if self.malformed_step_observation {
             Array::from_shape_vec(IxDyn(&[2]), vec![*state as f32; 2])?

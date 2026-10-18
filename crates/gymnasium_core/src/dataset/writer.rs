@@ -201,7 +201,7 @@ fn create_temporary_file(
 
         match options.open(&temporary) {
             Ok(file) => return Ok((temporary, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(not_published_error("create temporary output", error));
             }
@@ -1025,6 +1025,17 @@ impl<W: Write> Transaction<BufWriter<W>> {
 /// finalization is outside the contract.
 pub trait TrajectoryWriter<O, A, R> {
     /// Serializes one complete trajectory batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the batch cannot be represented in this format (for
+    /// example an unsupported schema version, a non-finite float in a JSON
+    /// payload, a record over the configured
+    /// [`DatasetLimits`](crate::dataset::DatasetLimits), or a schema or
+    /// metadata that differs from the stream's first batch), if the writer was
+    /// already finished or closed by an earlier failure, or if writing the output
+    /// fails. A transactional file writer discards its staged output on error, so
+    /// the destination is not published.
     fn write_batch(&mut self, batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<()>;
 
     /// Flushes or finalizes the serialized output.
@@ -1051,6 +1062,13 @@ pub trait TrajectoryWriter<O, A, R> {
     /// a typed [`GymnasiumError::DatasetPublicationDurabilityUnknown`] error.
     /// Windows and other non-Unix targets make no parent-directory
     /// crash-durability claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the writer was already finished or closed, if flushing
+    /// or finalizing the output fails, or if publication fails; publication
+    /// reports [`GymnasiumError::DatasetPublicationDurabilityUnknown`] when the
+    /// destination was replaced but parent-directory durability is unknown.
     fn finish(&mut self) -> GymnasiumResult<()>;
 }
 
@@ -1109,7 +1127,7 @@ mod tests {
             "dataset::writer::tests::relative_destination_is_pinned_before_current_directory_changes",
             || {
                 let original = std::env::current_dir().unwrap();
-                let restore = CurrentDirGuard(original.clone());
+                let restore = CurrentDirGuard(original);
                 let root = std::env::temp_dir().join(format!(
                     "gymnasium-rs-writer-cwd-{}-{}",
                     std::process::id(),

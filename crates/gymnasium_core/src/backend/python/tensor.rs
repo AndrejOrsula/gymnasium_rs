@@ -7,6 +7,7 @@ use std::{borrow::Cow, marker::PhantomData};
 
 use super::limits::{PythonConversionBudget, optional_shape};
 
+#[derive(Debug)]
 pub struct PyTensor<T: DType> {
     object: Py<PyAny>,
     /// Values captured while importing a caller-provided object. Action ingress
@@ -38,6 +39,18 @@ impl<T: DType> PyTensor<T> {
     /// private live-object import path; action callers use this constructor.
     /// Live shape metadata is still checked on each read: a later shape change
     /// or failing shape getter is rejected, preserving the tensor's shape contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::TypeError`] when probing `shape` or `tolist`
+    /// fails, `tolist()` raises, the declared shape is not a sequence of
+    /// non-negative integers, the nested value is ragged or not a list/tuple of
+    /// `T`-convertible leaves, or the realized element count or nesting
+    /// disagrees with the declared shape. Returns [`GymnasiumError::ValueError`]
+    /// when the default Python conversion depth, rank or element budget is
+    /// exceeded, the object graph is cyclic, or the shape's element count
+    /// overflows. A Python exception raised while indexing a sequence surfaces
+    /// as [`GymnasiumError::PyError`].
     pub fn from_py_any<'py>(object: &Bound<'py, PyAny>) -> Result<Self>
     where
         T: for<'a> FromPyObject<'a, 'py>,
@@ -436,8 +449,7 @@ where
     if let Ok(tuple) = object.cast::<PyTuple>() {
         return budget.with_object(object, "tensor", |budget| {
             budget.charge_elements(tuple.len(), "tensor")?;
-            for index in 0..tuple.len() {
-                let item = tuple.get_item(index)?;
+            for item in tuple {
                 flatten_node_values::<T>(&item, values, budget)?;
             }
             Ok(())
@@ -451,11 +463,9 @@ where
 }
 
 fn element_count(shape: &[usize]) -> Result<usize> {
-    shape.iter().try_fold(1_usize, |count, dim| {
-        count.checked_mul(*dim).ok_or_else(|| {
-            GymnasiumError::ValueError(format!(
-                "Python tensor shape element count overflows usize ({shape:?})"
-            ))
-        })
+    crate::space::checked_element_count(shape).ok_or_else(|| {
+        GymnasiumError::ValueError(format!(
+            "Python tensor shape element count overflows usize ({shape:?})"
+        ))
     })
 }

@@ -1,6 +1,6 @@
 use crate::space::{
-    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, checked_tensor_values,
-    sample_mask, sample_probability,
+    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, sample_mask,
+    sample_probability, with_checked_tensor_values,
 };
 use crate::{GymnasiumError, Result, backend::TensorLike};
 
@@ -31,10 +31,7 @@ where
             });
         }
 
-        match checked_tensor_values(value) {
-            Ok(values) => self.check_values(&values),
-            Err(check) => check,
-        }
+        with_checked_tensor_values(value, |values| self.check_values(values))
     }
 
     /// Batched validation hands this space one contiguous worker run at a time, so the
@@ -82,6 +79,14 @@ impl DiscreteSpace {
     /// Python Gymnasium's `np.isclose` tolerance (`1e-8 + 1e-5`).
     /// Zero-probability entries are never selected. With neither argument, use
     /// [`SpaceSampleUniform::sample`] to preserve the original sampling stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if both `mask` and `probability` are
+    /// given, a mask or probability vector does not have length `n`, or a
+    /// probability is non-finite, outside `[0, 1]`, or the vector does not sum to
+    /// one within tolerance. Propagates tensor errors from
+    /// [`TensorLike::from_vec`].
     pub fn sample_with_mask<T>(
         &self,
         rng: &mut rand::rngs::StdRng,
@@ -131,10 +136,21 @@ impl DiscreteSpace {
         }
     }
 
+    /// Creates the space `{0, 1, ..., n - 1}`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `n` is zero.
     pub fn new(n: usize) -> Result<Self> {
         Self::new_at(0, n)
     }
 
+    /// Creates the space `{start, ..., start + n - 1}`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `n` is zero or `start + n`
+    /// overflows `usize`.
     pub fn new_at(start: usize, n: usize) -> Result<Self> {
         if n == 0 {
             return Err(GymnasiumError::SpaceError(format!(
@@ -159,10 +175,20 @@ impl DiscreteSpace {
         })
     }
 
+    /// Creates the space covering the half-open range `start..end`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `start >= end`.
     pub fn from_bounds(start: usize, end: usize) -> Result<Self> {
         Self::from_range(std::ops::Range { start, end })
     }
 
+    /// Creates the space covering the half-open `range`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `range.start >= range.end`.
     pub fn from_range(range: std::ops::Range<usize>) -> Result<Self> {
         if range.start >= range.end {
             return Err(GymnasiumError::SpaceError(format!(

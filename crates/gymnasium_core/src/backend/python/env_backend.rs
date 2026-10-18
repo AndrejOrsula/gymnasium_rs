@@ -47,11 +47,12 @@ where
     T: numpy::Element + crate::DType,
 {
     let value = output.get_item(index)?;
-    let value: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> = value.cast_into().map_err(|err| {
-        GymnasiumError::TypeError(format!(
-            "Python Gymnasium {context} is not a NumPy array: {err}"
-        ))
-    })?;
+    let value: pyo3::Bound<'_, numpy::PyArray<T, numpy::IxDyn>> =
+        value.cast_into().map_err(|err| {
+            GymnasiumError::TypeError(format!(
+                "Python Gymnasium {context} is not a NumPy array: {err}"
+            ))
+        })?;
 
     // Gymnasium envs may return strided views (CarRacing transposes its frame); copy those into
     // C order so the space check, which refuses non-contiguous tensors, sees the same values.
@@ -80,9 +81,7 @@ fn extract_numpy_box_bound<T>(value: &pyo3::Bound<'_, pyo3::PyAny>, label: &str)
 where
     T: numpy::Element + Clone + 'static,
 {
-    use crate::backend::TensorLike;
-
-    let value: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> = value
+    let value: pyo3::Bound<'_, numpy::PyArray<T, numpy::IxDyn>> = value
         .clone()
         .cast_into()
         .map_err(|err| GymnasiumError::TypeError(format!("NumPy {label} is invalid: {err}")))?;
@@ -94,7 +93,7 @@ where
     super::limits::extract_shape(&shape, label, &budget)?;
 
     value
-        .to_owned()
+        .clone()
         .unbind()
         .to_vec()
         .map_err(|err| GymnasiumError::TypeError(format!("NumPy {label} is invalid: {err}")))
@@ -113,7 +112,7 @@ where
         + num_traits::FromPrimitive
         + numpy::Element
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -141,7 +140,7 @@ pub(crate) fn render_output(
     adapter_name: &str,
 ) -> Result<RenderOutput> {
     render_env_output(env, render_mode, |render_output| {
-        let render_output: pyo3::Bound<numpy::PyArray<u8, numpy::IxDyn>> =
+        let render_output: pyo3::Bound<'_, numpy::PyArray<u8, numpy::IxDyn>> =
             render_output.cast_into().map_err(|err| {
                 GymnasiumError::TypeError(format!(
                     "Python Gymnasium {adapter_name} render output is not a NumPy array: {err}"
@@ -165,7 +164,7 @@ pub(crate) fn action_to_py<'py, A>(
 where
     A: numpy::Element,
 {
-    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
+    use pyo3::types::{PyDict, PyDictMethods};
 
     let py = env.py();
     let action = action.bind(py).clone().into_any();
@@ -388,7 +387,7 @@ pub(crate) fn action_to_py<'py, A>(
 where
     A: crate::DType,
 {
-    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
+    use pyo3::types::{PyDict, PyDictMethods};
 
     let py = env.py();
     let action = action.as_py_any(py).clone();

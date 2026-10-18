@@ -18,8 +18,8 @@
 //! a collision, as resident CartPole does.
 
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
+    Env, EnvSpec, GymnasiumResult, Info, Registry, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Scene, StepReturn,
     backend::TensorLike,
     space::{BoxBounds, BoxSpace, DiscreteSpace},
 };
@@ -35,7 +35,8 @@ use super::flappy_params::{
 use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, render_frame, seeded_rng, validate_state_field,
+    impl_classic_config, impl_classic_parameterized, needs_reset_text, render_frame,
+    scene_before_reset, seeded_rng, step_before_reset, validate_state_field,
 };
 
 pub use super::FLAPPY_ID;
@@ -103,18 +104,24 @@ impl FlappyState {
         };
         let bird_cols = column_mask(&|col| (col - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT);
         let pipe_cols = column_mask(&|col| (col - self.pipe_x).abs() < PIPE_HALF_WIDTH);
-        for (row, line) in frame.chunks_exact_mut(FRAME).enumerate() {
+        for (row, line) in frame.as_chunks_mut::<FRAME>().0.iter_mut().enumerate() {
             let r = row as f64;
             let in_gap = r >= self.gap_y - params.gap_half_height
                 && r <= self.gap_y + params.gap_half_height;
             let bird_row = (r - self.bird_y).abs() < BIRD_HALF_EXTENT;
             let lit = if bird_row { bird_cols } else { 0 } | if in_gap { 0 } else { pipe_cols };
             for (col, pixel) in line.iter_mut().enumerate() {
-                *pixel = if lit >> col & 1 == 1 { 1.0 } else { 0.0 };
+                *pixel = if (lit >> col) & 1 == 1 { 1.0 } else { 0.0 };
             }
         }
     }
 
+    /// The `[1, 16, 16]` pixel observation of this state under `params`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`TensorLike::from_shape_vec`] errors; the frame always holds the `16 * 16`
+    /// values the shape declares, so this does not fail in practice.
     pub fn observation(self, params: &FlappyParams) -> GymnasiumResult<Observation> {
         TensorLike::from_shape_vec(&[1, FRAME, FRAME], self.pixels(params))
     }
@@ -178,6 +185,7 @@ impl FlappyConfig {
 
 impl_classic_config!(FlappyConfig, FlappyState, FlappyParams);
 
+#[derive(Debug)]
 pub struct FlappyEnv {
     cfg: FlappyConfig,
     action_space: DiscreteSpace,
@@ -192,10 +200,24 @@ impl FlappyEnv {
         self.state
     }
 
+    /// Build the one-element discrete action tensor holding `action`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`TensorLike::from_shape_vec`] errors; the shape is always `[1]`, so this does
+    /// not fail in practice. `action` is not checked against the action space here;
+    /// [`Env::step`] refuses an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
         discrete_action(action)
     }
 
+    /// The registration spec: canonical ID, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_max_episode_steps`] and
+    /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
+    /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(FLAPPY_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(FLAPPY_MAX_EPISODE_STEPS)?
@@ -225,13 +247,15 @@ impl FlappyEnv {
 
     fn render_text(&self) -> String {
         let Some(state) = self.state else {
-            return "Flappy <needs reset>".to_string();
+            return needs_reset_text("Flappy");
         };
         let mut text = format!(
             "Flappy bird_y={:.6} bird_vy={:.6} pipe_x={:.6} gap_y={:.6}",
             state.bird_y, state.bird_vy, state.pipe_x, state.gap_y
         );
-        for line in state.pixels(&self.cfg.params).chunks_exact(FRAME) {
+        let mut frame = [0.0; FRAME * FRAME];
+        state.pixels_into(&self.cfg.params, &mut frame);
+        for line in frame.as_chunks::<FRAME>().0 {
             text.push('\n');
             text.extend(
                 line.iter()
@@ -284,9 +308,7 @@ impl Env for FlappyEnv {
         Self: Sized,
     {
         let action = extract_discrete_action(&self.action_space, &action, "Flappy")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("Flappy step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("Flappy"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
@@ -327,11 +349,7 @@ impl Env for FlappyEnv {
             super::RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "Flappy scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("Flappy"))?;
                 Ok(super::visual::flappy_scene(state, &self.cfg.params))
             },
         )
@@ -342,28 +360,9 @@ impl Env for FlappyEnv {
     }
 }
 
-/// Flappy's parameters, through the shared contract.
-impl ParameterizedEnv for FlappyEnv {
-    type Params = FlappyParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        FlappyState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    /// Flappy's parameters, through the shared contract.
+    FlappyEnv, FlappyState, FlappyParams
 }
 
 /// One uniform gap centre in `[low, low + span)`, the kernel's `hash_draw` range. A zero span
@@ -450,6 +449,13 @@ impl LaneDynamics for FlappyEnv {
     }
 }
 
+/// Register [`FlappyEnv`] in `registry` under [`FlappyEnv::spec`].
+///
+/// # Errors
+///
+/// Returns
+/// [`GymnasiumError::RegistrationError`](gymnasium_core::GymnasiumError::RegistrationError) if
+/// the canonical ID is already registered in `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<FlappyEnv>(FlappyEnv::spec()?)
 }

@@ -6,6 +6,7 @@ use crate::{
 };
 
 /// Object-safe return value for [`DynEnv::step`].
+#[derive(Debug)]
 pub struct DynStepReturn<T, R> {
     pub observation: T,
     pub reward: R,
@@ -15,6 +16,7 @@ pub struct DynStepReturn<T, R> {
 }
 
 /// Object-safe return value for [`DynEnv::reset`].
+#[derive(Debug)]
 pub struct DynResetReturn<T> {
     pub observation: T,
     pub info: Info,
@@ -27,10 +29,12 @@ pub struct DynResetReturn<T> {
 /// type explicit. It preserves the full runtime protocol, including reset options and render
 /// metadata, without losing backend identity.
 ///
-/// The blanket [`Env`] adapter calls each provider method once. Returned provider errors and
-/// subsequent [`IntoInfo`] conversion errors carry [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown),
-/// with the original error retained as the source. Erasure does not add lifecycle state,
-/// automatic cleanup, retries, rollback, or a panic boundary. Callers own recovery and close.
+/// The blanket [`Env`] adapter calls each provider method once. Errors from mutating provider
+/// methods and subsequent [`IntoInfo`] conversion errors carry
+/// [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown), with
+/// the original error retained as the source. [`DynEnv::preflight_reset_with`] is non-mutating
+/// and preserves its provider error unchanged. Erasure does not add lifecycle state, automatic
+/// cleanup, retries, rollback, or a panic boundary. Callers own recovery and close.
 ///
 /// Wrapping a provider in [`super::CheckedEnv`] before erasure enforces its lifecycle. Info
 /// conversion still occurs after that wrapper's successful call: a conversion failure does not
@@ -48,16 +52,69 @@ where
 
     fn observation_space(&self) -> &dyn Space<OA, OT>;
 
+    /// Erased form of [`Env::step`].
+    ///
+    /// # Errors
+    ///
+    /// Implementations return the provider's step error. The blanket [`Env`] adapter wraps both
+    /// that error and an [`IntoInfo`] conversion failure in
+    /// [`GymnasiumError::EnvironmentOperationError`](crate::GymnasiumError::EnvironmentOperationError)
+    /// with [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     fn step(&mut self, action: AT) -> Result<DynStepReturn<OT, R>>;
 
+    /// Erased form of [`Env::reset`].
+    ///
+    /// # Errors
+    ///
+    /// Implementations return the provider's reset error. The blanket [`Env`] adapter wraps both
+    /// that error and an [`IntoInfo`] conversion failure in
+    /// [`GymnasiumError::EnvironmentOperationError`](crate::GymnasiumError::EnvironmentOperationError)
+    /// with [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     fn reset(&mut self) -> Result<DynResetReturn<OT>>;
 
+    /// Erased form of [`Env::reset_with`].
+    ///
+    /// # Errors
+    ///
+    /// Implementations return the provider's reset error, including unsupported options. The
+    /// blanket [`Env`] adapter wraps both that error and an [`IntoInfo`] conversion failure in
+    /// [`GymnasiumError::EnvironmentOperationError`](crate::GymnasiumError::EnvironmentOperationError)
+    /// with [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     fn reset_with(&mut self, options: ResetOptions) -> Result<DynResetReturn<OT>>;
 
+    /// Validate reset options without resetting or otherwise mutating the environment.
+    ///
+    /// Manual [`DynEnv`] implementations may keep this compatibility default when they do not
+    /// need to validate options before reset. The blanket [`Env`] adapter forwards this call to
+    /// the provider exactly once and preserves its error unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error the matching reset would report for `options`; the blanket adapter
+    /// returns [`Env::preflight_reset_with`]'s error unchanged. The default accepts all options.
+    fn preflight_reset_with(&self, options: &ResetOptions) -> Result<()> {
+        let _ = options;
+        Ok(())
+    }
+
+    /// Erased form of [`Env::render`].
+    ///
+    /// # Errors
+    ///
+    /// Implementations return the provider's render error; the blanket [`Env`] adapter wraps it in
+    /// [`GymnasiumError::EnvironmentOperationError`](crate::GymnasiumError::EnvironmentOperationError)
+    /// with [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     fn render(&mut self) -> Result<RenderOutput>;
 
     fn render_fps(&self) -> Option<u32>;
 
+    /// Erased form of [`Env::close`].
+    ///
+    /// # Errors
+    ///
+    /// Implementations return the provider's close error; the blanket [`Env`] adapter wraps it in
+    /// [`GymnasiumError::EnvironmentOperationError`](crate::GymnasiumError::EnvironmentOperationError)
+    /// with [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     fn close(&mut self) -> Result<()>;
 }
 
@@ -114,6 +171,10 @@ where
                 .into_info()
                 .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?,
         })
+    }
+
+    fn preflight_reset_with(&self, options: &ResetOptions) -> Result<()> {
+        Env::preflight_reset_with(self, options)
     }
 
     fn render(&mut self) -> Result<RenderOutput> {

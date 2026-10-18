@@ -63,7 +63,8 @@ pub fn pack_scene(scene: &Scene, out: &mut Vec<f32>) {
     }
 }
 
-fn json_string(out: &mut String, value: &str) {
+/// Append `value` as a JSON string literal, escaping quotes, backslashes and control characters.
+pub(crate) fn json_string(out: &mut String, value: &str) {
     out.push('"');
     for ch in value.chars() {
         match ch {

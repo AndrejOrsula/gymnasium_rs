@@ -36,6 +36,25 @@ where
     rng: SamplerRng,
 }
 
+impl<E> std::fmt::Debug for VectorDomainRandomization<E>
+where
+    E: Env<InfoType = Info> + ParameterizedEnv,
+    E::ActionSpace: Clone,
+    E::ObservationSpace: Clone,
+    SyncVectorEnv<E>: std::fmt::Debug,
+    ParamSampler<E::Params>: std::fmt::Debug,
+    E::Params: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VectorDomainRandomization")
+            .field("envs", &self.envs)
+            .field("sampler", &self.sampler)
+            .field("bases", &self.bases)
+            .field("rng", &self.rng)
+            .finish()
+    }
+}
+
 impl<E> VectorDomainRandomization<E>
 where
     E: Env<InfoType = Info> + ParameterizedEnv,
@@ -47,6 +66,12 @@ where
     ///
     /// Bases are retained per lane. A homogeneous vector has compatible
     /// spaces, but parameter values may intentionally differ.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`SyncVectorEnv::worker_params`]. Every index read
+    /// here is below [`VectorEnv::num_envs`], which is the worker count, so this
+    /// does not fail in practice; the sampler is validated only when it draws.
     pub fn new(envs: SyncVectorEnv<E>, sampler: ParamSampler<E::Params>) -> Result<Self> {
         let bases = (0..envs.num_envs())
             .map(|worker_index| envs.worker_params(worker_index).cloned())
@@ -75,6 +100,11 @@ where
     }
 
     /// One lane's current level.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`](crate::GymnasiumError::ValueError) if
+    /// `worker_index` is not below the number of workers.
     pub fn worker_params(&self, worker_index: usize) -> Result<&E::Params> {
         self.envs.worker_params(worker_index)
     }
@@ -97,14 +127,14 @@ where
             .filter_map(|(index, selected)| selected.then_some(index))
             .collect::<Vec<_>>();
         if indices.is_empty() {
-            return Ok((0..envs.len()).map(|_| None).collect());
+            return Ok(vec![None; envs.len()]);
         }
 
         // Decode every selected lane's reserved options before any callback
         // draw. Provider preflight already admitted these exact options in
         // `reset_with_preparation`; this first pass keeps malformed native
         // option payloads from reaching an earlier selected lane's callback.
-        let mut requests = (0..envs.len()).map(|_| None).collect::<Vec<_>>();
+        let mut requests = vec![None; envs.len()];
         for &worker_index in &indices {
             let options = &plan.worker_options()[worker_index];
             if options.info().is_empty()
@@ -129,7 +159,7 @@ where
             None => SamplerRng::deserialize_state(&rng.serialize_state()),
         };
 
-        let mut prepared = (0..envs.len()).map(|_| None).collect::<Vec<_>>();
+        let mut prepared = vec![None; envs.len()];
         for worker_index in indices {
             let request = requests[worker_index].as_ref();
             let mut candidate = if sampler.is_empty() {
@@ -226,12 +256,11 @@ where
     {
         let (envs, sampler, bases, rng) =
             (&mut self.envs, &self.sampler, &self.bases, &mut self.rng);
-        let prepared = envs.reset_with_preparation(
+        let reset = envs.reset_with_preparation(
             options,
             |inner, plan| Self::prepare_candidates(sampler, bases, rng, inner, plan),
             |_worker_index, env, candidate| env.set_params(candidate.clone()).map(|()| true),
         )?;
-        let reset = prepared;
         Ok(VectorResetReturn {
             observations: reset.observations,
             infos: reset.infos,

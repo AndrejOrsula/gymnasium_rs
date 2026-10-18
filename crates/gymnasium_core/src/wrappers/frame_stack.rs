@@ -8,12 +8,12 @@ use rand::distr::uniform::SampleUniform;
 use crate::{
     Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space, Wrapper,
     backend::TensorLike,
-    space::{BoxBounds, BoxSpace},
+    space::{BoxBounds, BoxSpace, checked_element_count},
     utils::error::environment_operation_error,
 };
 
 /// How [`FrameStackObservation`] fills frames before the first observation of an episode.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameStackPadding<T> {
     /// Repeat the first observation across the initial stack.
     Reset,
@@ -43,6 +43,7 @@ pub enum FrameStackPadding<T> {
 /// reported only as a [`GymnasiumError::SpaceError`] from that hook, after the provider changed.
 ///
 /// History is cleared after every reset passed through the scalar wrapper hooks.
+#[derive(Debug)]
 pub struct FrameStackObservation<E: Env> {
     stack_size: usize,
     padding: FrameStackPadding<E::DType>,
@@ -56,6 +57,10 @@ pub struct FrameStackObservation<E: Env> {
 
 impl<E: Env> FrameStackObservation<E> {
     /// Create a frame stack with reset-observation padding, rejecting a zero stack size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `stack_size` is zero.
     pub fn new(stack_size: usize) -> Result<Self> {
         if stack_size == 0 {
             return Err(GymnasiumError::ValueError(
@@ -101,7 +106,7 @@ impl<E: Env> FrameStackObservation<E> {
         Ok(values)
     }
 
-    fn push_frame(&mut self, frame: &[E::DType]) {
+    fn push_frame(&mut self, frame: Vec<E::DType>) {
         let history_size = self.stack_size.saturating_sub(1);
         if history_size == 0 {
             self.history.clear();
@@ -109,7 +114,7 @@ impl<E: Env> FrameStackObservation<E> {
             self.history.remove(0);
         }
         if history_size > 0 {
-            self.history.push(frame.to_vec());
+            self.history.push(frame);
         }
     }
 }
@@ -145,15 +150,11 @@ where
 {
     /// The fixed padding frame for `space`, or `None` when padding repeats the reset observation.
     fn padding_frame(&self, space: &BoxSpace<E::DType>) -> Result<Option<Vec<E::DType>>> {
-        let element_count = space
-            .shape()
-            .iter()
-            .try_fold(1usize, |size, dimension| size.checked_mul(*dimension))
-            .ok_or_else(|| {
-                GymnasiumError::SpaceError(
-                    "FrameStackObservation observation space size overflows usize".to_owned(),
-                )
-            })?;
+        let element_count = checked_element_count(space.shape()).ok_or_else(|| {
+            GymnasiumError::SpaceError(
+                "FrameStackObservation observation space size overflows usize".to_owned(),
+            )
+        })?;
         match &self.padding {
             FrameStackPadding::Reset => Ok(None),
             FrameStackPadding::Zero => {
@@ -217,14 +218,11 @@ where
 
     fn wrap_observation(&mut self, env: &E, observation: &mut E::TensorLike) -> Result<()> {
         let shape = observation.shape().into_owned();
-        let element_count = shape
-            .iter()
-            .try_fold(1usize, |size, dimension| size.checked_mul(*dimension))
-            .ok_or_else(|| {
-                GymnasiumError::ValueError(
-                    "FrameStackObservation input shape overflows usize".to_owned(),
-                )
-            })?;
+        let element_count = checked_element_count(&shape).ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "FrameStackObservation input shape overflows usize".to_owned(),
+            )
+        })?;
         let frame = observation.to_vec()?;
         if frame.len() != element_count {
             return Err(GymnasiumError::ValueError(format!(
@@ -244,11 +242,7 @@ where
                     frame.len()
                 )));
             }
-            Some(
-                (1..self.stack_size)
-                    .map(|_| padding.clone())
-                    .collect::<Vec<_>>(),
-            )
+            Some(vec![padding; self.stack_size - 1])
         } else {
             None
         };
@@ -265,7 +259,7 @@ where
             self.history = history;
             self.reset_pending = false;
         }
-        self.push_frame(&frame);
+        self.push_frame(frame);
         *observation = stacked;
         Ok(())
     }
@@ -291,7 +285,7 @@ where
             BoxBounds::Identical(bounds) => BoxBounds::Identical(*bounds),
             BoxBounds::Independent(bounds) => BoxBounds::Independent(
                 (0..self.stack_size)
-                    .flat_map(|_| bounds.iter().cloned())
+                    .flat_map(|_| bounds.iter().copied())
                     .collect(),
             ),
         };

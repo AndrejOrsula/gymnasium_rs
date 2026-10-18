@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
+    ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 
@@ -16,8 +16,9 @@ use super::contract::{ClassicState, decode_reset_request, reset_info, validate_p
 use super::lanes::{LaneDynamics, LaneStep, admit_finite};
 use super::point_mass_params::PointMassParams;
 use super::{
-    ContinuousAction, Observation, finish_spec, impl_classic_config, observation, render_frame,
-    seeded_rng, validate_finite_config, validate_state_field, write_f64_observation,
+    ContinuousAction, Observation, finish_spec, impl_classic_config, impl_classic_parameterized,
+    needs_reset_text, observation, render_frame, scene_before_reset, seeded_rng, step_before_reset,
+    validate_finite_config, validate_state_field, write_f64_observation,
 };
 
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";
@@ -39,6 +40,13 @@ impl PointMassState {
         Self { x, y, vx, vy }
     }
 
+    /// The observation tensor `[x, y, vx, vy]` of this state, narrowed to `f32`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always the four values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.x, self.y, self.vx, self.vy])
     }
@@ -107,6 +115,7 @@ impl PointMassConfig {
 
 impl_classic_config!(PointMassConfig, PointMassState, PointMassParams);
 
+#[derive(Debug)]
 pub struct PointMassEnv {
     cfg: PointMassConfig,
     action_space: BoxSpace<f32>,
@@ -122,10 +131,25 @@ impl PointMassEnv {
     }
 
     /// Build the 2-dim `[ax, ay]` thrust action tensor.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always `[2]`, so this does not fail in practice. The thrusts are not checked
+    /// here; [`Env::step`] refuses non-finite values and clips ones outside the bounds.
     pub fn action(ax: f32, ay: f32) -> GymnasiumResult<ContinuousAction> {
         gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![ax, ay])
     }
 
+    /// The registration spec: canonical ID, alias, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_alias`],
+    /// [`EnvSpec::with_max_episode_steps`], [`EnvSpec::with_decision_interval`] and
+    /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
+    /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         // Over in-action-space thrusts the per-step reward is
         // `-(‖p‖ + 0.05·‖a‖²)`: `‖p‖ ≤ √(2·3²) = √18` and `‖a‖² ≤ 1² + 2² = 5`,
@@ -205,7 +229,7 @@ impl PointMassEnv {
                 state.vy,
                 super::visual::point_mass_strip(state, &self.cfg.params),
             ),
-            None => "PointMass <needs reset>".to_string(),
+            None => needs_reset_text("PointMass"),
         }
     }
 }
@@ -291,9 +315,7 @@ impl Env for PointMassEnv {
         Self: Sized,
     {
         let raw = extract_point_mass_action(&action)?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("PointMass step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("PointMass"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &raw, &mut self.rng)?;
         self.state = Some(step.state);
@@ -335,11 +357,7 @@ impl Env for PointMassEnv {
             super::RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "PointMass scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("PointMass"))?;
                 Ok(super::visual::point_mass_scene(state, &self.cfg.params))
             },
         )
@@ -377,28 +395,9 @@ fn extract_point_mass_action(action: &ContinuousAction) -> GymnasiumResult<[f32;
     Ok(values)
 }
 
-/// PointMass's parameters, through the shared contract.
-impl ParameterizedEnv for PointMassEnv {
-    type Params = PointMassParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        PointMassState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    /// PointMass's parameters, through the shared contract.
+    PointMassEnv, PointMassState, PointMassParams
 }
 
 /// Every check the constructor applies to the parameters, then to the pinned initial state.
@@ -492,6 +491,12 @@ impl LaneDynamics for PointMassEnv {
     }
 }
 
+/// Register [`PointMassEnv`] in `registry` under [`PointMassEnv::spec`].
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if the canonical ID or its alias
+/// `rs/classic_control/pointmass` is already registered in `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<PointMassEnv>(PointMassEnv::spec()?)
 }

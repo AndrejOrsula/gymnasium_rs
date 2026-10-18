@@ -33,7 +33,6 @@
 #![cfg(feature = "python")]
 
 use pyo3::prelude::*;
-use pyo3::types::{PyModule, PyModuleMethods};
 
 use gymnasium::backend::python::{
     PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
@@ -58,7 +57,13 @@ use vector::PyNativeVectorEnv;
 type ClassicObservation = gymnasium::envs::classic_control::Observation;
 
 #[pyfunction]
-#[cfg_attr(not(feature = "envs"), allow(clippy::unnecessary_wraps))]
+#[cfg_attr(
+    not(feature = "envs"),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "the native catalog lookup is fallible when `envs` is enabled"
+    )
+)]
 fn available_env_ids() -> PyResult<Vec<String>> {
     #[cfg(feature = "envs")]
     {
@@ -74,7 +79,13 @@ fn available_env_ids() -> PyResult<Vec<String>> {
 /// publishes as its spec's limit.
 #[pyfunction]
 #[pyo3(name = "_max_episode_steps")]
-#[cfg_attr(not(feature = "envs"), allow(clippy::unnecessary_wraps))]
+#[cfg_attr(
+    not(feature = "envs"),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "the native catalog lookup is fallible when `envs` is enabled"
+    )
+)]
 fn max_episode_steps(env_id: &str) -> PyResult<Option<u64>> {
     #[cfg(feature = "envs")]
     {
@@ -94,7 +105,13 @@ fn max_episode_steps(env_id: &str) -> PyResult<Option<u64>> {
 /// publishes as its spec's threshold.
 #[pyfunction]
 #[pyo3(name = "_reward_threshold")]
-#[cfg_attr(not(feature = "envs"), allow(clippy::unnecessary_wraps))]
+#[cfg_attr(
+    not(feature = "envs"),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "the native catalog lookup is fallible when `envs` is enabled"
+    )
+)]
 fn reward_threshold(env_id: &str) -> PyResult<Option<f64>> {
     #[cfg(feature = "envs")]
     {

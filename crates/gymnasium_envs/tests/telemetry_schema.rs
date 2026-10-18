@@ -783,7 +783,7 @@ fn rollout_telemetry_stays_payload_free_and_inside_the_contract_vocabulary() {
             NativeRolloutChunking::new(1)?,
             &mut writer,
         )?;
-        Ok::<_, gymnasium_core::GymnasiumError>(())
+        Ok::<_, GymnasiumError>(())
     });
     result.unwrap();
 

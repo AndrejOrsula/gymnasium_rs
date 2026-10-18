@@ -5,7 +5,7 @@
 
 use gymnasium::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyAnyMethods, PyDict, PyDictMethods, PyModule};
+use pyo3::types::PyDict;
 
 use super::limits::PythonConversionBudget;
 use super::numpy::numpy_array_f32;
@@ -52,11 +52,7 @@ pub(crate) fn box_space_f32_to_py(py: Python<'_>, space: &BoxSpace<f32>) -> PyRe
     let num_elements = budget.validate_shape(shape, "Box space")?;
     let (low, high) = match space.bounds() {
         BoxBounds::Identical((low, high)) => (vec![*low; num_elements], vec![*high; num_elements]),
-        BoxBounds::Independent(bounds) => {
-            let low = bounds.iter().map(|(low, _)| *low).collect::<Vec<_>>();
-            let high = bounds.iter().map(|(_, high)| *high).collect::<Vec<_>>();
-            (low, high)
-        }
+        BoxBounds::Independent(bounds) => bounds.iter().copied().unzip(),
     };
 
     let low = numpy_array_f32(py, shape, low)?;
@@ -88,11 +84,7 @@ pub(crate) fn batched_box_space_f32_to_py(
         BoxBounds::Identical((low, high)) => {
             (vec![*low; single_elements], vec![*high; single_elements])
         }
-        BoxBounds::Independent(bounds) => {
-            let low = bounds.iter().map(|(low, _)| *low).collect::<Vec<_>>();
-            let high = bounds.iter().map(|(_, high)| *high).collect::<Vec<_>>();
-            (low, high)
-        }
+        BoxBounds::Independent(bounds) => bounds.iter().copied().unzip(),
     };
 
     let mut low = Vec::with_capacity(num_elements);
@@ -124,9 +116,8 @@ mod tests {
 
         Python::initialize();
         Python::attach(|py| {
-            let error = match batched_box_space_f32_to_py(py, &space, too_many_workers) {
-                Ok(_) => panic!("an oversized batched Box shape must be rejected"),
-                Err(error) => error,
+            let Err(error) = batched_box_space_f32_to_py(py, &space, too_many_workers) else {
+                panic!("an oversized batched Box shape must be rejected")
             };
             assert!(error.to_string().contains("budget"), "{error}");
         });

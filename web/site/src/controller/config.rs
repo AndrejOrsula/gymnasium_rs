@@ -18,12 +18,20 @@ pub struct Parameter {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub(super) env: String,
+    /// The environment's heuristic schema, resolved once at construction.
+    schema: &'static [Parameter],
     values: Vec<f32>,
     pub(super) toy_plan: Option<super::toy::Prepared>,
 }
 
 impl Config {
     /// Construct a configuration with the schema defaults.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `env` is not a short name with a heuristic (see
+    /// [`super::covers`]), or if its defaults cannot prepare a fixed-map toy-text plan, which the
+    /// shipped schemas' in-range defaults never cause.
     pub fn new(env: &str) -> GymnasiumResult<Self> {
         let schema = super::schema(env).ok_or_else(|| {
             GymnasiumError::ValueError(format!("unknown heuristic environment {env:?}"))
@@ -35,6 +43,7 @@ impl Config {
         let toy_plan = prepare_toy(env, &values)?;
         Ok(Self {
             env: env.to_owned(),
+            schema,
             values,
             toy_plan,
         })
@@ -47,11 +56,14 @@ impl Config {
 
     /// Atomically replace the complete settings vector.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics only if this value's private environment invariant has been violated.
+    /// Returns [`GymnasiumError::ValueError`] if `values` does not hold exactly one value per
+    /// setting, if any value is not finite or lies outside its setting's `[min, max]`, if a setting
+    /// with an integral `step` gets a fractional value, or if a toy-text plan cannot be prepared
+    /// (which in-range values never cause). The settings are unchanged on error.
     pub fn replace(&mut self, values: &[f32]) -> GymnasiumResult<()> {
-        let schema = super::schema(&self.env).expect("a Config always has a known environment");
+        let schema = self.schema;
         if values.len() != schema.len() {
             return Err(GymnasiumError::ValueError(format!(
                 "heuristic {} expects {} values, got {}",
@@ -84,10 +96,10 @@ impl Config {
     ///
     /// # Panics
     ///
-    /// Panics only if this value's private environment invariant has been violated.
+    /// Panics if the schema defaults fail to prepare a fixed-map toy-text plan, which cannot
+    /// happen while every default lies within its setting's `[min, max]`.
     pub fn reset(&mut self) {
-        let schema = super::schema(&self.env).expect("a Config always has a known environment");
-        for (value, parameter) in self.values.iter_mut().zip(schema) {
+        for (value, parameter) in self.values.iter_mut().zip(self.schema) {
             *value = parameter.default;
         }
         self.toy_plan = prepare_toy(&self.env, &self.values)
@@ -95,12 +107,8 @@ impl Config {
     }
 
     /// Serialize the versioned setting descriptors for the browser editor.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if this value's private environment invariant has been violated.
     pub fn info_json(&self) -> String {
-        let schema = super::schema(&self.env).expect("a Config always has a known environment");
+        let schema = self.schema;
         let mut json = String::from("{\"version\":1,\"env\":");
         push_json_string(&mut json, &self.env);
         json.push_str(",\"parameters\":[");

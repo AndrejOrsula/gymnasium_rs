@@ -51,6 +51,7 @@ fn vector_spec_error() -> GymnasiumError {
 }
 
 /// Type-erased sync vector over Rust-native environments.
+#[derive(Debug)]
 pub struct AnyNativeVectorEnv {
     spec: EnvSpec,
     inner: AnyNativeVectorEnvInner,
@@ -89,6 +90,10 @@ impl AnyNativeVectorEnv {
     }
 
     /// One lane's parameters, by canonical name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `worker_index` is not below the worker count.
     pub fn worker_params_map(
         &self,
         worker_index: usize,
@@ -102,6 +107,15 @@ impl AnyNativeVectorEnv {
     ///
     /// This is the door a population-based or level-replay loop needs: lanes hold different
     /// levels at the same time, and a write to one is not a write to the batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// [`SyncVectorEnv::set_worker_params_map`](gymnasium_core::SyncVectorEnv::set_worker_params_map).
+    /// It refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, a
+    /// `worker_index` that is not below the worker count, and a `map` with an unknown name, a
+    /// `Static` field, or an invalid value. A provider failure while installing the lane's
+    /// parameters poisons the vector.
     pub fn set_worker_params_map(
         &mut self,
         worker_index: usize,
@@ -116,6 +130,15 @@ impl AnyNativeVectorEnv {
     ///
     /// The whole batch is validated before any lane is written, so a rejected level leaves every
     /// lane exactly as it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// [`SyncVectorEnv::set_all_params_map`](gymnasium_core::SyncVectorEnv::set_all_params_map). It
+    /// refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, and a
+    /// `map` that any lane rejects (an unknown name, a `Static` field, or an invalid value). A
+    /// provider failure while installing the validated parameters poisons the vector and names the
+    /// committed lanes.
     pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
         dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
             env.set_all_params_map(map)
@@ -127,6 +150,12 @@ impl AnyNativeVectorEnv {
     /// Any non-text worker output (none/scene/RGB/opaque) is an
     /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
     /// error states that no environment state was mutated.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`VectorEnv::render`], and returns
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if any worker's render output is
+    /// not text.
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
         let outputs = self.render()?;
         let environment_id = self.spec.id();
@@ -220,6 +249,7 @@ impl VectorEnv for AnyNativeVectorEnv {
 }
 
 /// Type-erased sync vector over Rust-native continuous-control environments.
+#[derive(Debug)]
 pub struct AnyNativeContinuousVectorEnv {
     spec: EnvSpec,
     inner: AnyNativeContinuousVectorEnvInner,
@@ -253,6 +283,10 @@ impl AnyNativeContinuousVectorEnv {
     }
 
     /// One lane's parameters, by canonical name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `worker_index` is not below the worker count.
     pub fn worker_params_map(
         &self,
         worker_index: usize,
@@ -266,6 +300,15 @@ impl AnyNativeContinuousVectorEnv {
     ///
     /// This is the door a population-based or level-replay loop needs: lanes hold different
     /// levels at the same time, and a write to one is not a write to the batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// [`SyncVectorEnv::set_worker_params_map`](gymnasium_core::SyncVectorEnv::set_worker_params_map).
+    /// It refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, a
+    /// `worker_index` that is not below the worker count, and a `map` with an unknown name, a
+    /// `Static` field, or an invalid value. A provider failure while installing the lane's
+    /// parameters poisons the vector.
     pub fn set_worker_params_map(
         &mut self,
         worker_index: usize,
@@ -280,6 +323,15 @@ impl AnyNativeContinuousVectorEnv {
     ///
     /// The whole batch is validated before any lane is written, so a rejected level leaves every
     /// lane exactly as it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// [`SyncVectorEnv::set_all_params_map`](gymnasium_core::SyncVectorEnv::set_all_params_map). It
+    /// refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, and a
+    /// `map` that any lane rejects (an unknown name, a `Static` field, or an invalid value). A
+    /// provider failure while installing the validated parameters poisons the vector and names the
+    /// committed lanes.
     pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
             env.set_all_params_map(map)
@@ -291,6 +343,12 @@ impl AnyNativeContinuousVectorEnv {
     /// Any non-text worker output (none/scene/RGB/opaque) is an
     /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
     /// error states that no environment state was mutated.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`VectorEnv::render`], and returns
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if any worker's render output is
+    /// not text.
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
         let outputs = self.render()?;
         let environment_id = self.spec.id();

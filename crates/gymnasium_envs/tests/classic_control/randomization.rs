@@ -506,9 +506,8 @@ fn scalar_provider_reset_failure_marks_randomizer_unknown() {
     env.reset().unwrap();
 
     fail.store(true, Ordering::SeqCst);
-    let error = match env.reset() {
-        Ok(_) => panic!("provider reset failure must be reported"),
-        Err(error) => error,
+    let Err(error) = env.reset() else {
+        panic!("provider reset failure must be reported")
     };
     assert!(matches!(
         error,

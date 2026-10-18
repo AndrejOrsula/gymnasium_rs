@@ -5,7 +5,7 @@ use std::{borrow::Cow, cell::RefCell};
 use crate::{
     Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Wrapper,
     backend::TensorLike,
-    space::{BoxBounds, BoxSpace},
+    space::{BoxBounds, BoxSpace, checked_element_count},
     utils::error::environment_operation_error,
 };
 
@@ -67,6 +67,7 @@ impl<const N: usize> From<[f32; N]> for RescaleActionBound {
 /// unbounded box published by an earlier [`ActionClipping`](crate::ActionClipping)) is recorded
 /// and reported as a [`GymnasiumError::SpaceError`]: by reset before the inner environment runs,
 /// with the provider reported unchanged, and by every action.
+#[derive(Debug)]
 pub struct RescaleAction<E: Env<ActionDType = f32>> {
     shape: Vec<usize>,
     min_action: Vec<f32>,
@@ -89,6 +90,17 @@ where
     /// exactly matches the flattened action shape. The inner Box bounds are only the initial
     /// rescaling target; one that cannot be a target is deferred rather than refused (see
     /// [`RescaleAction`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the inner action shape has zero
+    /// elements or its element count overflows `usize`; if a bound does not match
+    /// the action shape (a [`RescaleActionBound::PerElement`] bound is accepted
+    /// only for a one-dimensional shape of the same length, and a
+    /// [`RescaleActionBound::Shaped`] bound needs the exact shape and width); or if
+    /// any coordinate has a non-finite bound or `min_action >= max_action`.
+    /// Propagates errors from [`BoxSpace::new`] when building the published policy
+    /// space.
     pub fn try_new(
         env: &E,
         min_action: impl Into<RescaleActionBound>,
@@ -96,10 +108,8 @@ where
     ) -> Result<Self> {
         let space = env.action_space();
         let shape = space.shape().to_vec();
-        let width = shape.iter().try_fold(1_usize, |product, &dim| {
-            product.checked_mul(dim).ok_or_else(|| {
-                GymnasiumError::ValueError("RescaleAction action shape overflows usize".to_string())
-            })
+        let width = checked_element_count(&shape).ok_or_else(|| {
+            GymnasiumError::ValueError("RescaleAction action shape overflows usize".to_string())
         })?;
         if width == 0 {
             return Err(GymnasiumError::ValueError(
@@ -259,7 +269,7 @@ where
                 action.shape()
             )));
         }
-        let values = action.to_vec()?;
+        let mut values = action.to_vec()?;
         if values.len() != target_bounds.len() {
             return Err(GymnasiumError::ValueError(format!(
                 "RescaleAction action has {} values, expected {}",
@@ -267,16 +277,15 @@ where
                 target_bounds.len()
             )));
         }
-        let mapped = values
-            .into_iter()
+        for (((value, policy_min), policy_max), (env_min, env_max)) in values
+            .iter_mut()
             .zip(self.min_action.iter().copied())
             .zip(self.max_action.iter().copied())
             .zip(target_bounds.iter().copied())
-            .map(|(((value, policy_min), policy_max), (env_min, env_max))| {
-                map_value(value, policy_min, policy_max, env_min, env_max)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        action.replace_from_vec(mapped)
+        {
+            *value = map_value(*value, policy_min, policy_max, env_min, env_max)?;
+        }
+        action.replace_from_vec(values)
     }
 }
 

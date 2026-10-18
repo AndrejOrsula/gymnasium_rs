@@ -230,21 +230,45 @@ impl<R: CubeClBackend> DeviceStep<R> {
     }
 
     /// Typed `[N]` `f32` reward lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
+    /// `[num_envs]` `f32` values. The resident step doors always allocate exactly that extent, so
+    /// this does not occur for the transitions they return.
     pub fn reward_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.reward, DeviceDType::F32)
     }
 
     /// Typed `[N]` `u32` termination lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
+    /// `[num_envs]` `u32` values. The resident step doors always allocate exactly that extent, so
+    /// this does not occur for the transitions they return.
     pub fn terminated_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.terminated, DeviceDType::U32)
     }
 
     /// Typed `[N]` `u32` TimeLimit-truncation lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
+    /// `[num_envs]` `u32` values. The resident step doors always allocate exactly that extent, so
+    /// this does not occur for the transitions they return.
     pub fn truncated_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.truncated, DeviceDType::U32)
     }
 
     /// Typed `[N]` `u32` episode-start lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
+    /// `[num_envs]` `u32` values. The resident step doors always allocate exactly that extent, so
+    /// this does not occur for the transitions they return.
     pub fn first_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.first, DeviceDType::U32)
     }
@@ -255,6 +279,13 @@ impl<R: CubeClBackend> DeviceStep<R> {
     /// `[N, OBS_DIM]`. Under the explicit NextStep autoreset contract this is also the final
     /// observation for lanes whose `terminated` or `truncated` signal is set. It remains valid
     /// after the environment advances because every producer attaches a fresh allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if the transition carries no observation
+    /// attachment, and [`GymnasiumError::ValueError`] if the attached handle's byte extent does not
+    /// match its recorded shape and dtype. Every transition the bundled step doors return carries a
+    /// correctly sized observation, so neither occurs for them.
     pub fn observation_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         let (handle, shape, dtype) = self.observation.as_ref().ok_or_else(|| {
             GymnasiumError::EnvLifecycleError(
@@ -278,6 +309,10 @@ impl<R: CubeClBackend> DeviceStep<R> {
     /// Resident environments use NextStep autoreset, so the ordinary transition observation is
     /// the final observation wherever `terminated` or `truncated` is set. Callers keep those
     /// device masks and select ended lanes without a host synchronization.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::observation_buffer`].
     pub fn final_observation_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.observation_buffer()
     }
@@ -376,6 +411,10 @@ pub trait ResidentPixelEnv {
     }
 
     /// Fallible constructor using the runtime's default device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_on`].
     fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self>
     where
         Self: Sized,
@@ -384,6 +423,14 @@ pub trait ResidentPixelEnv {
     }
 
     /// Fallible constructor with an explicit device selector.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the environment cannot be built for `num_envs` lanes on `device`. The
+    /// bundled implementations return [`GymnasiumError::ValueError`] if `num_envs` is zero or the
+    /// lane layout overflows `usize` or the `u32` kernel-index limit, and
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while acquiring the runtime or
+    /// allocating the initial buffers.
     fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self>
     where
         Self: Sized;
@@ -414,6 +461,20 @@ pub trait ResidentPixelEnv {
     /// failure. The provided default exists so implementors written before this method keep
     /// compiling; it calls [`Self::reset_env`] and returns `Ok(())`, so it CANNOT observe a
     /// failure that `reset_env` swallows. An implementer that can fail should override it.
+    ///
+    /// # Errors
+    ///
+    /// The provided default never returns an error. The bundled implementations return
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`] wrapping a
+    /// [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
+    /// terminally gated, or if replacing the autoreset flags or the reset launch fails; that
+    /// failure is classified [`MutationDisposition::ProviderUnknown`] (or
+    /// [`MutationDisposition::Poisoned`] once the launch has committed state) and gates the
+    /// environment until it is reconstructed.
+    ///
+    /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     fn try_reset_env(&mut self) -> GymnasiumResult<()> {
         self.reset_env();
         Ok(())
@@ -425,6 +486,17 @@ pub trait ResidentPixelEnv {
     ///
     /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
     /// consumer can check it against its own device before binding it to a kernel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the render cannot be produced. The bundled implementations return
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`] wrapping
+    /// a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
+    /// terminally gated, or with [`MutationDisposition::Unchanged`] wrapping a
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while rendering.
+    ///
+    /// [`EnvironmentOperation::Render`]: gymnasium_core::EnvironmentOperation::Render
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>>;
 
     /// Read this environment's pixel lease back and convert it into one host
@@ -439,6 +511,15 @@ pub trait ResidentPixelEnv {
     ///
     /// Rejects degenerate/overflowing layouts and unsupported channel counts before calling
     /// the producer. The returned lease must match the exact shape, f32 dtype and env device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] before calling the producer if the `[num_envs,
+    /// RENDER_C, RENDER_H, RENDER_W]` layout is degenerate or overflows, or if `RENDER_C` has no
+    /// defined channel-to-component mapping. Returns the errors of [`Self::render_packed_buffer`];
+    /// [`GymnasiumError::ValueError`] if the returned lease's shape, dtype or device differs from
+    /// the expected ones; and [`GymnasiumError::DependencyError`] if CubeCL panics while acquiring
+    /// the runtime or the readback fails or returns the wrong byte count.
     fn render_frames(&self) -> GymnasiumResult<Vec<RenderFrame>>
     where
         Self: Sized,
@@ -476,6 +557,12 @@ pub trait ResidentPixelEnv {
     ///
     /// The step behind it is the blocking [`Self::step_device`], so this door is native-only; a
     /// browser caller uploads its row and awaits [`Self::step_device_async`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `actions.len()` differs from [`Self::num_envs`],
+    /// and [`GymnasiumError::DependencyError`] if CubeCL panics while uploading the row; neither
+    /// reaches the environment. Otherwise returns the errors of [`Self::step_device`].
     fn step_host_actions(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep<R>>
     where
         Self: Sized,
@@ -488,7 +575,7 @@ pub trait ResidentPixelEnv {
                 actions.len()
             )));
         }
-        let lease = upload_action_lease_u32(actions, self.device())?;
+        let lease = upload_action_lease(actions, vec![actions.len()], DeviceDType::U32, self.device())?;
         self.step_device(lease)
     }
 
@@ -503,6 +590,24 @@ pub trait ResidentPixelEnv {
     /// before the environment kernel launch, so an action-validation `Err` leaves resident state
     /// unchanged. Value validation uses a provider-side kernel; only its validity flags
     /// cross to the host. Browser callers must use [`Self::step_device_async`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the action is refused, leaving resident state unchanged. The bundled
+    /// implementations return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`] in every case: with [`MutationDisposition::Unchanged`]
+    /// wrapping a [`GymnasiumError::ValueError`] (wrong shape or device), a
+    /// [`GymnasiumError::TypeError`] (wrong dtype) or a [`GymnasiumError::SpaceError`] (an action
+    /// outside `0..N_ACTIONS`); wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier
+    /// provider failure left the environment terminally gated; with
+    /// [`MutationDisposition::ProviderUnknown`] if the validation launch, its flag readback or the
+    /// step launch fails; or with [`MutationDisposition::Poisoned`] if a failure follows the state
+    /// commit. Provider failures gate the environment until it is reconstructed.
+    ///
+    /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>>;
 
     /// One checked step with asynchronous action-value readback.
@@ -524,7 +629,7 @@ pub trait ResidentPixelEnv {
     fn step_device_async(
         &mut self,
         _action: CubeClBuffer<R>,
-    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
+    ) -> impl Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
         core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
             environment_id: std::any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
@@ -542,6 +647,18 @@ pub trait ResidentPixelEnv {
 /// owner, so a retargeted lane is drawn as the world it simulates.
 pub trait ResidentSceneEnv {
     /// One scene per lane, in lane order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lanes' states cannot be read back. The bundled implementations
+    /// return [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (with [`MutationDisposition::Unchanged`] if CubeCL panics while
+    /// packing the observation), and [`GymnasiumError::DependencyError`] if the readback fails or
+    /// CubeCL panics during it.
+    ///
+    /// [`EnvironmentOperation::Render`]: gymnasium_core::EnvironmentOperation::Render
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
     fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>>;
 }
 
@@ -582,6 +699,12 @@ pub trait ResidentContinuousEnv {
     ///
     /// This makes multi-dimensional implementations fail clearly when their metadata drifts from
     /// [`Self::ACT_DIM`] or contains a non-finite/inverted interval.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `ACT_DIM` is zero, if either per-dimension bound
+    /// slice's length differs from `ACT_DIM`, or if a dimension's bounds are non-finite or `low >
+    /// high`.
     fn action_bounds() -> GymnasiumResult<(&'static [f32], &'static [f32])>
     where
         Self: Sized,
@@ -623,6 +746,10 @@ pub trait ResidentContinuousEnv {
     }
 
     /// Fallible constructor using the runtime's default device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_on`].
     fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self>
     where
         Self: Sized,
@@ -631,6 +758,14 @@ pub trait ResidentContinuousEnv {
     }
 
     /// Fallible constructor with an explicit device selector.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the environment cannot be built for `num_envs` lanes on `device`. The
+    /// bundled implementations return [`GymnasiumError::ValueError`] if `num_envs` is zero or the
+    /// lane layout overflows `usize` or the `u32` kernel-index limit, and
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while acquiring the runtime or
+    /// allocating the initial buffers.
     fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self>
     where
         Self: Sized;
@@ -661,6 +796,20 @@ pub trait ResidentContinuousEnv {
     /// failure. The provided default exists so implementors written before this method keep
     /// compiling; it calls [`Self::reset`] and returns `Ok(())`, so it CANNOT observe a failure
     /// that `reset` swallows. An implementer that can fail should override it.
+    ///
+    /// # Errors
+    ///
+    /// The provided default never returns an error. The bundled implementations return
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`] wrapping a
+    /// [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
+    /// terminally gated, or if replacing the autoreset flags or the reset launch fails; that
+    /// failure is classified [`MutationDisposition::ProviderUnknown`] (or
+    /// [`MutationDisposition::Poisoned`] once the launch has committed state) and gates the
+    /// environment until it is reconstructed.
+    ///
+    /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     fn try_reset(&mut self) -> GymnasiumResult<()> {
         self.reset();
         Ok(())
@@ -672,6 +821,17 @@ pub trait ResidentContinuousEnv {
     ///
     /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
     /// consumer can check it against its own device before binding it to a kernel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the observation cannot be produced. The bundled implementations return
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`] wrapping
+    /// a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
+    /// terminally gated, or with [`MutationDisposition::Unchanged`] wrapping a
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while packing the observation.
+    ///
+    /// [`EnvironmentOperation::Render`]: gymnasium_core::EnvironmentOperation::Render
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>>;
 
     /// Read the packed `[N, OBS_DIM]` observation lease back and split it per lane.
@@ -681,6 +841,15 @@ pub trait ResidentContinuousEnv {
     /// more place that can get `OBS_DIM` wrong.
     /// Rejects degenerate/overflowing layouts before calling the producer, and requires
     /// the returned lease to match the exact shape, f32 dtype and environment device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] before calling the producer if the `[num_envs,
+    /// OBS_DIM]` layout is degenerate or overflows. Returns the errors of
+    /// [`Self::obs_packed_buffer`]; [`GymnasiumError::ValueError`] if the returned lease's shape,
+    /// dtype or device differs from the expected ones; and [`GymnasiumError::DependencyError`] if
+    /// CubeCL panics while acquiring the runtime or the readback fails or returns the wrong byte
+    /// count.
     fn lane_observations(&self) -> GymnasiumResult<Vec<Vec<f32>>>
     where
         Self: Sized,
@@ -689,10 +858,15 @@ pub trait ResidentContinuousEnv {
         runtime::validate_host_shape(&shape, DeviceDType::F32, "observation")?;
         let buffer = self.obs_packed_buffer()?;
         let values = read_lease_f32(&buffer, &shape, self.device(), "observation")?;
-        Ok(values
+        #[allow(
+            clippy::chunks_exact_to_as_chunks,
+            reason = "a generic associated constant cannot size `as_chunks`"
+        )]
+        let lanes = values
             .chunks_exact(Self::OBS_DIM)
             .map(<[f32]>::to_vec)
-            .collect())
+            .collect();
+        Ok(lanes)
     }
 
     /// One checked step driven by a HOST action row (`[N, ACT_DIM]`, row-major).
@@ -704,6 +878,13 @@ pub trait ResidentContinuousEnv {
     ///
     /// The step behind it is the blocking [`Self::step_device`], so this door is native-only; a
     /// browser caller uploads its row and awaits [`Self::step_device_async`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `actions.len()` is not `num_envs() * ACT_DIM` or
+    /// that layout is degenerate or overflows, and [`GymnasiumError::DependencyError`] if CubeCL
+    /// panics while uploading the row; neither reaches the environment. Otherwise returns the
+    /// errors of [`Self::step_device`].
     fn step_host_actions(&mut self, actions: &[f32]) -> GymnasiumResult<DeviceStep<R>>
     where
         Self: Sized,
@@ -716,7 +897,7 @@ pub trait ResidentContinuousEnv {
                 actions.len()
             )));
         }
-        let lease = upload_action_lease_f32(actions, shape.to_vec(), self.device())?;
+        let lease = upload_action_lease(actions, shape.to_vec(), DeviceDType::F32, self.device())?;
         self.step_device(lease)
     }
 
@@ -736,6 +917,25 @@ pub trait ResidentContinuousEnv {
     /// environments (and Gymnasium) clip it into the bounds: MountainCarContinuous and PointMass
     /// still charge their action penalty on the raw value, while Pendulum's cost uses the clipped
     /// torque. A caller whose policy output is unbounded must clip it on the device first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the action is refused, leaving resident state unchanged. The bundled
+    /// implementations return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`] in every case: with [`MutationDisposition::Unchanged`]
+    /// wrapping a [`GymnasiumError::ValueError`] (wrong shape or device), a
+    /// [`GymnasiumError::TypeError`] (wrong dtype) or a [`GymnasiumError::SpaceError`] (a
+    /// non-finite value or one outside its dimension's bounds); wrapping a
+    /// [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
+    /// terminally gated; with [`MutationDisposition::ProviderUnknown`] if the validation launch,
+    /// its flag readback or the step launch fails; or with [`MutationDisposition::Poisoned`] if a
+    /// failure follows the state commit. Provider failures gate the environment until it is
+    /// reconstructed.
+    ///
+    /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>>;
 
     /// One checked step with asynchronous action-value readback.
@@ -757,7 +957,7 @@ pub trait ResidentContinuousEnv {
     fn step_device_async(
         &mut self,
         _action: CubeClBuffer<R>,
-    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
+    ) -> impl Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
         core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
             environment_id: std::any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
@@ -815,6 +1015,10 @@ pub trait ResidentDiscreteEnv {
     }
 
     /// Fallible constructor using the runtime's default device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_on`].
     fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self>
     where
         Self: Sized,
@@ -823,6 +1027,14 @@ pub trait ResidentDiscreteEnv {
     }
 
     /// Fallible constructor with an explicit device selector.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the environment cannot be built for `num_envs` lanes on `device`. The
+    /// bundled implementations return [`GymnasiumError::ValueError`] if `num_envs` is zero or the
+    /// lane layout overflows `usize` or the `u32` kernel-index limit, and
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while acquiring the runtime or
+    /// allocating the initial buffers.
     fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self>
     where
         Self: Sized;
@@ -841,6 +1053,19 @@ pub trait ResidentDiscreteEnv {
     /// The draw is keyed on `(seed, lane, episode)` and a reset zeroes the episode counters, so
     /// every reset replays the construction's first-episode starts; later autoresets continue
     /// the stream from there. Construct the environment with another seed for different starts.
+    ///
+    /// # Errors
+    ///
+    /// The bundled implementations return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Reset`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
+    /// earlier provider failure left the environment terminally gated, or if replacing the
+    /// autoreset flags or the reset launch fails; that failure is classified
+    /// [`MutationDisposition::ProviderUnknown`] (or [`MutationDisposition::Poisoned`] once the
+    /// launch has committed state) and gates the environment until it is reconstructed.
+    ///
+    /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     fn try_reset_device(&mut self) -> GymnasiumResult<()>;
 
     /// The CURRENT resident state packed into one row-major `[N, OBS_DIM]` `f32` device obs lease,
@@ -849,6 +1074,17 @@ pub trait ResidentDiscreteEnv {
     ///
     /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
     /// consumer can check it against its own device before binding it to a kernel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the observation cannot be produced. The bundled implementations return
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`] wrapping
+    /// a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
+    /// terminally gated, or with [`MutationDisposition::Unchanged`] wrapping a
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while packing the observation.
+    ///
+    /// [`EnvironmentOperation::Render`]: gymnasium_core::EnvironmentOperation::Render
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>>;
 
     /// One checked resident step driven by a DEVICE action lease (`[N]` `u32`, straight from an
@@ -860,6 +1096,24 @@ pub trait ResidentDiscreteEnv {
     /// The transition's observation attachment is the implementation's own step observation
     /// (resident CartPole attaches its pixel render); the state observation after the step is
     /// [`Self::obs_packed_buffer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the action is refused, leaving resident state unchanged. The bundled
+    /// implementations return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`] in every case: with [`MutationDisposition::Unchanged`]
+    /// wrapping a [`GymnasiumError::ValueError`] (wrong shape or device), a
+    /// [`GymnasiumError::TypeError`] (wrong dtype) or a [`GymnasiumError::SpaceError`] (an action
+    /// outside `0..N_ACTIONS`); wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier
+    /// provider failure left the environment terminally gated; with
+    /// [`MutationDisposition::ProviderUnknown`] if the validation launch, its flag readback or the
+    /// step launch fails; or with [`MutationDisposition::Poisoned`] if a failure follows the state
+    /// commit. Provider failures gate the environment until it is reconstructed.
+    ///
+    /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>>;
 
     /// One checked step with asynchronous action-value readback, with the contract of
@@ -870,7 +1124,7 @@ pub trait ResidentDiscreteEnv {
     fn step_device_async(
         &mut self,
         _action: CubeClBuffer<R>,
-    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
+    ) -> impl Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
         core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
             environment_id: std::any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
@@ -879,35 +1133,19 @@ pub trait ResidentDiscreteEnv {
 }
 }
 
-/// Upload a host `[N]` discrete action row as a typed device lease on `device`.
-fn upload_action_lease_u32<R: CubeClBackend>(
-    actions: &[u32],
-    device: &R::Device,
-) -> GymnasiumResult<CubeClBuffer<R>> {
-    use cubecl::prelude::CubeElement;
-
-    let shape = vec![actions.len()];
-    let handle = runtime::catch_provider_panic("resident host action upload", || {
-        let client = runtime::runtime_client::<R>(device);
-        Ok(client.create_from_slice(u32::as_bytes(actions)))
-    })?;
-    // SAFETY (`resident_lease`): the handle was just allocated from the runtime client for
-    // `device`, which is the selector recorded on the lease.
-    unsafe { lease::resident_lease(handle, shape, DeviceDType::U32, device) }
-}
-
-/// Upload a host `[N, ACT_DIM]` continuous action row as a typed device lease on `device`.
-fn upload_action_lease_f32<R: CubeClBackend>(
-    actions: &[f32],
+/// Upload a host action row (`[N]` discrete `u32` or `[N, ACT_DIM]` continuous `f32`) as a
+/// typed device lease of `shape` and `dtype` on `device`.
+fn upload_action_lease<R: CubeClBackend, E: cubecl::prelude::CubeElement>(
+    actions: &[E],
     shape: Vec<usize>,
+    dtype: DeviceDType,
     device: &R::Device,
 ) -> GymnasiumResult<CubeClBuffer<R>> {
-    use cubecl::prelude::CubeElement;
-
-    let handle = runtime::catch_provider_panic("resident host action upload", || {
-        let client = runtime::runtime_client::<R>(device);
-        Ok(client.create_from_slice(f32::as_bytes(actions)))
+    let handle = catch_provider_panic("resident host action upload", || {
+        let client = runtime_client::<R>(device);
+        Ok(client.create_from_slice(E::as_bytes(actions)))
     })?;
-    // SAFETY (`resident_lease`): as above.
-    unsafe { lease::resident_lease(handle, shape, DeviceDType::F32, device) }
+    // SAFETY: the handle was just allocated from the runtime client for `device`, which is the
+    // selector recorded on the lease.
+    unsafe { resident_lease(handle, shape, dtype, device) }
 }

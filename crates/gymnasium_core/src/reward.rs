@@ -303,6 +303,12 @@ pub struct RewardTerm {
 impl RewardTerm {
     /// Create a term that directly consumes the signed metric.
     /// Invalid shape configuration is rejected even for a disabled (zero-weight) term.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `weight` is not finite, a shape `limit`,
+    /// `scale` or `radius` is not finite and positive, a shape `threshold` is not finite, or a
+    /// [`RewardShape::SoftThreshold`] `sharpness` is not finite and nonnegative.
     pub fn new(weight: f64, shape: RewardShape) -> Result<Self> {
         finite(weight, "reward weight")?;
         shape.validate()?;
@@ -315,6 +321,12 @@ impl RewardTerm {
 
     /// Return a term with a validated input transform. Shape thresholds then apply to the
     /// transformed input, not to the original metric.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when a [`RewardInput::Distance`] `target` is not
+    /// finite or its `tolerance` is not finite and nonnegative, or a [`RewardInput::Above`] or
+    /// [`RewardInput::Below`] `threshold` is not finite.
     pub fn with_input(mut self, input: RewardInput) -> Result<Self> {
         input.validate()?;
         self.input = input;
@@ -378,6 +390,12 @@ impl RewardTerm {
     /// An input transform whose subtraction cannot be represented by `f64` is rejected. Explicit
     /// cost caps saturate overflowing weighted magnitudes; bounded kernels saturate at their
     /// mathematical tails. NaN is never hidden by a clamp or a zero weight.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `value` is not finite (even for a disabled
+    /// term), or, for an enabled term, when the transformed input or the weighted result is not
+    /// finite.
     pub fn evaluate(&self, value: f64) -> Result<f64> {
         finite(value, "reward input")?;
         if !self.enabled() {
@@ -394,6 +412,16 @@ impl RewardTerm {
     /// Empty slices succeed. Length, every input and all arithmetic are validated before any
     /// output is written. Failure therefore leaves the entire output unchanged, including on a
     /// late invalid sample. This operation performs no device synchronization or readback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `values` and `output` differ in length, and
+    /// propagates the first [`Self::evaluate`] error; `output` is untouched in both cases.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic: evaluation is pure, so every value that passed the validation pass also
+    /// succeeds in the write pass.
     pub fn evaluate_batch(&self, values: &[f64], output: &mut [f64]) -> Result<()> {
         if values.len() != output.len() {
             return Err(GymnasiumError::ValueError(format!(

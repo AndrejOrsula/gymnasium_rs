@@ -46,6 +46,7 @@ use crate::{
 /// action copies are converted to typed operation errors. A first-copy failure leaves the
 /// environment unchanged; a later-copy failure is partially committed and requires reset.
 /// This does not contain process aborts, foreign faults, or asynchronous failures.
+#[derive(Debug)]
 pub struct ActionRepeat<E: Env> {
     /// Inner [`Env`] instance driven `repeat` times per outer step.
     inner: E,
@@ -77,6 +78,10 @@ impl<E: Env> ActionRepeat<E> {
     ///
     /// A repeat count of zero would describe a step that spans no inner step, which the
     /// [`ELAPSED_STEPS_KEY`] contract forbids (`0` is invalid and consumers refuse it).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `repeat` is zero.
     pub fn try_new(inner: E, repeat: u64) -> Result<Self> {
         let repeat = NonZeroU64::new(repeat).ok_or_else(|| {
             GymnasiumError::ValueError(
@@ -598,9 +603,8 @@ mod tests {
             2,
         );
         zero.reset().expect("reset succeeds");
-        let error = match zero.step(action()) {
-            Ok(_) => panic!("zero inner count must be refused"),
-            Err(error) => error,
+        let Err(error) = zero.step(action()) else {
+            panic!("zero inner count must be refused")
         };
         assert!(error.to_string().contains(ELAPSED_STEPS_KEY));
 
@@ -612,9 +616,8 @@ mod tests {
             2,
         );
         signed.reset().expect("reset succeeds");
-        let error = match signed.step(action()) {
-            Ok(_) => panic!("non-U64 inner value must be refused"),
-            Err(error) => error,
+        let Err(error) = signed.step(action()) else {
+            panic!("non-U64 inner value must be refused")
         };
         assert!(error.to_string().contains("nonzero InfoValue::U64"));
     }
@@ -638,9 +641,8 @@ mod tests {
     #[test]
     fn zero_repeat_is_rejected_at_construction() {
         let env = StepCounterEnv::new(StepCounterConfig::default()).expect("env construction");
-        let error = match ActionRepeat::try_new(env, 0) {
-            Ok(_) => panic!("repeat = 0 must be rejected"),
-            Err(error) => error,
+        let Err(error) = ActionRepeat::try_new(env, 0) else {
+            panic!("repeat = 0 must be rejected")
         };
         assert!(error.to_string().contains("at least 1"));
     }
@@ -674,9 +676,8 @@ mod tests {
         );
         env.reset().expect("reset succeeds");
 
-        let error = match env.step(action()) {
-            Ok(_) => panic!("elapsed overflow must not be silently wrapped or saturated"),
-            Err(error) => error,
+        let Err(error) = env.step(action()) else {
+            panic!("elapsed overflow must not be silently wrapped or saturated")
         };
         assert!(error.to_string().contains("elapsed-step count overflow"));
         assert_eq!(env.disposition(), MutationDisposition::Poisoned);

@@ -11,6 +11,8 @@ use gymnasium::{
     Scene, TensorLike,
 };
 
+use crate::params::write_lanes_all_or_nothing;
+
 enum LaneEnv {
     Discrete(AnyNativeEnv),
     Continuous(AnyNativeContinuousEnv),
@@ -37,7 +39,7 @@ pub(crate) struct HostVector {
 
 impl HostVector {
     pub(crate) fn new(
-        descriptor: &NativeEnvDescriptor,
+        descriptor: &NativeEnvDescriptor<'_>,
         seeds: Vec<Option<u64>>,
     ) -> GymnasiumResult<Self> {
         let maps = vec![BTreeMap::new(); seeds.len()];
@@ -45,7 +47,7 @@ impl HostVector {
     }
 
     fn new_with_maps(
-        descriptor: &NativeEnvDescriptor,
+        descriptor: &NativeEnvDescriptor<'_>,
         seeds: Vec<Option<u64>>,
         maps: &[BTreeMap<String, InfoValue>],
     ) -> GymnasiumResult<Self> {
@@ -107,27 +109,16 @@ impl HostVector {
         if !self.discrete || actions.len() != self.lanes.len() {
             return Err(wrong_family());
         }
-        let mut rewards = Vec::with_capacity(self.lanes.len());
-        let mut terminated = Vec::with_capacity(self.lanes.len());
-        let mut truncated = Vec::with_capacity(self.lanes.len());
-        let mut success = Vec::with_capacity(self.lanes.len());
+        let mut signals = StepSignals::with_capacity(self.lanes.len());
         for (index, (lane, action)) in self.lanes.iter_mut().zip(actions).enumerate() {
             let LaneEnv::Discrete(env) = lane else {
                 return Err(wrong_family());
             };
-            let step = env.step(env.discrete_action(*action)?)?;
-            rewards.push(step.reward);
-            terminated.push(step.terminated);
-            truncated.push(step.truncated);
-            success.push(info_success(&step.info));
-            let mut observation = step.observation.to_vec()?;
-            if step.terminated || step.truncated {
-                observation = env.reset()?.observation.to_vec()?;
-            }
+            let observation = absorb_step(env, env.discrete_action(*action)?, &mut signals)?;
             let start = index * self.width;
             self.observations[start..start + self.width].copy_from_slice(&observation);
         }
-        Ok(Self::signals(rewards, terminated, truncated, success))
+        Ok(signals)
     }
 
     pub(crate) fn step_continuous(
@@ -141,10 +132,7 @@ impl HostVector {
         {
             return Err(wrong_family());
         }
-        let mut rewards = Vec::with_capacity(self.lanes.len());
-        let mut terminated = Vec::with_capacity(self.lanes.len());
-        let mut truncated = Vec::with_capacity(self.lanes.len());
-        let mut success = Vec::with_capacity(self.lanes.len());
+        let mut signals = StepSignals::with_capacity(self.lanes.len());
         for (index, (lane, action)) in self
             .lanes
             .iter_mut()
@@ -155,19 +143,11 @@ impl HostVector {
                 return Err(wrong_family());
             };
             let action = env.continuous_action_values(action.to_vec())?;
-            let step = env.step(action)?;
-            rewards.push(step.reward);
-            terminated.push(step.terminated);
-            truncated.push(step.truncated);
-            success.push(info_success(&step.info));
-            let mut observation = step.observation.to_vec()?;
-            if step.terminated || step.truncated {
-                observation = env.reset()?.observation.to_vec()?;
-            }
+            let observation = absorb_step(env, action, &mut signals)?;
             let start = index * self.width;
             self.observations[start..start + self.width].copy_from_slice(&observation);
         }
-        Ok(Self::signals(rewards, terminated, truncated, success))
+        Ok(signals)
     }
 
     pub(crate) fn reset(&mut self, seeds: Vec<Option<u64>>) -> GymnasiumResult<()> {
@@ -239,26 +219,17 @@ impl HostVector {
             candidates.push(values);
         }
 
-        let mut written: Vec<usize> = Vec::with_capacity(maps.len());
-        for (lane, map) in maps.iter().enumerate() {
-            if let Err(error) = set_lane_params(&mut self.lanes[lane], map) {
-                let mut rollback_failures = Vec::new();
-                for prior in written {
-                    let old = values_map(self.schema, &self.params[prior], maps[prior].keys());
-                    if let Err(rollback) = set_lane_params(&mut self.lanes[prior], &old) {
-                        rollback_failures.push(format!("lane {prior}: {rollback}"));
-                    }
-                }
-                if rollback_failures.is_empty() {
-                    return Err(error);
-                }
-                return Err(GymnasiumError::ValueError(format!(
-                    "{error}; restoring earlier lanes failed for {}",
-                    rollback_failures.join("; ")
-                )));
-            }
-            written.push(lane);
-        }
+        write_lanes_all_or_nothing(
+            self.lanes.as_mut_slice(),
+            maps.len(),
+            |_, _| Ok(()),
+            |lanes, lane| set_lane_params(&mut lanes[lane], &maps[lane]),
+            |lanes, prior, ()| {
+                let old = values_map(self.schema, &self.params[prior], maps[prior].keys());
+                set_lane_params(&mut lanes[prior], &old)
+            },
+            "restoring earlier lanes failed for",
+        )?;
         self.params = candidates;
         Ok(())
     }
@@ -287,20 +258,39 @@ impl HostVector {
             LaneEnv::Continuous(env) => env.render_fps(),
         })
     }
+}
 
-    fn signals(
-        rewards: Vec<f32>,
-        terminated: Vec<bool>,
-        truncated: Vec<bool>,
-        success: Vec<Option<bool>>,
-    ) -> StepSignals {
-        StepSignals {
-            rewards,
-            terminated,
-            truncated,
-            success,
+impl StepSignals {
+    fn with_capacity(lanes: usize) -> Self {
+        Self {
+            rewards: Vec::with_capacity(lanes),
+            terminated: Vec::with_capacity(lanes),
+            truncated: Vec::with_capacity(lanes),
+            success: Vec::with_capacity(lanes),
         }
     }
+}
+
+/// Steps one lane, records its signals, and returns the observation row to retain: the step's
+/// own observation, or the fresh reset observation after a `SameStep` autoreset.
+fn absorb_step<E>(
+    env: &mut E,
+    action: E::ActionTensorLike,
+    signals: &mut StepSignals,
+) -> GymnasiumResult<Vec<f32>>
+where
+    E: Env<TensorLike = Observation, RewardType = f32, InfoType = gymnasium::Info>,
+{
+    let step = env.step(action)?;
+    signals.rewards.push(step.reward);
+    signals.terminated.push(step.terminated);
+    signals.truncated.push(step.truncated);
+    signals.success.push(info_success(&step.info));
+    let mut observation = step.observation.to_vec()?;
+    if step.terminated || step.truncated {
+        observation = env.reset()?.observation.to_vec()?;
+    }
+    Ok(observation)
 }
 
 fn info_success(info: &gymnasium::Info) -> Option<bool> {

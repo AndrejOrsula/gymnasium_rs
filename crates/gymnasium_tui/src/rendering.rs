@@ -5,7 +5,11 @@
 //! contract without depending directly on Ratatui or relying on transitive
 //! dependencies.
 
-pub use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
+pub use ratatui_core::{
+    buffer::{Buffer, Cell},
+    layout::Rect,
+    widgets::Widget,
+};
 
 /// Resets every cell of `area` that lies inside `buf` to a blank default cell.
 ///

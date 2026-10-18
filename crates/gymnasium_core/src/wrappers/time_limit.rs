@@ -1,6 +1,7 @@
 use crate::{Env, GymnasiumError, Result, Wrapper};
 
 /// Wrapper that always truncates the episode after a fixed number of [`Env::step`] calls.
+#[derive(Debug)]
 pub struct TimeLimit {
     /// Maximum number of steps before truncating the episode.
     max_steps: u64,
@@ -35,6 +36,10 @@ impl TimeLimit {
     ///
     /// `max_steps == 0` would truncate every episode at its first step before
     /// any transition could count, which is never a meaningful time limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `max_steps` is zero.
     pub fn try_new(max_steps: u64) -> Result<Self> {
         let limit = Self::new(max_steps);
         limit.validate_budget()?;

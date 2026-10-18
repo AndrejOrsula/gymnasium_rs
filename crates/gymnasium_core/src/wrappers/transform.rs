@@ -1,6 +1,7 @@
 //! Closure-based scalar and vector transforms.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::marker::PhantomData;
 
 use crate::{Env, Result, VectorEnv, VectorWrapper, Wrapper};
@@ -10,6 +11,18 @@ pub struct TransformAction<E: Env, F> {
     action_space: E::ActionSpace,
     transform: F,
     marker: PhantomData<fn() -> E>,
+}
+
+// The transform is usually a closure, so it is omitted rather than required to be `Debug`.
+impl<E: Env, F> fmt::Debug for TransformAction<E, F>
+where
+    E::ActionSpace: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransformAction")
+            .field("action_space", &self.action_space)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<E: Env, F> TransformAction<E, F> {
@@ -53,6 +66,17 @@ pub struct TransformObservation<E: Env, F> {
     transform: F,
     observation_space: Option<E::ObservationSpace>,
     marker: PhantomData<fn() -> E>,
+}
+
+impl<E: Env, F> fmt::Debug for TransformObservation<E, F>
+where
+    E::ObservationSpace: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransformObservation")
+            .field("observation_space", &self.observation_space)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<E: Env, F> TransformObservation<E, F> {
@@ -105,6 +129,12 @@ pub struct TransformReward<E: Env, F> {
     marker: PhantomData<fn() -> E>,
 }
 
+impl<E: Env, F> fmt::Debug for TransformReward<E, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransformReward").finish_non_exhaustive()
+    }
+}
+
 impl<E: Env, F> TransformReward<E, F> {
     /// Create a transform applied once to every scalar step reward.
     pub const fn new(transform: F) -> Self {
@@ -133,6 +163,13 @@ where
 pub struct VectorTransformObservation<V: VectorEnv, F> {
     transform: F,
     marker: PhantomData<fn() -> V>,
+}
+
+impl<V: VectorEnv, F> fmt::Debug for VectorTransformObservation<V, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VectorTransformObservation")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<V: VectorEnv, F> VectorTransformObservation<V, F> {
@@ -173,6 +210,13 @@ where
 pub struct VectorTransformReward<V: VectorEnv, F> {
     transform: F,
     marker: PhantomData<fn() -> V>,
+}
+
+impl<V: VectorEnv, F> fmt::Debug for VectorTransformReward<V, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VectorTransformReward")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<V: VectorEnv, F> VectorTransformReward<V, F> {

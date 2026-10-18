@@ -8,6 +8,10 @@
 use pyo3::prelude::*;
 
 #[cfg(feature = "python")]
+#[expect(
+    clippy::allow_attributes_without_reason,
+    reason = "pyo3_bindgen output is regenerated, never hand-edited"
+)]
 mod generated;
 
 #[cfg(feature = "python")]
@@ -30,6 +34,14 @@ pub mod registration {
     pub use crate::gymnasium::envs::registration::*;
 }
 
+/// Imports the Python `gymnasium` module in the interpreter attached to `py`.
+///
+/// # Errors
+///
+/// Propagates the Python exception raised by [`Python::import`], typically
+/// `ModuleNotFoundError` when `gymnasium` is not installed in the active
+/// environment, or any exception raised while executing the package's
+/// `__init__`.
 #[cfg(feature = "python")]
 pub fn import_gymnasium(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("gymnasium")

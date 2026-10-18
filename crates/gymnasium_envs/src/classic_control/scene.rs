@@ -188,7 +188,7 @@ fn normalize_name(env: &str) -> String {
     let tail = env.rsplit('/').next().unwrap_or(env);
     let tail = strip_version_suffix(tail);
     tail.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -402,11 +402,13 @@ mod tests {
         assert!(scene_from_obs("Blackjack-v1", &blackjack).is_some());
         assert!(scene_from_obs("blackjack", &blackjack[..2]).is_none());
 
-        let grid_world = crate::toy_text::grid_world::GridWorldEnv::new(Default::default())
-            .expect("default GridWorld")
-            .reset()
-            .expect("GridWorld reset")
-            .observation;
+        let grid_world = crate::toy_text::grid_world::GridWorldEnv::new(
+            crate::toy_text::grid_world::GridWorldConfig::default(),
+        )
+        .expect("default GridWorld")
+        .reset()
+        .expect("GridWorld reset")
+        .observation;
         let grid_world = grid_world
             .as_slice()
             .expect("contiguous GridWorld observation");

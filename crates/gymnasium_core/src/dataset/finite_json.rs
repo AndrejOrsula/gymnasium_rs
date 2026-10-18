@@ -189,6 +189,15 @@ mod tests {
 
     #[test]
     fn recursive_admission_preserves_finite_wire_shapes_and_calls_serializers_once() {
+        struct Once(std::cell::Cell<u32>);
+        impl serde::Serialize for Once {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                assert!(serializer.is_human_readable());
+                self.0.set(self.0.get() + 1);
+                serializer.serialize_f64(f64::NAN)
+            }
+        }
+
         #[derive(serde::Serialize)]
         enum Payload {
             Unit,
@@ -227,14 +236,6 @@ mod tests {
                 serde_json::to_vec(&Finite(&payload)).unwrap(),
                 serde_json::to_vec(&payload).unwrap()
             );
-        }
-        struct Once(std::cell::Cell<u32>);
-        impl serde::Serialize for Once {
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                assert!(serializer.is_human_readable());
-                self.0.set(self.0.get() + 1);
-                serializer.serialize_f64(f64::NAN)
-            }
         }
         let once = Once(std::cell::Cell::new(0));
         assert!(serde_json::to_vec(&Finite(&once)).is_err());

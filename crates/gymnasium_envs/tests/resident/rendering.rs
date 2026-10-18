@@ -379,7 +379,9 @@ fn cart_pixel_projection_preserves_defaults_and_lookahead_at_nonzero_states() {
                 .to_vec();
             let (_, actual) = read_cart_pixels(&env);
             let expected: Vec<_> = states
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|state| cart_pixel_oracle(state, 0.5))
                 .collect();
             assert_eq!(actual, expected, "default raster, seed {seed}");
@@ -401,7 +403,9 @@ fn cart_pixel_projection_preserves_defaults_and_lookahead_at_nonzero_states() {
         }
         let (_, actual) = read_cart_pixels(&env);
         let expected: Vec<_> = states
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip([0.25, 0.9])
             .flat_map(|(state, length)| cart_pixel_oracle(state, length))
             .collect();

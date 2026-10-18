@@ -52,11 +52,29 @@ panic = "abort"
 # Denied, not forbidden: `device` uploads action leases through the unsafe lease constructor and
 # steps through each row's unsafe unchecked door, each with its proof.
 unsafe_code = "deny"
+# Rust idiom lints shared with the main workspace.
+missing_debug_implementations = "warn"
+redundant_imports = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+meta_variable_misuse = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unreachable_pub = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# Every unsafe block states its proof, as in the main workspace.
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
+allow_attributes_without_reason = "warn"
+use_self = "warn"
 cast_possible_truncation = "allow"
 cast_precision_loss = "allow"
 cast_sign_loss = "allow"
-missing_errors_doc = "allow"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
 must_use_candidate = "allow"

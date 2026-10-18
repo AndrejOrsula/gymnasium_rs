@@ -36,11 +36,16 @@ use super::flappy_params::{FLAPPY_PARAM_COUNT, FlappyParams};
 impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentFlappy<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "Flappy scene state")?;
+        #[allow(
+            clippy::chunks_exact_to_as_chunks,
+            reason = "a generic type's associated constant cannot size `as_chunks`"
+        )]
+        let rows = values.chunks_exact(Self::OBS_DIM);
         family::lane_scenes(
             &self.core,
             "Flappy",
             Self::OBS_DIM,
-            values.chunks_exact(Self::OBS_DIM),
+            rows,
             super::visual::FlappyState::from_obs,
             super::visual::flappy_scene,
         )
@@ -98,7 +103,10 @@ const FLAPPY_CUBE_BLOCK: u32 = 64;
 /// no-op, so the first pipe of an episode (reset branch) and the first mid-episode respawn keep
 /// their historical draws.
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 fn flappy_autoreset_step(
     in_state: &Array<f32>,
     in_action: &Array<u32>,
@@ -255,6 +263,7 @@ fn render_flappy(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32
 /// f32 on every runtime → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
 /// and gap parameters use each lane's buffer. Constructors check lane extents and the u32
 /// index limit; provider memory limits still apply.
+#[derive(Debug)]
 pub struct ResidentFlappy<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
     /// `state[i*OBS_DIM + d]`, d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y), the `done`/`episode`
@@ -294,11 +303,20 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     }
 
     /// Fallible constructor using the runtime's default device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_on`].
     pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
         Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
     /// Fallible constructor with an explicit device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_with_params_on`], called with the default
+    /// [`FlappyParams`].
     pub fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
         Self::try_new_with_params_on(num_envs, seed, FlappyParams::defaults(), device)
     }
@@ -307,6 +325,19 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     ///
     /// [`FlappyParams`] is the one owner of this kernel's numbers, shared with the
     /// host twin [`super::flappy::FlappyEnv`] and cast once to `f32` for the device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain
+    /// or a `Static` field differs from its schema default, if `num_envs` is zero, or if the lane
+    /// layout overflows `usize` or the `u32` kernel-index limit, and returns the cross-field
+    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while acquiring the runtime or
+    /// allocating the initial buffers.
+    ///
+    /// [`GymnasiumError::DependencyError`]: gymnasium_core::GymnasiumError::DependencyError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
     pub fn try_new_with_params_on(
         num_envs: usize,
         seed: u64,
@@ -347,6 +378,24 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     /// A lane that autoresets on that launch draws its fresh state from the new bounds in the
     /// kernel, with no host synchronisation: the parameters never leave the device between the
     /// write and the draw.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain,
+    /// a `Static` field differs from its schema default, or a value is not finite once narrowed to
+    /// `f32`, and the cross-field [`GymnasiumError::InvalidConfigError`] of
+    /// [`EnvParams::validate`]. Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
+    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
+    /// or with [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which
+    /// gates the environment. On error no lane has changed.
+    ///
+    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_params(&mut self, params: FlappyParams) -> GymnasiumResult<()> {
         family::set_params(self, params)
     }
@@ -356,6 +405,25 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below the lane count or if a field
+    /// of `params` is outside its schema domain, a `Static` field differs from its schema default,
+    /// or a value is not finite once narrowed to `f32`, and the cross-field
+    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::SetParams`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]), or with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
+    /// environment. On error no lane has changed.
+    ///
+    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lane_params(&mut self, lane: usize, params: FlappyParams) -> GymnasiumResult<()> {
         family::set_lane_params(self, lane, params)
     }
@@ -364,6 +432,26 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     ///
     /// All candidates and lane indices are validated before installation. Duplicate indices
     /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
+    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
+    /// before any candidate is checked. Returns [`GymnasiumError::ValueError`] if a lane index is
+    /// out of range or repeated, or if a candidate's field is outside its schema domain, a `Static`
+    /// field differs from its schema default, or a value is not finite once narrowed to `f32`, and
+    /// the cross-field [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`] for a
+    /// candidate that fails it. Returns [`GymnasiumError::EnvironmentOperationError`] with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
+    /// environment. On error no lane has changed.
+    ///
+    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lanes_params(&mut self, updates: &[(usize, FlappyParams)]) -> GymnasiumResult<()> {
         family::set_lanes_params(self, updates)
     }
@@ -392,6 +480,10 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
         let n = self.core.num_envs;
         let step = self
             .core
+            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
+            // the `StepBuffers` for this env's N lanes of `OBS_DIM` state values, `counter_len`
+            // counters and `FLAPPY_PARAM_COUNT` parameters per lane, and both `launch_step_handle`
+            // callers (the all-lanes reset and `step_device_unchecked`) pass an exact `[N]` action.
             .step(FLAPPY_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
                 flappy_autoreset_step::launch::<R>(
                     client,
@@ -443,8 +535,11 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
                 * <Self as ResidentPixelEnv<R>>::RENDER_C
                 * <Self as ResidentPixelEnv<R>>::RENDER_H
                 * <Self as ResidentPixelEnv<R>>::RENDER_W;
-            let out = client.empty(elems * core::mem::size_of::<f32>());
+            let out = client.empty(elems * size_of::<f32>());
             let (cubes, dim) = launch_dims(&client, elems as u32, FLAPPY_CUBE_BLOCK);
+            // SAFETY: the resident state holds N·`OBS_DIM` values, the params
+            // N·`FLAPPY_PARAM_COUNT` values, and `out` was just allocated above for the `elems`
+            // values the launch writes.
             unsafe {
                 render_flappy::launch::<R>(
                     &client,
@@ -461,6 +556,21 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
 
     /// Reset every lane on-device. A failed provider boundary records the shared resident health
     /// disposition; unknown provider state is terminal because CubeCL cannot prove reset safety.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]), or if replacing the autoreset
+    /// flags or the reset launch fails; that failure is classified
+    /// [`MutationDisposition::ProviderUnknown`] (or [`MutationDisposition::Poisoned`] once the
+    /// launch has committed state) and gates the environment until it is reconstructed.
+    ///
+    /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
         family::try_reset_device(self)
     }
@@ -481,7 +591,7 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentFlappy<R> {
     const RENDER_W: usize = 16;
 
     fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
-        ResidentFlappy::<R>::try_new_on(num_envs, seed, device)
+        Self::try_new_on(num_envs, seed, device)
     }
 
     fn num_envs(&self) -> usize {
@@ -501,7 +611,7 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentFlappy<R> {
     }
 
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
+        // SAFETY: `render_packed_handle` allocates its output from THIS env's
         // own `self.core.client()`, whose selector is `self.device()` — the device recorded.
         unsafe {
             family::fresh_output_lease(
@@ -550,7 +660,7 @@ impl<R: CubeClBackend> ResidentFamily for ResidentFlappy<R> {
     }
 
     fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        ResidentFlappy::<R>::launch_step_handle(self, action)
+        Self::launch_step_handle(self, action)
     }
 
     fn observation_handle(&self) -> GymnasiumResult<Handle> {
@@ -565,6 +675,23 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     /// termination, reward, and pixel observation remain on the selected device; this method
     /// performs no host validation or device-to-host readback. Transition outputs remain fresh so
     /// outstanding [`DeviceStep`] leases survive later steps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Step`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]); with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL fails while allocating or launching the
+    /// step; or with [`MutationDisposition::Poisoned`] if a failure follows the state commit
+    /// (assembling the transition's end flags or observation). The last two gate the environment
+    /// until it is reconstructed. Action values are not checked, so an invalid action is not
+    /// reported.
+    ///
+    /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
+    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     ///
     /// # Safety
     ///
@@ -603,7 +730,7 @@ mod tests {
     type Rt = cubecl::wgpu::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
     type Rt = cubecl::cpu::CpuRuntime;
-    type Dev = <Rt as cubecl::Runtime>::Device;
+    type Dev = <Rt as Runtime>::Device;
     type TestEnv = ResidentFlappy<Rt>;
 
     /// Host replica of the shared `super::resident::hash_draw`'s murmur3 finalizer (mapped to
@@ -645,7 +772,7 @@ mod tests {
     fn mid_episode_respawn_gap_mixes_episode_counter() {
         let seed = 42u32;
         let mut env = TestEnv::new(1, seed as u64);
-        let client = Rt::client(&Default::default());
+        let client = Rt::client(&Dev::default());
 
         let mut respawn_gap_for = |episode: u32| -> f32 {
             // Packed `[N, OBS_DIM]` lane-major state (N=1): bird_y=8 (rest), bird_vy=0,
@@ -704,7 +831,7 @@ mod tests {
     fn successive_respawns_within_one_episode_draw_fresh_gaps_deterministically() {
         let seed = 42u32;
         let episode = 3u32;
-        let client = Rt::client(&Default::default());
+        let client = Rt::client(&Dev::default());
 
         let respawn_gaps = |env: &mut TestEnv, count: usize| -> Vec<f32> {
             env.core.engineer_mid_episode(&[episode, 0u32]);
@@ -791,7 +918,7 @@ mod tests {
             (env, reset.observation)
         };
 
-        let client = Rt::client(&Default::default());
+        let client = Rt::client(&Dev::default());
         let mut device = TestEnv::try_new_with_params_on(1, 9, params, Dev::default())
             .expect("valid Flappy parameters");
         device.core.state = client.create_from_slice(f32::as_bytes(&[

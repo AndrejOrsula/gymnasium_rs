@@ -38,6 +38,11 @@ impl FlappyFeaturesV1 {
     }
 
     /// Start an episode from its reset frame, with zero temporal displacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `frame` does not hold exactly 256 values or if any
+    /// value is non-finite or outside `[0, 1]`. On error the adapter's history is unchanged.
     pub fn reset(&mut self, frame: &[f32]) -> GymnasiumResult<[f32; 6]> {
         let parsed = ParsedFrame::parse(frame, None)?;
         self.clear();
@@ -47,6 +52,11 @@ impl FlappyFeaturesV1 {
     }
 
     /// Extract one frame and update temporal history only after full input validation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `frame` does not hold exactly 256 values or if any
+    /// value is non-finite or outside `[0, 1]`. On error the adapter's history is unchanged.
     pub fn observe(&mut self, frame: &[f32]) -> GymnasiumResult<[f32; 6]> {
         let parsed = ParsedFrame::parse(frame, self.last_gap)?;
         let displacement = match (self.previous_sighting, parsed.bird_row, self.last_bird_row) {
@@ -59,12 +69,8 @@ impl FlappyFeaturesV1 {
     }
 
     fn features_for(&mut self, parsed: ParsedFrame, displacement: f32) -> [f32; 6] {
-        if let Some(row) = parsed.bird_row {
-            self.last_bird_row = Some(row);
-        }
-        if let Some(gap) = parsed.gap {
-            self.last_gap = Some(gap);
-        }
+        self.last_bird_row = parsed.bird_row.or(self.last_bird_row);
+        self.last_gap = parsed.gap.or(self.last_gap);
         let bird_row = self.last_bird_row.unwrap_or(0.0);
         let (gap_top, gap_bottom) = self.last_gap.unwrap_or((0.0, 0.0));
         let pipe_offset = parsed
@@ -96,19 +102,14 @@ impl ParsedFrame {
                 frame.len()
             )));
         }
+        let mut lit = [[false; SIDE]; SIDE];
         for (index, value) in frame.iter().copied().enumerate() {
             if !value.is_finite() || !(0.0..=1.0).contains(&value) {
                 return Err(GymnasiumError::ValueError(format!(
                     "Flappy pixel frame value at index {index} must be finite and in [0, 1]"
                 )));
             }
-        }
-
-        let mut lit = [[false; SIDE]; SIDE];
-        for row in 0..SIDE {
-            for col in 0..SIDE {
-                lit[row][col] = frame[row * SIDE + col] > 0.5;
-            }
+            lit[index / SIDE][index % SIDE] = value > 0.5;
         }
 
         // A pipe column has a tall profile inside the bird's columns, or any lit pixels outside

@@ -4,7 +4,7 @@
 //! Gymnasium's packed integer this is a native encoding. Passenger `4` means aboard. Rainy
 //! movement and fickle passengers are intentionally absent.
 
-use std::time::Duration;
+use std::{fmt::Write as _, time::Duration};
 
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
@@ -19,7 +19,8 @@ use crate::classic_control::contract::{
 use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use crate::classic_control::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng,
+    impl_classic_config, needs_reset_text, observation, render_frame, scene_before_reset,
+    seeded_rng, step_before_reset,
 };
 
 pub const TAXI_ID: &str = "rs/toy_text/taxi";
@@ -107,6 +108,13 @@ impl TaxiState {
         }
     }
 
+    /// Encodes the public `[row, col, passenger, destination]` observation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// rank-1 shape, which always equals the value count, so this does not fail in
+    /// practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([
             self.row as f64,
@@ -181,6 +189,7 @@ impl TaxiConfig {
 
 impl_classic_config!(TaxiConfig, TaxiState, TaxiParams);
 
+#[derive(Debug)]
 pub struct TaxiEnv {
     cfg: TaxiConfig,
     action_space: gymnasium_core::space::DiscreteSpace,
@@ -195,10 +204,24 @@ impl TaxiEnv {
         self.state
     }
 
+    /// Builds a one-element action tensor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// one-element shape, which cannot happen for a single value. The value is not
+    /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
         discrete_action(action)
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(TAXI_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(TAXI_MAX_EPISODE_STEPS)?
@@ -224,11 +247,12 @@ impl TaxiEnv {
 
     fn render_text(&self) -> String {
         let Some(state) = self.state else {
-            return "Taxi <needs reset>".to_string();
+            return needs_reset_text("Taxi");
         };
-        let mut lines = vec!["+---------+".to_string()];
+        let mut text = String::with_capacity(160);
+        text.push_str("+---------+\n");
         for row in 0..5 {
-            let mut line = String::from("|");
+            text.push('|');
             for col in 0..5 {
                 let cell = if (row, col) == (state.row, state.col) {
                     if state.passenger == 4 { "T" } else { "t" }
@@ -239,25 +263,27 @@ impl TaxiEnv {
                 } else {
                     " "
                 };
-                line.push_str(cell);
+                text.push_str(cell);
                 if col < 4 {
-                    line.push(if east_open(row, col) { ':' } else { '|' });
+                    text.push(if east_open(row, col) { ':' } else { '|' });
                 }
             }
-            line.push('|');
-            lines.push(line);
+            text.push('|');
+            text.push('\n');
         }
-        lines.push("+---------+".to_string());
-        let passenger = if state.passenger == 4 {
-            "aboard".to_string()
+        text.push_str("+---------+\nTaxi: (");
+        let _ = write!(text, "{}, {}) | Passenger: ", state.row, state.col);
+        if state.passenger == 4 {
+            text.push_str("aboard");
         } else {
-            format!("waiting at {}", LOCATION_NAMES[state.passenger])
-        };
-        lines.push(format!(
-            "Taxi: ({}, {}) | Passenger: {passenger} | Destination: {}",
-            state.row, state.col, LOCATION_NAMES[state.destination]
-        ));
-        lines.join("\n") + "\n"
+            let _ = write!(text, "waiting at {}", LOCATION_NAMES[state.passenger]);
+        }
+        let _ = writeln!(
+            text,
+            " | Destination: {}",
+            LOCATION_NAMES[state.destination]
+        );
+        text
     }
 }
 
@@ -296,9 +322,7 @@ impl Env for TaxiEnv {
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_discrete_action(&self.action_space, &action, "Taxi")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("Taxi step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("Taxi"))?;
         let result = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(result.state);
         Ok(StepReturn {
@@ -334,11 +358,7 @@ impl Env for TaxiEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "Taxi scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("Taxi"))?;
                 Ok(state_scene(state))
             },
         )
@@ -412,13 +432,10 @@ impl LaneDynamics for TaxiEnv {
             0 => next.row = (state.row + 1).min(4),
             1 => next.row = state.row.saturating_sub(1),
             2 if state.col < 4 && east_open(state.row, state.col) => next.col += 1,
-            2 => {}
             3 if state.col > 0 && east_open(state.row, state.col - 1) => next.col -= 1,
-            3 => {}
             4 if state.passenger < 4 && LOCATIONS[state.passenger] == (state.row, state.col) => {
                 next.passenger = 4;
             }
-            4 => reward = params.illegal_reward as f32,
             5 if state.passenger == 4 => {
                 if let Some(location) = location_index((state.row, state.col)) {
                     next.passenger = location;
@@ -430,7 +447,9 @@ impl LaneDynamics for TaxiEnv {
                     reward = params.illegal_reward as f32;
                 }
             }
-            5 => reward = params.illegal_reward as f32,
+            // Blocked moves keep the state; failed pickups and dropoffs are illegal.
+            2 | 3 => {}
+            4 | 5 => reward = params.illegal_reward as f32,
             _ => unreachable!("admitted Taxi action"),
         }
         Ok(LaneStep {
@@ -585,14 +604,17 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     if let Some(params) = params {
         TaxiParams::from_values_checked(params).ok()?;
     }
-    let values = observation
-        .iter()
-        .map(|&value| f64::from(value))
-        .collect::<Vec<_>>();
+    let values: [f64; 4] = std::array::from_fn(|index| f64::from(observation[index]));
     let state = TaxiState::from_fields(&values)?;
     Some(state_scene(state))
 }
 
+/// Registers [`TaxiEnv`] under [`TAXI_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`TaxiEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<TaxiEnv>(TaxiEnv::spec()?)
 }

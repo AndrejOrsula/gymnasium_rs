@@ -164,9 +164,8 @@ bad_step_env = BadStepEnv()
             bad_reset_env,
         )
         .unwrap();
-        let err = match env.reset() {
-            Ok(_) => panic!("broken reset observation tensor conversion should be rejected"),
-            Err(err) => err,
+        let Err(err) = env.reset() else {
+            panic!("broken reset observation tensor conversion should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -190,9 +189,8 @@ bad_step_env = BadStepEnv()
         .unwrap();
         env.reset().unwrap();
         let action = <PyTensor<f32> as TensorLike<f32>>::from_vec(vec![0.0]).unwrap();
-        let err = match env.step(action) {
-            Ok(_) => panic!("broken step observation tensor conversion should be rejected"),
-            Err(err) => err,
+        let Err(err) = env.step(action) else {
+            panic!("broken step observation tensor conversion should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -698,18 +696,15 @@ env.observation_space = observation_space
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "negative-start-discrete".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => {
-                panic!("negative Discrete action starts cannot be represented as usize actions")
-            }
-            Err(err) => err,
+        ) else {
+            panic!("negative Discrete action starts cannot be represented as usize actions")
         };
 
         let message = err.to_string();
@@ -766,16 +761,15 @@ env = Env()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-box-bound-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => panic!("Python object backend should reject non-f32 Box.low values"),
-            Err(err) => err,
+        ) else {
+            panic!("Python object backend should reject non-f32 Box.low values")
         };
 
         let message = err.to_string();
@@ -828,18 +822,15 @@ env = Env()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-box-bound-shape-mismatch".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => {
-                panic!("Python object backend should reject Box bounds that do not match shape")
-            }
-            Err(err) => err,
+        ) else {
+            panic!("Python object backend should reject Box bounds that do not match shape")
         };
 
         let message = err.to_string();
@@ -900,16 +891,15 @@ mro_env.observation_space = Combined()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "oversized-space-class-name".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => panic!("oversized Python space class metadata must be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("oversized Python space class metadata must be rejected")
         };
 
         let message = err.to_string();
@@ -928,16 +918,15 @@ mro_env.observation_space = Combined()
         );
 
         let env_object = locals.get_item("mro_env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "oversized-space-mro-names".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => panic!("aggregate Python space MRO metadata must be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("aggregate Python space MRO metadata must be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1014,16 +1003,15 @@ env = Env()
             )
             .unwrap();
             let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-            let error = match PythonEnv::<f32>::from_py_env(
+            let Err(error) = PythonEnv::<f32>::from_py_env(
                 PythonEnvConfig {
                     env_id: "unicode-space-metadata".to_owned(),
                     seed: None,
                     render_mode: RenderMode::None,
                 },
                 env_object,
-            ) {
-                Ok(_) => panic!("oversized space metadata accepted"),
-                Err(error) => error,
+            ) else {
+                panic!("oversized space metadata accepted")
             };
             assert!(
                 error.to_string().contains("string byte budget exceeded"),
@@ -1090,21 +1078,18 @@ env = Env()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-observation-box-shape-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => {
-                panic!(
-                    "Python object backend should reject observation Box bounds that do not match \
+        ) else {
+            panic!(
+                "Python object backend should reject observation Box bounds that do not match \
                      shape"
-                )
-            }
-            Err(err) => err,
+            )
         };
 
         let message = err.to_string();
@@ -1153,16 +1138,15 @@ env = Env()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-observation-box-low-attr-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => panic!("Python object backend should reject observation Box without low"),
-            Err(err) => err,
+        ) else {
+            panic!("Python object backend should reject observation Box without low")
         };
 
         let message = err.to_string();
@@ -1208,16 +1192,15 @@ env = Env()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-missing-observation-space-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => panic!("Python object backend should reject env without observation_space"),
-            Err(err) => err,
+        ) else {
+            panic!("Python object backend should reject env without observation_space")
         };
 
         let message = err.to_string();
@@ -1290,16 +1273,15 @@ bad_observation_env = BadObservationEnv()
         .unwrap();
 
         let bad_action_env = locals.get_item("bad_action_env").unwrap().unwrap().unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-action-space-classification-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             bad_action_env,
-        ) {
-            Ok(_) => panic!("broken action-space classification should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("broken action-space classification should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1316,16 +1298,15 @@ bad_observation_env = BadObservationEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-observation-space-classification-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             bad_observation_env,
-        ) {
-            Ok(_) => panic!("broken observation-space classification should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("broken observation-space classification should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1395,16 +1376,15 @@ multidiscrete_env = MultiDiscreteEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multibinary-as-box-env".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             multibinary_env,
-        ) {
-            Ok(_) => panic!("MultiBinary action space should require a typed integer adapter"),
-            Err(err) => err,
+        ) else {
+            panic!("MultiBinary action space should require a typed integer adapter")
         };
         assert!(
             err.to_string()
@@ -1425,16 +1405,15 @@ multidiscrete_env = MultiDiscreteEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonEnv::<f32>::from_py_env(
+        let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multidiscrete-as-box-env".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             multidiscrete_env,
-        ) {
-            Ok(_) => panic!("MultiDiscrete action space should require a typed integer adapter"),
-            Err(err) => err,
+        ) else {
+            panic!("MultiDiscrete action space should require a typed integer adapter")
         };
         assert!(
             err.to_string()
@@ -1489,16 +1468,15 @@ env = Env()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let error = match PythonMultiBinaryActionEnv::<f32>::from_py_env(
+        let Err(error) = PythonMultiBinaryActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multibinary-scalar-budget".to_owned(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => panic!("an oversized scalar MultiBinary.n must be rejected"),
-            Err(error) => error,
+        ) else {
+            panic!("an oversized scalar MultiBinary.n must be rejected")
         };
         let message = error.to_string();
         assert!(
@@ -1548,18 +1526,15 @@ tuple_env = Env((usize_max,))
         .unwrap();
 
         let assert_rejected = |env_name: &str, env: pyo3::Py<pyo3::types::PyAny>| {
-            let error = match PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            let Err(error) = PythonMultiBinaryActionEnv::<f32>::from_py_env(
                 PythonEnvConfig {
                     env_id: format!("object-multibinary-{env_name}-dimension-budget"),
                     seed: None,
                     render_mode: RenderMode::None,
                 },
                 env,
-            ) {
-                Ok(_) => {
-                    panic!("oversized MultiBinary dimensions must be rejected before sampling")
-                }
-                Err(error) => error,
+            ) else {
+                panic!("oversized MultiBinary dimensions must be rejected before sampling")
             };
             let message = error.to_string();
             assert!(
@@ -1627,16 +1602,15 @@ bad_start_env = BadStartEnv()
         .unwrap();
 
         let env_object = locals.get_item("env").unwrap().unwrap().unbind();
-        let err = match PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multidiscrete-missing-nvec-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             env_object,
-        ) {
-            Ok(_) => panic!("MultiDiscrete action spaces without nvec should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("MultiDiscrete action spaces without nvec should be rejected")
         };
 
         let message = err.to_string();
@@ -1650,16 +1624,15 @@ bad_start_env = BadStartEnv()
         );
 
         let bad_start_env = locals.get_item("bad_start_env").unwrap().unwrap().unbind();
-        let err = match PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multidiscrete-bad-start-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             bad_start_env,
-        ) {
-            Ok(_) => panic!("negative MultiDiscrete starts should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("negative MultiDiscrete starts should be rejected")
         };
 
         let message = err.to_string();
@@ -1729,16 +1702,15 @@ multidiscrete_env = MultiDiscreteEnv()
         .unwrap();
 
         let discrete_env = locals.get_item("discrete_env").unwrap().unwrap().unbind();
-        let err = match PythonDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-discrete-failing-start-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             discrete_env,
-        ) {
-            Ok(_) => panic!("failing Discrete.start accessors should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("failing Discrete.start accessors should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1759,16 +1731,15 @@ multidiscrete_env = MultiDiscreteEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multidiscrete-failing-start-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             multidiscrete_env,
-        ) {
-            Ok(_) => panic!("failing MultiDiscrete.start accessors should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("failing MultiDiscrete.start accessors should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1835,16 +1806,15 @@ multibinary_env = MultiBinaryEnv()
         .unwrap();
 
         let discrete_env = locals.get_item("discrete_env").unwrap().unwrap().unbind();
-        let err = match PythonDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-discrete-missing-n-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             discrete_env,
-        ) {
-            Ok(_) => panic!("Discrete action spaces without n should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("Discrete action spaces without n should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1861,16 +1831,15 @@ multibinary_env = MultiBinaryEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonMultiBinaryActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonMultiBinaryActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multibinary-missing-n-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             multibinary_env,
-        ) {
-            Ok(_) => panic!("MultiBinary action spaces without n should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("MultiBinary action spaces without n should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1952,16 +1921,15 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonMultiBinaryActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonMultiBinaryActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multibinary-n-tolist-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             multibinary_env,
-        ) {
-            Ok(_) => panic!("failing MultiBinary.n tolist conversion should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("failing MultiBinary.n tolist conversion should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -1982,16 +1950,15 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multidiscrete-nvec-tolist-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             multidiscrete_nvec_env,
-        ) {
-            Ok(_) => panic!("failing MultiDiscrete.nvec tolist conversion should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("failing MultiDiscrete.nvec tolist conversion should be rejected")
         };
         let message = err.to_string();
         assert!(
@@ -2012,16 +1979,15 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
             .unwrap()
             .unwrap()
             .unbind();
-        let err = match PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+        let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "object-multidiscrete-start-tolist-context".to_string(),
                 seed: None,
                 render_mode: RenderMode::None,
             },
             multidiscrete_start_env,
-        ) {
-            Ok(_) => panic!("failing MultiDiscrete.start tolist conversion should be rejected"),
-            Err(err) => err,
+        ) else {
+            panic!("failing MultiDiscrete.start tolist conversion should be rejected")
         };
         let message = err.to_string();
         assert!(

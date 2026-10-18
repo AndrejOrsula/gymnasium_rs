@@ -75,7 +75,7 @@ mod sweep {
             .collect();
         let t = Instant::now();
         for _ in 0..k {
-            for e in envs.iter_mut() {
+            for e in &mut envs {
                 let s = e.step(push.clone()).unwrap();
                 if s.terminated {
                     e.reset().unwrap();
@@ -109,8 +109,8 @@ mod sweep {
             .obs_packed_buffer()
             .expect("resident obs lease")
             .into_handle();
-        let done = f32::from_bytes(&client.read_one_unchecked(obs)).to_vec();
-        black_box(&done);
+        let done = client.read_one_unchecked(obs);
+        black_box(f32::from_bytes(&done));
     }
 
     /// N resident lanes, K validated `step_device` steps (reusing one action lease, no per-step
@@ -173,7 +173,7 @@ mod sweep {
         t.elapsed().as_secs_f64()
     }
 
-    pub fn run<R: CubeClBackend>() {
+    pub(crate) fn run<R: CubeClBackend>() {
         // Warm up JIT + autotune (env, validation, and pack kernels) and caches before timing.
         {
             let mut warm = ResidentCartPole::<R>::new(1024, 0);
@@ -256,7 +256,7 @@ mod sweep {
             .collect();
         let t = Instant::now();
         for _ in 0..k {
-            for e in envs.iter_mut() {
+            for e in &mut envs {
                 black_box(e.step(torque.clone()).unwrap());
             }
         }

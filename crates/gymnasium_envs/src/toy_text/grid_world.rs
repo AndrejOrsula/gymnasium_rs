@@ -25,8 +25,8 @@ use crate::classic_control::contract::{
 };
 use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use crate::classic_control::{
-    DiscreteAction, Observation, extract_discrete_action, finish_spec, impl_classic_config,
-    render_frame, seeded_rng,
+    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
+    impl_classic_config, render_frame, scene_before_reset, seeded_rng, step_before_reset,
 };
 
 pub const GRID_WORLD_ID: &str = "rs/toy_text/grid_world";
@@ -130,6 +130,12 @@ impl GridWorldState {
         Self { position }
     }
 
+    /// Encodes `position` as the public `[5, 5, 5]` plane observation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `position` is outside `0..25` or
+    /// names a wall cell.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         if self.position >= CELLS.len() || CELLS[self.position] == b'#' {
             return Err(GymnasiumError::ValueError(format!(
@@ -195,6 +201,7 @@ impl Default for GridWorldConfig {
 
 impl_classic_config!(GridWorldConfig, GridWorldState, GridWorldParams);
 
+#[derive(Debug)]
 pub struct GridWorldEnv {
     cfg: GridWorldConfig,
     action_space: DiscreteSpace,
@@ -210,10 +217,23 @@ impl GridWorldEnv {
     }
 
     /// Construct a one-element action tensor: 0 up, 1 right, 2 down, 3 left.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// one-element shape, which cannot happen for a single value. The value is not
+    /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(value: usize) -> GymnasiumResult<DiscreteAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[1], vec![value])
+        discrete_action(value)
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(GRID_WORLD_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(GRID_WORLD_MAX_EPISODE_STEPS)?
@@ -308,9 +328,7 @@ impl Env for GridWorldEnv {
         let action = extract_discrete_action(&self.action_space, &action, "GridWorld")?;
         let raw = [action];
         <Self as LaneDynamics>::admit_action(&self.cfg.params, &raw)?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("GridWorld step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("GridWorld"))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &raw, &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -346,11 +364,7 @@ impl Env for GridWorldEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "GridWorld scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("GridWorld"))?;
                 Ok(draw_scene(state.position, &self.cfg.params))
             },
         )
@@ -575,6 +589,12 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     GridWorldEnv::scene_from_observation(observation, params)
 }
 
+/// Registers [`GridWorldEnv`] under [`GRID_WORLD_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`GridWorldEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<GridWorldEnv>(GridWorldEnv::spec()?)
 }
@@ -582,7 +602,6 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gymnasium_core::{Env, ParameterizedEnv};
 
     fn assert_steps_equal(a: StepReturn<GridWorldEnv>, b: StepReturn<GridWorldEnv>) {
         assert_eq!(a.observation, b.observation);

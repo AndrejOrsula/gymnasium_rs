@@ -145,6 +145,12 @@ pub struct ViewerReceiver {
 
 impl ViewerReceiver {
     /// Waits for one event for at most `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecvTimeoutError::Timeout`] if no event arrives within
+    /// `timeout`, or [`RecvTimeoutError::Disconnected`] once every
+    /// [`ViewerSink`] has been dropped and the queue is empty.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<ViewerEvent, RecvTimeoutError> {
         self.receiver.recv_timeout(timeout)
     }
@@ -193,6 +199,10 @@ impl ViewerReceiver {
 }
 
 /// Creates one bounded, non-blocking viewer channel.
+///
+/// # Errors
+///
+/// Returns [`ViewerChannelError::ZeroCapacity`] if `capacity` is zero.
 pub fn viewer_channel(capacity: usize) -> Result<(ViewerSink, ViewerReceiver), ViewerChannelError> {
     if capacity == 0 {
         return Err(ViewerChannelError::ZeroCapacity);
@@ -328,7 +338,8 @@ impl ProgressSlot {
     }
 }
 
-fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Locks `mutex`, recovering the guard when a panicking holder poisoned it.
+pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -442,7 +453,7 @@ mod tests {
     }
 
     struct DropProbe {
-        slot: Weak<Mutex<Option<Arc<DropProbe>>>>,
+        slot: Weak<Mutex<Option<Arc<Self>>>>,
         dropped: Arc<AtomicUsize>,
         dropped_unlocked: Arc<AtomicBool>,
     }

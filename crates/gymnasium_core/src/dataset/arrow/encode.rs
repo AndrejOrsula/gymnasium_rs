@@ -10,8 +10,7 @@ use crate::backend::DType;
 use crate::dataset::TrajectoryBatch;
 use crate::{GymnasiumError, GymnasiumResult};
 use arrow_array::{
-    ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
-    builder::StringBuilder,
+    ArrayRef, BooleanArray, Float64Array, RecordBatch, UInt64Array, builder::StringBuilder,
 };
 use arrow_schema::Schema;
 use std::sync::Arc;
@@ -26,15 +25,21 @@ fn string_column<S: AsRef<str>>(
     values: impl IntoIterator<Item = Option<S>>,
     max_bytes: usize,
 ) -> GymnasiumResult<ArrayRef> {
-    let values = values.into_iter().collect::<Vec<_>>();
+    let mut builder = StringBuilder::new();
     let mut bytes = 0_usize;
-    for value in values.iter().flatten() {
-        bytes = bytes
-            .checked_add(value.as_ref().len())
-            .filter(|&total| total <= max_bytes)
-            .ok_or_else(|| utf8_column_overflow(name, max_bytes))?;
+    for value in values {
+        if let Some(value) = value {
+            let value = value.as_ref();
+            bytes = bytes
+                .checked_add(value.len())
+                .filter(|&total| total <= max_bytes)
+                .ok_or_else(|| utf8_column_overflow(name, max_bytes))?;
+            builder.append_value(value);
+        } else {
+            builder.append_null();
+        }
     }
-    Ok(Arc::new(values.into_iter().collect::<StringArray>()))
+    Ok(Arc::new(builder.finish()))
 }
 
 fn utf8_column_overflow(name: &str, max_bytes: usize) -> GymnasiumError {
@@ -129,6 +134,16 @@ where
     A: DType + serde::Serialize,
     R: Copy + Into<f64>,
 {
+    /// Encodes this batch as one Arrow record batch: one reset row per episode
+    /// followed by its transition rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the dataset schema version is
+    /// unsupported, metadata or a JSON payload cannot be serialized (including a
+    /// non-finite float in a JSON column), the row count or an index overflows,
+    /// a column cannot be allocated, a JSON column exceeds Arrow's `Utf8` offset
+    /// range, or Arrow rejects the assembled columns.
     pub fn to_arrow_record_batch(&self) -> GymnasiumResult<RecordBatch> {
         self.to_arrow_record_batch_with_schema(Arc::new(arrow_schema(self)?))
     }
@@ -274,7 +289,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow_array::Array;
+    use arrow_array::{Array, StringArray};
 
     /// A JSON column holds exactly the text and nulls of `StringArray` built from one
     /// `serde_json::to_string` per cell, and keeps `string_column`'s byte accounting.
@@ -330,7 +345,12 @@ mod tests {
     #[test]
     fn a_string_column_past_the_offset_range_is_an_error_not_a_panic() {
         let values = [Some("abc".to_string()), None, Some("de".to_string())];
-        assert_eq!(string_column("info", values.clone(), 5).unwrap().len(), 3);
+        let column = string_column("info", values.clone(), 5).unwrap();
+        let column = column.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(
+            column,
+            &StringArray::from(vec![Some("abc"), None, Some("de")])
+        );
         let error = string_column("info", values, 4).unwrap_err();
         assert!(
             error.to_string().contains("`info` column exceeds"),

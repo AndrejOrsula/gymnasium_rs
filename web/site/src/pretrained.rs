@@ -4,7 +4,10 @@
 //! module only evaluates those constants; it has no runtime file, JSON, or tensor dependency.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // The format allows `tanh` layers; no shipped policy has one yet.
+#[allow(
+    dead_code,
+    reason = "the format allows `tanh` layers; no shipped policy has one yet"
+)]
 pub(crate) enum Activation {
     Relu,
     Tanh,
@@ -44,7 +47,10 @@ pub(crate) struct ObsNorm {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // Generated provenance/cost fields feed the static browser metadata JSON.
+#[allow(
+    dead_code,
+    reason = "generated provenance and cost fields feed the static browser metadata JSON"
+)]
 pub(crate) struct PretrainedPolicy {
     pub(crate) short_name: &'static str,
     pub(crate) env_id: &'static str,
@@ -109,7 +115,10 @@ impl PretrainedPolicy {
     /// Evaluate one observation without allocating. `scratch` and `action` must have the lengths
     /// returned by [`scratch_len`](Self::scratch_len) and [`action_dim`](Self::action_dim).
     /// Returns `false` for incompatible dimensions or non-finite inputs/results.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one forward pass over every supported layer and preprocessing kind"
+    )]
     pub(crate) fn act(&self, observation: &[f32], scratch: &mut [f32], action: &mut [f32]) -> bool {
         let Some(first) = self.layers.first() else {
             return false;
@@ -263,11 +272,17 @@ pub(crate) fn for_env(short_name: &str) -> Option<&'static PretrainedPolicy> {
 
 #[cfg(test)]
 #[path = "pretrained/artifact.rs"]
-#[allow(dead_code)] // policy_manifests is build-script-only; the validator is shared here.
+#[expect(
+    dead_code,
+    reason = "`policy_manifests` is build-script-only; the validator is shared here"
+)]
 mod artifact_validation;
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)] // Producer outputs and exact arithmetic must reproduce bit for bit.
+#[expect(
+    clippy::float_cmp,
+    reason = "producer outputs and exact arithmetic must reproduce bit for bit"
+)]
 mod tests {
     use super::{
         ActionRule, Activation, DenseLayer, ObsNorm, Preprocessing, PretrainedPolicy,

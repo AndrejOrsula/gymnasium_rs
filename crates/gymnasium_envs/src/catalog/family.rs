@@ -36,6 +36,7 @@ use crate::classic_control::Observation;
 /// hold this type instead of matching on [`NativeActionKind`]. Typed access
 /// stays available through [`Self::as_discrete`]/[`Self::as_continuous`] or by
 /// matching the variants.
+#[derive(Debug)]
 pub enum AnyNativeFamilyEnv {
     /// A discrete-action catalog environment.
     Discrete(AnyNativeEnv),
@@ -97,6 +98,11 @@ impl AnyNativeFamilyEnv {
         }
     }
 
+    /// Reset the wrapped environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's [`Env::reset`].
     pub fn reset(&mut self) -> GymnasiumResult<DynResetReturn<Observation>> {
         match self {
             Self::Discrete(env) => env.reset().map(dyn_reset),
@@ -106,6 +112,10 @@ impl AnyNativeFamilyEnv {
 
     /// Reset with explicit options (a seed, reset-time parameter writes, an
     /// initial state); see [`Env::reset_with`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's [`Env::reset_with`].
     pub fn reset_with(
         &mut self,
         options: ResetOptions,
@@ -124,6 +134,13 @@ impl AnyNativeFamilyEnv {
     /// so encoding, admission and their errors are exactly those of stepping
     /// the typed family directly. An action of the other family is a
     /// `TypeError` and steps nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::TypeError`] if `action` belongs to the other action family.
+    /// Otherwise propagates errors from [`AnyNativeEnv::discrete_action`] or
+    /// [`AnyNativeContinuousEnv::continuous_action_values`] (a value count that does not match the
+    /// action shape) and from the wrapped environment's [`Env::step`].
     pub fn step_action(
         &mut self,
         action: NativeFamilyAction,
@@ -152,6 +169,11 @@ impl AnyNativeFamilyEnv {
     /// Discrete spaces draw a uniform index and continuous boxes draw a
     /// uniform in-bounds vector, so a fixed seed replays the same action stream
     /// as sampling the typed family directly.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`SpaceSampleUniform::sample`] and from the wrapped environment's
+    /// [`Env::step`].
     pub fn step_sampled(
         &mut self,
         rng: &mut StdRng,
@@ -168,6 +190,11 @@ impl AnyNativeFamilyEnv {
         }
     }
 
+    /// Render one frame of the wrapped environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's [`Env::render`].
     pub fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         match self {
             Self::Discrete(env) => env.render(),
@@ -176,6 +203,11 @@ impl AnyNativeFamilyEnv {
     }
 
     /// Render one frame and convert it to text; see [`AnyNativeEnv::render_text`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`AnyNativeEnv::render_text`] or
+    /// [`AnyNativeContinuousEnv::render_text`].
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
         match self {
             Self::Discrete(env) => env.render_text(),
@@ -202,6 +234,11 @@ impl AnyNativeFamilyEnv {
     }
 
     /// Write the named parameters, leaving the rest alone.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`AnyNativeEnv::set_params_map`] or
+    /// [`AnyNativeContinuousEnv::set_params_map`].
     pub fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
         match self {
             Self::Discrete(env) => env.set_params_map(map),
@@ -210,6 +247,11 @@ impl AnyNativeFamilyEnv {
     }
 
     /// Write parameters from the `name=value` text form a command line carries.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`AnyNativeEnv::set_params_text`] or
+    /// [`AnyNativeContinuousEnv::set_params_text`].
     pub fn set_params_text(&mut self, text: &str) -> GymnasiumResult<()> {
         match self {
             Self::Discrete(env) => env.set_params_text(text),
@@ -225,6 +267,11 @@ impl AnyNativeFamilyEnv {
         }
     }
 
+    /// Close the wrapped environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped environment's [`Env::close`].
     pub fn close(&mut self) -> GymnasiumResult<()> {
         match self {
             Self::Discrete(env) => env.close(),
@@ -282,6 +329,7 @@ where
 /// Sync vector over Rust-native environments of either action family, driven
 /// by per-worker sampled actions or, through its typed variants, by batched
 /// actions the caller chose. The vector counterpart of [`AnyNativeFamilyEnv`].
+#[derive(Debug)]
 pub enum AnyNativeFamilyVectorEnv {
     /// A discrete-action catalog vector.
     Discrete(AnyNativeVectorEnv),
@@ -291,6 +339,7 @@ pub enum AnyNativeFamilyVectorEnv {
 
 /// Reset result of an [`AnyNativeFamilyVectorEnv`], keeping the typed family
 /// return so no field is copied.
+#[derive(Debug)]
 pub enum NativeFamilyVectorReset {
     Discrete(VectorResetReturn<AnyNativeVectorEnv>),
     Continuous(VectorResetReturn<AnyNativeContinuousVectorEnv>),
@@ -326,6 +375,7 @@ impl NativeFamilyVectorReset {
 
 /// Step result of an [`AnyNativeFamilyVectorEnv`], keeping the typed family
 /// return so no field is copied.
+#[derive(Debug)]
 pub enum NativeFamilyVectorStep {
     Discrete(VectorStepReturn<AnyNativeVectorEnv>),
     Continuous(VectorStepReturn<AnyNativeContinuousVectorEnv>),
@@ -366,6 +416,10 @@ impl NativeFamilyVectorStep {
 
     /// Classify every worker after one whole-return validation pass; see
     /// [`VectorStepReturn::worker_steps`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`VectorStepReturn::worker_steps`].
     pub fn worker_steps(&self, expected: usize) -> GymnasiumResult<Vec<VectorWorkerStep>> {
         match self {
             Self::Discrete(step) => step.worker_steps(expected),
@@ -444,6 +498,11 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Reset the wrapped vector with `options`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped vector's [`VectorEnv::reset`].
     pub fn reset(
         &mut self,
         options: VectorResetOptions,
@@ -459,6 +518,13 @@ impl AnyNativeFamilyVectorEnv {
     ///
     /// `rngs` must yield exactly [`Self::num_envs`] generators; a mismatch is
     /// rejected before any sampling or stepping.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `rngs` does not yield exactly
+    /// [`Self::num_envs`] generators. Otherwise propagates errors from
+    /// [`SpaceSampleUniform::sample`], from batching the sampled actions with
+    /// [`gymnasium_core::batch_tensors`], and from the wrapped vector's [`VectorEnv::step`].
     pub fn step_sampled_per_worker<'rng>(
         &mut self,
         rngs: impl IntoIterator<Item = &'rng mut StdRng>,
@@ -486,6 +552,11 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Render one frame per worker.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped vector's [`VectorEnv::render`].
     pub fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
         match self {
             Self::Discrete(env) => env.render(),
@@ -495,6 +566,11 @@ impl AnyNativeFamilyVectorEnv {
 
     /// Render one frame per worker and convert each to text; see
     /// [`AnyNativeVectorEnv::render_texts`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`AnyNativeVectorEnv::render_texts`] or
+    /// [`AnyNativeContinuousVectorEnv::render_texts`].
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
         match self {
             Self::Discrete(env) => env.render_texts(),
@@ -512,6 +588,11 @@ impl AnyNativeFamilyVectorEnv {
     }
 
     /// One lane's parameters, by canonical name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `worker_index` is not below
+    /// [`Self::num_envs`].
     pub fn worker_params_map(
         &self,
         worker_index: usize,
@@ -523,6 +604,11 @@ impl AnyNativeFamilyVectorEnv {
     }
 
     /// Retarget one lane, leaving every other lane's level untouched.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`AnyNativeVectorEnv::set_worker_params_map`] or
+    /// [`AnyNativeContinuousVectorEnv::set_worker_params_map`].
     pub fn set_worker_params_map(
         &mut self,
         worker_index: usize,
@@ -535,6 +621,11 @@ impl AnyNativeFamilyVectorEnv {
     }
 
     /// Give every lane the same parameters.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`AnyNativeVectorEnv::set_all_params_map`] or
+    /// [`AnyNativeContinuousVectorEnv::set_all_params_map`].
     pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
         match self {
             Self::Discrete(env) => env.set_all_params_map(map),
@@ -550,6 +641,11 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Close every worker of the wrapped vector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the wrapped vector's [`VectorEnv::close`].
     pub fn close(&mut self) -> GymnasiumResult<()> {
         match self {
             Self::Discrete(env) => env.close(),
@@ -570,6 +666,13 @@ where
 impl NativeEnvCatalog {
     /// Construct a scalar environment of whichever action family the ID
     /// registers, for consumers that drive it with sampled actions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] if `cfg.env_id()` names a
+    /// resident-only row, and [`GymnasiumError::ValueError`] if it is neither a registered ID nor
+    /// an alias. Otherwise propagates errors from [`Self::make_discrete`] or
+    /// [`Self::make_continuous`], whichever the row's action family selects.
     pub fn make_family(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeFamilyEnv> {
         match self.host_action_kind(cfg.env_id())? {
             NativeActionKind::Discrete => self.make_discrete(cfg).map(AnyNativeFamilyEnv::Discrete),
@@ -581,6 +684,13 @@ impl NativeEnvCatalog {
 
     /// Construct a sync vector of whichever action family the ID registers,
     /// for consumers that drive it with sampled actions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::UnsupportedEnvironmentCapability`] if `cfg.env_id()` names a
+    /// resident-only row, and [`GymnasiumError::ValueError`] if it is neither a registered ID nor
+    /// an alias. Otherwise propagates errors from [`Self::make_discrete_vector`] or
+    /// [`Self::make_continuous_vector`], whichever the row's action family selects.
     pub fn make_family_vector(
         &self,
         cfg: NativeVectorEnvConfig,
@@ -605,7 +715,7 @@ impl NativeEnvCatalog {
 
 #[cfg(test)]
 mod tests {
-    use gymnasium_core::{GymnasiumError, ResetOptions, TensorLike, VectorResetOptions};
+    use gymnasium_core::TensorLike;
 
     use super::*;
 

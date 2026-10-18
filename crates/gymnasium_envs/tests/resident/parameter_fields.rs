@@ -53,7 +53,7 @@ type MountainCar = ResidentMountainCarContinuous<Rt>;
 type PointMass = ResidentPointMass<Rt>;
 
 fn client() -> ComputeClient<Rt> {
-    Rt::client(&Default::default())
+    Rt::client(&Dev::default())
 }
 
 fn read_f32(handle: Handle) -> Vec<f32> {
@@ -382,7 +382,7 @@ fn pendulum_expected_live(initial: &[f32], params: PendulumParams, action_value:
     let max_speed = values[PENDULUM_IDX_MAX_SPEED];
     let max_torque = values[PENDULUM_IDX_MAX_TORQUE];
     let mut expected = Vec::with_capacity(initial.len());
-    for obs in initial.chunks_exact(3) {
+    for obs in initial.as_chunks::<3>().0 {
         let theta = obs[1].atan2(obs[0]);
         let theta_dot = obs[2];
         let torque = clamp(action_value, -max_torque, max_torque);
@@ -485,7 +485,9 @@ fn pendulum_dynamic_fields_reach_the_kernel_independently() {
     }
     assert!(
         default_reset
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .any(|obs| (obs[0] - 1.0).abs() > 1.0e-5 || obs[1].abs() > 1.0e-5),
         "reset_theta_bound must affect the reset angle"
     );
@@ -499,7 +501,9 @@ fn pendulum_dynamic_fields_reach_the_kernel_independently() {
     }
     assert!(
         default_reset
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .any(|obs| obs[2].abs() > 1.0e-5),
         "reset_thetadot_bound must affect the reset velocity"
     );
@@ -598,7 +602,7 @@ fn point_mass_expected_step(state: &[f32], params: PointMassParams, action_value
     let ax_high = values[POINT_MASS_IDX_ACTION_HIGH_X];
     let ay_high = values[POINT_MASS_IDX_ACTION_HIGH_Y];
     let mut expected = Vec::with_capacity(state.len());
-    for lane in state.chunks_exact(4) {
+    for lane in state.as_chunks::<4>().0 {
         let x = lane[0];
         let y = lane[1];
         let vx = lane[2];
@@ -836,7 +840,7 @@ fn mountain_car_expected_step(
     let max_action = values[MCC_IDX_MAX_ACTION];
     let force = clamp(action_value, min_action, max_action);
     let mut expected = Vec::with_capacity(state.len());
-    for lane in state.chunks_exact(2) {
+    for lane in state.as_chunks::<2>().0 {
         let position = lane[0];
         let velocity = lane[1];
         let newvel0 = velocity + force * power - gravity * (3.0_f32 * position).cos();

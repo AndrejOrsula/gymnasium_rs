@@ -97,17 +97,16 @@ gym.register(
 )
 "#,
     );
-    let marker = module_dir.join("closed.txt");
+    let marker = module_dir.path().join("closed.txt");
     let env_id = format!("{module_name}:CloseTracked-v0");
 
     let output = gymnasium_with_pythonpath_and_env(
         &["check", &env_id, "--seed", "3"],
-        &module_dir,
+        module_dir.path(),
         "GYMNASIUM_RS_CLOSE_MARKER",
         &marker,
     );
     let close_calls = std::fs::read_to_string(&marker).unwrap_or_default();
-    std::fs::remove_dir_all(module_dir).unwrap();
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert_eq!(close_calls, "closed\n");
@@ -158,9 +157,8 @@ gym.register(
     );
     let env_id = format!("{module_name}:BadObservation-v0");
 
-    let output = gymnasium_with_pythonpath(&["check", &env_id, "--seed", "3"], &module_dir);
+    let output = gymnasium_with_pythonpath(&["check", &env_id, "--seed", "3"], module_dir.path());
 
-    std::fs::remove_dir_all(module_dir).unwrap();
     assert!(!output.status.success(), "stdout: {}", stdout(&output));
     let stderr = stderr(&output);
     assert!(stderr.contains("observation_space"), "stderr: {stderr}");
@@ -283,9 +281,8 @@ gym.register(
             "--seed",
             "3",
         ],
-        &module_dir,
+        module_dir.path(),
     );
-    std::fs::remove_dir_all(module_dir).unwrap();
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);

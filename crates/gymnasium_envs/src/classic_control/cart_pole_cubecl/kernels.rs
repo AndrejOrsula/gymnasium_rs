@@ -20,7 +20,10 @@ pub(super) const CARTPOLE_CUBE_BLOCK: u32 = 64;
 /// compile-time-derived constants (`1.0+0.1==1.1`, `0.1*0.5==0.05` in f64).
 #[cfg(feature = "cubecl-cpu")]
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 pub(super) fn cartpole_step_kernel(
     in_x: &Array<f64>,
     in_x_dot: &Array<f64>,
@@ -76,7 +79,10 @@ pub(super) fn cartpole_step_kernel(
 /// determinism contract (GPU is seed-stable + within-tolerance, not bit-exact).
 #[cfg(feature = "cubecl-wgpu")]
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 pub(super) fn cartpole_step_kernel_f32(
     in_x: &Array<f32>,
     in_x_dot: &Array<f32>,
@@ -129,7 +135,10 @@ pub(super) fn cartpole_step_kernel_f32(
 /// [`super::ResidentCartPole`].
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a CubeCL kernel binds each buffer as its own argument"
+)]
 pub(super) fn cartpole_autoreset_step(
     in_state: &Array<f32>,
     in_action: &Array<u32>,

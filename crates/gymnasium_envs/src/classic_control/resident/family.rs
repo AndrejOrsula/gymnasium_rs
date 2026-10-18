@@ -151,10 +151,9 @@ pub(in crate::classic_control) fn try_reset_device<F: ResidentFamily>(
         };
         env.launch_step_handle(reset_actions)
     });
-    match result {
-        Ok(_) => Ok(()),
-        Err(source) => Err(env.core_mut().reset_failure(source)),
-    }
+    result
+        .map(drop)
+        .map_err(|source| env.core_mut().reset_failure(source))
 }
 
 /// Mint the typed `f32` lease over a freshly produced output buffer, gated as a render.
@@ -255,7 +254,12 @@ pub(in crate::classic_control) fn step_host_discrete_actions<F: ResidentFamily>(
             actions.len()
         )));
     }
-    let lease = super::upload_action_lease_u32(actions, env.core().device())?;
+    let lease = super::upload_action_lease(
+        actions,
+        vec![actions.len()],
+        DeviceDType::U32,
+        env.core().device(),
+    )?;
     step_device(env, lease)
 }
 
@@ -276,12 +280,10 @@ pub(in crate::classic_control) unsafe fn step_device_unchecked<F: ResidentFamily
         let step = env.launch_step_handle(action.into_handle())?;
         env.attach_observation(step)
     });
-    match result {
-        Ok(step) => Ok(step),
-        Err(source) => Err(env
-            .core_mut()
-            .poisoned_failure(EnvironmentOperation::Step, source)),
-    }
+    result.map_err(|source| {
+        env.core_mut()
+            .poisoned_failure(EnvironmentOperation::Step, source)
+    })
 }
 
 /// Read the packed `[N, width]` resident state back for a host view, gated as a render.
@@ -304,17 +306,23 @@ pub(in crate::classic_control) fn state_values<R: CubeClBackend>(
 /// a retargeted lane is drawn as the world it simulates.
 ///
 /// The rows are split at the decoder's width, so the decode error is a guard, not a path.
-pub(in crate::classic_control) fn lane_scenes<'a, R: CubeClBackend, P: EnvParams, S>(
+pub(in crate::classic_control) fn lane_scenes<'a, R, P, S, Row>(
     core: &ResidentCore<R>,
     label: &str,
     width: usize,
-    rows: impl IntoIterator<Item = &'a [f32]>,
+    rows: impl IntoIterator<Item = &'a Row>,
     decode: fn(&[f32]) -> Option<S>,
     draw: fn(S, &P) -> Scene,
-) -> GymnasiumResult<Vec<Scene>> {
+) -> GymnasiumResult<Vec<Scene>>
+where
+    R: CubeClBackend,
+    P: EnvParams,
+    Row: AsRef<[f32]> + ?Sized + 'a,
+{
     rows.into_iter()
         .enumerate()
         .map(|(lane, row)| {
+            let row = row.as_ref();
             let params = P::from_values(&core.lane_params_f64(lane)?)?;
             let state = decode(row).ok_or_else(|| {
                 GymnasiumError::ValueError(format!(

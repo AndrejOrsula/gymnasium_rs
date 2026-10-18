@@ -68,7 +68,7 @@ pub(super) fn format_arrow_summary(path: &Path, summary: &gymnasium::ArrowIpcSum
     let _ = writeln!(
         &mut rendered,
         "dataset: {}",
-        escape_terminal_text(&path.display().to_string())
+        escape_terminal_text(&path.to_string_lossy())
     );
     let _ = writeln!(&mut rendered, "format: arrow_ipc");
     let _ = writeln!(&mut rendered, "schema: {}", escape_terminal_text(schema));
@@ -166,10 +166,10 @@ where
     // conflict and is reported, never retried as a copy.
     let values = match tensor.with_host_read(preview) {
         Ok(Some(rendered)) => rendered,
-        Ok(None) => tensor
-            .to_vec()
-            .map(|values| preview(&values))
-            .unwrap_or_else(|err| unavailable_tensor_values(&err)),
+        Ok(None) => tensor.to_vec().map_or_else(
+            |err| unavailable_tensor_values(&err),
+            |values| preview(&values),
+        ),
         Err(err) => unavailable_tensor_values(&err),
     };
 

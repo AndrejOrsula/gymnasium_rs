@@ -113,7 +113,9 @@ fn point_mass_action_space_reports_per_dim_differing_bounds() {
             assert_eq!(low_0, -high_0);
             assert_eq!(low_1, -high_1);
         }
-        other => panic!("PointMass must declare independent per-dim bounds, got {other:?}"),
+        other @ BoxBounds::Identical(_) => {
+            panic!("PointMass must declare independent per-dim bounds, got {other:?}")
+        }
     }
 
     let pendulum = catalog
@@ -123,7 +125,9 @@ fn point_mass_action_space_reports_per_dim_differing_bounds() {
         BoxBounds::Identical((low, high)) => {
             assert_eq!((*low, *high), (-2.0, 2.0));
         }
-        other => panic!("the 1-dim contrast env keeps a single identical bound pair: {other:?}"),
+        other @ BoxBounds::Independent(_) => {
+            panic!("the 1-dim contrast env keeps a single identical bound pair: {other:?}")
+        }
     }
 }
 
@@ -481,8 +485,7 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
         let mut too_few = [rand::rngs::StdRng::seed_from_u64(1)];
         let error = vector
             .step_sampled_per_worker(too_few.iter_mut())
-            .err()
-            .expect("one RNG for two workers must be rejected");
+            .expect_err("one RNG for two workers must be rejected");
         assert!(error.to_string().contains("one RNG per worker"), "{error}");
 
         let mut rngs = [

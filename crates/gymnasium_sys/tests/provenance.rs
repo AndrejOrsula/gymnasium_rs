@@ -5,7 +5,10 @@
 //! Python, Gymnasium, or a generator build.
 
 // The shared module is compiled per target; each target uses a subset.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the shared module is compiled per target and each target uses a subset"
+)]
 #[path = "../examples/generate_registration/provenance.rs"]
 mod provenance;
 
@@ -205,5 +208,110 @@ fn dirty_generator_checkout_is_not_the_pinned_revision() {
     assert!(
         error.contains("-dirty-fnv1a64-"),
         "error should show the fingerprinted dirty revision, got: {error}"
+    );
+}
+
+#[test]
+fn clean_generator_identity_is_exactly_head() {
+    let dir = TestDir::fresh("clean_identity");
+    let checkout = dir.path().join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "--quiet"]);
+    git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
+    let head = Command::new("git")
+        .args(["-C", checkout.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+
+    assert_eq!(
+        GeneratorLocation::Checkout {
+            manifest_path: checkout.join("Cargo.toml"),
+        }
+        .resolve_revision()
+        .unwrap(),
+        head
+    );
+}
+
+#[test]
+fn dirty_untracked_content_changes_identity_at_fixed_path() {
+    let dir = TestDir::fresh("untracked_content");
+    let checkout = dir.path().join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "--quiet"]);
+    git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
+    let untracked = checkout.join("local.rs");
+    fs::write(&untracked, b"first contents").unwrap();
+    let generator = || GeneratorLocation::Checkout {
+        manifest_path: checkout.join("Cargo.toml"),
+    };
+    let first = generator().resolve_revision().unwrap();
+    fs::write(&untracked, b"other contents").unwrap();
+    let second = generator().resolve_revision().unwrap();
+
+    assert_ne!(
+        first, second,
+        "untracked bytes must participate in dirty identity"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn untracked_symlink_is_fingerprinted_without_reading_its_target() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::fresh("untracked_symlink");
+    let checkout = dir.path().join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "--quiet"]);
+    git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
+    let first_target = dir.path().join("outside-first");
+    let second_target = dir.path().join("outside-second");
+    fs::write(&first_target, b"first external contents").unwrap();
+    fs::write(&second_target, b"second external contents").unwrap();
+    let link = checkout.join("external-link");
+    symlink(&first_target, &link).unwrap();
+
+    let generator = || GeneratorLocation::Checkout {
+        manifest_path: checkout.join("Cargo.toml"),
+    };
+    let initial = generator().resolve_revision().unwrap();
+    fs::write(&first_target, b"changed external contents").unwrap();
+    let unchanged_link_text = generator().resolve_revision().unwrap();
+    assert_eq!(
+        initial, unchanged_link_text,
+        "symlink target contents must not be read or fingerprinted"
+    );
+
+    fs::remove_file(&link).unwrap();
+    symlink(&second_target, &link).unwrap();
+    let changed_link_text = generator().resolve_revision().unwrap();
+    assert_ne!(
+        initial, changed_link_text,
+        "symlink target text must participate in the fingerprint"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_untracked_name_is_fingerprinted() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let dir = TestDir::fresh("non_utf8_name");
+    let checkout = dir.path().join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "--quiet"]);
+    git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
+    let name = std::ffi::OsString::from_vec(b"local-\xff.rs".to_vec());
+    fs::write(checkout.join(name), b"byte path").unwrap();
+
+    assert!(
+        GeneratorLocation::Checkout {
+            manifest_path: checkout.join("Cargo.toml"),
+        }
+        .resolve_revision()
+        .unwrap()
+        .contains("-dirty-fnv1a64-")
     );
 }

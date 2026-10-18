@@ -32,13 +32,12 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
     CliError, CliResult,
-    formatting::escape_terminal_text,
     picture::{color_mode, pixel_mode, rasterize_scene},
 };
 
 use super::{
     ViewOptions,
-    support::{render_interval, tile_seed},
+    support::{render_interval, tile_seed, tile_title},
 };
 
 /// Frames per second a resident view falls back to.
@@ -137,60 +136,29 @@ impl<R: CubeClBackend> ResidentEnv<R> {
     ///
     /// Each lane's view is a [`TileVisual`], owned by the app because a tile borrows it.
     fn lane_views(&self, render: Option<ViewRender>) -> CliResult<Vec<TileVisual>> {
-        let views: Vec<TileVisual> = match self {
-            Self::Acrobot(env) => env
-                .lane_scenes()?
-                .into_iter()
-                .map(TileVisual::Scene)
-                .collect(),
-            Self::Flappy(env) if render == Some(ViewRender::Scene) => env
-                .lane_scenes()?
-                .into_iter()
-                .map(TileVisual::Scene)
-                .collect(),
-            Self::Flappy(env) => env
-                .render_frames()?
-                .into_iter()
-                .map(|frame| TileVisual::Frame(Box::new(frame)))
-                .collect(),
-            Self::CartPole(env) => env
-                .lane_scenes()?
-                .into_iter()
-                .map(TileVisual::Scene)
-                .collect(),
-            Self::Pendulum(env) => env
-                .lane_scenes()?
-                .into_iter()
-                .map(TileVisual::Scene)
-                .collect(),
-            Self::MountainCar(env) => env
-                .lane_scenes()?
-                .into_iter()
-                .map(TileVisual::Scene)
-                .collect(),
-            Self::MountainCarContinuous(env) => env
-                .lane_scenes()?
-                .into_iter()
-                .map(TileVisual::Scene)
-                .collect(),
-            Self::PointMass(env) => env
-                .lane_scenes()?
-                .into_iter()
-                .map(TileVisual::Scene)
-                .collect(),
+        let scenes = match self {
+            Self::Acrobot(env) => env.lane_scenes()?,
+            Self::Flappy(env) if render == Some(ViewRender::Scene) => env.lane_scenes()?,
+            Self::Flappy(env) => {
+                return Ok(env
+                    .render_frames()?
+                    .into_iter()
+                    .map(|frame| TileVisual::Frame(Box::new(frame)))
+                    .collect());
+            }
+            Self::CartPole(env) => env.lane_scenes()?,
+            Self::Pendulum(env) => env.lane_scenes()?,
+            Self::MountainCar(env) => env.lane_scenes()?,
+            Self::MountainCarContinuous(env) => env.lane_scenes()?,
+            Self::PointMass(env) => env.lane_scenes()?,
         };
         if render == Some(ViewRender::Rgb) {
-            return views
-                .into_iter()
-                .map(|view| match view {
-                    TileVisual::Scene(scene) => {
-                        Ok(TileVisual::Frame(Box::new(rasterize_scene(&scene)?)))
-                    }
-                    view => Ok(view),
-                })
+            return scenes
+                .iter()
+                .map(|scene| Ok(TileVisual::Frame(Box::new(rasterize_scene(scene)?))))
                 .collect();
         }
-        Ok(views)
+        Ok(scenes.into_iter().map(TileVisual::Scene).collect())
     }
 
     /// One step with a fresh random action per lane, drawn from the lane's own stream.
@@ -239,10 +207,8 @@ fn continuous_actions<E: ResidentContinuousEnv<R>, R: CubeClBackend>(
     rngs: &mut [StdRng],
 ) -> Vec<f32> {
     let mut actions = Vec::with_capacity(rngs.len() * E::ACT_DIM);
-    for rng in rngs.iter_mut() {
-        for dim in 0..E::ACT_DIM {
-            let low = E::ACTION_LOW_PER_DIM[dim];
-            let high = E::ACTION_HIGH_PER_DIM[dim];
+    for rng in rngs {
+        for (&low, &high) in E::ACTION_LOW_PER_DIM.iter().zip(E::ACTION_HIGH_PER_DIM) {
             actions.push(rng.random_range(low..=high));
         }
     }
@@ -281,9 +247,7 @@ impl<R: CubeClBackend> ResidentLiveApp<R> {
             .collect::<CliResult<Vec<_>>>()?;
         let views = env.lane_views(options.render)?;
         Ok(Self {
-            titles: (0..lanes)
-                .map(|index| escape_terminal_text(&format!("{env_id} #{index}")))
-                .collect(),
+            titles: (0..lanes).map(|index| tile_title(env_id, index)).collect(),
             env,
             rngs,
             views,
@@ -374,7 +338,7 @@ pub(super) fn render_headless_resident_view<R: CubeClBackend>(
     env.reset()?;
     let views = env.lane_views(options.render)?;
     let titles = (0..lanes)
-        .map(|index| escape_terminal_text(&format!("{env_id} #{index}")))
+        .map(|index| tile_title(env_id, index))
         .collect::<Vec<_>>();
     let tiles = titles
         .iter()

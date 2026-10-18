@@ -41,10 +41,10 @@ pub(crate) fn stream_client<R: CubeClBackend>(
     // `StreamId::current()` to choose the stream a client call queues on (`client.rs:85`); every
     // server call takes that id explicitly. The device channel also forwards the calling thread's
     // id to its device thread, but no server code reads it there: neither the WGPU nor the CPU
-    // server, nor the shared multi-stream scheduler, calls `StreamId::current()`. The one client call that reads
-    // the current stream itself is `memory_persistent_allocation`, which this crate never calls.
-    // Pinning is therefore the same as making every call from the thread `stream` belongs to, as
-    // the safe `StreamId::executes` also allows.
+    // server, nor the shared multi-stream scheduler, calls `StreamId::current()`. The one client
+    // call that reads the current stream itself is `memory_persistent_allocation`, which this crate
+    // never calls. Pinning is therefore the same as making every call from the thread `stream`
+    // belongs to, as the safe `StreamId::executes` also allows.
     unsafe { client.set_stream(stream) };
     client
 }
@@ -90,7 +90,7 @@ pub(crate) fn validate_f32_buffer(
     label: &str,
 ) -> GymnasiumResult<()> {
     let elements = validate_launch_elements(num_envs, elements_per_env, label)?;
-    validate_buffer_bytes(elements, core::mem::size_of::<f32>(), label)?;
+    validate_buffer_bytes(elements, size_of::<f32>(), label)?;
     Ok(())
 }
 

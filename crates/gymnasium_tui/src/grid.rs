@@ -143,6 +143,10 @@ struct GridShape {
 }
 
 fn choose_layout(tiles: &[EnvTile<'_>], area: Rect) -> Option<GridShape> {
+    // Normal terminal widths are searched globally. Extreme synthetic widths
+    // use a bounded coarse pass followed by exhaustive local refinement.
+    const EXHAUSTIVE_CANDIDATE_SPAN: usize = 4_096;
+
     let tile_count = tiles.len();
     if tile_count == 0 {
         return None;
@@ -175,9 +179,6 @@ fn choose_layout(tiles: &[EnvTile<'_>], area: Rect) -> Option<GridShape> {
     let mut best = baseline;
     let mut best_score = layout_aspect_error(area, baseline, tiles);
 
-    // Normal terminal widths are searched globally. Extreme synthetic widths
-    // use a bounded coarse pass followed by exhaustive local refinement.
-    const EXHAUSTIVE_CANDIDATE_SPAN: usize = 4_096;
     let candidate_span = max_columns.saturating_sub(min_columns);
     if candidate_span <= EXHAUSTIVE_CANDIDATE_SPAN {
         for columns in min_columns..=max_columns {
@@ -310,22 +311,9 @@ fn layout_aspect_error(area: Rect, shape: GridShape, tiles: &[EnvTile<'_>]) -> f
     total / f64::from(scene_count.max(1))
 }
 
-fn ceil_sqrt(value: usize) -> usize {
-    if value <= 1 {
-        return value;
-    }
-
-    let mut low = 1;
-    let mut high = value;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if middle >= value.div_ceil(middle) {
-            high = middle;
-        } else {
-            low = middle.saturating_add(1);
-        }
-    }
-    low
+pub(crate) fn ceil_sqrt(value: usize) -> usize {
+    let root = value.isqrt();
+    if root * root < value { root + 1 } else { root }
 }
 
 fn grid_cell(area: Rect, shape: GridShape, column: usize, row: usize) -> Rect {

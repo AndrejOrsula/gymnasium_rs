@@ -272,10 +272,10 @@ fn check_arrow_string_columns(
 }
 
 /// Per-episode scan state for the Arrow row validator.
-struct EpisodeRowScan {
+struct EpisodeRowScan<'a> {
     episode_index: u64,
     worker_index: Option<u64>,
-    auto_reset_mode: String,
+    auto_reset_mode: &'a str,
     continuity: EpisodeContinuity,
     next_step_index: u64,
 }
@@ -331,7 +331,7 @@ pub(super) fn count_rows(
             )
         })?;
     let mut episode_count: u64 = 0;
-    let mut current: Option<EpisodeRowScan> = None;
+    let mut current: Option<EpisodeRowScan<'_>> = None;
 
     for row_index in 0..batch.num_rows() {
         let mut json_budget = JsonBudget::default();
@@ -418,7 +418,7 @@ pub(super) fn count_rows(
                 current = Some(EpisodeRowScan {
                     episode_index,
                     worker_index,
-                    auto_reset_mode: auto_reset_mode.to_string(),
+                    auto_reset_mode,
                     continuity: EpisodeContinuity::new(&reset_shape),
                     next_step_index: 0,
                 });

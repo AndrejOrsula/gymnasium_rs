@@ -27,6 +27,13 @@ where
     /// ([`MutationDisposition::Unchanged`]). A full reset (no explicit mask) is an intentional
     /// global restart and is never rejected. Semantically legal double resets remain available
     /// through plain [`VectorEnv::reset`], whose behavior is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::Reset`] with
+    /// [`MutationDisposition::Unchanged`], wrapping [`GymnasiumError::EnvLifecycleError`], when a
+    /// correctly sized `reset_mask` selects a lane the previous step autoreset. Otherwise
+    /// propagates errors from [`VectorEnv::reset`].
     pub fn reset_checked(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>>
     where
         E: Env<InfoType = Info>,
@@ -181,7 +188,7 @@ where
     {
         let num_envs = self.num_envs();
         let (reset_mask, worker_options) = plan.into_parts();
-        let mut reset_infos = (0..num_envs).map(|_| None).collect::<Vec<_>>();
+        let mut reset_infos = vec![None; num_envs];
         let mut reset_observations = (0..num_envs).map(|_| None).collect::<Vec<_>>();
         // Parameter commits performed by the preparation seam already occupy this prefix.
 

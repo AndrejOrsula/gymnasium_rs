@@ -95,17 +95,15 @@ fn discrete_actions(n: usize, mix: &mut Mix, lanes: usize) -> Vec<usize> {
 }
 
 fn continuous_actions(bounds: &[(f32, f32)], mix: &mut Mix, lanes: usize, scale: f32) -> Vec<f32> {
-    (0..lanes)
-        .flat_map(|_| {
-            bounds
-                .iter()
-                .map(|(low, high)| {
-                    let mid = 0.5 * (low + high);
-                    let half = 0.5 * (high - low) * scale;
-                    let unit = mix.unit();
-                    (mid - half + 2.0 * half * unit).clamp(mid - half, mid + half)
-                })
-                .collect::<Vec<_>>()
+    bounds
+        .iter()
+        .cycle()
+        .take(lanes * bounds.len())
+        .map(|(low, high)| {
+            let mid = 0.5 * (low + high);
+            let half = 0.5 * (high - low) * scale;
+            let unit = mix.unit();
+            (mid - half + 2.0 * half * unit).clamp(mid - half, mid + half)
         })
         .collect()
 }

@@ -28,6 +28,7 @@ use gymnasium_core::{
 };
 
 use super::contract::MAGNITUDE_MAX;
+use super::f64_param_values;
 
 /// Defaults, kept as named constants so the schema, the struct, and the kernels cannot drift.
 pub(crate) const DEFAULT_GRAVITY: f64 = 0.5;
@@ -174,26 +175,13 @@ impl EnvParams for FlappyParams {
         Self::default()
     }
 
-    fn to_values(&self) -> Vec<f64> {
-        vec![
-            self.gravity,
-            self.flap_velocity,
-            self.scroll_speed,
-            self.gap_half_height,
-            self.gap_draw_low,
-            self.gap_draw_span,
-        ]
-    }
-
-    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
-        Ok(Self {
-            gravity: values[IDX_GRAVITY],
-            flap_velocity: values[IDX_FLAP_VELOCITY],
-            scroll_speed: values[IDX_SCROLL_SPEED],
-            gap_half_height: values[IDX_GAP_HALF_HEIGHT],
-            gap_draw_low: values[IDX_GAP_DRAW_LOW],
-            gap_draw_span: values[IDX_GAP_DRAW_SPAN],
-        })
+    f64_param_values! {
+        gravity => IDX_GRAVITY,
+        flap_velocity => IDX_FLAP_VELOCITY,
+        scroll_speed => IDX_SCROLL_SPEED,
+        gap_half_height => IDX_GAP_HALF_HEIGHT,
+        gap_draw_low => IDX_GAP_DRAW_LOW,
+        gap_draw_span => IDX_GAP_DRAW_SPAN,
     }
 
     fn validate(&self) -> GymnasiumResult<()> {

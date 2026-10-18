@@ -21,7 +21,8 @@
 //!   (`run_resident_view`), and the deterministic headless grid renderer
 //!   (`render_headless_view`).
 //! - `support` — cross-family policy helpers: deterministic per-tile seeding
-//!   (`tile_seed`), render-output-to-visual lowering (`visual_for`,
+//!   (`tile_seed`), escaped tile titles (`tile_title`), the scalar/vector live
+//!   grid (`render_tiles`), render-output-to-visual lowering (`visual_for`,
 //!   `visual_from_output`), close-on-failure and cleanup composition
 //!   (`close_after_initialization_error`, `close_once`, `attempt_all`,
 //!   `with_cleanup`), render cadence (`render_interval`), and picture
@@ -278,14 +279,14 @@ fn view_resident_with_runtime<R: gymnasium::backend::CubeClBackend>(
         ));
     }
     if interactive {
-        let mut app = resident::ResidentLiveApp::<R>::new(
+        let app = resident::ResidentLiveApp::<R>::new(
             &state.env_id,
             state.count,
             state.seed,
             fallback_fps,
             state.options(),
         )?;
-        return dispatch::run_resident_view(&mut app, state.focus);
+        return dispatch::run_resident_view(app, state.focus);
     }
     out!(
         "{}",

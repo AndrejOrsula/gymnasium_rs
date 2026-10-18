@@ -70,6 +70,7 @@ const SITE: RewardSite = RewardSite::Lanes("VectorNormalizeReward");
 /// [`Wrapper::post_reset`](crate::wrappers::Wrapper::post_reset) and therefore restarts after a
 /// truncation just as it does after a termination. Zeroing happens *after* the lane's reward has
 /// been normalized, so the ending step is still scaled by statistics that include its own return.
+#[derive(Debug)]
 pub struct VectorNormalizeReward<V: VectorEnv> {
     /// One discounted-return accumulator per lane, lazily sized to `num_envs` on first use.
     discounted_returns: Vec<f64>,
@@ -131,6 +132,11 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     }
 
     /// Set gamma while rejecting values outside the `[0, 1)` discount interval immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `gamma` is not finite or lies
+    /// outside `[0, 1)`.
     pub fn try_with_gamma(mut self, gamma: f64) -> Result<Self> {
         validate_gamma(gamma)?;
         self.gamma = gamma;
@@ -148,6 +154,11 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     }
 
     /// Set epsilon while rejecting non-finite or non-positive values immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `epsilon` is not finite or not
+    /// greater than zero.
     pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
         validate_epsilon(epsilon)?;
         self.epsilon = epsilon;
@@ -235,7 +246,10 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// Returns [`GymnasiumError::ValueError`] when this wrapper has already established a
     /// `num_envs` (i.e. it has seen at least one step or reset) and
     /// `state.discounted_returns.len()` disagrees with it — restoring a checkpoint taken with a
-    /// different vector width would silently mis-attribute every lane's accumulator.
+    /// different vector width would silently mis-attribute every lane's accumulator. It also
+    /// returns [`GymnasiumError::ValueError`] if any discounted return, `mean`, or `m2` is
+    /// non-finite, `m2` is negative, or `count` is zero while any discounted return, `mean`, or
+    /// `m2` is non-zero. No field is installed on error.
     pub fn set_state(&mut self, state: VectorNormalizeRewardState) -> Result<()> {
         if !self.discounted_returns.is_empty()
             && self.discounted_returns.len() != state.discounted_returns.len()
@@ -268,6 +282,12 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// is refused up front instead of silently mis-attributing every lane's accumulator. An empty
     /// state (no accumulators established) declares no width and is accepted against any
     /// `expected_num_envs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `expected_num_envs` is zero, if a
+    /// non-empty `state.discounted_returns` does not have `expected_num_envs`
+    /// entries, or under any condition of [`VectorNormalizeReward::set_state`].
     pub fn set_state_checked(
         &mut self,
         state: VectorNormalizeRewardState,

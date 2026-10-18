@@ -110,7 +110,7 @@ impl ColorMode {
             return Self::Monochrome;
         }
         if colorterm.is_some_and(|value| {
-            matches!(value.to_ascii_lowercase().as_str(), "truecolor" | "24bit")
+            value.eq_ignore_ascii_case("truecolor") || value.eq_ignore_ascii_case("24bit")
         }) || term.is_some_and(|value| value.to_ascii_lowercase().ends_with("-direct"))
         {
             return Self::TrueColor;
@@ -334,7 +334,7 @@ impl Widget for &SceneWidget<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui_core::style::{Modifier, Style};
+    use ratatui_core::style::Modifier;
 
     fn scene(primitives: Vec<Primitive>, aspect_ratio: f32) -> Scene {
         Scene {
@@ -455,7 +455,11 @@ mod tests {
                 .pixel_mode(PixelMode::Ascii)
                 .color_mode(ColorMode::Monochrome),
         );
-        let symbols: String = ascii.content().iter().map(|cell| cell.symbol()).collect();
+        let symbols: String = ascii
+            .content()
+            .iter()
+            .map(ratatui_core::buffer::Cell::symbol)
+            .collect();
         assert!(
             symbols.is_ascii(),
             "ASCII mode drew non-ASCII cells: {symbols:?}"
@@ -756,6 +760,35 @@ mod tests {
             SceneOptions::default().marker(SceneMarker::Braille),
         );
         assert!(visible_cell_count(&buffer) > 0);
+
+        // A partially visible requested area shifts the source-space clipping
+        // bounds. Compare it with the same part of the full render so clipped
+        // line endpoints remain independent of the fixed candidate array's
+        // unused slots.
+        let translated_bounds = scene(
+            vec![Primitive::Line {
+                x1: -2.0,
+                y1: 0.0,
+                x2: 2.0,
+                y2: 0.0,
+                width: 0.05,
+                color: [255, 255, 255, 255],
+            }],
+            1.0,
+        );
+        let requested = Rect::new(2, 3, 8, 4);
+        let visible = Rect::new(9, 3, 1, 4);
+        let widget = SceneWidget::new(&translated_bounds).marker(SceneMarker::Braille);
+        let mut full = Buffer::empty(requested);
+        widget.render(requested, &mut full);
+        let mut cropped = Buffer::empty(visible);
+        widget.render(requested, &mut cropped);
+        assert!(visible_cell_count(&cropped) > 0);
+        for y in visible.top()..visible.bottom() {
+            for x in visible.left()..visible.right() {
+                assert_eq!(cropped[(x, y)], full[(x, y)], "cell ({x}, {y})");
+            }
+        }
     }
 
     #[test]

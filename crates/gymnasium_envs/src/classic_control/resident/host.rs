@@ -6,7 +6,6 @@
 //! byte-extent mismatches instead of reinterpreting short reads.
 
 use core::fmt::Display;
-use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 use cubecl::bytes::Bytes;
@@ -24,13 +23,11 @@ fn provider_read_error<R: CubeClBackend, E: Display>(label: &str, error: E) -> G
 
 /// The byte extent of `expected_len` values of `T`, rejecting an overflowing count.
 fn expected_byte_len<T: CubeElement>(expected_len: usize, label: &str) -> GymnasiumResult<usize> {
-    expected_len
-        .checked_mul(core::mem::size_of::<T>())
-        .ok_or_else(|| {
-            GymnasiumError::ValueError(format!(
-                "resident {label} read length {expected_len} overflows byte count"
-            ))
-        })
+    expected_len.checked_mul(size_of::<T>()).ok_or_else(|| {
+        GymnasiumError::ValueError(format!(
+            "resident {label} read length {expected_len} overflows byte count"
+        ))
+    })
 }
 
 /// Reject a provider read whose byte extent differs from the requested one.
@@ -58,11 +55,11 @@ pub(crate) fn read_device_values<R: CubeClBackend, T: CubeElement>(
     expected_len: usize,
     label: &str,
 ) -> GymnasiumResult<Vec<T>> {
+    let expected_bytes = expected_byte_len::<T>(expected_len, label)?;
     catch_provider_panic(label, || {
         let bytes = client
             .read_one(handle)
             .map_err(|error| provider_read_error::<R, _>(label, error))?;
-        let expected_bytes = expected_byte_len::<T>(expected_len, label)?;
         check_read_extent::<R>(bytes.len(), expected_bytes, label)?;
         Ok(T::from_bytes(&bytes).to_vec())
     })
@@ -348,7 +345,6 @@ pub(crate) fn read_lease_f32<R: CubeClBackend>(
 #[cfg(test)]
 mod tests {
     use super::{ObserveProviderRead, ReadDrainGuard, provider_read_error};
-    use core::future::Future;
     use core::pin::Pin;
     use core::task::{Context, Poll, Waker};
     use gymnasium_core::GymnasiumError;
@@ -426,28 +422,22 @@ mod tests {
             let this = self.get_mut();
             let poll = this.polls.fetch_add(1, Ordering::SeqCst);
             match this.outcome {
-                FakeOutcome::PendingThenReady if poll == 0 => {
+                FakeOutcome::PendingThenReady
+                | FakeOutcome::PendingThenError
+                | FakeOutcome::PendingThenPanic
+                    if poll == 0 =>
+                {
                     let _ = this.signal.send("pending");
                     cx.waker().wake_by_ref();
                     Poll::Pending
                 }
-                FakeOutcome::PendingThenReady => {
+                FakeOutcome::PendingThenReady | FakeOutcome::Ready => {
                     let _ = this.signal.send("ready");
                     Poll::Ready(Ok(()))
-                }
-                FakeOutcome::PendingThenError if poll == 0 => {
-                    let _ = this.signal.send("pending");
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
                 }
                 FakeOutcome::PendingThenError => {
                     let _ = this.signal.send("drain-error");
                     Poll::Ready(Err(()))
-                }
-                FakeOutcome::PendingThenPanic if poll == 0 => {
-                    let _ = this.signal.send("pending");
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
                 }
                 FakeOutcome::PendingThenPanic => {
                     let _ = this.signal.send("drain-panic");
@@ -469,10 +459,6 @@ mod tests {
                         let _ = this.signal.send(event);
                         Poll::Pending
                     }
-                }
-                FakeOutcome::Ready => {
-                    let _ = this.signal.send("ready");
-                    Poll::Ready(Ok(()))
                 }
                 FakeOutcome::Error => {
                     let _ = this.signal.send("error");
@@ -522,7 +508,7 @@ mod tests {
     }
 
     fn context() -> Context<'static> {
-        Context::from_waker(std::task::Waker::noop())
+        Context::from_waker(Waker::noop())
     }
 
     fn receive(receiver: &mpsc::Receiver<&'static str>, expected: &'static str) {
@@ -726,7 +712,7 @@ mod tests {
         use super::{DeviceRead, read_device_bytes_batch, read_device_values};
         use cubecl::prelude::*;
 
-        let client = runtime_client(&Default::default());
+        let client = runtime_client(&<Rt as Runtime>::Device::default());
         let state = [1.5f32, -0.0, f32::MIN_POSITIVE, 3.25e7, -2.5, 0.1];
         let flags = [0u32, 1, 7, u32::MAX];
         let state_h = client.create_from_slice(f32::as_bytes(&state));
@@ -765,7 +751,7 @@ mod tests {
             vec![
                 DeviceRead::new::<f32>(state_h.clone(), state.len(), "fake state")
                     .expect("state request"),
-                DeviceRead::new::<u32>(flags_h.clone(), 5, "fake flags").expect("flags request"),
+                DeviceRead::new::<u32>(flags_h, 5, "fake flags").expect("flags request"),
             ],
             "fake batch",
         )

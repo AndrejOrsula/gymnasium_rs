@@ -7,17 +7,17 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium_tui::{
-    EnvGrid, EnvTile, EpisodeProgress, TileStatus, TileVisual,
-    rendering::{Buffer, Rect, Widget},
+    EpisodeProgress, TileStatus, TileVisual,
+    rendering::{Buffer, Rect},
     runner::{RunnerMode, RunnerState, TerminalApp},
 };
 use rand::{SeedableRng, rngs::StdRng};
 
 use super::support::{
-    Presentation, attempt_all, close_after_initialization_error, render_interval, tile_seed,
-    visual_for, with_cleanup,
+    Presentation, attempt_all, close_after_initialization_error, render_interval, render_tiles,
+    tile_seed, tile_title, visual_for, with_cleanup,
 };
-use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
+use crate::{CliError, CliResult, cleanup};
 
 struct ScalarTile {
     index: usize,
@@ -43,25 +43,33 @@ impl ScalarTile {
         let mut env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(env_id)
                 .with_seed(seed)
-                .with_render_mode(presentation.render.clone())
+                .with_render_mode(presentation.render)
                 .with_params_map(params.clone()),
         )?;
         let observation = match env.reset() {
             Ok(reset) => reset.observation,
             Err(error) => {
-                return Err(close_after_initialization_error(env, error.into(), index));
+                return Err(close_after_initialization_error(
+                    env,
+                    error.into(),
+                    gymnasium::envs::AnyNativeFamilyEnv::close,
+                ));
             }
         };
         let visual = match visual_for(&mut env) {
             Ok(visual) => visual,
             Err(error) => {
-                return Err(close_after_initialization_error(env, error, index));
+                return Err(close_after_initialization_error(
+                    env,
+                    error,
+                    gymnasium::envs::AnyNativeFamilyEnv::close,
+                ));
             }
         };
 
         Ok(Self {
             index,
-            title: escape_terminal_text(&format!("{env_id} #{index}")),
+            title: tile_title(env_id, index),
             env,
             observation,
             rng: StdRng::seed_from_u64(seed),
@@ -222,10 +230,10 @@ impl ScalarLiveApp {
             .pop()
             .expect("scalar tile count was checked before removal");
         tile.close().map_err(|error| {
-            CliError::unsupported(format!(
-                "failed to close scalar tile {}: {error}",
-                tile.index
-            ))
+            CliError::context(
+                format!("failed to close scalar tile {}: {error}", tile.index),
+                error,
+            )
         })
     }
 
@@ -258,20 +266,15 @@ impl TerminalApp for ScalarLiveApp {
     }
 
     fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
-        let tiles = self
-            .tiles
-            .iter()
-            .map(|tile| {
-                EnvTile::new(&tile.title, tile.visual.content())
-                    .status(tile.status())
-                    .pixel_mode(self.presentation.pixels)
-                    .color_mode(self.presentation.color)
-            })
-            .collect::<Vec<_>>();
-        let grid = EnvGrid::new(&tiles)
-            .focused_index(Some(state.focus()))
-            .zoom_to_focused(state.is_zoomed());
-        grid.render(area, buffer);
+        render_tiles(
+            self.tiles
+                .iter()
+                .map(|tile| (tile.title.as_str(), &tile.visual, tile.status())),
+            &self.presentation,
+            state,
+            area,
+            buffer,
+        );
     }
 
     fn step(&mut self) -> Result<(), Self::Error> {

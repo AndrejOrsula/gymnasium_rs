@@ -7,7 +7,6 @@
 //! falls back to synchronous device reads.
 #![cfg(all(feature = "cubecl-wgpu", target_arch = "wasm32", target_os = "unknown"))]
 
-use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
 use cubecl::{
@@ -532,6 +531,10 @@ async fn async_pendulum_wide_reset_angles_preserve_reward_geometry() {
     use gymnasium_core::EnvParams;
     use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 
+    assert!(
+        warm_webgpu_adapter().await.is_truthy(),
+        "the browser offers no WebGPU adapter"
+    );
     let device = WgpuDevice::default();
     let setup = init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
     println!("ASYNC_PROBE_WGPU_ADAPTER={:?}", setup.adapter.get_info());
@@ -559,9 +562,9 @@ async fn async_pendulum_wide_reset_angles_preserve_reward_geometry() {
             .expect("async step after reset");
         let actual = digest(&step).await;
         assert_eq!(actual.first, [0; 8]);
-        for (lane, obs) in before.chunks_exact(3).enumerate() {
-            let theta = f64::from(obs[1]).atan2(f64::from(obs[0]));
-            let omega = f64::from(obs[2]);
+        for (lane, &[cos, sin, omega]) in before.as_chunks::<3>().0.iter().enumerate() {
+            let theta = f64::from(sin).atan2(f64::from(cos));
+            let omega = f64::from(omega);
             let expected = -(theta * theta + 0.1 * omega * omega);
             assert!(
                 (f64::from(actual.reward[lane]) - expected).abs() < 1.0e-4,

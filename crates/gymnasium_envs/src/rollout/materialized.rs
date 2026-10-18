@@ -72,6 +72,30 @@ impl NativeRolloutRecorder<'_> {
     /// uses the finite [`RecorderOptions`] bounds, while completed episodes and
     /// summaries are not bounded. Use [`Self::record_rollout_to`] for bounded
     /// completed-episode buffering and no retained summaries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias or a
+    /// parameter override has an unknown name, a wrong kind or an out-of-domain value (a set that
+    /// fails a cross-field rule returns that validation error),
+    /// [`GymnasiumError::InvalidConfigError`] if a supplied
+    /// `env_params` tag disagrees with the canonical overrides. Construction errors propagate from
+    /// [`NativeEnvCatalog::make_discrete`], including
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] for a resident-only or
+    /// continuous-action row. While recording, errors propagate from the environment's reset, step,
+    /// and text render, from action sampling, and from the trajectory recorder (such as
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`] when an episode outgrows the default
+    /// [`RecorderOptions`] bounds). The environment is always closed; a close failure is a
+    /// [`GymnasiumError::EnvironmentOperationError`], or a
+    /// [`GymnasiumError::PrimaryAndCleanupError`] if recording had also failed.
+    ///
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`]: gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`]: gymnasium_core::GymnasiumError::ActiveEpisodeLimitExceeded
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::PrimaryAndCleanupError`]: gymnasium_core::GymnasiumError::PrimaryAndCleanupError
+    /// [`NativeEnvCatalog::make_discrete`]: crate::NativeEnvCatalog::make_discrete
     pub fn record_rollout(
         &self,
         cfg: NativeRolloutConfig,
@@ -83,6 +107,30 @@ impl NativeRolloutRecorder<'_> {
     ///
     /// The continuous twin of [`Self::record_rollout`], separate only because the recorded action
     /// dtype is part of the returned type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias or a
+    /// parameter override has an unknown name, a wrong kind or an out-of-domain value (a set that
+    /// fails a cross-field rule returns that validation error),
+    /// [`GymnasiumError::InvalidConfigError`] if a supplied
+    /// `env_params` tag disagrees with the canonical overrides. Construction errors propagate from
+    /// [`NativeEnvCatalog::make_continuous`], including
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] for a resident-only or discrete-action
+    /// row. While recording, errors propagate from the environment's reset, step, and text render,
+    /// from action sampling, and from the trajectory recorder (such as
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`] when an episode outgrows the default
+    /// [`RecorderOptions`] bounds). The environment is always closed; a close failure is a
+    /// [`GymnasiumError::EnvironmentOperationError`], or a
+    /// [`GymnasiumError::PrimaryAndCleanupError`] if recording had also failed.
+    ///
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`]: gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`]: gymnasium_core::GymnasiumError::ActiveEpisodeLimitExceeded
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::PrimaryAndCleanupError`]: gymnasium_core::GymnasiumError::PrimaryAndCleanupError
+    /// [`NativeEnvCatalog::make_continuous`]: crate::NativeEnvCatalog::make_continuous
     pub fn record_continuous_rollout(
         &self,
         cfg: NativeRolloutConfig,
@@ -153,6 +201,31 @@ impl NativeRolloutRecorder<'_> {
     /// episodes and summaries are not bounded. Use
     /// [`Self::record_vector_rollout_to`] for bounded completed-episode buffering
     /// and no retained summaries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias or a
+    /// parameter override has an unknown name, a wrong kind or an out-of-domain value (a set that
+    /// fails a cross-field rule returns that validation error),
+    /// [`GymnasiumError::InvalidConfigError`] if a supplied
+    /// `env_params` tag disagrees with the canonical overrides, and
+    /// [`GymnasiumError::InvalidConfigError`] if `cfg.num_envs()` is zero. Construction errors
+    /// propagate from [`NativeEnvCatalog::make_discrete_vector`], including
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] for a resident-only or
+    /// continuous-action row. While recording, errors propagate from the vector's reset, step, and
+    /// text render, from action sampling, and from the trajectory recorder (such as
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`] when an episode outgrows the default
+    /// [`RecorderOptions`] bounds). The vector is always closed; a close failure is a
+    /// [`GymnasiumError::EnvironmentOperationError`], or a
+    /// [`GymnasiumError::PrimaryAndCleanupError`] if recording had also failed.
+    ///
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`]: gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`]: gymnasium_core::GymnasiumError::ActiveEpisodeLimitExceeded
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::PrimaryAndCleanupError`]: gymnasium_core::GymnasiumError::PrimaryAndCleanupError
+    /// [`NativeEnvCatalog::make_discrete_vector`]: crate::NativeEnvCatalog::make_discrete_vector
     pub fn record_vector_rollout(
         &self,
         cfg: NativeVectorRolloutConfig,
@@ -161,6 +234,31 @@ impl NativeRolloutRecorder<'_> {
     }
 
     /// Records a continuous-action vector rollout and materializes it in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias or a
+    /// parameter override has an unknown name, a wrong kind or an out-of-domain value (a set that
+    /// fails a cross-field rule returns that validation error),
+    /// [`GymnasiumError::InvalidConfigError`] if a supplied
+    /// `env_params` tag disagrees with the canonical overrides, and
+    /// [`GymnasiumError::InvalidConfigError`] if `cfg.num_envs()` is zero. Construction errors
+    /// propagate from [`NativeEnvCatalog::make_continuous_vector`], including
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] for a resident-only or discrete-action
+    /// row. While recording, errors propagate from the vector's reset, step, and text render, from
+    /// action sampling, and from the trajectory recorder (such as
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`] when an episode outgrows the default
+    /// [`RecorderOptions`] bounds). The vector is always closed; a close failure is a
+    /// [`GymnasiumError::EnvironmentOperationError`], or a
+    /// [`GymnasiumError::PrimaryAndCleanupError`] if recording had also failed.
+    ///
+    /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
+    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`]: gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`]: gymnasium_core::GymnasiumError::ActiveEpisodeLimitExceeded
+    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
+    /// [`GymnasiumError::PrimaryAndCleanupError`]: gymnasium_core::GymnasiumError::PrimaryAndCleanupError
+    /// [`NativeEnvCatalog::make_continuous_vector`]: crate::NativeEnvCatalog::make_continuous_vector
     pub fn record_continuous_vector_rollout(
         &self,
         cfg: NativeVectorRolloutConfig,

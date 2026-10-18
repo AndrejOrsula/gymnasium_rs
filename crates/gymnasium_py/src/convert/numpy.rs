@@ -6,7 +6,7 @@
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyAnyMethods, PyByteArray, PyDict, PyDictMethods, PyModule, PyTuple};
+use pyo3::types::{PyByteArray, PyDict, PyTuple};
 
 use super::limits::PythonConversionBudget;
 
@@ -106,10 +106,10 @@ pub(super) fn numpy_array_f32_from_slice(
 ) -> PyResult<Py<PyAny>> {
     validate_typed_payload(shape, data.len())?;
     let numpy = numpy_api(py)?;
-    let len = std::mem::size_of_val(data);
+    let len = size_of_val(data);
     let buffer = PyByteArray::new_with(py, len, |bytes| {
-        for (chunk, value) in bytes.chunks_exact_mut(size_of::<f32>()).zip(data) {
-            chunk.copy_from_slice(&value.to_ne_bytes());
+        for (chunk, value) in bytes.as_chunks_mut().0.iter_mut().zip(data) {
+            *chunk = value.to_ne_bytes();
         }
         Ok(())
     })?;
@@ -120,13 +120,13 @@ pub(super) fn numpy_array_f32_from_slice(
 pub(crate) fn numpy_array_bool(
     py: Python<'_>,
     shape: &[usize],
-    data: Vec<bool>,
+    data: &[bool],
 ) -> PyResult<Py<PyAny>> {
     validate_typed_payload(shape, data.len())?;
     let numpy = numpy_api(py)?;
     // NumPy's `bool_` is one byte whose only valid values are 0 and 1.
     let buffer = PyByteArray::new_with(py, data.len(), |bytes| {
-        for (byte, &value) in bytes.iter_mut().zip(&data) {
+        for (byte, &value) in bytes.iter_mut().zip(data) {
             *byte = u8::from(value);
         }
         Ok(())
@@ -135,14 +135,10 @@ pub(crate) fn numpy_array_bool(
 }
 
 #[cfg(feature = "envs")]
-pub(super) fn numpy_array_u8(
-    py: Python<'_>,
-    shape: &[usize],
-    data: Vec<u8>,
-) -> PyResult<Py<PyAny>> {
+pub(super) fn numpy_array_u8(py: Python<'_>, shape: &[usize], data: &[u8]) -> PyResult<Py<PyAny>> {
     validate_typed_payload(shape, data.len())?;
     let numpy = numpy_api(py)?;
-    let buffer = PyByteArray::new(py, &data);
+    let buffer = PyByteArray::new(py, data);
     typed_numpy_array(py, shape, &numpy.uint8, &buffer)
 }
 
@@ -239,8 +235,8 @@ if expected.size:
                 (vec![2, 2], vec![false, true, true, false]),
             ] {
                 let values = PyList::new(py, data.iter().copied()).unwrap();
-                let first = numpy_array_bool(py, &shape, data.clone()).unwrap();
-                let second = numpy_array_bool(py, &shape, data).unwrap();
+                let first = numpy_array_bool(py, &shape, &data).unwrap();
+                let second = numpy_array_bool(py, &shape, &data).unwrap();
                 assert_typed_outputs_match_list_construction(
                     py, &first, &second, values, "bool", &shape,
                 );
@@ -255,8 +251,8 @@ if expected.size:
                 ),
             ] {
                 let values = PyList::new(py, data.iter().copied()).unwrap();
-                let first = numpy_array_u8(py, &shape, data.clone()).unwrap();
-                let second = numpy_array_u8(py, &shape, data).unwrap();
+                let first = numpy_array_u8(py, &shape, &data).unwrap();
+                let second = numpy_array_u8(py, &shape, &data).unwrap();
                 assert_typed_outputs_match_list_construction(
                     py, &first, &second, values, "uint8", &shape,
                 );
@@ -312,27 +308,24 @@ if expected.size:
     fn typed_numpy_outputs_reject_wrong_data_lengths_before_buffer_creation() {
         Python::initialize();
         Python::attach(|py| {
-            let error = match numpy_array_f32(py, &[2], vec![1.0]) {
-                Ok(_) => panic!("f32 output with a short payload must be rejected"),
-                Err(error) => error,
+            let Err(error) = numpy_array_f32(py, &[2], vec![1.0]) else {
+                panic!("f32 output with a short payload must be rejected")
             };
             assert!(
                 error.to_string().contains("requires 2 values but got 1"),
                 "{error}"
             );
 
-            let error = match numpy_array_bool(py, &[2], vec![true]) {
-                Ok(_) => panic!("bool output with a short payload must be rejected"),
-                Err(error) => error,
+            let Err(error) = numpy_array_bool(py, &[2], &[true]) else {
+                panic!("bool output with a short payload must be rejected")
             };
             assert!(
                 error.to_string().contains("requires 2 values but got 1"),
                 "{error}"
             );
 
-            let error = match numpy_array_u8(py, &[2], vec![1]) {
-                Ok(_) => panic!("u8 output with a short payload must be rejected"),
-                Err(error) => error,
+            let Err(error) = numpy_array_u8(py, &[2], &[1]) else {
+                panic!("u8 output with a short payload must be rejected")
             };
             assert!(
                 error.to_string().contains("requires 2 values but got 1"),

@@ -18,8 +18,8 @@ use super::contract::{ClassicState, decode_reset_request, reset_info, validate_p
 use super::lanes::{LaneDynamics, LaneStep, admit_finite};
 use super::{
     ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng, validate_state_field,
-    write_f64_observation,
+    impl_classic_config, needs_reset_text, observation, render_frame, scene_before_reset,
+    seeded_rng, step_before_reset, validate_state_field, write_f64_observation,
 };
 
 pub const CART_POLE_SWING_UP_ID: &str = "rs/classic_control/cart_pole_swing_up";
@@ -198,6 +198,14 @@ impl CartPoleSwingUpState {
         }
     }
 
+    /// The observation tensor `[x, x_dot, cos theta, sin theta, theta_dot]` of this state, narrowed
+    /// to `f32`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always the five values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([
             self.x,
@@ -277,6 +285,7 @@ impl_classic_config!(
     CartPoleSwingUpParams
 );
 
+#[derive(Debug)]
 pub struct CartPoleSwingUpEnv {
     cfg: CartPoleSwingUpConfig,
     action_space: BoxSpace<f32>,
@@ -291,10 +300,25 @@ impl CartPoleSwingUpEnv {
         self.state
     }
 
+    /// Build the one-element continuous action tensor holding `force_fraction`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always `[1]`, so this does not fail in practice. `force_fraction` is not
+    /// checked here; [`Env::step`] refuses a non-finite value and clips one outside the bounds.
     pub fn action(force_fraction: f32) -> GymnasiumResult<ContinuousAction> {
         continuous_action(force_fraction)
     }
 
+    /// The registration spec: canonical ID, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_max_episode_steps`],
+    /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
+    /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(CART_POLE_SWING_UP_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(CART_POLE_SWING_UP_MAX_EPISODE_STEPS)?
@@ -345,7 +369,7 @@ impl CartPoleSwingUpEnv {
                     &cart_pole_visual_params(&self.cfg.params)
                 ),
             ),
-            None => "CartPoleSwingUp <needs reset>".to_string(),
+            None => needs_reset_text("CartPoleSwingUp"),
         }
     }
 }
@@ -400,11 +424,9 @@ impl Env for CartPoleSwingUpEnv {
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_continuous_action(&action, "CartPoleSwingUp")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError(
-                "CartPoleSwingUp step called before reset".to_string(),
-            )
-        })?;
+        let state = self
+            .state
+            .ok_or_else(|| step_before_reset("CartPoleSwingUp"))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -440,11 +462,9 @@ impl Env for CartPoleSwingUpEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "CartPoleSwingUp scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self
+                    .state
+                    .ok_or_else(|| scene_before_reset("CartPoleSwingUp"))?;
                 Ok(cart_pole_swing_up_scene(state, &self.cfg.params))
             },
         )
@@ -785,14 +805,19 @@ pub fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Option<Sce
     ))
 }
 
+/// Register [`CartPoleSwingUpEnv`] in `registry` under [`CartPoleSwingUpEnv::spec`].
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if the canonical ID is already registered in
+/// `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<CartPoleSwingUpEnv>(CartPoleSwingUpEnv::spec()?)
 }
 
 #[cfg(test)]
 mod tests {
-    use gymnasium_core::{Env, GymnasiumError, ParameterizedEnv, ResetOptions};
-    use rand::{SeedableRng, rngs::StdRng};
+    use rand::SeedableRng;
 
     use super::*;
 

@@ -1,3 +1,5 @@
+use std::fmt;
+
 use super::Env;
 
 /// The return type of [`Env::step()`].
@@ -14,6 +16,24 @@ pub struct StepReturn<E: Env> {
     pub truncated: bool,
     /// Additional information from the environment after taking an action.
     pub info: E::InfoType,
+}
+
+// Manual impls bound only the stored associated types, not the environment itself.
+impl<E: Env> fmt::Debug for StepReturn<E>
+where
+    E::TensorLike: fmt::Debug,
+    E::RewardType: fmt::Debug,
+    E::InfoType: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StepReturn")
+            .field("observation", &self.observation)
+            .field("reward", &self.reward)
+            .field("terminated", &self.terminated)
+            .field("truncated", &self.truncated)
+            .field("info", &self.info)
+            .finish()
+    }
 }
 
 /// [`StepReturn`] represented as a tuple.
@@ -55,6 +75,19 @@ pub struct ResetReturn<E: Env> {
     pub observation: E::TensorLike,
     /// Additional initial information from the environment after the reset.
     pub info: E::InfoType,
+}
+
+impl<E: Env> fmt::Debug for ResetReturn<E>
+where
+    E::TensorLike: fmt::Debug,
+    E::InfoType: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResetReturn")
+            .field("observation", &self.observation)
+            .field("info", &self.info)
+            .finish()
+    }
 }
 
 /// [`ResetReturn`] represented as a tuple.

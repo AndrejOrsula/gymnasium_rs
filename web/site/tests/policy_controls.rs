@@ -421,7 +421,10 @@ fn collect_rollout_metrics(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the test helper mirrors the browser's rollout metric inputs"
+)]
 fn update_rollout_metrics(
     env: &str,
     obs: &[f32],

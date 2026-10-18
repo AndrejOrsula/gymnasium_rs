@@ -20,12 +20,12 @@ use ratatui::{
 
 #[cfg(feature = "graphics")]
 use crate::GraphicsContext;
-use crate::buffer_to_string;
+use crate::{buffer_to_string, event::lock_recover};
 
 use super::{
     RunnerConfig, RunnerMode, RunnerState, TerminalApp,
     drive::{Clock, EventSource, run_loop},
-    session::{FailureInjection, OutputTarget, RestoreSession, TerminalOps, lock_recover},
+    session::{FailureInjection, OutputTarget, RestoreSession, TerminalOps},
 };
 
 #[derive(Clone)]

@@ -4,9 +4,18 @@
 use crate::{
     GymnasiumError, Result,
     backend::{DType, TensorLike},
-    space::try_reserve_space,
+    space::{checked_element_count, try_reserve_space},
 };
 
+/// Stack equally shaped per-worker tensors along a new leading dimension.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] when `tensors` is empty, a tensor's shape differs from
+/// the first tensor's, a tensor is not contiguous, a tensor's values cannot be read or have the
+/// wrong element count, or value storage cannot be reserved. Returns
+/// [`GymnasiumError::SpaceError`] when an element or worker count overflows `usize`. Propagates
+/// errors from [`TensorLike::from_shape_vec`] when building the batch.
 pub fn batch_tensors<'a, A, T>(tensors: impl IntoIterator<Item = &'a T>) -> Result<T>
 where
     A: DType,
@@ -121,6 +130,15 @@ where
     T::from_shape_vec(&shape, values)
 }
 
+/// Split a batched tensor of shape `[num_envs, single_shape..]` into per-worker tensors.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] when `tensor`'s shape is not
+/// `[num_envs, single_shape..]`, it is not contiguous, its values cannot be read or have the
+/// wrong element count, or output storage cannot be reserved. Returns
+/// [`GymnasiumError::SpaceError`] when the element count overflows `usize`. Propagates errors
+/// from [`TensorLike::from_shape_vec`] when building each worker tensor.
 pub fn split_batched_tensor<A, T>(
     tensor: &T,
     num_envs: usize,
@@ -153,8 +171,7 @@ where
     let single_len = num_elements(single_shape)?;
     let total_len = num_envs.checked_mul(single_len).ok_or_else(|| {
         GymnasiumError::SpaceError(format!(
-            "Batched tensor element count overflows usize ({} * {single_len})",
-            num_envs
+            "Batched tensor element count overflows usize ({num_envs} * {single_len})"
         ))
     })?;
     let mut workers = try_reserve_space(num_envs, "split batched tensor outputs")?;
@@ -222,11 +239,9 @@ where
 }
 
 pub(super) fn num_elements(shape: &[usize]) -> Result<usize> {
-    shape.iter().try_fold(1_usize, |num_elements, dim| {
-        num_elements.checked_mul(*dim).ok_or_else(|| {
-            GymnasiumError::SpaceError(format!(
-                "Tensor shape element count overflows usize ({shape:?})"
-            ))
-        })
+    checked_element_count(shape).ok_or_else(|| {
+        GymnasiumError::SpaceError(format!(
+            "Tensor shape element count overflows usize ({shape:?})"
+        ))
     })
 }

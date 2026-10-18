@@ -49,9 +49,9 @@ fn classify_space_inner(space: &Bound<'_, PyAny>) -> Result<PythonSpaceClass> {
     budget.charge_elements(mro.len(), "space class MRO")?;
 
     let mut kind = None;
-    for index in 0..mro.len() {
+    for base in &mro {
         let base_name = extract_bounded_class_name(
-            &mro.get_item(index)?.getattr("__name__")?,
+            &base.getattr("__name__")?,
             "space class MRO name",
             &mut budget,
         )?;
@@ -131,23 +131,20 @@ pub(crate) fn extract_multibinary_space(
             let scalar_n;
             let n = get_python_space_attr(space, space_label, PythonSpaceKind::MultiBinary, "n")?;
             scalar_n = n.extract::<usize>();
-            match scalar_n {
-                Ok(n) => {
-                    let budget = PythonConversionBudget::default();
-                    budget
-                        .validate_shape(&[n], "MultiBinary.n")
-                        .map_err(|err| with_python_space_context(err, space_label))?;
-                    MultiBinarySpace::flat(n)
-                }
-                Err(_) => {
-                    let n = extract_usize_array(&n, "MultiBinary.n")
-                        .map_err(|err| with_python_space_context(err, space_label))?;
-                    let budget = PythonConversionBudget::default();
-                    budget
-                        .validate_shape(&n.values, "MultiBinary.n")
-                        .map_err(|err| with_python_space_context(err, space_label))?;
-                    MultiBinarySpace::new(n.values)
-                }
+            if let Ok(n) = scalar_n {
+                let budget = PythonConversionBudget::default();
+                budget
+                    .validate_shape(&[n], "MultiBinary.n")
+                    .map_err(|err| with_python_space_context(err, space_label))?;
+                MultiBinarySpace::flat(n)
+            } else {
+                let n = extract_usize_array(&n, "MultiBinary.n")
+                    .map_err(|err| with_python_space_context(err, space_label))?;
+                let budget = PythonConversionBudget::default();
+                budget
+                    .validate_shape(&n.values, "MultiBinary.n")
+                    .map_err(|err| with_python_space_context(err, space_label))?;
+                MultiBinarySpace::new(n.values)
             }
         }
         _ => Err(GymnasiumError::SpaceError(format!(
@@ -207,11 +204,7 @@ pub(crate) fn extract_box_space<T, F>(
     extract_bounds: F,
 ) -> Result<BoxSpace<T>>
 where
-    T: crate::DType
-        + Copy
-        + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
-        + std::fmt::Debug,
+    T: crate::DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     F: FnOnce(&Bound<'_, PyAny>, &Bound<'_, PyAny>) -> Result<(Vec<T>, Vec<T>)>,
 {
@@ -333,11 +326,7 @@ pub(crate) fn box_space_from_bounds<T>(
     high_values: Vec<T>,
 ) -> Result<BoxSpace<T>>
 where
-    T: crate::DType
-        + Copy
-        + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
-        + std::fmt::Debug,
+    T: crate::DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     if low_values.is_empty() || high_values.is_empty() {
@@ -367,17 +356,13 @@ where
     let first_high = high_values[0];
     let all_identical = low_values
         .iter()
-        .zip(high_values.iter())
+        .zip(&high_values)
         .all(|(&low, &high)| low == first_low && high == first_high);
 
     if all_identical {
         BoxSpace::new_identical_bounds(shape, first_low, first_high)
     } else {
-        let bounds = low_values
-            .iter()
-            .zip(high_values.iter())
-            .map(|(&low, &high)| (low, high))
-            .collect::<Vec<_>>();
+        let bounds = low_values.into_iter().zip(high_values).collect::<Vec<_>>();
         BoxSpace::new_independent_bounds(shape, bounds)
     }
 }
@@ -573,8 +558,8 @@ fn flatten_usize_node_values(
     if let Ok(tuple) = object.cast::<PyTuple>() {
         return budget.with_object(object, label, |budget| {
             budget.charge_elements(tuple.len(), label)?;
-            for index in 0..tuple.len() {
-                flatten_usize_node_values(&tuple.get_item(index)?, label, values, budget)?;
+            for item in tuple {
+                flatten_usize_node_values(&item, label, values, budget)?;
             }
             Ok(())
         });

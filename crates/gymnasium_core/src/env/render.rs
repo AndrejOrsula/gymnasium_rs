@@ -3,7 +3,7 @@ use crate::{GymnasiumError, Result};
 use std::{any::Any, fmt, fmt::Display, str::FromStr};
 
 /// Enum that represents the possible rendering modes.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum RenderMode {
     /// No rendering. Nothing is expected to be rendered and the output is ignored.
     #[default]
@@ -26,7 +26,7 @@ pub enum RenderMode {
 impl RenderMode {
     pub fn to_string_py(&self) -> String {
         match self {
-            Self::None => "".to_owned(),
+            Self::None => String::new(),
             Self::Text => "ansi".to_owned(),
             Self::Image => "rgb_array".to_owned(),
             Self::Scene => "scene".to_owned(),
@@ -50,14 +50,15 @@ impl FromStr for RenderMode {
 }
 
 impl Display for RenderMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::None => f.write_str("none"),
+            Self::Human => f.write_str("human"),
             Self::Image => write!(f, "rgb_array"),
             Self::Text => write!(f, "ansi"),
             Self::Scene => write!(f, "scene"),
             // Gymnasium matches mode names case-sensitively, so a custom name keeps its case.
             Self::Other(s) => write!(f, "{s}"),
-            _ => write!(f, "{}", format!("{:?}", self).to_lowercase()),
         }
     }
 }
@@ -167,6 +168,10 @@ impl OpaqueRenderOutput {
     /// Consume and downcast the provider value.
     ///
     /// Returns the original wrapper when the requested type does not match.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(self)`, unchanged, when the wrapped value is not a `T`.
     pub fn downcast<T: Any>(self) -> std::result::Result<T, Self> {
         match self.value.downcast::<T>() {
             Ok(value) => Ok(*value),
@@ -222,6 +227,11 @@ impl RenderOutput {
     }
 
     /// Creates a typed packed RGB result after validating its byte length.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`GymnasiumError::ValueError`] from [`RenderFrame::rgb_array`] when
+    /// `width * height * 3` overflows or differs from `data.len()`.
     pub fn rgb_array(data: Vec<u8>, width: usize, height: usize) -> Result<Self> {
         RenderFrame::rgb_array(data, width, height).map(Into::into)
     }

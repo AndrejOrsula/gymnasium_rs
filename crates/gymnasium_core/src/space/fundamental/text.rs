@@ -143,6 +143,11 @@ impl<V> AlphanumericSpace<V>
 where
     V: DType + rand::distr::uniform::SampleUniform,
 {
+    /// Creates a text space of `1..=max_len` ASCII alphanumeric characters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `max_len` is zero.
     pub fn new(max_len: usize) -> Result<Self> {
         if max_len == 0 {
             return Err(GymnasiumError::SpaceError(
@@ -159,6 +164,13 @@ where
         })
     }
 
+    /// Creates a text space of `min_len..=min_len + n - 1` ASCII alphanumeric
+    /// characters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `n` or `min_len` is zero, or
+    /// `min_len + n - 1` overflows `usize`.
     pub fn new_at(min_len: usize, n: usize) -> Result<Self> {
         if n == 0 {
             return Err(GymnasiumError::SpaceError(format!(
@@ -190,10 +202,21 @@ where
         })
     }
 
+    /// Creates a text space whose length lies in the half-open `start..end`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::from_range`].
     pub fn from_bounds(start: usize, end: usize) -> Result<Self> {
         Self::from_range(start..end)
     }
 
+    /// Creates a text space whose length lies in the half-open `range`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `range.start` is zero or
+    /// `range.start >= range.end`.
     pub fn from_range(range: std::ops::Range<usize>) -> Result<Self> {
         if range.start == 0 {
             return Err(GymnasiumError::SpaceError(format!(

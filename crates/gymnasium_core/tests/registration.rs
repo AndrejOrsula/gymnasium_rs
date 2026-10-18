@@ -178,9 +178,9 @@ fn reward_range_rejects_nan_bounds_but_keeps_unbounded_ranges() {
     assert!(error.contains("NaN"), "{error}");
 
     // Unbounded (infinite) reward ranges stay representable; only NaN is meaningless.
-    assert!(RewardRange::new(Some(f64::NEG_INFINITY), Some(f64::INFINITY)).is_ok());
-    assert!(RewardRange::new(None, None).is_ok());
-    assert!(RewardRange::new(Some(-1.0), Some(1.0)).is_ok());
+    RewardRange::new(Some(f64::NEG_INFINITY), Some(f64::INFINITY)).unwrap();
+    RewardRange::new(None, None).unwrap();
+    RewardRange::new(Some(-1.0), Some(1.0)).unwrap();
 }
 
 #[test]
@@ -250,8 +250,9 @@ fn registry_accepts_an_explicit_environment_factory() {
 
 #[test]
 fn global_factory_runs_after_the_registry_lock_is_released() {
-    let _serial = GLOBAL_REGISTRY_TEST_LOCK.lock().unwrap();
     const ENV_ID: &str = "rs/registration/global_factory_reentrant";
+
+    let _serial = GLOBAL_REGISTRY_TEST_LOCK.lock().unwrap();
     registration::register_with_factory::<CounterEnv, _>(rust_spec(ENV_ID), |config| {
         let write_guard = registration::global_registry()
             .try_write()

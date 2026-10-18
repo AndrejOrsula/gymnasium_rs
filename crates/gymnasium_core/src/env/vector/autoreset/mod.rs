@@ -51,6 +51,7 @@ pub(crate) enum VectorResetPreparationPhase {
 /// the poison. Closing remains allowed and attempts every not-yet-attempted worker exactly once.
 /// A failed close is terminal for this aggregate and is never retried, because the provider's
 /// close state is unknown.
+#[derive(Debug)]
 pub struct SyncVectorEnv<E: Env> {
     envs: Vec<E>,
     action_space: E::ActionSpace,
@@ -200,7 +201,7 @@ where
     {
         self.reset_with_preparation::<(), _, _>(
             options,
-            |envs, _plan| Ok((0..envs.len()).map(|_| None).collect()),
+            |envs, _plan| Ok(vec![None; envs.len()]),
             |_worker_index, _env, _candidate| Ok(false),
         )
     }
@@ -211,7 +212,7 @@ where
     {
         self.step_with_preparation::<(), _, _>(
             actions,
-            |_envs, indices, _phase| Ok((0..indices.len()).map(|_| ()).collect()),
+            |_envs, indices, _phase| Ok(vec![(); indices.len()]),
             |_worker_index, _env, _candidate| Ok(false),
         )
     }

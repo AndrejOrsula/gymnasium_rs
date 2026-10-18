@@ -20,7 +20,7 @@ use std::{
     fmt,
     panic::{self, AssertUnwindSafe},
     sync::{
-        Arc, Mutex, MutexGuard, Weak,
+        Arc, Mutex, Weak,
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
@@ -42,7 +42,7 @@ use ratatui_image::{
 };
 use thiserror::Error;
 
-use crate::{FrameWidget, FrameWidgetError};
+use crate::{FrameWidget, FrameWidgetError, event::lock_recover};
 
 /// Per-worker shutdown join policy: after a worker's channels are closed,
 /// joins wait at most this long before detaching the thread. Channel teardown
@@ -515,25 +515,14 @@ fn spawn_worker(
 fn dynamic_image(frame: &RenderFrame) -> Result<DynamicImage, FrameWidgetError> {
     let widget = FrameWidget::try_new(frame)?;
     let (width, height) = widget.dimensions();
-    let data = match frame {
-        RenderFrame::RgbArray { data, .. } => data.clone(),
-        RenderFrame::None | RenderFrame::Text(_) => unreachable!(),
-    };
-    let image = ImageBuffer::<Rgb<u8>, _>::from_raw(width, height, data)
+    let image = ImageBuffer::<Rgb<u8>, _>::from_raw(width, height, widget.data().to_vec())
         .expect("FrameWidget validation guarantees an exact RGB buffer");
     Ok(DynamicImage::ImageRgb8(image))
-}
-
-fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
 
     use ratatui_core::style::Color;
 
@@ -808,7 +797,7 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         (&state).render(area, &mut buffer);
         wait_for_redraw(&session);
-        for cell in buffer.content.iter_mut() {
+        for cell in &mut buffer.content {
             cell.set_symbol("x");
         }
         (&state).render(area, &mut buffer);

@@ -41,7 +41,10 @@ compile_error!("the `ndarray` feature must imply `python`");
 // this look rewritable as `matches!(name, "envs" | "numpy" | "ndarray" | "python")` —
 // but that rewrite reports every named feature as enabled regardless of the active
 // feature set, defeating the implication checks below.
-#[allow(clippy::match_like_matches_macro)]
+#[allow(
+    clippy::match_like_matches_macro,
+    reason = "fires only when every feature is enabled; `matches!` would then hide disabled features"
+)]
 fn feature_enabled(name: &str) -> bool {
     match name {
         "envs" => cfg!(feature = "envs"),
@@ -99,6 +102,9 @@ fn ndarray_forwards_to_gymnasium_facade() {
     // `ndarray` feature is active. Resolving this module therefore catches a
     // missing `gymnasium/ndarray` forwarding edge, not just the outer feature
     // declaration above.
-    #[allow(unused_imports)]
+    #[expect(
+        unused_imports,
+        reason = "the import only proves the forwarded feature edge compiles"
+    )]
     use gymnasium::backend::ndarray;
 }

@@ -120,9 +120,7 @@ pub(super) fn preflight_json(
     if first_pass.kind == JsonlRecordKind::Episode {
         JsonPreflightScanner::new(line, limits, line_number, true).scan()?;
     }
-    Ok(JsonPreflight {
-        kind: first_pass.kind,
-    })
+    Ok(first_pass)
 }
 
 impl<'a> JsonPreflightScanner<'a> {
@@ -237,18 +235,21 @@ impl<'a> JsonPreflightScanner<'a> {
                     (JsonContext::Payload, JsonStringKind::Transitions) => {
                         JsonContext::TransitionsArray
                     }
-                    (JsonContext::Reset, JsonStringKind::Observation) => JsonContext::Tensor,
-                    (JsonContext::Reset, JsonStringKind::Info) => JsonContext::Info,
-                    (JsonContext::Transition, JsonStringKind::Action)
-                    | (JsonContext::Transition, JsonStringKind::Observation)
-                    | (JsonContext::Transition, JsonStringKind::FinalObservation) => {
-                        JsonContext::Tensor
+                    (JsonContext::Reset, JsonStringKind::Observation)
+                    | (
+                        JsonContext::Transition,
+                        JsonStringKind::Action
+                        | JsonStringKind::Observation
+                        | JsonStringKind::FinalObservation,
+                    ) => JsonContext::Tensor,
+                    (JsonContext::Reset | JsonContext::Transition, JsonStringKind::Info) => {
+                        JsonContext::Info
                     }
-                    (JsonContext::Transition, JsonStringKind::Info) => JsonContext::Info,
                     (JsonContext::Tensor, JsonStringKind::Values) => JsonContext::TensorValues,
                     (JsonContext::Info, JsonStringKind::Values) => JsonContext::InfoValues,
-                    (JsonContext::InfoValues, _) => JsonContext::InfoDynamic,
-                    (JsonContext::InfoDynamic, _) => JsonContext::InfoDynamic,
+                    (JsonContext::InfoValues | JsonContext::InfoDynamic, _) => {
+                        JsonContext::InfoDynamic
+                    }
                     _ => JsonContext::Other,
                 }
             } else if context == JsonContext::Record && key.kind == JsonStringKind::Type {
@@ -639,12 +640,7 @@ impl<'a> JsonPreflightScanner<'a> {
     }
 
     fn syntax_error<T>(&self, message: &str) -> GymnasiumResult<T> {
-        Err(GymnasiumError::ValueError(format!(
-            "Failed to preflight JSON trajectory record at byte {}{}: {message}",
-            self.position,
-            self.line_number
-                .map_or(String::new(), |line| format!(" on line {line}")),
-        )))
+        Err(self.syntax_error_value(message))
     }
 
     fn syntax_error_value(&self, message: &str) -> GymnasiumError {

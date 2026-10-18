@@ -25,18 +25,19 @@ fn config(position: usize, seed: u64, slippery_rate: f64) -> FrozenLakeConfig {
 
 fn observation_position(observation: &[f32]) -> usize {
     assert_eq!(observation.len(), 16);
-    let active: Vec<_> = observation
+    let mut active = observation
         .iter()
         .enumerate()
-        .filter_map(|(index, value)| (*value == 1.0).then_some(index))
-        .collect();
-    assert_eq!(active.len(), 1, "observation must be one-hot");
+        .filter_map(|(index, value)| (*value == 1.0).then_some(index));
+    let (Some(position), None) = (active.next(), active.next()) else {
+        panic!("observation must be one-hot");
+    };
     assert!(
         observation
             .iter()
             .all(|value| *value == 0.0 || *value == 1.0)
     );
-    active[0]
+    position
 }
 
 fn oracle_move(position: usize, action: usize) -> usize {
@@ -182,9 +183,8 @@ fn invalid_initial_states_are_rejected_without_changing_live_state() {
     let before = env.state();
 
     for invalid in [vec![1.5], vec![-1.0], vec![16.0], vec![f64::NAN]] {
-        let error = match env.reset_with(ResetOptions::new().with_initial_state(invalid)) {
-            Ok(_) => panic!("invalid initial_state must be rejected"),
-            Err(error) => error,
+        let Err(error) = env.reset_with(ResetOptions::new().with_initial_state(invalid)) else {
+            panic!("invalid initial_state must be rejected")
         };
         assert!(error.to_string().contains("initial_state"), "{error}");
         assert_eq!(env.state(), before, "rejected reset must preserve state");

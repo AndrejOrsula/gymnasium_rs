@@ -2,6 +2,8 @@
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use sha2::{Digest, Sha256};
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use std::fmt::Write as _;
 
 use crate::{gymnasium, stderr, stdout};
 
@@ -134,7 +136,10 @@ fn view_renders_headless_ratatui_grid() {
     // string the previous `{:x}` did, which is why the pinned digest below is unchanged —
     // the assertion still proves the bump did not alter the hash.
     let digest = Sha256::digest(output.as_bytes());
-    let digest_hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest_hex = digest.iter().fold(String::new(), |mut hex, byte| {
+        write!(hex, "{byte:02x}").unwrap();
+        hex
+    });
     assert_eq!(
         digest_hex,
         "92cbdfb931cb5f826640814c8f135edd743437497113ab18d44d2a910ab37368"

@@ -48,6 +48,7 @@ fn host_step_postcondition_error(source: GymnasiumError) -> GymnasiumError {
 /// error, panic, or malformed output is returned as `ProviderUnknown`; a recoverable failure or
 /// panic while assembling results after a successful provider call is returned as `Poisoned`.
 /// Both dispositions gate later `step`/`reset` calls; reconstruct the env after either outcome.
+#[derive(Debug)]
 pub struct CartPoleCubeVectorEnv<P: CartPolePhysics> {
     physics: P,
     cfg: CartPoleConfig,
@@ -105,6 +106,18 @@ pub type WgpuHostCartPoleVectorEnv = CartPoleCubeVectorEnv<WgpuPhysics>;
 pub type WgpuCartPoleVectorEnv = WgpuHostCartPoleVectorEnv;
 
 impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
+    /// Build `num_envs` host-state lanes from `cfg`, stepping their physics through the backend
+    /// `P`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `num_envs` is zero, if the reset range in
+    /// `cfg.params` is not finite, ordered and inside the pole-angle state domain, if `cfg.params`
+    /// fails a cross-field rule, or if `cfg.initial_state` is outside its per-field state domain.
+    /// Returns [`GymnasiumError::ValueError`] if `num_envs` exceeds the `u32` kernel-index limit or
+    /// a field of `cfg.params` is outside its schema domain. Errors from building the observation,
+    /// action and batched spaces also propagate; parameters that pass these checks always yield
+    /// valid spaces.
     pub fn new(
         cfg: CartPoleConfig,
         num_envs: usize,
@@ -229,9 +242,10 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
 
     #[cfg(test)]
     fn post_commit_test_hook(&self, worker_index: usize) -> GymnasiumResult<()> {
-        if self.panic_post_commit_after_worker == Some(worker_index) {
-            panic!("injected CartPole host post-commit panic after worker {worker_index}");
-        }
+        assert!(
+            self.panic_post_commit_after_worker != Some(worker_index),
+            "injected CartPole host post-commit panic after worker {worker_index}"
+        );
         if self.fail_post_commit_after_worker == Some(worker_index) {
             return Err(GymnasiumError::DependencyError(format!(
                 "injected CartPole host post-commit failure after worker {worker_index}"

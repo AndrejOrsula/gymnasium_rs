@@ -2,6 +2,9 @@
 
 use gymnasium_core::DATASET_SCHEMA_VERSION;
 #[cfg(feature = "arrow")]
+use gymnasium_core::DatasetLimit;
+use gymnasium_core::DatasetLimits;
+#[cfg(feature = "arrow")]
 use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
 use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
 use gymnasium_core::{
@@ -13,10 +16,10 @@ use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
 };
 #[cfg(feature = "arrow")]
-use gymnasium_core::{DatasetLimit, DatasetLimits};
-#[cfg(feature = "arrow")]
 use gymnasium_core::{summarize_arrow_ipc, summarize_arrow_ipc_with_limits};
 use ndarray::{Array, IxDyn, arr1};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 type F32Tensor = Array<f32, IxDyn>;
 type UsizeTensor = Array<usize, IxDyn>;
@@ -192,11 +195,7 @@ fn info() -> Info {
     info.insert("debug", "drop-me");
     info.insert(
         "episode",
-        InfoValue::Map(
-            [("length".to_string(), InfoValue::U64(3))]
-                .into_iter()
-                .collect(),
-        ),
+        InfoValue::Map(BTreeMap::from([("length".to_string(), InfoValue::U64(3))])),
     );
     info
 }
@@ -345,7 +344,7 @@ fn scalar_recorder_bounds_active_episode_transitions_without_truncating() {
         }
     ));
     assert_eq!(recorder.active_episode_transitions(), 1);
-    assert_eq!(recorder.completed_episodes().len(), 0);
+    assert_eq!(recorder.completed_episodes(), []);
 }
 
 #[test]
@@ -731,14 +730,7 @@ fn vector_recorder_skips_next_step_autoreset_placeholders() {
 
     let batch = recorder.into_trajectory_batch(DatasetMetadata::new("vector", "rs/counter"));
     assert_eq!(batch.len(), 4);
-    assert_eq!(
-        batch
-            .episodes()
-            .iter()
-            .map(gymnasium_core::Episode::len)
-            .sum::<usize>(),
-        2
-    );
+    assert_eq!(batch.episodes().iter().map(Episode::len).sum::<usize>(), 2);
     assert_eq!(
         batch
             .episodes()
@@ -1019,32 +1011,16 @@ mod reward_diagnostics {
         let step = env.step(action(0)).unwrap();
         let filtered =
             InfoFilter::key_paths(["reward_breakdown.terms.dense.reward"]).filter(&step.info);
-        let expected = Info::from_map(
-            [(
-                "reward_breakdown".to_owned(),
-                InfoValue::Map(
-                    [(
-                        "terms".to_owned(),
-                        InfoValue::Map(
-                            [(
-                                "dense".to_owned(),
-                                InfoValue::Map(
-                                    [("reward".to_owned(), InfoValue::F64(0.5))]
-                                        .into_iter()
-                                        .collect(),
-                                ),
-                            )]
-                            .into_iter()
-                            .collect(),
-                        ),
-                    )]
-                    .into_iter()
-                    .collect(),
-                ),
-            )]
-            .into_iter()
-            .collect(),
-        );
+        let expected = Info::from_map(BTreeMap::from([(
+            "reward_breakdown".to_owned(),
+            InfoValue::Map(BTreeMap::from([(
+                "terms".to_owned(),
+                InfoValue::Map(BTreeMap::from([(
+                    "dense".to_owned(),
+                    InfoValue::Map(BTreeMap::from([("reward".to_owned(), InfoValue::F64(0.5))])),
+                )])),
+            )])),
+        )]));
         assert_eq!(filtered, expected);
     }
 }
@@ -1291,9 +1267,8 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
     #[cfg(feature = "arrow")]
     {
         let mut arrow_bytes = Vec::new();
-        let error = match ArrowIpcTrajectoryWriter::new(&mut arrow_bytes, &batch) {
-            Ok(_) => panic!("unsupported metadata created an Arrow writer"),
-            Err(error) => error,
+        let Err(error) = ArrowIpcTrajectoryWriter::new(&mut arrow_bytes, &batch) else {
+            panic!("unsupported metadata created an Arrow writer")
         };
         assert!(
             error.to_string().contains(&format!(
@@ -1424,7 +1399,7 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     assert_eq!(record_batch.num_rows(), 2);
     let row_type = record_batch
         .column_by_name("row_type")
-        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .map(|column| Array::as_any(column.as_ref()))
         .unwrap()
         .downcast_ref::<StringArray>()
         .unwrap();
@@ -1432,7 +1407,7 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     assert_eq!(row_type.value(1), "transition");
     let step_index = record_batch
         .column_by_name("step_index")
-        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .map(|column| Array::as_any(column.as_ref()))
         .unwrap()
         .downcast_ref::<UInt64Array>()
         .unwrap();
@@ -1440,7 +1415,7 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     assert_eq!(step_index.value(1), 0);
     let reward = record_batch
         .column_by_name("reward")
-        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .map(|column| Array::as_any(column.as_ref()))
         .unwrap()
         .downcast_ref::<Float64Array>()
         .unwrap();
@@ -1448,14 +1423,14 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     assert_eq!(reward.value(1), 1.0);
     let reset_info = record_batch
         .column_by_name("reset_info")
-        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .map(|column| Array::as_any(column.as_ref()))
         .unwrap()
         .downcast_ref::<StringArray>()
         .unwrap();
     assert!(reset_info.value(0).contains("\"length\":{\"U64\":3}"));
     let transition_info = record_batch
         .column_by_name("info")
-        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .map(|column| Array::as_any(column.as_ref()))
         .unwrap()
         .downcast_ref::<StringArray>()
         .unwrap();
@@ -1755,6 +1730,7 @@ fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys() {
+    use arrow_array::{Array, StringArray};
     use arrow_schema::DataType;
 
     let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(
@@ -1832,7 +1808,6 @@ fn arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys() {
     );
 
     // Opaque-interchange pin: payload columns carry JSON text, not typed Arrow structures.
-    use arrow_array::{Array, StringArray};
     for (column, row_index) in [
         ("reset_observation_shape", 0),
         ("reset_observation_values", 0),
@@ -2087,7 +2062,7 @@ fn jsonl_reader_rejects_structurally_invalid_episodes_at_ingress_with_line_numbe
 fn jsonl_reader_refuses_positional_array_structs_that_would_skip_path_limits() {
     use std::io::Cursor;
 
-    let limits = gymnasium_core::DatasetLimits::default()
+    let limits = DatasetLimits::default()
         .with_max_transitions_per_episode(1)
         .with_max_tensor_elements(2);
     let transition = r#"[[[1],[0]],[[5],[1,2,3,4,5]],1.0,false,false,null,{"values":{}}]"#;
@@ -3175,7 +3150,7 @@ mod arrow_ingress {
     fn arrow_json_scanner_matches_its_golden_error_matrix() {
         let canonical = canonical_schema();
         let mut actual = String::new();
-        for (label, payload, limits) in super::json_scan_golden_cases() {
+        for (label, payload, limits) in json_scan_golden_cases() {
             let summarize = |path: PathBuf| {
                 let verdict = match summarize_arrow_ipc_with_limits(&path, limits) {
                     Ok(summary) => format!("Ok(rows={})", summary.num_rows()),
@@ -3202,9 +3177,11 @@ mod arrow_ingress {
             ));
             let dataset_metadata = summarize(write_schema_only(schema, None));
 
-            actual.push_str(&format!(
+            write!(
+                actual,
                 "{label}\n  info: {info}\n  tensor: {tensor}\n  metadata: {dataset_metadata}\n"
-            ));
+            )
+            .unwrap();
         }
         assert_eq!(
             actual,
@@ -3229,11 +3206,7 @@ fn info_key_paths_keep_only_the_selected_leaves() {
     );
     info.insert(
         "stats",
-        InfoValue::Map(
-            [("other".to_string(), InfoValue::U64(1))]
-                .into_iter()
-                .collect(),
-        ),
+        InfoValue::Map(BTreeMap::from([("other".to_string(), InfoValue::U64(1))])),
     );
     let filtered =
         InfoFilter::key_paths(["episode.length", "history.last", "stats.missing"]).filter(&info);
@@ -3250,11 +3223,10 @@ fn info_key_paths_keep_only_the_selected_leaves() {
     assert!(filtered.get("history").is_none());
     assert_eq!(
         filtered.get("stats"),
-        Some(&InfoValue::Map(
-            [("other".to_string(), InfoValue::U64(1))]
-                .into_iter()
-                .collect()
-        ))
+        Some(&InfoValue::Map(BTreeMap::from([(
+            "other".to_string(),
+            InfoValue::U64(1)
+        )])))
     );
 }
 
@@ -3262,7 +3234,7 @@ fn info_key_paths_keep_only_the_selected_leaves() {
 /// with no selector at all and when it only lists the value kinds.
 #[test]
 fn an_unselective_info_filter_keeps_every_value_including_empty_maps() {
-    let empty = InfoValue::Map(Default::default());
+    let empty = InfoValue::Map(BTreeMap::new());
     let mut info = Info::new();
     info.insert("null", InfoValue::Null);
     info.insert("flag", true);
@@ -3278,7 +3250,7 @@ fn an_unselective_info_filter_keeps_every_value_including_empty_maps() {
                 ("empty".to_string(), empty),
                 (
                     "history".to_string(),
-                    InfoValue::List(vec![InfoValue::U64(1), InfoValue::Map(Default::default())]),
+                    InfoValue::List(vec![InfoValue::U64(1), InfoValue::Map(BTreeMap::new())]),
                 ),
             ]
             .into_iter()
@@ -3396,9 +3368,7 @@ fn deserializing_a_batch_refuses_an_unsupported_schema_version() {
 /// scanner matrices. Each case names the budget it runs under; string budgets
 /// stay above the Arrow schema's own metadata keys so the payload, not the
 /// header, is what an Arrow summary refuses.
-fn json_scan_golden_cases() -> Vec<(String, String, gymnasium_core::DatasetLimits)> {
-    use gymnasium_core::DatasetLimits;
-
+fn json_scan_golden_cases() -> Vec<(String, String, DatasetLimits)> {
     let default = DatasetLimits::default();
     let strings = default.with_max_string_bytes(40);
     let depth = default.with_max_json_depth(2);
@@ -3561,9 +3531,7 @@ fn jsonl_json_scanner_matches_its_golden_error_matrix() {
             Ok(None) => "Ok(end)".to_string(),
             Err(error) => format!("Err({error:?})"),
         };
-        actual.push_str(&format!(
-            "{label}\n  record: {record}\n  stream: {stream}\n"
-        ));
+        write!(actual, "{label}\n  record: {record}\n  stream: {stream}\n").unwrap();
     }
     assert_eq!(
         actual,
@@ -3639,7 +3607,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
             *word = word.wrapping_add(value);
         }
     }
-    state.iter().map(|word| format!("{word:08x}")).collect()
+    state.iter().fold(String::new(), |mut hex, word| {
+        write!(hex, "{word:08x}").unwrap();
+        hex
+    })
 }
 
 /// The pinned vector recordings keep their exact JSONL and Arrow IPC bytes,

@@ -114,6 +114,14 @@ pub struct ArrowIpcTrajectoryWriter<W: Write> {
     schema: Arc<Schema>,
 }
 
+impl<W: Write> std::fmt::Debug for ArrowIpcTrajectoryWriter<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArrowIpcTrajectoryWriter")
+            .field("schema", &self.schema)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<W> ArrowIpcTrajectoryWriter<W>
 where
     W: Write,
@@ -123,6 +131,12 @@ where
     /// The representative batch establishes the physical schema written to
     /// the output header. Batches passed to [`TrajectoryWriter::write_batch`]
     /// must remain compatible with that schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the representative batch's dataset
+    /// schema version is unsupported, its metadata cannot be serialized, or Arrow
+    /// cannot write the file header to `writer`.
     pub fn new<O, A, R>(
         writer: W,
         representative_batch: &TrajectoryBatch<O, A, R>,
@@ -194,6 +208,16 @@ where
     }
 
     /// Finishes the Arrow IPC footer and flushes the output writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the writer was already finished
+    /// or closed by a failed write, or Arrow cannot write the footer (the staged
+    /// output is then discarded). For a writer from [`Self::create`], also
+    /// returns the publication errors of the atomic file replacement:
+    /// [`GymnasiumError::ValueError`] when the destination was not published, or
+    /// [`GymnasiumError::DatasetPublicationDurabilityUnknown`] when it was
+    /// published but parent-directory durability is unknown.
     pub fn finish(&mut self) -> GymnasiumResult<()> {
         self.transaction.finish(
             "Arrow writer was already finished; destination publication was unchanged",
@@ -215,6 +239,15 @@ impl ArrowIpcTrajectoryWriter<File> {
     /// Creates an Arrow IPC writer that stages output and publishes to `path`
     /// only after all serialized bytes are written and file synchronization
     /// succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the representative batch's schema
+    /// cannot be built (as in [`Self::new`]), the output path fails
+    /// [`preflight_output_paths`](crate::dataset::preflight_output_paths), the
+    /// temporary output cannot be created, or Arrow cannot write the header.
+    /// Returns [`GymnasiumError::IoError`] if a relative path is given and the
+    /// current directory cannot be read.
     pub fn create<O, A, R>(
         path: impl AsRef<Path>,
         representative_batch: &TrajectoryBatch<O, A, R>,
@@ -253,10 +286,15 @@ where
     }
 
     fn finish(&mut self) -> GymnasiumResult<()> {
-        ArrowIpcTrajectoryWriter::finish(self)
+        Self::finish(self)
     }
 }
 
+/// Summarizes an Arrow IPC file under [`DatasetLimits::default`].
+///
+/// # Errors
+///
+/// Same as [`summarize_arrow_ipc_with_limits`].
 pub fn summarize_arrow_ipc(path: impl AsRef<Path>) -> GymnasiumResult<ArrowIpcSummary> {
     summarize_arrow_ipc_with_limits(path, DatasetLimits::default())
 }
@@ -273,6 +311,15 @@ pub fn summarize_arrow_ipc(path: impl AsRef<Path>) -> GymnasiumResult<ArrowIpcSu
 /// intentional part of this contract: structural checks own admission, while
 /// the dependency consumes only validated file/body spans. This does not claim
 /// a fixed peak magnitude or eliminate dependency-owned allocation.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::IoError`] if the file cannot be opened or read,
+/// [`GymnasiumError::DatasetLimitExceeded`] if the file or any checked payload
+/// exceeds `limits`, and [`GymnasiumError::ValueError`] if the file is
+/// malformed or not a gymnasium_rs trajectory file (bad trailer, footer,
+/// schema, metadata, or rows), the snapshot cannot be allocated, the file
+/// changes while being read, or the Arrow dependency fails or panics.
 pub fn summarize_arrow_ipc_with_limits(
     path: impl AsRef<Path>,
     limits: impl Into<DatasetLimits>,
@@ -392,6 +439,13 @@ where
     A: DType + serde::Serialize,
     R: Copy + Into<f64>,
 {
+    /// Writes this batch as a complete Arrow IPC file published atomically at
+    /// `path`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`ArrowIpcTrajectoryWriter::create`],
+    /// [`TrajectoryWriter::write_batch`], and [`ArrowIpcTrajectoryWriter::finish`].
     pub fn write_arrow_ipc(&self, path: impl AsRef<Path>) -> GymnasiumResult<()> {
         let mut writer = ArrowIpcTrajectoryWriter::create(path, self)?;
         TrajectoryWriter::write_batch(&mut writer, self)?;

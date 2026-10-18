@@ -17,7 +17,10 @@ use pyo3::{
 
 /// Finite defaults for one Python conversion operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(clippy::struct_field_names)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "every field is a `max_*` bound named like its public limit"
+)]
 pub(crate) struct PythonConversionLimits {
     max_depth: usize,
     max_elements: usize,
@@ -85,9 +88,9 @@ impl PythonConversionBudget {
     /// object identities.  The stack is deliberately not a global visited set:
     /// shared objects in separate branches are valid, while self/mutual cycles
     /// are rejected.
-    pub(crate) fn with_object<'py, T>(
+    pub(crate) fn with_object<T>(
         &mut self,
-        object: &Bound<'py, PyAny>,
+        object: &Bound<'_, PyAny>,
         context: &str,
         convert: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
@@ -294,7 +297,10 @@ impl PythonConversionBudget {
         Ok(nodes)
     }
 
-    #[allow(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "the error constructor stays a method beside the limit checks that call it"
+    )]
     fn limit_error(
         &self,
         context: &str,

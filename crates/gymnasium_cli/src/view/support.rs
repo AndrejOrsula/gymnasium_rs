@@ -6,19 +6,23 @@
 
 use std::{fmt::Display, num::NonZeroU32, time::Duration};
 
-use gymnasium::RenderOutput;
-use gymnasium_tui::{ColorMode, PixelMode, TileVisual, TileVisualError};
+use gymnasium::{GymnasiumResult, RenderOutput};
+use gymnasium_tui::{
+    ColorMode, EnvGrid, EnvTile, PixelMode, TileStatus, TileVisual, TileVisualError,
+    rendering::{Buffer, Rect, Widget},
+    runner::RunnerState,
+};
 
-use crate::{CliError, CliResult, cleanup};
+use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
 
 #[cfg(test)]
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
 #[derive(Clone)]
 pub(super) struct Presentation {
-    pub render: gymnasium::RenderMode,
-    pub pixels: PixelMode,
-    pub color: ColorMode,
+    pub(super) render: gymnasium::RenderMode,
+    pub(super) pixels: PixelMode,
+    pub(super) color: ColorMode,
 }
 
 impl Default for Presentation {
@@ -39,6 +43,36 @@ pub(super) fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
             "view seed {base_seed} overflows u64 at tile {index}"
         ))
     })
+}
+
+/// The escaped title of tile or lane `index` of `env_id`, shared by every view family.
+pub(super) fn tile_title(env_id: &str, index: usize) -> String {
+    escape_terminal_text(&format!("{env_id} #{index}"))
+}
+
+/// Draws the live grid of host tiles shared by the scalar and vector models: each tile shows its
+/// title, visual and episode status in the presentation's picture modes, and the grid follows
+/// the runner's focus and zoom.
+pub(super) fn render_tiles<'a>(
+    tiles: impl IntoIterator<Item = (&'a str, &'a TileVisual, TileStatus)>,
+    presentation: &Presentation,
+    state: &RunnerState,
+    area: Rect,
+    buffer: &mut Buffer,
+) {
+    let tiles = tiles
+        .into_iter()
+        .map(|(title, visual, status)| {
+            EnvTile::new(title, visual.content())
+                .status(status)
+                .pixel_mode(presentation.pixels)
+                .color_mode(presentation.color)
+        })
+        .collect::<Vec<_>>();
+    EnvGrid::new(&tiles)
+        .focused_index(Some(state.focus()))
+        .zoom_to_focused(state.is_zoomed())
+        .render(area, buffer);
 }
 
 pub(super) fn visual_for(env: &mut gymnasium::envs::AnyNativeFamilyEnv) -> CliResult<TileVisual> {
@@ -64,17 +98,15 @@ pub(super) fn visual_from_output(output: RenderOutput, context: &str) -> CliResu
     }
 }
 
-pub(super) fn close_after_initialization_error(
-    env: gymnasium::envs::AnyNativeFamilyEnv,
+/// Closes a partially initialized environment after `primary`, keeping both errors when the
+/// close fails too.
+pub(super) fn close_after_initialization_error<R>(
+    env: R,
     primary: CliError,
-    _index: usize,
+    close: impl FnMut(&mut R) -> GymnasiumResult<()>,
 ) -> CliError {
-    cleanup::run_with_cleanup(
-        env,
-        |_| Err::<(), _>(primary),
-        gymnasium::envs::AnyNativeFamilyEnv::close,
-    )
-    .expect_err("injected initialization failure must remain an error")
+    cleanup::run_with_cleanup(env, |_| Err::<(), _>(primary), close)
+        .expect_err("injected initialization failure must remain an error")
 }
 
 pub(super) fn close_once<E>(

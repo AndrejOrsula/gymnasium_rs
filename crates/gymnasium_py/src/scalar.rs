@@ -16,7 +16,6 @@ use gymnasium::{
 use gymnasium::{EnvSpec, RenderMode};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyAny;
 
 #[cfg(feature = "envs")]
 use crate::convert::{
@@ -207,7 +206,7 @@ impl PyNativeEnv {
         let render_mode = parse_render_mode(render_mode.as_deref())?;
         let overrides = match params {
             Some(params) => crate::params::params_from_py(params)?,
-            None => std::collections::BTreeMap::new(),
+            None => BTreeMap::new(),
         };
         let (inner, spec) =
             make_native_env(env_id, seed, render_mode.clone(), &overrides, time_limit)?;
@@ -241,7 +240,7 @@ impl PyNativeEnv {
     }
 
     #[getter]
-    fn render_mode(&self) -> Option<String> {
+    fn render_mode(&self) -> Option<&str> {
         render_mode_to_python(&self.render_mode)
     }
 
@@ -304,7 +303,7 @@ impl PyNativeEnv {
             // `Static` field alike. The read is inside this branch because the unseeded path
             // keeps the same environment and needs no copy of its parameters.
             let current_params = self.inner.params_map_raw();
-            let transfer = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Ok(transfer) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 transfer_replacement(
                     &mut self.inner,
                     make_native_env(
@@ -315,17 +314,14 @@ impl PyNativeEnv {
                         self.time_limit,
                     ),
                     |inner| inner.reset_py_with(py, &request),
-                    |inner| inner.close_py(),
+                    NativeEnv::close_py,
                     |primary, cleanup| combine_python_errors(py, primary, cleanup),
                 )
-            })) {
-                Ok(transfer) => transfer,
-                Err(_) => {
-                    self.state_unknown = true;
-                    return Err(PyRuntimeError::new_err(
-                        "Rust-native environment seeded replacement panicked; provider state is unknown",
-                    ));
-                }
+            })) else {
+                self.state_unknown = true;
+                return Err(PyRuntimeError::new_err(
+                    "Rust-native environment seeded replacement panicked; provider state is unknown",
+                ));
             };
             let (reset, spec) = match transfer {
                 Ok(ready) => ready,
@@ -544,7 +540,7 @@ pub(crate) fn make_native_env(
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
-    use pyo3::exceptions::{PyRuntimeError, PyValueError};
+    use pyo3::exceptions::PyValueError;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -940,17 +936,14 @@ mod replacement_tests {
                     None,
                 )
                 .unwrap();
-            let error = match PyNativeEnv::new(
+            let Err(error) = PyNativeEnv::new(
                 &hostile,
                 Some(&hostile),
                 Some(&hostile),
                 Some(&hostile),
                 Some(&hostile),
-            ) {
-                Ok(_) => {
-                    panic!("the unavailable constructor must fail before argument parsing")
-                }
-                Err(error) => error,
+            ) else {
+                panic!("the unavailable constructor must fail before argument parsing")
             };
             assert!(error.is_instance_of::<PyRuntimeError>(py));
         });
@@ -982,9 +975,8 @@ mod replacement_tests {
             let kwargs = PyDict::new(py);
             kwargs.set_item("seed", &hostile).unwrap();
             kwargs.set_item("render_mode", &hostile).unwrap();
-            let error = match native_env.call((&hostile,), Some(&kwargs)) {
-                Ok(_) => panic!("the unavailable constructor must fail before extraction"),
-                Err(error) => error,
+            let Err(error) = native_env.call((&hostile,), Some(&kwargs)) else {
+                panic!("the unavailable constructor must fail before extraction")
             };
             assert!(error.is_instance_of::<PyRuntimeError>(py));
         });

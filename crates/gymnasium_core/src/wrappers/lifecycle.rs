@@ -16,6 +16,7 @@ use crate::{
 ///
 /// `started` is set before any provider or wrapper code runs. This makes a close operation
 /// terminal even when a stage reports an error (or unwinds before later stages can run).
+#[derive(Debug)]
 struct CloseState {
     started: bool,
     /// Wrappers whose `pre_close`/`post_close` stages run around the inner close.
@@ -94,6 +95,7 @@ fn close_already_attempted() -> GymnasiumError {
 }
 
 /// Close bookkeeping plus the last known provider disposition of one wrapper stack.
+#[derive(Debug)]
 pub(super) struct StackLifecycle {
     close_state: CloseState,
     disposition: MutationDisposition,

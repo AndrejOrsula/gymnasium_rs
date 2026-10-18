@@ -16,7 +16,7 @@ use crate::{
     backend::{DType, TensorLike},
     split_batched_tensor,
 };
-use std::{marker::PhantomData, mem::size_of};
+use std::marker::PhantomData;
 
 #[derive(Clone, Debug)]
 pub struct ScalarTrajectoryRecorder<E>
@@ -48,6 +48,15 @@ where
         }
     }
 
+    /// Starts a new active episode from a reset, first completing any active
+    /// episode that has not ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `observation` is non-contiguous,
+    /// cannot be read, or its shape does not match its values, and
+    /// [`GymnasiumError::ActiveEpisodeLimitExceeded`] if the reset alone exceeds
+    /// the active-episode byte budget. The recorder is unchanged on error.
     pub fn record_reset(
         &mut self,
         observation: &E::TensorLike,
@@ -56,6 +65,18 @@ where
         self.inner.record_reset(observation, info)
     }
 
+    /// Appends one transition to the active episode, completing it when
+    /// `terminated` or `truncated` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvLifecycleError`] if no episode is active (no
+    /// reset recorded since the last completed episode).
+    /// Returns [`GymnasiumError::ActiveEpisodeLimitExceeded`] if the transition
+    /// would exceed the active-episode transition or byte budget, and
+    /// [`GymnasiumError::ValueError`] if a tensor cannot be recorded (as in
+    /// [`Self::record_reset`]) or the observation or action shape differs from the
+    /// episode's earlier records. The recorder is unchanged on error.
     pub fn record_step(
         &mut self,
         action: &E::ActionTensorLike,
@@ -148,6 +169,15 @@ where
         }
     }
 
+    /// Records a reset for every worker selected by `reset.reset_mask`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `env` does not have this
+    /// recorder's worker count or the observations lack a matching leading worker
+    /// dimension, propagates errors from [`VectorResetReturn::validate_for`], and
+    /// returns the per-worker errors of [`ScalarTrajectoryRecorder::record_reset`].
+    /// No worker is updated on error.
     pub fn record_reset<V>(&mut self, env: &V, reset: &VectorResetReturn<V>) -> GymnasiumResult<()>
     where
         V: VectorEnv<DType = O>,
@@ -186,6 +216,12 @@ where
         Ok(())
     }
 
+    /// Records a reset for one worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `worker_index` is out of range;
+    /// otherwise as [`ScalarTrajectoryRecorder::record_reset`].
     pub fn record_worker_reset<T>(
         &mut self,
         worker_index: usize,
@@ -201,6 +237,17 @@ where
         Ok(())
     }
 
+    /// Records one vector step: a transition for every worker whose step records
+    /// one, and the follow-up reset for every worker that reset in the same step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `env` does not have this
+    /// recorder's worker count, a batched tensor lacks a matching leading worker
+    /// dimension, or final observations are flagged but missing; propagates
+    /// errors from validating `step` against `env`; and returns the per-worker
+    /// errors of [`ScalarTrajectoryRecorder::record_step`] and
+    /// [`ScalarTrajectoryRecorder::record_reset`]. No worker is updated on error.
     pub fn record_step<V>(
         &mut self,
         env: &V,
@@ -327,6 +374,12 @@ where
         Ok(())
     }
 
+    /// Records one transition for one worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `worker_index` is out of range;
+    /// otherwise as [`ScalarTrajectoryRecorder::record_step`].
     pub fn record_worker_step<OT, AT>(
         &mut self,
         worker_index: usize,
@@ -425,8 +478,7 @@ where
         let worker_count = self.workers.len();
         self.workers.get_mut(worker_index).ok_or_else(|| {
             GymnasiumError::ValueError(format!(
-                "Worker index {worker_index} is outside the vector recorder with {} workers",
-                worker_count
+                "Worker index {worker_index} is outside the vector recorder with {worker_count} workers"
             ))
         })
     }
@@ -545,17 +597,13 @@ where
             self.completed.push(episode);
         }
 
+        self.current_bytes = empty_episode_logical_bytes::<O, A, R>(&reset);
         self.current = Some(Episode {
             worker_index: self.worker_index,
             auto_reset_mode: self.options.auto_reset_mode,
             reset,
             transitions: Vec::new(),
         });
-        self.current_bytes = self
-            .current
-            .as_ref()
-            .map(episode_logical_bytes)
-            .unwrap_or_default();
         self.observe_active_episode();
     }
 
@@ -656,12 +704,8 @@ where
         }
 
         let observation = TensorRecord::from_tensor(observation)?;
-        let final_observation = if self.options.store_final_observation && (terminated || truncated)
-        {
-            Some(observation.clone())
-        } else {
-            None
-        };
+        let final_observation = (self.options.store_final_observation && (terminated || truncated))
+            .then(|| observation.clone());
         let transition = Transition {
             action: TensorRecord::from_tensor(action)?,
             observation,
@@ -712,9 +756,9 @@ where
         let done = transition.terminated || transition.truncated;
         // Accumulate the one new transition instead of re-walking every
         // transition already committed to this episode. `commit_reset` seeds
-        // `current_bytes` with the empty-episode base, and
-        // `episode_logical_bytes` is that base plus each transition's bytes
-        // added in the same order, so the running total matches the full walk.
+        // `current_bytes` with the empty-episode base, and each transition's
+        // bytes are added in commit order, so the running total matches a full
+        // walk of the episode.
         let added_bytes = transition_logical_bytes(&transition);
         self.current
             .as_mut()
@@ -893,13 +937,4 @@ fn transition_logical_bytes<O, A, R>(transition: &Transition<O, A, R>) -> usize 
                 .map_or(0, tensor_logical_bytes),
         )
         .saturating_add(info_logical_bytes(&transition.info))
-}
-
-fn episode_logical_bytes<O, A, R>(episode: &Episode<O, A, R>) -> usize {
-    let mut total =
-        size_of::<Episode<O, A, R>>().saturating_add(reset_record_logical_bytes(&episode.reset));
-    for transition in &episode.transitions {
-        saturating_add_bytes(&mut total, transition_logical_bytes(transition));
-    }
-    total
 }

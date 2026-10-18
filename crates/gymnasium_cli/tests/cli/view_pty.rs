@@ -640,6 +640,8 @@ fn interactive_scalar_view_supports_pause_single_step_resize_and_tile_lifecycle_
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn interactive_vector_view_keeps_fixed_width_diagnostic_under_pty() {
+    const DIAGNOSTIC: &[u8] = b"diagnostic=vector width is fixed at 2 for this session";
+
     let mut harness = PtyHarness::spawn(
         &[
             "view",
@@ -667,7 +669,6 @@ fn interactive_vector_view_keeps_fixed_width_diagnostic_under_pty() {
         "vector diagnostic should start clear: {}",
         escape_bytes(&paused)
     );
-    const DIAGNOSTIC: &[u8] = b"diagnostic=vector width is fixed at 2 for this session";
     let add_mark = capture.mark();
     harness.send(b"+");
     capture.wait_for_growth(add_mark, WAIT_TIMEOUT);

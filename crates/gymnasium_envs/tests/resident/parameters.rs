@@ -67,7 +67,7 @@ fn new_discrete_families_read_lane_parameters() {
 }
 
 fn client() -> ComputeClient<Rt> {
-    Rt::client(&Default::default())
+    Rt::client(&Dev::default())
 }
 
 fn read(handle: Handle) -> Vec<f32> {

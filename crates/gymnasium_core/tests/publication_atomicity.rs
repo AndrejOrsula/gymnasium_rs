@@ -165,9 +165,8 @@ fn jsonl_create_rejects_missing_parent_before_staging() {
     let parent = unique_destination("missing-parent");
     let destination = parent.join("trajectory.jsonl");
 
-    let error = match JsonlTrajectoryWriter::create(&destination) {
-        Ok(_) => panic!("a missing output parent must be rejected"),
-        Err(error) => error,
+    let Err(error) = JsonlTrajectoryWriter::create(&destination) else {
+        panic!("a missing output parent must be rejected")
     };
 
     assert!(error.to_string().contains("parent"), "{error}");
@@ -197,9 +196,8 @@ fn jsonl_create_rejects_symlink_destination_without_following_or_staging() {
     fs::write(&target, b"target contents").unwrap();
     symlink(&target, &destination).unwrap();
 
-    let error = match JsonlTrajectoryWriter::create(&destination) {
-        Ok(_) => panic!("a symlink destination must be rejected"),
-        Err(error) => error,
+    let Err(error) = JsonlTrajectoryWriter::create(&destination) else {
+        panic!("a symlink destination must be rejected")
     };
 
     assert!(error.to_string().contains("symlink"), "{error}");

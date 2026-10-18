@@ -1,8 +1,8 @@
 use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
+    ResetOptions, ResetReturn, Scene, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
@@ -12,7 +12,8 @@ use super::contract::{ClassicState, decode_reset_request, reset_info, validate_p
 use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
+    scene_before_reset, seeded_rng, step_before_reset, validate_finite_config,
     validate_state_field, write_f64_observation,
 };
 
@@ -46,6 +47,14 @@ impl AcrobotState {
         }
     }
 
+    /// The observation tensor `[cos θ1, sin θ1, cos θ2, sin θ2, θ̇1, θ̇2]` of this state, narrowed
+    /// to `f32`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always the six values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation(self.observation_values())
     }
@@ -121,6 +130,7 @@ impl Default for AcrobotConfig {
 
 impl_classic_config!(AcrobotConfig, AcrobotState, AcrobotParams);
 
+#[derive(Debug)]
 pub struct AcrobotEnv {
     cfg: AcrobotConfig,
     action_space: DiscreteSpace,
@@ -135,10 +145,26 @@ impl AcrobotEnv {
         self.state
     }
 
+    /// Build the one-element discrete action tensor holding `action`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always `[1]`, so this does not fail in practice. `action` is not checked
+    /// against the action space here; [`Env::step`] refuses an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
         discrete_action(action)
     }
 
+    /// The registration spec: canonical ID, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_max_episode_steps`],
+    /// [`EnvSpec::with_reward_threshold`], [`EnvSpec::with_decision_interval`] and
+    /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
+    /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(ACROBOT_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(ACROBOT_MAX_EPISODE_STEPS)?
@@ -200,7 +226,7 @@ impl AcrobotEnv {
                 state.dtheta2,
                 super::visual::acrobot_strip(state, &self.cfg.params),
             ),
-            None => "Acrobot <needs reset>".to_string(),
+            None => needs_reset_text("Acrobot"),
         }
     }
 }
@@ -255,9 +281,7 @@ impl Env for AcrobotEnv {
         Self: Sized,
     {
         let action = extract_discrete_action(&self.action_space, &action, "Acrobot")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("Acrobot step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("Acrobot"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
@@ -302,11 +326,7 @@ impl Env for AcrobotEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "Acrobot scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("Acrobot"))?;
                 Ok(super::visual::acrobot_scene(state, &self.cfg.params))
             },
         )
@@ -319,28 +339,9 @@ impl Env for AcrobotEnv {
     }
 }
 
-/// Acrobot's parameters, through the shared contract.
-impl ParameterizedEnv for AcrobotEnv {
-    type Params = AcrobotParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        AcrobotState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    /// Acrobot's parameters, through the shared contract.
+    AcrobotEnv, AcrobotState, AcrobotParams
 }
 
 fn sample_initial_state(params: &AcrobotParams, rng: &mut StdRng) -> AcrobotState {
@@ -438,6 +439,12 @@ impl LaneDynamics for AcrobotEnv {
     }
 }
 
+/// Register [`AcrobotEnv`] in `registry` under [`AcrobotEnv::spec`].
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if the canonical ID is already registered in
+/// `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<AcrobotEnv>(AcrobotEnv::spec()?)
 }

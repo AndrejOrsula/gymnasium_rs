@@ -8,7 +8,7 @@ use gymnasium::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyDictMethods, PyList};
+use pyo3::types::{PyDict, PyList};
 
 use super::limits::PythonConversionBudget;
 use super::transition::{observation_to_py, split_batched_observations};
@@ -19,7 +19,7 @@ pub(super) fn info_to_py(py: Python<'_>, info: Info) -> PyResult<Py<PyAny>> {
     budget.with_depth("info", |budget| {
         let dict = PyDict::new(py);
         budget.charge_elements(info.len(), "info")?;
-        for (key, value) in info {
+        for (key, value) in info.iter() {
             budget.charge_string_bytes(key.len(), "info")?;
             dict.set_item(key, info_value_to_py(py, value, budget)?)?;
         }
@@ -58,7 +58,7 @@ fn vector_info_dict<'py>(
             let mut column = Vec::with_capacity(infos.num_envs());
             let mut mask = Vec::with_capacity(infos.num_envs());
             for value in values {
-                if let Some(value) = value.clone() {
+                if let Some(value) = value {
                     column.push(info_value_to_py(py, value, budget)?);
                     mask.push(true);
                 } else {
@@ -69,7 +69,7 @@ fn vector_info_dict<'py>(
             dict.set_item(key, numpy_array_object(py, column)?)?;
             dict.set_item(
                 format!("_{key}"),
-                numpy_array_bool(py, &[infos.num_envs()], mask)?,
+                numpy_array_bool(py, &[infos.num_envs()], &mask)?,
             )?;
         }
         Ok(dict)
@@ -162,7 +162,7 @@ where
         dict.set_item("final_obs", numpy_array_object(py, values)?)?;
         dict.set_item(
             "_final_obs",
-            numpy_array_bool(py, &[expected_num_envs], same_step_final_mask.clone())?,
+            numpy_array_bool(py, &[expected_num_envs], &same_step_final_mask)?,
         )?;
 
         let final_worker_infos = (0..expected_num_envs)
@@ -181,7 +181,7 @@ where
         )?;
         dict.set_item(
             "_final_info",
-            numpy_array_bool(py, &[expected_num_envs], same_step_final_mask)?,
+            numpy_array_bool(py, &[expected_num_envs], &same_step_final_mask)?,
         )?;
     }
 
@@ -190,7 +190,7 @@ where
 
 fn info_value_to_py(
     py: Python<'_>,
-    value: InfoValue,
+    value: &InfoValue,
     budget: &mut PythonConversionBudget,
 ) -> PyResult<Py<PyAny>> {
     match value {
@@ -200,29 +200,29 @@ fn info_value_to_py(
         }
         InfoValue::Bool(value) => {
             budget.charge_elements(1, "info")?;
-            Ok(value.into_pyobject(py)?.to_owned().into_any().unbind())
+            Ok((*value).into_pyobject(py)?.to_owned().into_any().unbind())
         }
         InfoValue::I64(value) => {
             budget.charge_elements(1, "info")?;
-            Ok(value.into_pyobject(py)?.into_any().unbind())
+            Ok((*value).into_pyobject(py)?.into_any().unbind())
         }
         InfoValue::U64(value) => {
             budget.charge_elements(1, "info")?;
-            Ok(value.into_pyobject(py)?.into_any().unbind())
+            Ok((*value).into_pyobject(py)?.into_any().unbind())
         }
         InfoValue::F64(value) => {
             budget.charge_elements(1, "info")?;
-            Ok(value.into_pyobject(py)?.into_any().unbind())
+            Ok((*value).into_pyobject(py)?.into_any().unbind())
         }
         InfoValue::String(value) => {
             budget.charge_elements(1, "info")?;
             budget.charge_string_bytes(value.len(), "info")?;
-            Ok(value.into_pyobject(py)?.into_any().unbind())
+            Ok(value.as_str().into_pyobject(py)?.into_any().unbind())
         }
         InfoValue::List(values) => budget.with_depth("info", |budget| {
             budget.charge_elements(values.len(), "info")?;
             let values = values
-                .into_iter()
+                .iter()
                 .map(|value| info_value_to_py(py, value, budget))
                 .collect::<PyResult<Vec<_>>>()?;
             Ok(PyList::new(py, values)?.into_any().unbind())

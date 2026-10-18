@@ -23,8 +23,9 @@ use crate::classic_control::contract::{
 };
 use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use crate::classic_control::{
-    DiscreteAction, Observation, extract_discrete_action, finish_spec, impl_classic_config,
-    observation, render_frame, seeded_rng,
+    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
+    impl_classic_config, observation, render_frame, scene_before_reset, seeded_rng,
+    step_before_reset,
 };
 
 pub const FROZEN_LAKE_ID: &str = "rs/toy_text/frozen_lake";
@@ -106,6 +107,11 @@ impl FrozenLakeState {
         Self { position }
     }
 
+    /// Encodes `position` as the public 16-cell one-hot observation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `position` is not in `0..16`.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         if self.position >= 16 {
             return Err(GymnasiumError::ValueError(format!(
@@ -167,6 +173,7 @@ impl Default for FrozenLakeConfig {
 
 impl_classic_config!(FrozenLakeConfig, FrozenLakeState, FrozenLakeParams);
 
+#[derive(Debug)]
 pub struct FrozenLakeEnv {
     cfg: FrozenLakeConfig,
     action_space: DiscreteSpace,
@@ -182,10 +189,23 @@ impl FrozenLakeEnv {
     }
 
     /// Construct a one-element action tensor: 0 left, 1 down, 2 right, 3 up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// one-element shape, which cannot happen for a single value. The value is not
+    /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(value: usize) -> GymnasiumResult<DiscreteAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[1], vec![value])
+        discrete_action(value)
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(FROZEN_LAKE_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(FROZEN_LAKE_MAX_EPISODE_STEPS)?
@@ -280,9 +300,7 @@ impl Env for FrozenLakeEnv {
         let value = extract_discrete_action(&self.action_space, &action, "FrozenLake")?;
         let raw = [value];
         <Self as LaneDynamics>::admit_action(&self.cfg.params, &raw)?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("FrozenLake step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("FrozenLake"))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &raw, &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -318,11 +336,7 @@ impl Env for FrozenLakeEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "FrozenLake scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self.state.ok_or_else(|| scene_before_reset("FrozenLake"))?;
                 Ok(draw_scene(state))
             },
         )
@@ -511,6 +525,12 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     FrozenLakeEnv::scene_from_observation(observation, params)
 }
 
+/// Registers [`FrozenLakeEnv`] under [`FROZEN_LAKE_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`FrozenLakeEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<FrozenLakeEnv>(FrozenLakeEnv::spec()?)
 }
@@ -518,7 +538,6 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gymnasium_core::{Env, ParameterizedEnv};
 
     fn env(params: FrozenLakeParams, seed: u64) -> FrozenLakeEnv {
         FrozenLakeEnv::new(FrozenLakeConfig {

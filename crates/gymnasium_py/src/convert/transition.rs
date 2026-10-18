@@ -62,8 +62,8 @@ where
     let infos = vector_step_info_to_py(py, &step, expected_num_envs)?;
     let observations = observation_to_py(py, step.observations)?;
     let rewards = numpy_array_f32(py, &[step.rewards.len()], step.rewards)?;
-    let terminations = numpy_array_bool(py, &[step.terminations.len()], step.terminations)?;
-    let truncations = numpy_array_bool(py, &[step.truncations.len()], step.truncations)?;
+    let terminations = numpy_array_bool(py, &[step.terminations.len()], &step.terminations)?;
+    let truncations = numpy_array_bool(py, &[step.truncations.len()], &step.truncations)?;
 
     Ok(PyTuple::new(
         py,

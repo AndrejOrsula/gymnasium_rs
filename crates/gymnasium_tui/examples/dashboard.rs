@@ -227,9 +227,6 @@ fn producer_entry(
     let execution = panic::catch_unwind(AssertUnwindSafe(|| {
         producer_loop(environment.as_mut(), &channels, &control, config)
     }));
-    if let Some(final_frame) = channels.frames.latest() {
-        channels.frames.store((*final_frame).clone());
-    }
     store_final_progress(&channels.progress, &control.completed, config.target);
 
     let close = panic::catch_unwind(AssertUnwindSafe(|| environment.close()));
@@ -391,7 +388,7 @@ struct DashboardApp {
 
 /// Result of waiting on a thread within a bounded policy window.
 enum JoinOutcome<T> {
-    Finished(std::thread::Result<T>),
+    Finished(thread::Result<T>),
     TimedOut,
 }
 
@@ -684,17 +681,18 @@ impl DashboardApp {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(0)])
             .split(area);
-        let mut telemetry_status = format!("telemetry dropped={}", self.dropped);
-        if let (Some(series), Some(episode)) = (
+        let telemetry_status = match (
             self.series.iter().find(|series| !series.is_empty()),
             self.episodes.entries().next_back(),
         ) {
-            telemetry_status.push_str(&format!(
-                " metric={} episode={}",
+            (Some(series), Some(episode)) => format!(
+                "telemetry dropped={} metric={} episode={}",
+                self.dropped,
                 series.label().replace(' ', "_"),
                 episode.outcome.as_str()
-            ));
-        }
+            ),
+            _ => format!("telemetry dropped={}", self.dropped),
+        };
         Paragraph::new(telemetry_status)
             .style(Style::default().fg(Color::Yellow))
             .render(rows[0], buf);
@@ -795,14 +793,17 @@ fn run_dashboard(config: RunnerConfig) -> Result<DashboardApp, Box<dyn Error>> {
     Ok(app)
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the PTY test also compiles this example as a module and never calls `main`"
+)]
 fn main() -> Result<(), Box<dyn Error>> {
     let _app = run_dashboard(RunnerConfig::default())?;
     Ok(())
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "only the PTY test target calls the fixture")]
 pub(crate) fn run_pty_fixture() -> Result<(), Box<dyn Error>> {
     use std::io::Write as _;
 
@@ -833,7 +834,11 @@ pub(crate) fn run_pty_fixture() -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(test)]
-#[allow(dead_code, unused_imports)]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "the PTY test target compiles these tests too and uses a subset"
+)]
 mod tests {
     use std::sync::{Barrier, atomic::AtomicUsize, mpsc};
 
@@ -1561,9 +1566,8 @@ mod tests {
             false,
         );
 
-        let error = match result {
-            Ok(_) => panic!("zero-capacity construction unexpectedly succeeded"),
-            Err(error) => error,
+        let Err(error) = result else {
+            panic!("zero-capacity construction unexpectedly succeeded")
         };
         assert_eq!(error.primary, "viewer channel capacity must be non-zero");
         assert_eq!(factory_calls.load(Ordering::Acquire), 0);

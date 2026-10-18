@@ -107,9 +107,10 @@ impl MetricsWatch {
             }
             scan_metrics_json(&line, &limits, line_number)?;
             let row: OniroMetricRow = serde_json::from_slice(&line).map_err(|error| {
-                CliError::unsupported(format!(
-                    "failed to deserialize metrics record at line {line_number}: {error}"
-                ))
+                CliError::context(
+                    format!("failed to deserialize metrics record at line {line_number}: {error}"),
+                    error,
+                )
             })?;
             rows = rows.saturating_add(1);
 
@@ -130,10 +131,10 @@ impl MetricsWatch {
                 let key =
                     SeriesKey::from_parts([row.phase.clone(), row.name.clone(), value_key.clone()]);
                 if !series.contains_key(&key) && series.len() >= limits.max_series {
-                    return Err(CliError::unsupported(escape_terminal_text(&format!(
+                    return Err(CliError::unsupported(format!(
                         "metrics JSONL exceeds the {}-series cardinality limit at line {line_number} (new series {}/{}/{}); nothing was plotted",
                         limits.max_series, row.phase, row.name, value_key
-                    ))));
+                    )));
                 }
                 let points = series_points.get(&key).copied().unwrap_or(0);
                 if points >= limits.max_points_per_series {
@@ -163,10 +164,10 @@ impl MetricsWatch {
                 });
                 let outcome = scalar.push(row.step, value);
                 if outcome != PushOutcome::Accepted {
-                    return Err(CliError::unsupported(escape_terminal_text(&format!(
+                    return Err(CliError::unsupported(format!(
                         "invalid metrics sample at line {line_number} for {}/{}/{}: {outcome:?}",
                         row.phase, row.name, value_key
-                    ))));
+                    )));
                 }
                 series_points.insert(key, points.saturating_add(1));
                 total_points = total_points.saturating_add(1);
@@ -355,10 +356,13 @@ impl MetricsJsonScanner<'_> {
                     self.position = self.position.saturating_add(1);
                     let value = serde_json::from_slice::<String>(&self.bytes[start..self.position])
                         .map_err(|error| {
-                            CliError::unsupported(format!(
-                                "failed to scan metrics string at line {}: {error}",
-                                self.line_number
-                            ))
+                            CliError::context(
+                                format!(
+                                    "failed to scan metrics string at line {}: {error}",
+                                    self.line_number
+                                ),
+                                error,
+                            )
                         })?;
                     if value.len() > self.limits.max_string_bytes {
                         return Err(watch_limit_error(
@@ -454,7 +458,7 @@ impl MetricsJsonScanner<'_> {
         while self
             .bytes
             .get(self.position)
-            .is_some_and(|byte| byte.is_ascii_whitespace())
+            .is_some_and(u8::is_ascii_whitespace)
         {
             self.position = self.position.saturating_add(1);
         }
@@ -485,6 +489,7 @@ mod tests {
         test_support::{METRICS_FIXTURE, assert_buffer_symbols_are_control_free},
     };
     use gymnasium_tui::buffer_to_string;
+    use std::fmt::Write as _;
     use std::io::Cursor;
 
     /// Default upper bound on distinct metric series (phase/name/value-key triples).
@@ -563,9 +568,11 @@ mod tests {
     fn watch_metrics_rejects_series_cardinality_above_the_limit_before_allocation() {
         let mut at_limit = String::new();
         for index in 0..METRIC_SERIES_LIMIT {
-            at_limit.push_str(&format!(
-                "{{\"step\":1,\"phase\":\"train\",\"name\":\"metric{index}\",\"values\":{{\"v\":1.0}}}}\n"
-            ));
+            writeln!(
+                at_limit,
+                "{{\"step\":1,\"phase\":\"train\",\"name\":\"metric{index}\",\"values\":{{\"v\":1.0}}}}"
+            )
+            .unwrap();
         }
         let metrics = MetricsWatch::from_reader(Cursor::new(at_limit.clone())).unwrap();
         assert_eq!(metrics.series.len(), METRIC_SERIES_LIMIT);
@@ -604,7 +611,7 @@ mod tests {
             if index != 0 {
                 values.push(',');
             }
-            values.push_str(&format!("\"v{index}\":1.0"));
+            write!(values, "\"v{index}\":1.0").unwrap();
         }
         let input = format!(
             "{{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{{{values}}}}}\n"

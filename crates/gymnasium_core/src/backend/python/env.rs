@@ -2,7 +2,10 @@
 // `ObsElement` bound, which is the single knob that unifies the NumPy and
 // Python-object backends. The trait is an implementation detail and is not
 // re-exported, so the `private_bounds` lint is intentionally allowed here.
-#![allow(private_bounds)]
+#![expect(
+    private_bounds,
+    reason = "the backend trait is an implementation detail and is not re-exported"
+)]
 
 use super::env_backend::{
     ObsElement, ObsTensor, action_to_py, extract_box_bounds, extract_obs, render_output,
@@ -31,6 +34,7 @@ type ObsDynSpace<T> = DynSpaceSampleUniform<T, ObsTensor<T>>;
 type PythonResetOutput<T> = (ObsTensor<T>, pyo3::Py<pyo3::types::PyDict>);
 type PythonStepOutput<T> = (ObsTensor<T>, f32, bool, bool, pyo3::Py<pyo3::types::PyDict>);
 
+#[derive(Debug)]
 pub struct PythonEnv<T: crate::DType + ObsElement> {
     pub cfg: PythonEnvConfig,
     pub env: pyo3::Py<pyo3::types::PyAny>,
@@ -45,6 +49,7 @@ pub struct PythonEnv<T: crate::DType + ObsElement> {
     pending_seed: Option<u64>,
 }
 
+#[derive(Debug)]
 pub struct PythonDiscreteActionEnv<T: crate::DType + ObsElement> {
     pub cfg: PythonEnvConfig,
     pub env: pyo3::Py<pyo3::types::PyAny>,
@@ -55,6 +60,7 @@ pub struct PythonDiscreteActionEnv<T: crate::DType + ObsElement> {
     pending_seed: Option<u64>,
 }
 
+#[derive(Debug)]
 pub struct PythonMultiDiscreteActionEnv<T: crate::DType + ObsElement> {
     pub cfg: PythonEnvConfig,
     pub env: pyo3::Py<pyo3::types::PyAny>,
@@ -65,6 +71,7 @@ pub struct PythonMultiDiscreteActionEnv<T: crate::DType + ObsElement> {
     pending_seed: Option<u64>,
 }
 
+#[derive(Debug)]
 pub struct PythonMultiBinaryActionEnv<T: crate::DType + ObsElement> {
     pub cfg: PythonEnvConfig,
     pub env: pyo3::Py<pyo3::types::PyAny>,
@@ -85,7 +92,7 @@ where
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -120,7 +127,7 @@ where
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -143,7 +150,7 @@ where
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -194,7 +201,7 @@ where
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -220,7 +227,7 @@ where
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -261,7 +268,7 @@ impl<
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
 > Env for PythonEnv<T>
@@ -382,7 +389,7 @@ impl<
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
 > Env for PythonMultiBinaryActionEnv<T>
@@ -513,7 +520,7 @@ impl<
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
 > Env for PythonDiscreteActionEnv<T>
@@ -649,7 +656,7 @@ impl<
         + crate::DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
-        + std::cmp::PartialOrd
+        + PartialOrd
         + std::fmt::Debug
         + 'static,
 > Env for PythonMultiDiscreteActionEnv<T>
@@ -774,12 +781,30 @@ where
 }
 
 impl<T: crate::DType + ObsElement> PythonEnv<T> {
+    /// Bind an existing Python Gymnasium environment whose action and
+    /// observation spaces are both `Box` spaces of `T`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VersionMismatchError`] when the installed
+    /// Python `gymnasium` package has a different major version than the one
+    /// `gymnasium_sys` was generated against, and [`GymnasiumError::PyError`]
+    /// when that version cannot be read. Returns [`GymnasiumError::SpaceError`]
+    /// when `env` lacks a readable `action_space` or `observation_space`, or a
+    /// space is of an unsupported kind or has missing or invalid attributes or
+    /// bounds,
+    /// [`GymnasiumError::UnsupportedPythonSpace`] when either space is an
+    /// integer space (`Discrete`, `MultiBinary` or `MultiDiscrete`) rather than
+    /// `Box`, and [`GymnasiumError::TypeError`] when a space cannot be
+    /// classified or its values converted to the element type. On any of these
+    /// failures `env.close()` is called once; if it also raises, the result is
+    /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -795,7 +820,7 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -811,13 +836,13 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
 
         let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
 
-        Ok(PythonEnv {
-            pending_seed,
+        Ok(Self {
             cfg,
             env,
             action_space,
             observation_space,
             dtype,
+            pending_seed,
         })
     }
 
@@ -829,7 +854,7 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -841,12 +866,33 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
 }
 
 impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
+    /// Bind an existing Python Gymnasium environment with a `Discrete` action
+    /// space and a `Box` observation space of `T`.
+    ///
+    /// # Errors
+    ///
+    /// The action space must be `Discrete`; any other kind is rejected with
+    /// [`GymnasiumError::SpaceError`].
+    ///
+    /// Returns [`GymnasiumError::VersionMismatchError`] when the installed
+    /// Python `gymnasium` package has a different major version than the one
+    /// `gymnasium_sys` was generated against, and [`GymnasiumError::PyError`]
+    /// when that version cannot be read. Returns [`GymnasiumError::SpaceError`]
+    /// when `env` lacks a readable `action_space` or `observation_space`, or a
+    /// space is of an unsupported kind or has missing or invalid attributes or
+    /// bounds,
+    /// [`GymnasiumError::UnsupportedPythonSpace`] when the observation space is
+    /// an integer space (`Discrete`, `MultiBinary` or `MultiDiscrete`) rather
+    /// than `Box`, and [`GymnasiumError::TypeError`] when a space cannot be
+    /// classified or its values converted to the element type. On any of these
+    /// failures `env.close()` is called once; if it also raises, the result is
+    /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -862,7 +908,7 @@ impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -872,13 +918,13 @@ impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
 
         let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
 
-        Ok(PythonDiscreteActionEnv {
-            pending_seed,
+        Ok(Self {
             cfg,
             env,
             action_space,
             observation_space,
             dtype,
+            pending_seed,
         })
     }
 
@@ -891,12 +937,33 @@ impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
 }
 
 impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
+    /// Bind an existing Python Gymnasium environment with a `MultiBinary`
+    /// action space and a `Box` observation space of `T`.
+    ///
+    /// # Errors
+    ///
+    /// The action space must be `MultiBinary`; any other kind is rejected with
+    /// [`GymnasiumError::SpaceError`].
+    ///
+    /// Returns [`GymnasiumError::VersionMismatchError`] when the installed
+    /// Python `gymnasium` package has a different major version than the one
+    /// `gymnasium_sys` was generated against, and [`GymnasiumError::PyError`]
+    /// when that version cannot be read. Returns [`GymnasiumError::SpaceError`]
+    /// when `env` lacks a readable `action_space` or `observation_space`, or a
+    /// space is of an unsupported kind or has missing or invalid attributes or
+    /// bounds,
+    /// [`GymnasiumError::UnsupportedPythonSpace`] when the observation space is
+    /// an integer space (`Discrete`, `MultiBinary` or `MultiDiscrete`) rather
+    /// than `Box`, and [`GymnasiumError::TypeError`] when a space cannot be
+    /// classified or its values converted to the element type. On any of these
+    /// failures `env.close()` is called once; if it also raises, the result is
+    /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -912,7 +979,7 @@ impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -922,13 +989,13 @@ impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
 
         let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
 
-        Ok(PythonMultiBinaryActionEnv {
-            pending_seed,
+        Ok(Self {
             cfg,
             env,
             action_space,
             observation_space,
             dtype,
+            pending_seed,
         })
     }
 
@@ -941,12 +1008,33 @@ impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
 }
 
 impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
+    /// Bind an existing Python Gymnasium environment with a `MultiDiscrete`
+    /// action space and a `Box` observation space of `T`.
+    ///
+    /// # Errors
+    ///
+    /// The action space must be `MultiDiscrete`; any other kind is rejected
+    /// with [`GymnasiumError::SpaceError`].
+    ///
+    /// Returns [`GymnasiumError::VersionMismatchError`] when the installed
+    /// Python `gymnasium` package has a different major version than the one
+    /// `gymnasium_sys` was generated against, and [`GymnasiumError::PyError`]
+    /// when that version cannot be read. Returns [`GymnasiumError::SpaceError`]
+    /// when `env` lacks a readable `action_space` or `observation_space`, or a
+    /// space is of an unsupported kind or has missing or invalid attributes or
+    /// bounds,
+    /// [`GymnasiumError::UnsupportedPythonSpace`] when the observation space is
+    /// an integer space (`Discrete`, `MultiBinary` or `MultiDiscrete`) rather
+    /// than `Box`, and [`GymnasiumError::TypeError`] when a space cannot be
+    /// classified or its values converted to the element type. On any of these
+    /// failures `env.close()` is called once; if it also raises, the result is
+    /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -962,7 +1050,7 @@ impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
+            + PartialOrd
             + std::fmt::Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
@@ -972,13 +1060,13 @@ impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
 
         let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
 
-        Ok(PythonMultiDiscreteActionEnv {
-            pending_seed,
+        Ok(Self {
             cfg,
             env,
             action_space,
             observation_space,
             dtype,
+            pending_seed,
         })
     }
 
@@ -990,6 +1078,7 @@ impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
     }
 }
 
+#[derive(Debug)]
 pub struct PythonEnvConfig {
     pub env_id: String,
     pub seed: Option<u64>,

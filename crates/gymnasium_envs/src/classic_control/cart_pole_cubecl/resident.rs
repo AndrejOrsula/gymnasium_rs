@@ -26,11 +26,16 @@ use super::kernels::{CARTPOLE_CUBE_BLOCK, cartpole_autoreset_step, pack_obs, ren
 impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "CartPole scene state")?;
+        #[allow(
+            clippy::chunks_exact_to_as_chunks,
+            reason = "a generic type's associated constant cannot size `as_chunks`"
+        )]
+        let rows = values.chunks_exact(Self::OBS_DIM);
         family::lane_scenes(
             &self.core,
             "CartPole",
             Self::OBS_DIM,
-            values.chunks_exact(Self::OBS_DIM),
+            rows,
             super::super::scene::cart_pole_state,
             super::super::visual::cart_pole_scene,
         )
@@ -56,6 +61,7 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
 /// retains each step's state and transition buffers until the end-of-rollout readback, so device
 /// memory scales with K (fine for bounded rollouts; chunk very long ones). Each retained buffer is
 /// read separately during that phase; this is not one packed provider synchronization.
+#[derive(Debug)]
 pub struct ResidentCartPole<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
     /// `state[i*OBS_DIM + d]`, d = 0:x, 1:x_dot, 2:theta, 3:theta_dot), the `done`/`episode`
@@ -116,11 +122,20 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     }
 
     /// Fallible constructor using the runtime's default device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_on`].
     pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
         Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
     /// Fallible constructor with an explicit device selector.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the errors of [`Self::try_new_with_params_on`], called with the default
+    /// [`CartPoleParams`].
     pub fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
         Self::try_new_with_params_on(num_envs, seed, CartPoleParams::defaults(), device)
     }
@@ -129,6 +144,15 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// The parameters are the same [`CartPoleParams`] the host environment takes, cast once to
     /// `f32` for the device, and every lane starts at the same level.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain
+    /// or a `Static` field differs from its schema default, if `num_envs` is zero, or if the lane
+    /// layout overflows `usize` or the `u32` kernel-index limit, and returns the cross-field
+    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
+    /// [`GymnasiumError::DependencyError`] if CubeCL panics while acquiring the runtime or
+    /// allocating the initial buffers.
     pub fn try_new_with_params_on(
         num_envs: usize,
         seed: u64,
@@ -170,6 +194,19 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// A lane that autoresets on that launch draws its fresh state from the new bounds in the
     /// kernel, with no host synchronisation: the parameters never leave the device between the
     /// write and the draw.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain,
+    /// a `Static` field differs from its schema default, or a value is not finite once narrowed to
+    /// `f32`, and the cross-field [`GymnasiumError::InvalidConfigError`] of
+    /// [`EnvParams::validate`]. Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
+    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
+    /// or with [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which
+    /// gates the environment. On error no lane has changed.
+    ///
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_params(&mut self, params: CartPoleParams) -> GymnasiumResult<()> {
         family::set_params(self, params)
     }
@@ -179,6 +216,20 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below the lane count or if a field
+    /// of `params` is outside its schema domain, a `Static` field differs from its schema default,
+    /// or a value is not finite once narrowed to `f32`, and the cross-field
+    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::SetParams`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]), or with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
+    /// environment. On error no lane has changed.
+    ///
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lane_params(&mut self, lane: usize, params: CartPoleParams) -> GymnasiumResult<()> {
         family::set_lane_params(self, lane, params)
     }
@@ -187,6 +238,21 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// All candidates and lane indices are validated before installation. Duplicate indices
     /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
+    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
+    /// before any candidate is checked. Returns [`GymnasiumError::ValueError`] if a lane index is
+    /// out of range or repeated, or if a candidate's field is outside its schema domain, a `Static`
+    /// field differs from its schema default, or a value is not finite once narrowed to `f32`, and
+    /// the cross-field [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`] for a
+    /// candidate that fails it. Returns [`GymnasiumError::EnvironmentOperationError`] with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
+    /// environment. On error no lane has changed.
+    ///
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lanes_params(&mut self, updates: &[(usize, CartPoleParams)]) -> GymnasiumResult<()> {
         family::set_lanes_params(self, updates)
     }
@@ -221,13 +287,15 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
             let client = self.core.client();
             let n = self.core.num_envs;
             let elems = n * Self::OBS_DIM;
-            let out = client.empty(elems * core::mem::size_of::<f32>());
+            let out = client.empty(elems * size_of::<f32>());
             // `self.core.state` is ALREADY the packed `[N, OBS_DIM]` lane-major layout, so this is a
             // straight element copy into a FRESH buffer. A fresh, independent handle is the safe
             // choice: it can never alias the resident state a later step reuses (and `pack_obs`
             // costs one trivial copy launch). Grid over the N·OBS_DIM elements; the kernel guards
             // `ABSOLUTE_POS < in_state.len()`.
             let (cubes, dim) = launch_dims(&client, elems as u32, CARTPOLE_CUBE_BLOCK);
+            // SAFETY: the resident state holds N·`OBS_DIM` values and `out` was just allocated
+            // above for the `elems` = N·`OBS_DIM` values the launch writes.
             unsafe {
                 pack_obs::launch::<R>(
                     &client,
@@ -250,8 +318,20 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// a conv policy train on the same environment. Continuous resident envs expose the same
     /// channel through
     /// [`ResidentContinuousEnv::obs_packed_buffer`](crate::classic_control::ResidentContinuousEnv::obs_packed_buffer).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]), or with
+    /// [`MutationDisposition::Unchanged`] wrapping a [`GymnasiumError::DependencyError`] if CubeCL
+    /// panics while packing the observation. Returns [`GymnasiumError::ValueError`] if the packed
+    /// buffer's byte extent does not match `[N, OBS_DIM]` `f32`; the producer allocates exactly
+    /// that, so this does not occur in practice.
+    ///
+    /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
     pub fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
+        // SAFETY: `obs_packed_handle` allocates its output from THIS env's own
         // `self.core.client()`, whose selector is `self.device()` — the device recorded.
         unsafe {
             family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
@@ -274,7 +354,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
             let client = self.core.client();
             let n = self.core.num_envs;
             let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
-            let out = client.empty(elems * core::mem::size_of::<f32>());
+            let out = client.empty(elems * size_of::<f32>());
             // CubeCL CPU pays a per-unit cost, so it draws one image row per unit (`N·C·H`
             // units); a GPU keeps one pixel per unit for coalesced stores. Both shapes are bit
             // identical (see `render_pixels`). The constructor checked that `elems` fits the u32
@@ -286,6 +366,9 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
                 elems
             };
             let (cubes, dim) = launch_dims(&client, units as u32, CARTPOLE_CUBE_BLOCK);
+            // SAFETY: the resident state holds N·`OBS_DIM` values, the params
+            // N·`CART_POLE_PARAM_COUNT` values, and `out` was just allocated above for the `elems`
+            // values the launch writes.
             unsafe {
                 render_pixels::launch::<R>(
                     &client,
@@ -334,6 +417,11 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         let n = self.core.num_envs;
         let step = self
             .core
+            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
+            // the `StepBuffers` for this env's N lanes of `OBS_DIM` state values, `counter_len`
+            // counters and `CART_POLE_PARAM_COUNT` parameters per lane, and both
+            // `launch_step_handle` callers (the all-lanes reset and `step_device_unchecked`) pass
+            // an exact `[N]` action.
             .step(CARTPOLE_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
                 cartpole_autoreset_step::launch::<R>(
                     client,
@@ -358,11 +446,32 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
 
     /// Reset all lanes without a host observation read. Provider failures are returned with the
     /// resident reset disposition; after an unknown provider failure reset is terminally gated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]), or if replacing the autoreset
+    /// flags or the reset launch fails; that failure is classified
+    /// [`MutationDisposition::ProviderUnknown`] (or [`MutationDisposition::Poisoned`] once the
+    /// launch has committed state) and gates the environment until it is reconstructed.
+    ///
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
         family::try_reset_device(self)
     }
 
     /// Reset all lanes and return the initial `[N]` observations through a checked readback.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::try_reset_device`]. If the observation readback then fails,
+    /// returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
+    /// with [`MutationDisposition::Poisoned`] (wrapping the [`GymnasiumError::DependencyError`] of
+    /// the read), which gates the environment until it is reconstructed.
+    ///
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     pub fn try_reset(&mut self) -> GymnasiumResult<Vec<[f32; 4]>> {
         self.try_reset_device()?;
         let s = catch_provider_panic("CartPole reset observation readback", || {
@@ -376,7 +485,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         })
         .map_err(|source| {
             self.core
-                .poisoned_failure(gymnasium_core::EnvironmentOperation::Reset, source)
+                .poisoned_failure(EnvironmentOperation::Reset, source)
         })?;
         let d = Self::OBS_DIM;
         Ok((0..self.core.num_envs)
@@ -402,12 +511,28 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     }
 
     /// Run `actions.len()` device-resident steps (one `[N]` action row each). Every row's shape and
-    /// action domain is checked before the first launch, so an invalid rollout leaves resident
-    /// state unchanged. Terminations reset on-device mid-rollout (NextStep) with no host read
+    /// action domain is checked before the first launch, so a rollout rejected by validation leaves
+    /// resident state unchanged. Terminations reset on-device mid-rollout (NextStep) with no host read
     /// between launches; summary buffers remain device-resident until the final readback phase.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Step`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]). Before the first launch, returns
+    /// [`GymnasiumError::ValueError`] if a row does not hold exactly one action per lane and
+    /// [`GymnasiumError::SpaceError`] if an action is outside `0..2`; these leave the environment
+    /// unchanged. If a launch fails, returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`] with [`MutationDisposition::ProviderUnknown`] (or
+    /// [`MutationDisposition::Poisoned`] after a state commit), and the rows launched before it
+    /// have already advanced the state. If the final batched readback fails, returns that error
+    /// with [`MutationDisposition::Poisoned`] after every row has advanced the state. Provider
+    /// failures gate the environment until it is reconstructed.
+    ///
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn step_k(&mut self, actions: &[Vec<u32>]) -> GymnasiumResult<ResidentRollout> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
+        self.core.ensure_ready(EnvironmentOperation::Step)?;
         validate_host_discrete_action_rows(
             actions,
             self.core.num_envs,
@@ -428,6 +553,9 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
             handles.push((self.core.state.clone(), step));
         }
         let result = catch_provider_panic("CartPole rollout readback", || {
+            // Per step, in this order: packed state, termination, reward, first.
+            const READS_PER_STEP: usize = 4;
+
             let client = self.core.client();
             let n = self.core.num_envs;
             let d = Self::OBS_DIM;
@@ -436,8 +564,6 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
                     "resident CartPole observation length overflows".to_string(),
                 )
             })?;
-            // Per step, in this order: packed state, termination, reward, first.
-            const READS_PER_STEP: usize = 4;
             let mut reads = Vec::with_capacity(k * READS_PER_STEP);
             for (out_state, step) in handles {
                 reads.push(DeviceRead::new::<f32>(
@@ -467,10 +593,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
             let mut terminated = Vec::with_capacity(k);
             let mut truncated = Vec::with_capacity(k);
             let mut first = Vec::with_capacity(k);
-            for step_bytes in bytes.chunks_exact(READS_PER_STEP) {
-                let [s, term, rew, fst] = step_bytes else {
-                    unreachable!("chunks_exact yields {READS_PER_STEP} buffers per step");
-                };
+            for [s, term, rew, fst] in bytes.as_chunks::<READS_PER_STEP>().0 {
                 // `s` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
                 let s = f32::from_bytes(s);
                 observations.push(
@@ -497,7 +620,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
             Ok(rollout) => Ok(rollout),
             Err(source) => Err(self
                 .core
-                .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)),
+                .poisoned_failure(EnvironmentOperation::Step, source)),
         }
     }
 }
@@ -514,7 +637,7 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentCartPole<R> {
     const RENDER_W: usize = 16;
 
     fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
-        ResidentCartPole::<R>::try_new_on(num_envs, seed, device)
+        Self::try_new_on(num_envs, seed, device)
     }
 
     fn num_envs(&self) -> usize {
@@ -526,15 +649,15 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentCartPole<R> {
     }
 
     fn reset_env(&mut self) {
-        ResidentCartPole::<R>::reset_device(self);
+        Self::reset_device(self);
     }
 
     fn try_reset_env(&mut self) -> GymnasiumResult<()> {
-        ResidentCartPole::<R>::try_reset_device(self)
+        Self::try_reset_device(self)
     }
 
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
+        // SAFETY: `render_packed_handle` allocates its output from THIS env's
         // own `self.core.client()`, whose selector is `self.device()` — the device recorded.
         unsafe {
             family::fresh_output_lease(
@@ -573,27 +696,27 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentCartPole<R> {
 /// inherent impl, and the step doors to the pixel trait's, so both traits advance the same lanes
 /// through one validation and kernel path.
 impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentCartPole<R> {
-    const OBS_DIM: usize = ResidentCartPole::<R>::OBS_DIM;
-    const N_ACTIONS: usize = ResidentCartPole::<R>::N_ACTIONS;
+    const OBS_DIM: usize = Self::OBS_DIM;
+    const N_ACTIONS: usize = Self::N_ACTIONS;
 
     fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
-        ResidentCartPole::<R>::try_new_on(num_envs, seed, device)
+        Self::try_new_on(num_envs, seed, device)
     }
 
     fn num_envs(&self) -> usize {
-        ResidentCartPole::<R>::num_envs(self)
+        Self::num_envs(self)
     }
 
     fn device(&self) -> &R::Device {
-        ResidentCartPole::<R>::device(self)
+        Self::device(self)
     }
 
     fn try_reset_device(&mut self) -> GymnasiumResult<()> {
-        ResidentCartPole::<R>::try_reset_device(self)
+        Self::try_reset_device(self)
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        ResidentCartPole::<R>::obs_packed_buffer(self)
+        Self::obs_packed_buffer(self)
     }
 
     fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>> {
@@ -629,7 +752,7 @@ impl<R: CubeClBackend> ResidentFamily for ResidentCartPole<R> {
     }
 
     fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        ResidentCartPole::<R>::launch_step_handle(self, action)
+        Self::launch_step_handle(self, action)
     }
 
     fn observation_handle(&self) -> GymnasiumResult<Handle> {
@@ -645,6 +768,20 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// performs no host validation or device-to-host readback. Provider output buffers are still
     /// allocated as fresh transition-owned handles so outstanding [`DeviceStep`] leases remain
     /// valid after the next step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Step`]
+    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
+    /// environment terminally gated (see [`Self::disposition`]); with
+    /// [`MutationDisposition::ProviderUnknown`] if CubeCL fails while allocating or launching the
+    /// step; or with [`MutationDisposition::Poisoned`] if a failure follows the state commit
+    /// (assembling the transition's end flags or observation). The last two gate the environment
+    /// until it is reconstructed. Action values are not checked, so an invalid action is not
+    /// reported.
+    ///
+    /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     ///
     /// # Safety
     ///

@@ -302,7 +302,10 @@ pub(crate) enum WatchFormat {
 /// These are deliberately command-line values rather than environment
 /// variables, so a replay has an explicit, reproducible admission policy.
 #[derive(Clone, Copy, Debug, ClapArgs)]
-#[allow(clippy::struct_field_names)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "every field is a `max_*` limit flag"
+)]
 pub(crate) struct WatchLimitArgs {
     /// Maximum physical bytes in one JSONL row, including a trailing newline.
     #[arg(

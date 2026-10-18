@@ -619,8 +619,7 @@ fn tensorlike_from_tensor_converts_ndarray_numpy_and_noncontiguous_views() {
             .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
             .unwrap();
 
-        let converted =
-            <ArrayF32 as TensorLike<f32>>::from_tensor(view.to_owned().unbind()).unwrap();
+        let converted = <ArrayF32 as TensorLike<f32>>::from_tensor(view.clone().unbind()).unwrap();
 
         assert_eq!(converted.shape(), &[2, 2]);
         assert_eq!(converted.to_vec().unwrap(), vec![0.0, 2.0, 3.0, 5.0]);

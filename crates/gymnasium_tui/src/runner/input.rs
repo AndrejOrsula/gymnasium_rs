@@ -7,6 +7,15 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModif
 use super::{ActionEffect, AppCommand, RunnerAction, RunnerState, TerminalApp};
 
 /// Applies an action and executes only the bounded app callback it requests.
+///
+/// # Errors
+///
+/// Propagates the error from whichever callback the action requests:
+/// [`TerminalApp::step`], [`TerminalApp::add_tile`],
+/// [`TerminalApp::remove_tile`], or [`TerminalApp::on_action`]. A quit
+/// invokes no callback and cannot fail. On error the [`RunnerState`]
+/// transition has already been applied, but focus is not re-synced to the
+/// app's tile count.
 pub fn apply_action<A: TerminalApp>(
     app: &mut A,
     state: &mut RunnerState,
@@ -115,17 +124,14 @@ mod tests {
             (KeyCode::Char('?'), RunnerAction::ToggleHelp),
         ];
         for (code, action) in bindings {
-            let press = KeyEvent::new(code, ratatui::crossterm::event::KeyModifiers::NONE);
+            let press = KeyEvent::new(code, KeyModifiers::NONE);
             assert_eq!(action_for_key(press), Some(action), "key {code:?}");
         }
         // The `m` panel action was removed deliberately: no visible panel ever
         // consumed the state it mutated. The key must stay unbound until a
         // panel owner exists.
         assert_eq!(
-            action_for_key(KeyEvent::new(
-                KeyCode::Char('m'),
-                ratatui::crossterm::event::KeyModifiers::NONE,
-            )),
+            action_for_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE,)),
             None
         );
         assert_eq!(
@@ -135,15 +141,12 @@ mod tests {
 
         let release = KeyEvent::new_with_kind(
             KeyCode::Char('q'),
-            ratatui::crossterm::event::KeyModifiers::NONE,
+            KeyModifiers::NONE,
             KeyEventKind::Release,
         );
         assert_eq!(action_for_key(release), None);
         assert_eq!(
-            action_for_key(KeyEvent::new(
-                KeyCode::F(12),
-                ratatui::crossterm::event::KeyModifiers::NONE,
-            )),
+            action_for_key(KeyEvent::new(KeyCode::F(12), KeyModifiers::NONE,)),
             None
         );
         assert_eq!(action_for_event(Event::FocusGained), None);

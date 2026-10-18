@@ -9,7 +9,7 @@ use crate::{
     cleanup::run_with_cleanup,
     formatting::escape_terminal_text,
     params::{self, ParamAssignment},
-    rollout::print_random_rollout,
+    rollout::{print_check_report, print_random_rollout},
 };
 
 pub(super) fn catalog() -> CliResult<gymnasium::envs::NativeEnvCatalog> {
@@ -103,6 +103,8 @@ pub(super) fn check_env(
     let canonical_id = canonical_env_id(&catalog, env_id)?;
     let descriptor = catalog.descriptor(&canonical_id)?;
     let param_overrides = resolve_overrides(&catalog, &canonical_id, overrides)?;
+    let param_line = (!param_overrides.is_empty())
+        .then(|| params::summarize_overrides(&descriptor.params_schema(), &param_overrides));
     let options = if strict {
         CheckOptions::strict()
     } else {
@@ -113,40 +115,14 @@ pub(super) fn check_env(
     let report = match catalog.make_family(
         gymnasium::envs::NativeEnvConfig::new(env_id)
             .with_seed(seed)
-            .with_params_map(param_overrides.clone()),
+            .with_params_map(param_overrides),
     )? {
         AnyNativeFamilyEnv::Discrete(env) => check_typed_env(env, options)?,
         AnyNativeFamilyEnv::Continuous(env) => check_typed_env(env, options)?,
     };
 
-    outln!("env_id: {}", escape_terminal_text(descriptor.id()));
-    print_param_line(&descriptor.params_schema(), &param_overrides);
-    outln!(
-        "check: {}",
-        if report.is_ok() { "ok" } else { "issues-found" }
-    );
-    outln!("issues: {}", report.issues().len());
-    for issue in report.issues() {
-        outln!("issue: {}", escape_terminal_text(&issue.to_string()));
-    }
+    print_check_report(descriptor.id(), param_line.as_deref(), &report);
     Ok(())
-}
-
-/// Echo the applied overrides on the display surfaces, once, in schema order.
-///
-/// Nothing is printed when nothing was overridden, so existing output is
-/// byte-identical for a command that passes no `--param`.
-fn print_param_line(
-    schema: &gymnasium::ParamSchema,
-    overrides: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
-) {
-    if overrides.is_empty() {
-        return;
-    }
-    outln!(
-        "params: {}",
-        escape_terminal_text(&params::summarize_overrides(schema, overrides))
-    );
 }
 
 pub(super) fn rollout(

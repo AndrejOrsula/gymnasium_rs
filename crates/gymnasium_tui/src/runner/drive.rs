@@ -17,17 +17,16 @@ use ratatui::{
 #[cfg(feature = "graphics")]
 use ratatui_image::picker::Picker;
 
-use crate::Pacer;
 #[cfg(feature = "graphics")]
 use crate::graphics::GraphicsSession;
+use crate::{Pacer, event::lock_recover};
 
 use super::{
     RunnerConfig, RunnerError, RunnerState, TerminalApp, action_for_event, apply_action,
     render::draw_terminal,
     session::{
         FailureInjection, FailureStage, OutputTarget, RealTerminalOps, SESSION_LOCK, TerminalOps,
-        TerminalSession, install_panic_hook, lock_recover, setup_terminal,
-        validate_terminal_matrix,
+        TerminalSession, install_panic_hook, setup_terminal, validate_terminal_matrix,
     },
 };
 
@@ -152,8 +151,7 @@ fn poll_timeout(
         max_poll
     } else {
         pending_deadline
-            .map(|deadline| deadline.saturating_duration_since(now))
-            .unwrap_or(max_poll)
+            .map_or(max_poll, |deadline| deadline.saturating_duration_since(now))
             .min(max_poll)
     }
 }
@@ -265,6 +263,34 @@ impl EventSource for CrosstermEvents {
 }
 
 /// Runs a terminal app on stdout.
+///
+/// # Errors
+///
+/// Returns a [`RunnerError`] whose [`primary_message`](RunnerError::primary_message)
+/// names the first failure:
+///
+/// - stdin or stdout is not a terminal (see
+///   [`validate_stdout_terminal`](super::validate_stdout_terminal));
+/// - terminal setup failed (raw mode, alternate screen, cursor, flush, or
+///   backend creation), or a draw, input poll, or input read failed;
+/// - in debug builds only, `GYMNASIUM_TUI_TEST_FAIL_AT` holds an unknown
+///   stage or non-UTF-8 value, or requests an injected failure;
+/// - an application callback failed, as described on each fallible
+///   [`TerminalApp`] method, including graphics setup or teardown with the
+///   `graphics` feature.
+///
+/// Terminal-restore failures and a failed [`TerminalApp::close`] are listed in
+/// [`RunnerError::cleanup_errors`]; when they are the only failures the primary
+/// message is `terminal cleanup failed`. The app is closed exactly once, unless
+/// [`TerminalApp::mode`] or [`TerminalApp::tile_count`] panics while the session's
+/// tracing span is created, before any cleanup is armed.
+///
+/// # Panics
+///
+/// Propagates panics from the app's callbacks. A panic during the session
+/// resumes with its original payload after the terminal is restored and the
+/// app is closed. In debug builds,
+/// `GYMNASIUM_TUI_TEST_FAIL_AT=panic_after_first_draw` panics deliberately.
 pub fn run_stdout<A: TerminalApp>(app: &mut A, config: RunnerConfig) -> Result<(), RunnerError> {
     run_entry(
         app,
@@ -277,6 +303,17 @@ pub fn run_stdout<A: TerminalApp>(app: &mut A, config: RunnerConfig) -> Result<(
 }
 
 /// Runs a terminal app on stderr while permitting redirected stdout.
+///
+/// # Errors
+///
+/// Same as [`run_stdout`], except that the terminal check is on stdin and
+/// stderr (see [`validate_stderr_terminal`](super::validate_stderr_terminal))
+/// and graphics protocol negotiation is never attempted: with the `graphics`
+/// feature, `TerminalApp::configure_graphics` only receives `None`.
+///
+/// # Panics
+///
+/// Same as [`run_stdout`].
 pub fn run_stderr<A: TerminalApp>(app: &mut A, config: RunnerConfig) -> Result<(), RunnerError> {
     run_entry(
         app,
@@ -373,13 +410,8 @@ where
     let cleanup = restore_state.take_cleanup_errors();
 
     match outcome {
-        Ok(Ok(())) => {
-            let result = finish_after_restore(app, None, cleanup);
-            record_terminal_result(&result);
-            result
-        }
-        Ok(Err(primary)) => {
-            let result = finish_after_restore(app, Some(primary), cleanup);
+        Ok(execution) => {
+            let result = finish_after_restore(app, execution.err(), cleanup);
             record_terminal_result(&result);
             result
         }
@@ -966,7 +998,7 @@ mod tests {
     #[test]
     fn stdout_queries_once_and_detection_failure_selects_portable_fallback() {
         let clock = ManualClock::new();
-        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut app = FakeApp::new(clock, Duration::from_millis(10));
         app.wants_graphics = true;
         let mut successful_stdout = Vec::new();
         let mut successful = SentinelGraphicsDetector {

@@ -31,6 +31,7 @@ impl EnvLifecycleState {
 }
 
 /// Environment wrapper that enforces Gymnasium-compatible reset/step/close ordering.
+#[derive(Debug)]
 pub struct CheckedEnv<E: Env> {
     env: E,
     state: EnvLifecycleState,
@@ -86,9 +87,10 @@ impl<E: Env> CheckedEnv<E> {
     /// handled without a panic.
     #[must_use]
     pub fn inner_mut(&mut self) -> &mut E {
-        if self.close_attempted {
-            panic!("CheckedEnv::inner_mut called after close; use try_inner_mut");
-        }
+        assert!(
+            !self.close_attempted,
+            "CheckedEnv::inner_mut called after close; use try_inner_mut"
+        );
         self.invalidate_inner_mut();
         &mut self.env
     }
@@ -99,6 +101,11 @@ impl<E: Env> CheckedEnv<E> {
     /// successful reset before normal use. After close has been attempted, it returns an
     /// [`EnvironmentOperationError`](GymnasiumError::EnvironmentOperationError) with
     /// [`MutationDisposition::Closed`] without touching the provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] with
+    /// [`MutationDisposition::Closed`] once close has been attempted.
     pub fn try_inner_mut(&mut self) -> Result<&mut E> {
         if self.close_attempted {
             return Err(environment_operation_error(
@@ -392,7 +399,7 @@ impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for CheckedEnv<E>
         self.env.params()
     }
 
-    fn validate_params(&self, params: &Self::Params) -> crate::Result<()> {
+    fn validate_params(&self, params: &Self::Params) -> Result<()> {
         self.env.validate_params(params)
     }
 
@@ -400,7 +407,7 @@ impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for CheckedEnv<E>
         &self,
         params: &Self::Params,
         initial_state: Option<&[f64]>,
-    ) -> crate::Result<()> {
+    ) -> Result<()> {
         self.env.validate_reset_candidate(params, initial_state)
     }
 

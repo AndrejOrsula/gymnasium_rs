@@ -18,6 +18,10 @@ use crate::{
 /// and no random number generator.
 impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
     /// The parameters of one lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns a bare [`GymnasiumError::ValueError`] when `worker_index` is out of range.
     pub fn worker_params(&self, worker_index: usize) -> Result<&E::Params> {
         let env = self.envs.get(worker_index).ok_or_else(|| {
             GymnasiumError::ValueError(format!(
@@ -60,33 +64,63 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
         .map_err(|source| refuse(VectorOperation::SetParams, Some(worker_index), source))
     }
 
+    fn preflight_all_params(&self, params: &[E::Params]) -> Result<()> {
+        for (worker_index, candidate) in params.iter().enumerate() {
+            self.preflight_params(worker_index, candidate)?;
+        }
+        Ok(())
+    }
+
     fn commit_params(
         &mut self,
         worker_index: usize,
         params: E::Params,
-        committed_workers: &mut Vec<usize>,
+        committed_prefix: usize,
     ) -> Result<()> {
         match catch_provider_call(EnvironmentOperation::SetParams, || {
             self.envs[worker_index].set_params(params)
         }) {
-            Ok(()) => {
-                committed_workers.push(worker_index);
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(source) => Err(self.poison(
                 VectorOperation::SetParams,
                 worker_index,
-                std::mem::take(committed_workers),
+                (0..committed_prefix).collect(),
                 source,
             )),
         }
     }
 
+    fn commit_all_params_owned(&mut self, params: Vec<E::Params>) -> Result<()> {
+        for (worker_index, candidate) in params.into_iter().enumerate() {
+            self.commit_params(worker_index, candidate, worker_index)?;
+        }
+        Ok(())
+    }
+
     /// Retarget one lane after non-mutating per-instance preflight.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::SetParams`] carrying
+    /// the current disposition ([`MutationDisposition::Closed`] or
+    /// [`MutationDisposition::Poisoned`]) when close has begun or the aggregate is poisoned.
+    /// Returns [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::Unchanged`]
+    /// when `worker_index` is out of range or the lane's [`ParameterizedEnv::validate_params`]
+    /// rejects `params`. If [`ParameterizedEnv::set_params`] then fails or panics, returns
+    /// [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::ProviderUnknown`],
+    /// listing the lanes already committed, and poisons the aggregate. Provider panics are reported
+    /// as a [`GymnasiumError::ValueError`] source.
+    ///
+    /// [`MutationDisposition::Closed`]: crate::MutationDisposition::Closed
+    /// [`MutationDisposition::Poisoned`]: crate::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: crate::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Unchanged`]: crate::MutationDisposition::Unchanged
+    /// [`ParameterizedEnv::set_params`]: crate::ParameterizedEnv::set_params
+    /// [`ParameterizedEnv::validate_params`]: crate::ParameterizedEnv::validate_params
     pub fn set_worker_params(&mut self, worker_index: usize, params: E::Params) -> Result<()> {
         self.ensure_params_allowed()?;
         self.preflight_params(worker_index, &params)?;
-        self.commit_params(worker_index, params, &mut Vec::new())
+        self.commit_params(worker_index, params, 0)
     }
 
     /// Retarget every lane from one parameter set per lane.
@@ -94,6 +128,26 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
     /// Preflight, including copying every candidate, leaves every lane unchanged on rejection.
     /// A provider failure during commit reports completed workers and poisons the aggregate;
     /// no rollback is attempted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::SetParams`] carrying
+    /// the current disposition ([`MutationDisposition::Closed`] or
+    /// [`MutationDisposition::Poisoned`]) when close has begun or the aggregate is poisoned.
+    /// Returns [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::Unchanged`]
+    /// when `params.len()` differs from the worker count, a lane's
+    /// [`ParameterizedEnv::validate_params`] rejects its candidate, or cloning a candidate panics.
+    /// If [`ParameterizedEnv::set_params`] then fails or panics, returns
+    /// [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::ProviderUnknown`],
+    /// listing the lanes already committed, and poisons the aggregate. Provider panics are reported
+    /// as a [`GymnasiumError::ValueError`] source.
+    ///
+    /// [`MutationDisposition::Closed`]: crate::MutationDisposition::Closed
+    /// [`MutationDisposition::Poisoned`]: crate::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: crate::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Unchanged`]: crate::MutationDisposition::Unchanged
+    /// [`ParameterizedEnv::set_params`]: crate::ParameterizedEnv::set_params
+    /// [`ParameterizedEnv::validate_params`]: crate::ParameterizedEnv::validate_params
     pub fn set_all_params(&mut self, params: &[E::Params]) -> Result<()> {
         self.ensure_params_allowed()?;
         if params.len() != self.envs.len() {
@@ -107,9 +161,7 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
                 )),
             ));
         }
-        for (worker_index, candidate) in params.iter().enumerate() {
-            self.preflight_params(worker_index, candidate)?;
-        }
+        self.preflight_all_params(params)?;
         let mut prepared = Vec::with_capacity(params.len());
         for (worker_index, candidate) in params.iter().enumerate() {
             let candidate =
@@ -119,14 +171,30 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
                     })?;
             prepared.push(candidate);
         }
-        let mut committed_workers = Vec::with_capacity(params.len());
-        for (worker_index, candidate) in prepared.into_iter().enumerate() {
-            self.commit_params(worker_index, candidate, &mut committed_workers)?;
-        }
-        Ok(())
+        self.commit_all_params_owned(prepared)
     }
 
     /// Apply the same partial `Dynamic` parameter map to every lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::SetParams`] carrying
+    /// the current disposition ([`MutationDisposition::Closed`] or
+    /// [`MutationDisposition::Poisoned`]) when close has begun or the aggregate is poisoned.
+    /// Returns [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::Unchanged`]
+    /// when [`EnvParams::apply_map`] rejects `map` for any lane (unknown name, `Static` field, or
+    /// invalid value) or a lane's [`ParameterizedEnv::validate_params`] rejects the result; no lane
+    /// is written then. If [`ParameterizedEnv::set_params`] then fails or panics, returns
+    /// [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::ProviderUnknown`],
+    /// listing the lanes already committed, and poisons the aggregate. Provider panics are reported
+    /// as a [`GymnasiumError::ValueError`] source.
+    ///
+    /// [`MutationDisposition::Closed`]: crate::MutationDisposition::Closed
+    /// [`MutationDisposition::Poisoned`]: crate::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: crate::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Unchanged`]: crate::MutationDisposition::Unchanged
+    /// [`ParameterizedEnv::set_params`]: crate::ParameterizedEnv::set_params
+    /// [`ParameterizedEnv::validate_params`]: crate::ParameterizedEnv::validate_params
     pub fn set_all_params_map(
         &mut self,
         map: &std::collections::BTreeMap<String, crate::InfoValue>,
@@ -142,13 +210,34 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
             .map_err(|source| refuse(VectorOperation::SetParams, Some(worker_index), source))?;
             updated.push(params);
         }
-        self.set_all_params(&updated)
+        self.preflight_all_params(&updated)?;
+        self.commit_all_params_owned(updated)
     }
 
     /// Apply a partial `Dynamic` parameter map to ONE lane, leaving every other lane alone.
     ///
     /// This is the door a population-based or level-replay loop needs: lanes hold different
     /// levels at the same time, so a write to one lane must not be a write to the batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::VectorOperationError`] for [`VectorOperation::SetParams`] carrying
+    /// the current disposition ([`MutationDisposition::Closed`] or
+    /// [`MutationDisposition::Poisoned`]) when close has begun or the aggregate is poisoned.
+    /// Returns [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::Unchanged`]
+    /// when `worker_index` is out of range, [`EnvParams::apply_map`] rejects `map`, or the lane's
+    /// [`ParameterizedEnv::validate_params`] rejects the result. If
+    /// [`ParameterizedEnv::set_params`] then fails or panics, returns
+    /// [`GymnasiumError::VectorOperationError`] with [`MutationDisposition::ProviderUnknown`],
+    /// listing the lanes already committed, and poisons the aggregate. Provider panics are reported
+    /// as a [`GymnasiumError::ValueError`] source.
+    ///
+    /// [`MutationDisposition::Closed`]: crate::MutationDisposition::Closed
+    /// [`MutationDisposition::Poisoned`]: crate::MutationDisposition::Poisoned
+    /// [`MutationDisposition::ProviderUnknown`]: crate::MutationDisposition::ProviderUnknown
+    /// [`MutationDisposition::Unchanged`]: crate::MutationDisposition::Unchanged
+    /// [`ParameterizedEnv::set_params`]: crate::ParameterizedEnv::set_params
+    /// [`ParameterizedEnv::validate_params`]: crate::ParameterizedEnv::validate_params
     pub fn set_worker_params_map(
         &mut self,
         worker_index: usize,

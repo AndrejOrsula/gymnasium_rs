@@ -95,6 +95,23 @@ impl ParamDistribution {
     /// draw in a pure Custom callback. The usize index stream is preserved when the count fits
     /// usize; wider counts use u64 indices. Large integers are never silently rounded into
     /// duplicate choices. No callback runs or randomness is consumed during construction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if the field declaration is
+    /// invalid (non-finite or crossed domain or default range, a default range
+    /// outside the domain, a `Log` field without a strictly positive domain, a
+    /// `Bool` field whose domain is not `[0, 1]`, or a default failing
+    /// [`ParamField::check`](crate::ParamField::check)). Returns
+    /// [`GymnasiumError::ValueError`] if an `I64` default range contains no exactly
+    /// representable `i64`, or if the resulting distribution is unusable, such as a
+    /// `Bool` default range containing neither `0` nor `1`.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic in practice: the `expect` calls assert that enumerated
+    /// offsets (fewer than 4,096) and drawn integer offsets stay within the
+    /// admitted `i64` rank span, which the range checks above establish.
     pub fn try_from_field(field: &crate::ParamField) -> Result<Self> {
         field.validate_definition()?;
         let (low, high) = field.default_range;
@@ -287,6 +304,12 @@ impl<P: EnvParams> ParamSampler<P> {
     ///
     /// The name may be canonical or an alias. A `Static` field is refused here rather than at the
     /// first draw, because a sampler that cannot be used is worth reporting when it is built.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `name` is neither a field name nor
+    /// an alias in `P`'s schema, or if the field is not dynamically mutable. The
+    /// distribution itself is validated only when sampling.
     pub fn with(mut self, name: &str, distribution: ParamDistribution) -> Result<Self> {
         let schema = P::schema();
         let index = schema.index_of(name).ok_or_else(|| {
@@ -307,6 +330,12 @@ impl<P: EnvParams> ParamSampler<P> {
     }
 
     /// Randomize every dynamic field over its own declared default range.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::InvalidConfigError`] if `P`'s schema fails
+    /// [`ParamSchema::validate_schema`], and propagates errors from
+    /// [`ParamDistribution::try_from_field`] for any dynamic field.
     pub fn over_default_ranges() -> Result<Self> {
         let schema = P::schema();
         schema.validate_schema()?;
@@ -344,6 +373,16 @@ impl<P: EnvParams> ParamSampler<P> {
     /// cannot be rolled back.
     /// Retrying a rejected draw with the same distribution and RNG repeats the rejection;
     /// callers must change the request or deliberately choose another stream position.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if any configured distribution is
+    /// invalid (non-finite values, an empty `Choice`, or an empty or
+    /// unrepresentable range), a draw is non-finite or falls outside its
+    /// `Uniform`/`LogUniform` interval, `base` yields too few values, or
+    /// [`EnvParams::to_values`], a `Custom` callback, or reconstruction panics.
+    /// Propagates errors from [`EnvParams::from_values_checked`] for the sampled
+    /// values. `rng` is unchanged on every error.
     pub fn sample(&self, base: &P, rng: &mut SamplerRng) -> Result<P> {
         let mut staged = SamplerRng::deserialize_state(&rng.serialize_state());
         let params = self.sample_staged(base, &mut staged)?;
@@ -359,21 +398,39 @@ impl<P: EnvParams> ParamSampler<P> {
         for (_, distribution) in &self.entries {
             distribution.validate_distribution()?;
         }
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut values = base.to_values();
-            for (index, distribution) in &self.entries {
-                values[*index] = distribution.draw(rng)?;
-            }
-            // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
-            // sampler that repaired the draw would hand back a level nobody asked for.
-            P::from_values_checked(&values)
-        }));
-        match result {
-            Ok(result) => result,
-            Err(_) => Err(GymnasiumError::ValueError(
-                "parameter distribution callback panicked".to_string(),
-            )),
+        let mut values =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| base.to_values())).map_err(
+                |_| {
+                    GymnasiumError::ValueError(
+                        "parameter provider panicked while preparing base values".to_string(),
+                    )
+                },
+            )?;
+        for (index, distribution) in &self.entries {
+            let draw =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| distribution.draw(rng)))
+                    .map_err(|_| {
+                        GymnasiumError::ValueError(
+                            "parameter distribution callback panicked".to_string(),
+                        )
+                    })??;
+            let Some(value) = values.get_mut(*index) else {
+                return Err(GymnasiumError::ValueError(format!(
+                    "parameter provider returned too few base values for sampled field index {index}"
+                )));
+            };
+            *value = draw;
         }
+        // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
+        // sampler that repaired the draw would hand back a level nobody asked for.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            P::from_values_checked(&values)
+        }))
+        .map_err(|_| {
+            GymnasiumError::ValueError(
+                "parameter provider panicked while reconstructing sampled values".to_string(),
+            )
+        })?
     }
 }
 

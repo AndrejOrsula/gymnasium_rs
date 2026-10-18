@@ -14,6 +14,7 @@ use std::collections::HashSet;
 ///
 /// Every entry occupies a fixed segment of the flattened value, so sampling refuses entries
 /// without a fixed tensor shape (see [`Space::fixed_tensor_shape`]).
+#[derive(Debug)]
 pub struct DictSpace<A: DType, T: TensorLike<A>> {
     entries: Vec<(String, DynSpaceSampleUniform<A, T>)>,
     member_shapes: Vec<Vec<usize>>,
@@ -45,7 +46,7 @@ impl<A: DType, T: TensorLike<A>> DictSpace<A, T> {
     pub fn new(entries: Vec<(String, DynSpaceSampleUniform<A, T>)>) -> Result<Self> {
         let mut keys = HashSet::with_capacity(entries.len());
         for (key, _) in &entries {
-            if !keys.insert(key.clone()) {
+            if !keys.insert(key.as_str()) {
                 return Err(GymnasiumError::SpaceError(format!(
                     "duplicate DictSpace key: {key}"
                 )));

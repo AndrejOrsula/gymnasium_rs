@@ -302,7 +302,7 @@ pub(super) fn polygon_scanline_spans(
             }
         }
         intersections.sort_by(f64::total_cmp);
-        for pair in intersections.chunks_exact(2) {
+        for pair in intersections.as_chunks::<2>().0 {
             if let Some((x_start, x_end)) = integer_fill_range(pair[0], pair[1], max_x) {
                 spans.push(ScanlineSpan { y, x_start, x_end });
             }

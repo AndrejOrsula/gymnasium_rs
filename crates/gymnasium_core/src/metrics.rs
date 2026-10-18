@@ -100,6 +100,14 @@ pub struct EpisodeMetric {
 }
 
 impl EpisodeMetric {
+    /// Validate one metric definition.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `name` does not match `[a-z][a-z0-9_]*` within
+    /// [`MAX_METRIC_NAME_BYTES`], or an Info `path` is empty, has more than
+    /// [`MAX_METRIC_PATH_SEGMENTS`] segments, or has an empty segment or one longer than
+    /// [`MAX_METRIC_PATH_SEGMENT_BYTES`] bytes.
     pub fn new(
         name: impl Into<String>,
         source: MetricSource,
@@ -417,6 +425,12 @@ pub struct EpisodeMetrics {
 }
 
 impl EpisodeMetrics {
+    /// Build a scalar observer over a metric catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `metrics` is empty, has more than
+    /// [`MAX_EPISODE_METRICS`] entries, or repeats a name.
     pub fn new(metrics: Vec<EpisodeMetric>) -> Result<Self> {
         let metrics = catalog(metrics)?;
         Ok(Self {
@@ -445,6 +459,16 @@ impl EpisodeMetrics {
     ///
     /// Unselected reward/Info values are not inspected. Length counts calls, not seconds or
     /// repeated sub-steps. The ordinary and final paths stage every selected sample before commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`], leaving the observer and `info` unchanged, when
+    /// the episode already completed without a [`Self::reset`], the step counter would overflow,
+    /// this is the final transition and `info` already holds [`EPISODE_METRICS_KEY`], or
+    /// a selected sample is invalid (a required Info value is missing or Null, an Info path traverses
+    /// a non-map value, or a present value is not a finite `F64`, a `Bool`, or an `I64`/`U64`
+    /// exactly representable as `f64`; a selected reward must be finite), or an accumulated sum,
+    /// mean or count would become non-finite or overflow.
     pub fn record(
         &mut self,
         reward: f64,
@@ -468,6 +492,11 @@ impl EpisodeMetrics {
     }
 
     /// Observe the reward/Info visible in this scalar return; no observation is read or modified.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when a reward metric is configured and the reward
+    /// cannot be represented as a finite `f64`, and otherwise propagates errors from [`Self::record`].
     pub fn record_step<E: Env<InfoType = Info>>(&mut self, step: &mut StepReturn<E>) -> Result<()> {
         let reward = selected_reward(&self.metrics, step.reward)?;
         self.record(reward, step.terminated, step.truncated, &mut step.info)
@@ -491,6 +520,13 @@ pub struct VectorEpisodeMetrics {
 }
 
 impl VectorEpisodeMetrics {
+    /// Build a vector observer with one lane per worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `metrics` is empty, has more than
+    /// [`MAX_EPISODE_METRICS`] entries or repeats a name, when `num_envs` is zero, or when
+    /// `num_envs * metrics.len()` exceeds [`MAX_EPISODE_METRIC_ACCUMULATORS`].
     pub fn new(num_envs: usize, metrics: Vec<EpisodeMetric>) -> Result<Self> {
         let metrics = catalog(metrics)?;
         let slots = num_envs
@@ -513,6 +549,11 @@ impl VectorEpisodeMetrics {
         self.lanes.len()
     }
 
+    /// Current values of one lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `worker` is not below [`Self::num_envs`].
     pub fn summary(&self, worker: usize) -> Result<EpisodeMetricSummary> {
         let lane = *self
             .lanes
@@ -535,6 +576,11 @@ impl VectorEpisodeMetrics {
 
     /// Clear only lanes selected by a successful provider reset, preserving other partial episodes.
     /// A rejected width/mask/Info structure leaves all state untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] when `env.num_envs()` differs from this
+    /// observer's width, or [`VectorResetReturn::validate_structure`] rejects `reset`.
     pub fn record_reset<V: VectorEnv>(
         &mut self,
         env: &V,
@@ -556,6 +602,24 @@ impl VectorEpisodeMetrics {
     ///
     /// Every selected value, counter, sum and output-key collision is admitted before any lane
     /// or Info changes. This is observer atomicity, not rollback of an already-stepped provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`], leaving every lane and Info unchanged, when
+    /// `env.num_envs()` differs from this observer's width; the step return fails structural
+    /// validation or holds a worker step kind impossible under `env.auto_reset_mode()`; a lane
+    /// that already completed is stepped again without a reset, or its step counter would
+    /// overflow; a finishing worker's transition Info already holds [`EPISODE_METRICS_KEY`]; a
+    /// selected reward cannot be represented as a finite `f64`; or
+    /// a selected sample is invalid (a required Info value is missing or Null, an Info path traverses
+    /// a non-map value, or a present value is not a finite `F64`, a `Bool`, or an `I64`/`U64`
+    /// exactly representable as `f64`; a selected reward must be finite), or an accumulated sum,
+    /// mean or count would become non-finite or overflow.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic: the internal `expect` on publishing a summary is unreachable, because the
+    /// worker index and both Info widths are validated before anything is committed.
     pub fn record_step<V: VectorEnv>(
         &mut self,
         env: &V,

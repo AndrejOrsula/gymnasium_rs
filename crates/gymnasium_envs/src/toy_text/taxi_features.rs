@@ -13,6 +13,12 @@ pub const TAXI_STATE_COUNT: usize = 500;
 /// The encoding is `((row * 5 + column) * 5 + passenger) * 4 + destination`. Every
 /// in-bounds tuple is represented, including terminal states. Malformed observations return a
 /// `ValueError` before any array indexing is performed.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] if `observation` does not hold exactly
+/// four values, or if any value is not a finite integer in range: `row`,
+/// `column` and `passenger` in `0..=4`, `destination` in `0..=3`.
 pub fn taxi_state_index(observation: &[f32]) -> GymnasiumResult<usize> {
     if observation.len() != 4 {
         return Err(GymnasiumError::ValueError(format!(

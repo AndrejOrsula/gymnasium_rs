@@ -289,7 +289,7 @@ fn episode_metrics_leave_observation_validation_with_the_provider_adapter() {
     step.observations = ndarray::Array::zeros(ndarray::IxDyn(&[0]));
     let mut metrics = VectorEpisodeMetrics::new(2, catalog()).unwrap();
     metrics.record_step(&env, &mut step).unwrap();
-    assert_eq!(step.observations.len(), 0);
+    assert!(step.observations.is_empty());
     assert_eq!(
         value(&step.final_infos.worker_info(0).unwrap(), "return"),
         (1, Some(1.0))

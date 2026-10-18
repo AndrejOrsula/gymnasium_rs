@@ -1,11 +1,12 @@
-//! Parameter-value rules for values arriving from JavaScript numbers.
+//! Parameter-value rules for values arriving from JavaScript numbers, and the all-or-nothing
+//! per-lane parameter write.
 
 use gymnasium::{GymnasiumError, GymnasiumResult, InfoValue, ParamKind, ParamSchema};
 
 use crate::SweepAxis;
 
 /// Centre of `cell` out of `cells` cells along `axis`.
-pub(crate) fn axis_value(axis: &SweepAxis, log: bool, cell: usize, cells: usize) -> f64 {
+pub(crate) fn axis_value(axis: &SweepAxis<'_>, log: bool, cell: usize, cells: usize) -> f64 {
     let t = (cell as f64 + 0.5) / cells as f64;
     if log {
         (axis.low.ln() + t * (axis.high / axis.low).ln()).exp()
@@ -49,4 +50,42 @@ pub(crate) fn param_value(
         _ => return Err(refuse()),
     };
     Ok((field.name, value))
+}
+
+/// Write lanes `0..lanes` in order, or at the first refusal restore every lane already written
+/// and return that refusal. `snapshot` runs just before each lane's `write` and captures what
+/// `restore` needs. Every earlier lane is restored even when one restore fails; the error then
+/// reads `"{refusal}; {restore_failed} lane {i}: {failure}; ..."`, naming the lanes left changed.
+pub(crate) fn write_lanes_all_or_nothing<T: ?Sized, S>(
+    target: &mut T,
+    lanes: usize,
+    mut snapshot: impl FnMut(&T, usize) -> GymnasiumResult<S>,
+    mut write: impl FnMut(&mut T, usize) -> GymnasiumResult<()>,
+    mut restore: impl FnMut(&mut T, usize, &S) -> GymnasiumResult<()>,
+    restore_failed: &str,
+) -> GymnasiumResult<()> {
+    let mut previous = Vec::with_capacity(lanes);
+    for lane in 0..lanes {
+        let before = snapshot(target, lane)?;
+        if let Err(error) = write(target, lane) {
+            let stuck: Vec<String> = previous
+                .iter()
+                .enumerate()
+                .filter_map(|(prior, before)| {
+                    restore(target, prior, before)
+                        .err()
+                        .map(|rollback| format!("lane {prior}: {rollback}"))
+                })
+                .collect();
+            if stuck.is_empty() {
+                return Err(error);
+            }
+            return Err(GymnasiumError::ValueError(format!(
+                "{error}; {restore_failed} {}",
+                stuck.join("; ")
+            )));
+        }
+        previous.push(before);
+    }
+    Ok(())
 }

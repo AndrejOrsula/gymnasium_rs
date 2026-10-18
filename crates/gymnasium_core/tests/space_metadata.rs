@@ -150,7 +150,7 @@ fn shape_only_children_compare_against_nested_composite_layouts() {
         )])
         .unwrap(),
     );
-    let right = TupleSpace::new(vec![nested.clone()]).unwrap();
+    let right = TupleSpace::new(vec![nested]).unwrap();
     let wrong = TupleSpace::new(vec![DynSpace::new(ShapeOnlySpace { shape: vec![1, 6] })]).unwrap();
     let same = TupleSpace::new(vec![DynSpace::new(ShapeOnlySpace { shape: vec![6] })]).unwrap();
     assert_eq!(wrong.shape(), right.shape());
@@ -792,7 +792,7 @@ fn vector_normalization_publishes_recursive_tuple_and_dict_spaces() {
 #[test]
 fn cow_hooks_preserve_borrowed_spaces_on_none_fallback() {
     let shape_only = ShapeOnlySpace { shape: vec![1] };
-    let env = MetadataEnv::new_fixture(shape_only.clone());
+    let env = MetadataEnv::new_fixture(shape_only);
     let normalizer = NormalizeObservation::<MetadataEnv<ShapeOnlySpace>>::new();
     let normalized =
         <NormalizeObservation<MetadataEnv<ShapeOnlySpace>> as Wrapper<

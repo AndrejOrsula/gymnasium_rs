@@ -1,12 +1,32 @@
-//! The unrecorded random-action rollout report shared by the native and Python providers.
+//! The unrecorded random-action rollout and environment-check reports shared by the native and
+//! Python providers.
 
-use gymnasium::{Env, RenderMode, space::SpaceSampleUniform};
+use gymnasium::{CheckReport, Env, RenderMode, space::SpaceSampleUniform};
 
 use crate::{
     CliResult,
     formatting::{escape_terminal_text, render_text_if_available, summarize_tensor},
     pacing::{Pacer, frame_interval},
 };
+
+/// Prints one environment-checker report.
+///
+/// The printed lines are a stable CLI surface. As in [`print_random_rollout`], `param_line` is
+/// the native provider's resolved parameter overrides and prints after the ID only when present.
+pub(crate) fn print_check_report(env_id: &str, param_line: Option<&str>, report: &CheckReport) {
+    outln!("env_id: {}", escape_terminal_text(env_id));
+    if let Some(line) = param_line {
+        outln!("params: {}", escape_terminal_text(line));
+    }
+    outln!(
+        "check: {}",
+        if report.is_ok() { "ok" } else { "issues-found" }
+    );
+    outln!("issues: {}", report.issues().len());
+    for issue in report.issues() {
+        outln!("issue: {}", escape_terminal_text(&issue.to_string()));
+    }
+}
 
 /// Resets `env`, then takes up to `steps` uniformly sampled actions, printing one line per frame.
 ///

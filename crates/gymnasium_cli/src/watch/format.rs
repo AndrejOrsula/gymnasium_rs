@@ -67,10 +67,13 @@ fn detect_format_with_limits(path: &Path, limits: WatchLimits) -> CliResult<Watc
             }
         }
         let line = std::str::from_utf8(&line).map_err(|error| {
-            CliError::unsupported(format!(
-                "cannot detect watch format at line {line_number}: record is not UTF-8: \
-                 {error}; {FORMAT_GUIDANCE}"
-            ))
+            CliError::context(
+                format!(
+                    "cannot detect watch format at line {line_number}: record is not UTF-8: \
+                     {error}; {FORMAT_GUIDANCE}"
+                ),
+                error,
+            )
         })?;
         if !line.trim().is_empty() {
             scan_metrics_json(line.as_bytes(), &limits.metrics, line_number)?;
@@ -89,9 +92,12 @@ fn check_file_total_bytes(path: &Path, limit: u64) -> CliResult<()> {
 
 fn classify_json_record(line: &str, line_number: usize) -> CliResult<WatchFormat> {
     let record: Value = serde_json::from_str(line).map_err(|error| {
-        CliError::unsupported(format!(
-            "cannot detect watch format at line {line_number}: invalid JSON object: {error}; {FORMAT_GUIDANCE}"
-        ))
+        CliError::context(
+            format!(
+                "cannot detect watch format at line {line_number}: invalid JSON object: {error}; {FORMAT_GUIDANCE}"
+            ),
+            error,
+        )
     })?;
     let Some(object) = record.as_object() else {
         return Err(CliError::unsupported(format!(
@@ -161,6 +167,22 @@ mod tests {
             "{unknown}"
         );
         assert!(unknown.to_string().contains(FORMAT_GUIDANCE));
+    }
+
+    #[test]
+    fn watch_detection_keeps_the_json_error_as_source() {
+        let cause = serde_json::from_str::<Value>("{").unwrap_err().to_string();
+        let error = classify_json_record("{", 3).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot detect watch format at line 3: invalid JSON object: {cause}; {FORMAT_GUIDANCE}"
+            )
+        );
+        let source = std::error::Error::source(&error).expect("the JSON error is the cause");
+        assert!(source.is::<serde_json::Error>());
+        assert_eq!(source.to_string(), cause);
     }
 
     #[test]

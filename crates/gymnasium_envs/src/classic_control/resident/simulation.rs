@@ -97,8 +97,10 @@ fn fresh_counters<R: CubeClBackend>(
     num_envs: usize,
     counter_slots: usize,
 ) -> Handle {
-    let mut values = vec![0u32; num_envs * counter_slots];
-    values.resize(num_envs * (counter_slots + 1), 1);
+    let counter_prefix_len = num_envs * counter_slots;
+    let counter_len = num_envs * (counter_slots + 1);
+    let mut values = vec![0u32; counter_len];
+    values[counter_prefix_len..].fill(1);
     client.create_from_slice(u32::as_bytes(&values))
 }
 
@@ -230,6 +232,7 @@ pub(crate) fn check_resident_params<P: gymnasium_core::EnvParams>(
 /// Determinism: the outputs an env reads back (obs / reward / terminated / truncated / first)
 /// depend only on the buffer CONTENTS and the kernel logic. `ResidentCore` only owns the common
 /// alloc/commit sequence and the immutable zero signal used by environments without truncation.
+#[derive(Debug)]
 pub(crate) struct ResidentCore<R: CubeClBackend> {
     /// Number of parallel lanes.
     pub num_envs: usize,
@@ -294,7 +297,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// `seed`. State starts all-zeros; `done` starts all-1s (so the first launch autoresets every
     /// lane, drawing a fresh on-device init state) and `episode` all-0s. The continuous envs create
     /// their own `step_count` (all-0s) alongside this.
-    pub fn try_new_on(
+    pub(crate) fn try_new_on(
         num_envs: usize,
         state_dim: usize,
         counter_slots: usize,
@@ -325,35 +328,27 @@ impl<R: CubeClBackend> ResidentCore<R> {
         }
         let param_count = lane_params.len();
         let param_elements = validate_launch_elements(num_envs, param_count, "parameters")?;
-        validate_buffer_bytes(
-            param_elements,
-            core::mem::size_of::<f32>(),
-            "resident parameters",
-        )?;
+        validate_buffer_bytes(param_elements, size_of::<f32>(), "resident parameters")?;
         let counter_elements = validate_launch_elements(num_envs, counter_slots + 1, "counters")?;
-        validate_buffer_bytes(
-            counter_elements,
-            core::mem::size_of::<u32>(),
-            "resident lane counters",
-        )?;
+        validate_buffer_bytes(counter_elements, size_of::<u32>(), "resident lane counters")?;
         // All action-shape, bound, and launch arithmetic checks happen before the provider client
         // is acquired. The cache constructor repeats the pure checks defensively while creating
         // its handles inside the panic-containing provider boundary.
         let action_elements = action_validation.validate(num_envs)?;
         let action_validation_bytes = validate_buffer_bytes(
             action_elements,
-            core::mem::size_of::<u32>(),
+            size_of::<u32>(),
             "action validation scratch",
         )?;
         let state_elements = validate_launch_elements(num_envs, state_dim, "state")?;
         let state_bytes = state_elements
-            .checked_mul(core::mem::size_of::<f32>())
+            .checked_mul(size_of::<f32>())
             .ok_or_else(|| {
                 GymnasiumError::ValueError(format!(
                     "resident state shape [{num_envs}, {state_dim}] overflows byte count"
                 ))
             })?;
-        validate_buffer_bytes(num_envs, core::mem::size_of::<u32>(), "resident lane flags")?;
+        validate_buffer_bytes(num_envs, size_of::<u32>(), "resident lane flags")?;
         catch_provider_panic(
             "resident runtime acquisition and initial allocation",
             || {
@@ -403,24 +398,24 @@ impl<R: CubeClBackend> ResidentCore<R> {
 
     /// Runtime client for this environment's selected device, queuing on this environment's own
     /// stream from any thread (see [`stream_client`]).
-    pub fn client(&self) -> ComputeClient<R> {
+    pub(crate) fn client(&self) -> ComputeClient<R> {
         stream_client::<R>(&self.device, self.stream)
     }
 
     /// Device selector used by this environment.
-    pub const fn device(&self) -> &R::Device {
+    pub(crate) const fn device(&self) -> &R::Device {
         &self.device
     }
 
     /// Reusable action-validation storage owned by this resident environment.
-    pub fn action_validation(&self) -> &ActionValidationCache {
+    pub(crate) fn action_validation(&self) -> &ActionValidationCache {
         &self.action_validation
     }
 
     /// Last known resident mutation disposition. Caller validation/preflight rejections remain
     /// [`MutationDisposition::Unchanged`]; provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`.
-    pub fn disposition(&self) -> MutationDisposition {
+    pub(crate) fn disposition(&self) -> MutationDisposition {
         match self.health.disposition() {
             MutationDisposition::Unchanged if self.action_validation.provider_failed() => {
                 MutationDisposition::ProviderUnknown
@@ -432,7 +427,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// Gate a stateful resident operation after a provider failure. A full reset is deliberately
     /// not accepted after `ProviderUnknown`/`Poisoned`: CubeCL 0.10 exposes neither cancellation
     /// nor completion proof for a failed launch, so reconstruction is the only sound recovery.
-    pub fn ensure_ready(&self, operation: EnvironmentOperation) -> GymnasiumResult<()> {
+    pub(crate) fn ensure_ready(&self, operation: EnvironmentOperation) -> GymnasiumResult<()> {
         ResidentHealth {
             disposition: self.disposition(),
         }
@@ -440,7 +435,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     }
 
     /// Wrap a provider failure whose launch/commit state is not knowable.
-    pub fn provider_failure(
+    pub(crate) fn provider_failure(
         &mut self,
         operation: EnvironmentOperation,
         source: GymnasiumError,
@@ -449,7 +444,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     }
 
     /// Wrap a failure after resident state has been committed. This is terminally poisoned.
-    pub fn poisoned_failure(
+    pub(crate) fn poisoned_failure(
         &mut self,
         operation: EnvironmentOperation,
         source: GymnasiumError,
@@ -460,7 +455,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// Convert an outer synchronous provider boundary into `ProviderUnknown`, while preserving a
     /// typed failure already classified by this core. This avoids replacing a post-commit poison
     /// (or a preflight unchanged error) when an outer family wrapper adds its own catch boundary.
-    pub fn provider_result<T>(
+    pub(crate) fn provider_result<T>(
         &mut self,
         operation: EnvironmentOperation,
         result: GymnasiumResult<T>,
@@ -490,7 +485,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// Classify action admission at its provider boundary, not from an error's wording.
     /// Invalid metadata or values remain recoverable. A failed validation launch/read (including
     /// a detached cancelled read) makes the provider terminal even before simulation commits.
-    pub fn validation_failure(&mut self, source: GymnasiumError) -> GymnasiumError {
+    pub(crate) fn validation_failure(&mut self, source: GymnasiumError) -> GymnasiumError {
         if self.action_validation.provider_failed() {
             self.provider_failure(EnvironmentOperation::Step, source)
         } else {
@@ -499,7 +494,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     }
 
     /// Wrap a recoverable operation failure that did not touch resident state.
-    pub fn unchanged_failure(
+    pub(crate) fn unchanged_failure(
         operation: EnvironmentOperation,
         source: GymnasiumError,
     ) -> GymnasiumError {
@@ -508,7 +503,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
 
     /// Re-label a failure from the shared step helper as a reset failure while preserving the
     /// health disposition already recorded by the owner.
-    pub fn reset_failure(&mut self, source: GymnasiumError) -> GymnasiumError {
+    pub(crate) fn reset_failure(&mut self, source: GymnasiumError) -> GymnasiumError {
         if let GymnasiumError::EnvironmentOperationError {
             operation: EnvironmentOperation::Reset,
             ..
@@ -571,7 +566,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// are a no-op; the test hook deliberately panics inside the same synchronous provider catcher
     /// used by each family, proving that a post-commit unwind becomes `Poisoned`.
     #[cfg(test)]
-    pub fn finish_family_step(
+    pub(crate) fn finish_family_step(
         &mut self,
         step: DeviceStep<R>,
         operation: &'static str,
@@ -598,7 +593,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// states. Zeroing the episode counter (slot 0) makes that draw repeat the construction's
     /// first-episode starts for the same seed. Re-zeroing the merged counter buffer covers the continuous envs' `step_count` and
     /// Flappy's `pipe_serial` as well, because those share this buffer's second slot.
-    pub fn reset_flags(&mut self) -> GymnasiumResult<()> {
+    pub(crate) fn reset_flags(&mut self) -> GymnasiumResult<()> {
         self.ensure_ready(EnvironmentOperation::Reset)?;
         #[cfg(test)]
         let failure = self.take_failure();
@@ -631,7 +626,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// The write lands before the next launch, so a lane whose in-kernel reset happens on that
     /// launch draws from the new bounds with no host synchronisation. That is the whole point of
     /// keeping the parameters on the device.
-    pub fn set_all_params(&mut self, lane_params: &[f32]) -> GymnasiumResult<()> {
+    pub(crate) fn set_all_params(&mut self, lane_params: &[f32]) -> GymnasiumResult<()> {
         self.ensure_ready(EnvironmentOperation::SetParams)?;
         self.check_row(lane_params)?;
         let mut tiled = Vec::with_capacity(self.host_params.len());
@@ -642,7 +637,11 @@ impl<R: CubeClBackend> ResidentCore<R> {
     }
 
     /// Give one lane its own parameter row, leaving every other lane untouched.
-    pub fn set_lane_params(&mut self, lane: usize, lane_params: &[f32]) -> GymnasiumResult<()> {
+    pub(crate) fn set_lane_params(
+        &mut self,
+        lane: usize,
+        lane_params: &[f32],
+    ) -> GymnasiumResult<()> {
         self.ensure_ready(EnvironmentOperation::SetParams)?;
         self.check_row(lane_params)?;
         if lane >= self.num_envs {
@@ -668,7 +667,10 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// swapped in only after its upload completes, so handles retained by an earlier step/render
     /// remain valid and keep their old contents. An empty update is a gated no-op and performs no
     /// provider work.
-    pub fn set_lanes_params(&mut self, updates: &[(usize, Vec<f32>)]) -> GymnasiumResult<()> {
+    pub(crate) fn set_lanes_params(
+        &mut self,
+        updates: &[(usize, Vec<f32>)],
+    ) -> GymnasiumResult<()> {
         self.ensure_ready(EnvironmentOperation::SetParams)?;
         if updates.is_empty() {
             return Ok(());
@@ -717,7 +719,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// The device holds `f32` because that is what the kernels read; the host side of a render
     /// needs the same numbers back in the parameter type's own precision so a scene draws the
     /// world the lane simulates rather than the schema default.
-    pub fn lane_params_f64(&self, lane: usize) -> GymnasiumResult<Vec<f64>> {
+    pub(crate) fn lane_params_f64(&self, lane: usize) -> GymnasiumResult<Vec<f64>> {
         if lane >= self.num_envs {
             return Err(GymnasiumError::ValueError(format!(
                 "lane {lane} is out of range for {} lanes",
@@ -757,7 +759,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
         #[cfg(test)]
         {
             self.param_upload_calls += 1;
-            self.param_upload_bytes += values.len() * core::mem::size_of::<f32>();
+            self.param_upload_bytes += values.len() * size_of::<f32>();
         }
         #[cfg(test)]
         let failure = self.take_failure();
@@ -808,7 +810,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     }
 
     /// Clone the immutable `[N]` all-zero transition signal.
-    pub fn zero_flags(&self) -> Handle {
+    pub(crate) fn zero_flags(&self) -> Handle {
         self.zero_flags.clone()
     }
 
@@ -818,7 +820,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// kernel with its action/step_count extras), then commits the fresh state (`out_state`→`state`,
     /// `out_terminated`→`done`) and returns this transition's [`DeviceStep`], whose `first` signal
     /// is the `done` buffer the step consumed (see [`StepBuffers`]).
-    pub fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep<R>>
+    pub(crate) fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep<R>>
     where
         F: FnOnce(&ComputeClient<R>, CubeCount, CubeDim, &StepBuffers),
     {
@@ -835,9 +837,9 @@ impl<R: CubeClBackend> ResidentCore<R> {
         let n = self.num_envs;
         let outputs = catch_provider_panic("resident step allocation and provider launch", || {
             let client = self.client();
-            let out_state = client.empty(n * self.state_dim * core::mem::size_of::<f32>());
-            let out_terminated = client.empty(n * core::mem::size_of::<u32>());
-            let out_reward = client.empty(n * core::mem::size_of::<f32>());
+            let out_state = client.empty(n * self.state_dim * size_of::<f32>());
+            let out_terminated = client.empty(n * size_of::<u32>());
+            let out_reward = client.empty(n * size_of::<f32>());
             let (cubes, dim) = launch_dims(&client, n as u32, block);
             let buffers = StepBuffers {
                 in_state: self.state.clone(),
@@ -914,7 +916,7 @@ mod tests {
     type Rt = cubecl::wgpu::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
     type Rt = cubecl::cpu::CpuRuntime;
-    type Dev = <Rt as cubecl::Runtime>::Device;
+    type Dev = <Rt as Runtime>::Device;
 
     fn core() -> ResidentCore<Rt> {
         ResidentCore::try_new_on(
@@ -952,6 +954,8 @@ mod tests {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
+                    // SAFETY: the test core's `in_state` and `out_state` each hold `num_envs ·
+                    // state_dim` = `elements` values.
                     core.step(64, |client, _, _, buffers| unsafe {
                         copy_state::launch::<Rt>(
                             client,
@@ -972,7 +976,7 @@ mod tests {
             let _ = client.read_one_unchecked(reused);
         }
         assert_eq!(
-            read_params(core.state.clone()),
+            read_params(core.state),
             vec![0.0; elements],
             "the step read memory its building thread had reused"
         );
@@ -997,7 +1001,7 @@ mod tests {
         );
         assert_eq!(
             after.1 - before.1,
-            4 * 2 * core::mem::size_of::<f32>(),
+            4 * 2 * size_of::<f32>(),
             "batch upload must contain the full lane-major parameter buffer"
         );
         assert_eq!(

@@ -13,9 +13,9 @@
 use std::time::Duration;
 
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue, PARAMS_KEY,
-    ParamMutability, ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions,
-    ResetReturn, Scene, StepReturn, TAG_KEY, space::BoxSpace,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamMutability,
+    ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, Scene,
+    StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 use rapier2d_f64::{
@@ -23,7 +23,7 @@ use rapier2d_f64::{
     prelude::{ColliderBuilder, RevoluteJointBuilder, RigidBodyBuilder, RigidBodyHandle},
 };
 
-use crate::classic_control::contract::ClassicState;
+use crate::classic_control::contract::{ClassicState, reset_info, validate_write};
 use crate::classic_control::{
     ContinuousAction, Observation, finish_spec, impl_classic_config, observation, render_frame,
     seeded_rng,
@@ -208,7 +208,7 @@ impl ClassicState for ReacherState {
     }
 
     fn validate(&self, params: &ReacherParams) -> GymnasiumResult<()> {
-        (*self).validate(params)
+        self.validate_reset(params)
     }
 }
 
@@ -222,33 +222,7 @@ const STATE_FIELDS: &[&str] = &[
 ];
 
 impl ReacherState {
-    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
-        let [
-            shoulder_angle,
-            elbow_angle,
-            shoulder_velocity,
-            elbow_velocity,
-            target_x,
-            target_y,
-        ] = values
-        else {
-            return Err(GymnasiumError::ValueError(format!(
-                "Reacher initial_state needs exactly 6 values [{}], got {}",
-                STATE_FIELDS.join(", "),
-                values.len()
-            )));
-        };
-        Ok(Self::new(
-            *shoulder_angle,
-            *elbow_angle,
-            *shoulder_velocity,
-            *elbow_velocity,
-            *target_x,
-            *target_y,
-        ))
-    }
-
-    fn validate(self, params: &ReacherParams) -> GymnasiumResult<()> {
+    fn validate_reset(self, params: &ReacherParams) -> GymnasiumResult<()> {
         self.validate_with_reset_speed_bound(params, true)
     }
 
@@ -336,32 +310,56 @@ impl ReacherConfig {
 }
 impl_classic_config!(ReacherConfig, ReacherState, ReacherParams);
 
+#[derive(Debug)]
 struct ReacherBodies {
     world: PhysicsWorld,
     link1: RigidBodyHandle,
     link2: RigidBodyHandle,
 }
 
+#[derive(Debug)]
+struct ReacherEpisode {
+    state: ReacherState,
+    bodies: ReacherBodies,
+}
+
+#[derive(Debug)]
 pub struct ReacherEnv {
     cfg: ReacherConfig,
     action_space: BoxSpace<f32>,
     observation_space: BoxSpace<f32>,
     rng: StdRng,
-    state: Option<ReacherState>,
-    bodies: Option<ReacherBodies>,
+    episode: Option<ReacherEpisode>,
 }
 
 impl ReacherEnv {
     #[must_use]
     pub const fn state(&self) -> Option<ReacherState> {
-        self.state
+        match &self.episode {
+            Some(episode) => Some(episode.state),
+            None => None,
+        }
     }
 
     /// Build a two-element normalized torque action.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// two-element shape, which cannot happen for two values. Values are not
+    /// checked here; [`Env::step`] rejects non-finite components and clips finite
+    /// ones to the action bounds.
     pub fn action(shoulder: f32, elbow: f32) -> GymnasiumResult<ContinuousAction> {
         gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![shoulder, elbow])
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(REACHER_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(REACHER_MAX_EPISODE_STEPS)?
@@ -377,7 +375,7 @@ impl ReacherEnv {
         if observation.len() != 14 || observation.iter().any(|value| !value.is_finite()) {
             return None;
         }
-        if observation.chunks_exact(6).take(2).any(|body| {
+        if observation.as_chunks::<6>().0.iter().take(2).any(|body| {
             body[0].abs() > 2.0
                 || body[1].abs() > 2.0
                 || body[2].abs() > std::f32::consts::PI
@@ -495,12 +493,18 @@ impl ReacherEnv {
     }
 
     fn make_observation(&self) -> GymnasiumResult<Observation> {
-        let state = self.state.ok_or_else(|| {
+        let episode = self.episode.as_ref().ok_or_else(|| {
             GymnasiumError::EnvLifecycleError("Reacher observation requested before reset".into())
         })?;
-        let bodies = self.bodies.as_ref().ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("Reacher physics world missing before reset".into())
-        })?;
+        Self::bodies_observation(&episode.bodies, episode.state)
+    }
+
+    /// The documented 14-value observation: both links' full rigid-body state, then the target
+    /// carried by `state`.
+    fn bodies_observation(
+        bodies: &ReacherBodies,
+        state: ReacherState,
+    ) -> GymnasiumResult<Observation> {
         let body1 = &bodies.world.bodies[bodies.link1];
         let body2 = &bodies.world.bodies[bodies.link2];
         observation([
@@ -547,46 +551,19 @@ impl ReacherEnv {
             None => Self::sample_state(&params, &mut self.rng),
         });
         state.validate(&params)?;
-        let candidate_bodies = Self::build_bodies(state, &params);
-        let observation = {
-            let body1 = &candidate_bodies.world.bodies[candidate_bodies.link1];
-            let body2 = &candidate_bodies.world.bodies[candidate_bodies.link2];
-            observation([
-                body1.translation().x,
-                body1.translation().y,
-                body1.rotation().angle(),
-                body1.linvel().x,
-                body1.linvel().y,
-                body1.angvel(),
-                body2.translation().x,
-                body2.translation().y,
-                body2.rotation().angle(),
-                body2.linvel().x,
-                body2.linvel().y,
-                body2.angvel(),
-                state.target_x,
-                state.target_y,
-            ])?
-        };
+        let bodies = Self::build_bodies(state, &params);
+        let observation = Self::bodies_observation(&bodies, state)?;
         if let Some(candidate_rng) = seeded_candidate {
             self.rng = candidate_rng;
         }
         self.cfg.params = params;
-        self.state = Some(state);
-        self.bodies = Some(candidate_bodies);
-        let mut info = Info::new();
-        let non_default = params.to_non_default_map();
-        if !non_default.is_empty() {
-            info.insert(PARAMS_KEY, InfoValue::Map(non_default));
-        }
-        if let Some(tag) = tag {
-            info.insert(TAG_KEY, InfoValue::String(tag.to_owned()));
-        }
+        self.episode = Some(ReacherEpisode { state, bodies });
+        let info = reset_info(&params, tag);
         Ok(ResetReturn { observation, info })
     }
 
     fn render_text(&self) -> String {
-        match self.state {
+        match self.state() {
             Some(state) => format!(
                 "Reacher shoulder={:.3} elbow={:.3} target=({:.3}, {:.3})\n{}",
                 state.shoulder_angle,
@@ -643,8 +620,7 @@ impl Env for ReacherEnv {
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0)?,
             observation_space: BoxSpace::new_independent_bounds(vec![14], bounds)?,
-            state: None,
-            bodies: None,
+            episode: None,
         })
     }
 
@@ -668,15 +644,14 @@ impl Env for ReacherEnv {
                 "Reacher action must contain only finite values".into(),
             ));
         }
-        let Some(state) = self.state else {
+        let Some(episode) = self.episode.as_mut() else {
             return Err(GymnasiumError::EnvLifecycleError(
                 "Reacher step called before reset".into(),
             ));
         };
+        let state = episode.state;
         let applied = [values[0].clamp(-1.0, 1.0), values[1].clamp(-1.0, 1.0)];
-        let bodies = self.bodies.as_mut().ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("Reacher physics world missing before reset".into())
-        })?;
+        let bodies = &mut episode.bodies;
         let torque1 = f64::from(applied[0]) * self.cfg.params.max_torque;
         let torque2 = f64::from(applied[1]) * self.cfg.params.max_torque;
         bodies.world.bodies[bodies.link1].set_angular_damping(self.cfg.params.joint_damping);
@@ -691,33 +666,14 @@ impl Env for ReacherEnv {
             bodies.world.bodies[bodies.link2].reset_torques(true);
         }
         let next_state = Self::state_from_world(state.target_x, state.target_y, bodies);
-        let observation = {
-            let body1 = &bodies.world.bodies[bodies.link1];
-            let body2 = &bodies.world.bodies[bodies.link2];
-            observation([
-                body1.translation().x,
-                body1.translation().y,
-                body1.rotation().angle(),
-                body1.linvel().x,
-                body1.linvel().y,
-                body1.angvel(),
-                body2.translation().x,
-                body2.translation().y,
-                body2.rotation().angle(),
-                body2.linvel().x,
-                body2.linvel().y,
-                body2.angvel(),
-                next_state.target_x,
-                next_state.target_y,
-            ])?
-        };
+        let observation = Self::bodies_observation(bodies, next_state)?;
         let tip_x = bodies.world.bodies[bodies.link2].translation().x
             + 0.5 * LINK_LENGTH * bodies.world.bodies[bodies.link2].rotation().angle().cos();
         let tip_y = bodies.world.bodies[bodies.link2].translation().y
             + 0.5 * LINK_LENGTH * bodies.world.bodies[bodies.link2].rotation().angle().sin();
         let distance = (tip_x - state.target_x).hypot(tip_y - state.target_y);
         let effort = f64::from(applied[0] * applied[0] + applied[1] * applied[1]);
-        self.state = Some(next_state);
+        episode.state = next_state;
         Ok(StepReturn {
             observation,
             reward: (-(distance + EFFORT_WEIGHT * effort)) as f32,
@@ -778,24 +734,11 @@ impl ParameterizedEnv for ReacherEnv {
     }
 
     fn validate_params(&self, params: &Self::Params) -> GymnasiumResult<()> {
-        let schema = Self::Params::schema();
-        let values = params.to_values();
-        schema.check_values(&values)?;
-        params.validate()?;
-        let current = self.params().to_values();
-        schema.check_values(&current)?;
-        for ((field, value), previous) in schema.fields().iter().zip(values).zip(current) {
-            if !field.mutability.is_dynamic() && value != previous {
-                return Err(GymnasiumError::ValueError(format!(
-                    "parameter `{}` is static and is fixed at construction",
-                    field.name
-                )));
-            }
-        }
+        validate_write(self.params(), params)?;
         if let Some(state) = self.cfg.initial_state {
             state.validate(params)?;
         }
-        if let Some(state) = self.state {
+        if let Some(state) = self.state() {
             // A live target is part of the state, so a goal-radius reduction cannot silently
             // leave that state outside the newly accepted parameter domain. Live solver rates
             // can exceed the reset-only velocity bound after valid actions.
@@ -954,6 +897,12 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     ReacherEnv::scene_from_observation(observation, params)
 }
 
+/// Registers [`ReacherEnv`] under [`REACHER_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`ReacherEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<ReacherEnv>(ReacherEnv::spec()?)
 }

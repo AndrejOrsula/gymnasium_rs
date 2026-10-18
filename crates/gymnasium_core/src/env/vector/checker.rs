@@ -18,6 +18,12 @@ use crate::{Result, Space, space::SpaceSampleUniform};
 /// Samples rejected by the action space are never passed to the environment. Close is attempted
 /// before strict-mode failure, and post-close rejection is probed only after successful close.
 /// These destructive probes do not recover provider state or contain arbitrary provider panics.
+///
+/// # Errors
+///
+/// Probe failures are recorded in the returned [`CheckReport`], not returned as errors. In
+/// [`EnvCheckMode::Strict`](crate::env::EnvCheckMode::Strict) a report with any issue is returned
+/// as [`GymnasiumError::EnvCheckError`](crate::GymnasiumError::EnvCheckError) carrying its summary.
 pub fn check_vector_env<V>(env: &mut V, options: CheckOptions) -> Result<CheckReport>
 where
     V: VectorEnv,
@@ -116,22 +122,19 @@ where
     }
 
     let close_action = sample_vector_action(env, &mut rng, &mut report, "sample_before_close");
-    match env.close() {
-        Err(err) => {
-            report.push("close", format!("close failed: {err}"));
+    if let Err(err) = env.close() {
+        report.push("close", format!("close failed: {err}"));
+    } else {
+        if env.reset(VectorResetOptions::new()).is_ok() {
+            report.push("reset_after_close", "reset succeeded after close");
         }
-        Ok(()) => {
-            if env.reset(VectorResetOptions::new()).is_ok() {
-                report.push("reset_after_close", "reset succeeded after close");
-            }
-            if env.render().is_ok() {
-                report.push("render_after_close", "render succeeded after close");
-            }
-            if let Ok(action) = close_action
-                && env.step(action).is_ok()
-            {
-                report.push("step_after_close", "step succeeded after close");
-            }
+        if env.render().is_ok() {
+            report.push("render_after_close", "render succeeded after close");
+        }
+        if let Ok(action) = close_action
+            && env.step(action).is_ok()
+        {
+            report.push("step_after_close", "step succeeded after close");
         }
     }
 
@@ -176,6 +179,14 @@ where
 /// once on every constructed probe instance, including when the second construction fails; each
 /// close failure is reported as its own `determinism` issue after the probe outcomes, matching how
 /// [`check_vector_env`] reports close failures. Provider panics are not contained.
+///
+/// # Errors
+///
+/// Propagates the error from the first `factory()` call, which builds the instance
+/// [`check_vector_env`] inspects. In [`EnvCheckMode::Strict`](crate::env::EnvCheckMode::Strict),
+/// returns [`GymnasiumError::EnvCheckError`](crate::GymnasiumError::EnvCheckError) when the
+/// conformance pass reports any issue (before the determinism probe runs) or when the combined
+/// report does.
 pub fn check_vector_env_with_factory<V, F>(
     mut factory: F,
     options: CheckOptions,
@@ -375,7 +386,7 @@ mod factory_determinism_tests {
     use super::*;
     use crate::{
         Env, EnvConfig, GymnasiumError, Info, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
-        VectorAutoResetMode, env::EnvCheckMode,
+        env::EnvCheckMode,
     };
     use ndarray::{Array, IxDyn};
     use std::{cell::Cell, rc::Rc};

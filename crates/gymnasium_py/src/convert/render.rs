@@ -6,7 +6,7 @@
 use gymnasium::{Primitive, RenderOutput, Scene};
 use pyo3::exceptions::PyNotImplementedError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyDictMethods, PyList, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::numpy::numpy_array_u8;
 
@@ -19,7 +19,7 @@ pub(crate) fn render_to_py(py: Python<'_>, output: RenderOutput) -> PyResult<Py<
             data,
             width,
             height,
-        } => numpy_array_u8(py, &[height, width, 3], data),
+        } => numpy_array_u8(py, &[height, width, 3], &data),
         RenderOutput::Scene(scene) => scene_to_py(py, scene),
         RenderOutput::Opaque(value) => match value.downcast::<Py<PyAny>>() {
             Ok(value) => Ok(value),

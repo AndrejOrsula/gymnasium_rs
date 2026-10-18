@@ -16,7 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug)]
-pub struct ArtifactLayer {
+pub(crate) struct ArtifactLayer {
     pub input: usize,
     pub output: usize,
     pub weights: Vec<f32>,
@@ -25,22 +25,24 @@ pub struct ArtifactLayer {
 }
 
 #[derive(Clone, Debug)]
-pub struct ArtifactObsNorm {
+pub(crate) struct ArtifactObsNorm {
     pub mean: Vec<f32>,
     pub scale: Vec<f32>,
     pub clip: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArtifactPreprocessing {
+pub(crate) enum ArtifactPreprocessing {
     Identity,
     FlappyPixelsV1,
     TaxiOneHotV1,
 }
 
 #[derive(Clone, Debug)]
-pub struct ArtifactPolicy {
+pub(crate) struct ArtifactPolicy {
     pub env_id: String,
+    /// The validated adjacent `<name>.safetensors` file.
+    pub weights_path: PathBuf,
     pub preprocessing: ArtifactPreprocessing,
     pub family: String,
     pub weights_sha256: String,
@@ -215,8 +217,11 @@ fn tensor(
 }
 
 /// Read and fully validate one manifest and its F32 safetensors payload.
-#[allow(clippy::too_many_lines)]
-pub fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear validation pass over the manifest"
+)]
+pub(crate) fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
     let raw = std::fs::read(manifest_path).map_err(|e| err(manifest_path, e))?;
     let manifest: Value = serde_json::from_slice(&raw).map_err(|e| err(manifest_path, e))?;
     let schema = string(&manifest, "schema", manifest_path)?;
@@ -444,7 +449,7 @@ pub fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
                 ));
             }
         }
-        #[allow(
+        #[expect(
             clippy::float_cmp,
             reason = "The Taxi artifact contract requires exact identity entries and zero biases."
         )]
@@ -600,6 +605,7 @@ pub fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
     let info_json = serde_json::to_string(&info).map_err(|e| err(manifest_path, e))?;
     Ok(ArtifactPolicy {
         env_id,
+        weights_path,
         preprocessing,
         family,
         weights_sha256,
@@ -654,7 +660,7 @@ fn nullable_string(value: &Value, key: &str, path: &Path) -> Result<Option<Strin
 }
 
 /// Discover manifest files in deterministic order; an absent or empty policies directory is valid.
-pub fn policy_manifests(directory: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn policy_manifests(directory: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -825,11 +831,9 @@ mod tests {
 
         manifest["provenance"]["eval_seeds"] = serde_json::json!([]);
         std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert!(
-            validate_policy(&manifest_path)
-                .unwrap()
-                .eval_seeds
-                .is_empty()
+        assert_eq!(
+            validate_policy(&manifest_path).unwrap().eval_seeds,
+            [] as [u64; 0]
         );
         std::fs::remove_dir_all(scratch).unwrap();
     }

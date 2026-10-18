@@ -133,6 +133,72 @@ impl EnvParams for CodecParams {
     }
 }
 
+const PANIC_FIELDS: &[ParamField] = &[ParamField::new("value", ParamKind::F64, 0.0, (-1.0, 1.0))];
+const PANIC_SCHEMA: ParamSchema = ParamSchema::new(PANIC_FIELDS);
+
+#[derive(Clone, Debug)]
+struct PanicsPreparingValues;
+
+impl EnvParams for PanicsPreparingValues {
+    fn schema() -> ParamSchema {
+        PANIC_SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        panic!("base values unavailable")
+    }
+
+    fn from_values(_: &[f64]) -> GymnasiumResult<Self> {
+        Ok(Self)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PanicsReconstructingValues;
+
+impl EnvParams for PanicsReconstructingValues {
+    fn schema() -> ParamSchema {
+        PANIC_SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        vec![0.0]
+    }
+
+    fn from_values(_: &[f64]) -> GymnasiumResult<Self> {
+        panic!("reconstruction unavailable")
+    }
+}
+
+#[derive(Clone, Debug)]
+struct WrongLengthParams;
+
+impl EnvParams for WrongLengthParams {
+    fn schema() -> ParamSchema {
+        PANIC_SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        Vec::new()
+    }
+
+    fn from_values(_: &[f64]) -> GymnasiumResult<Self> {
+        Ok(Self)
+    }
+}
+
 #[test]
 fn schema_is_well_formed_and_default_ranges_are_box_valid() {
     SCHEMA.validate_schema().expect("schema is well formed");
@@ -207,6 +273,15 @@ fn provenance_map_is_empty_at_defaults() {
         params.to_non_default_map().keys().collect::<Vec<_>>(),
         vec!["power"]
     );
+}
+
+#[test]
+fn default_check_compares_schema_fields_and_preserves_length_validation() {
+    assert!(CartParams::defaults().is_default());
+    let mut changed = CartParams::defaults();
+    changed.power = 0.002;
+    assert!(!changed.is_default());
+    assert!(!WrongLengthParams.is_default());
 }
 
 #[test]
@@ -509,10 +584,9 @@ fn sampler_admission_covers_bounds_kinds_and_rejection_without_rng_consumption()
         .unwrap()
         .with("enabled", ParamDistribution::Choice(vec![0.0, 1.0]))
         .unwrap();
+    let mut rng = SamplerRng::seed_from_u64(17);
     for _ in 0..64 {
-        let sampled = valid
-            .sample(&base, &mut SamplerRng::seed_from_u64(17))
-            .unwrap();
+        let sampled = valid.sample(&base, &mut rng).unwrap();
         assert!((-2.0..2.0).contains(&sampled.real));
         assert!(matches!(sampled.count, 0 | 4));
     }
@@ -526,19 +600,17 @@ fn sampler_admission_covers_bounds_kinds_and_rejection_without_rng_consumption()
             },
         )
         .unwrap();
+    let mut rng = SamplerRng::seed_from_u64(31);
     for _ in 0..64 {
-        let sampled = log_uniform
-            .sample(&base, &mut SamplerRng::seed_from_u64(31))
-            .unwrap();
+        let sampled = log_uniform.sample(&base, &mut rng).unwrap();
         assert!((0.25..0.5).contains(&sampled.real));
     }
 
     let defaults = ParamSampler::<CodecParams>::over_default_ranges().unwrap();
     assert_eq!(defaults.field_names(), vec!["real", "count", "enabled"]);
+    let mut rng = SamplerRng::seed_from_u64(37);
     for _ in 0..64 {
-        let sampled = defaults
-            .sample(&base, &mut SamplerRng::seed_from_u64(37))
-            .unwrap();
+        let sampled = defaults.sample(&base, &mut rng).unwrap();
         assert!((-1.0..=1.0).contains(&sampled.real));
         assert!((1..=3).contains(&sampled.count));
     }
@@ -604,6 +676,59 @@ fn sampler_admission_covers_bounds_kinds_and_rejection_without_rng_consumption()
             .with("lanes", ParamDistribution::Fixed(2.0))
             .is_err()
     );
+}
+
+#[test]
+fn sampler_reports_the_panicking_phase_and_preserves_callback_rng_rollback() {
+    let fixed = || ParamDistribution::Fixed(0.5);
+    let preparing = ParamSampler::<PanicsPreparingValues>::new()
+        .with("value", fixed())
+        .unwrap();
+    let error = preparing
+        .sample(&PanicsPreparingValues, &mut SamplerRng::seed_from_u64(41))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("parameter provider panicked while preparing base values"),
+        "{error}"
+    );
+
+    let reconstructing = ParamSampler::<PanicsReconstructingValues>::new()
+        .with("value", fixed())
+        .unwrap();
+    let error = reconstructing
+        .sample(
+            &PanicsReconstructingValues,
+            &mut SamplerRng::seed_from_u64(43),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("parameter provider panicked while reconstructing sampled values"),
+        "{error}"
+    );
+
+    let callback = ParamSampler::<CodecParams>::new()
+        .with(
+            "real",
+            ParamDistribution::Custom(Arc::new(|rng| {
+                let _ = rng.random::<u64>();
+                panic!("callback exploded")
+            })),
+        )
+        .unwrap();
+    let mut rng = SamplerRng::seed_from_u64(47);
+    let mut expected = SamplerRng::seed_from_u64(47);
+    let error = callback
+        .sample(&CodecParams::defaults(), &mut rng)
+        .unwrap_err();
+    match error {
+        GymnasiumError::ValueError(message) => {
+            assert_eq!(message, "parameter distribution callback panicked");
+        }
+        other => panic!("expected callback panic ValueError, got {other:?}"),
+    }
+    assert_eq!(rng.random::<u64>(), expected.random::<u64>());
 }
 
 /// A default range narrower than one `f32` step, such as a pinned field, still yields a

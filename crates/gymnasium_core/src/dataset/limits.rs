@@ -58,7 +58,10 @@ pub(crate) fn bump(
 /// constructors continue to receive these safe defaults.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-#[allow(clippy::struct_field_names)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "every field is a `max_*` bound named like its documented limit"
+)]
 pub struct DatasetLimits {
     /// Maximum physical size of one JSONL record, including its newline when
     /// present.
@@ -259,8 +262,8 @@ impl Default for DatasetLimits {
     }
 }
 
-impl From<&DatasetLimits> for DatasetLimits {
-    fn from(limits: &DatasetLimits) -> Self {
+impl From<&Self> for DatasetLimits {
+    fn from(limits: &Self) -> Self {
         *limits
     }
 }

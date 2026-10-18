@@ -20,8 +20,7 @@ pub(crate) fn expect_step_output(output: Bound<'_, PyAny>) -> Result<Bound<'_, P
     let output_len = output.len()?;
     if output_len != 5 {
         return Err(GymnasiumError::ValueError(format!(
-            "Python Gymnasium env.step must return 5 values, got {}",
-            output_len
+            "Python Gymnasium env.step must return 5 values, got {output_len}"
         )));
     }
 

@@ -31,7 +31,10 @@ pub use classic_control::cart_pole_cubecl::{
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub use classic_control::cart_pole_cubecl::{DeviceStep, ResidentCartPole, ResidentRollout};
 #[cfg(feature = "cubecl-wgpu")]
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "the deprecated host aliases stay exported for compatibility"
+)]
 pub use classic_control::cart_pole_cubecl::{
     WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv, WgpuResidentCartPole,
 };
@@ -104,6 +107,14 @@ pub use toy_text::{
     TAXI_STATE_INDEX_V1_ID, TaxiConfig, TaxiEnv, TaxiParams, TaxiState, taxi_state_index,
 };
 
+/// Registers every host catalog environment in `registry`.
+///
+/// # Errors
+///
+/// Returns [`gymnasium_core::GymnasiumError::RegistrationError`] if `registry` already holds
+/// one of the catalog's IDs or aliases, or if after registration it holds any environment
+/// outside the catalog's registration table: the closure check requires a registry that
+/// contains only catalog rows. Rows registered before the failure stay registered.
 #[cfg(feature = "ndarray")]
 pub fn register_all(
     registry: &mut gymnasium_core::Registry,

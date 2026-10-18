@@ -35,8 +35,8 @@ type Acrobot = ResidentAcrobot<Rt>;
 
 fn action_u32(values: &[u32], shape: Vec<usize>) -> Lease {
     let client = Rt::client(&Dev::default());
-    // SAFETY: the handle is allocated by the default client of the runtime under test and the supplied metadata
-    // describes its contiguous bytes exactly.
+    // SAFETY: the handle is allocated by the default client of the runtime under test and the
+    // supplied metadata describes its contiguous bytes exactly.
     unsafe {
         Lease::try_from_handle(
             client.create_from_slice(u32::as_bytes(values)),
@@ -50,8 +50,8 @@ fn action_u32(values: &[u32], shape: Vec<usize>) -> Lease {
 
 fn action_f32(values: &[f32], shape: Vec<usize>) -> Lease {
     let client = Rt::client(&Dev::default());
-    // SAFETY: the handle is allocated by the default client of the runtime under test and the supplied metadata
-    // describes its contiguous bytes exactly.
+    // SAFETY: the handle is allocated by the default client of the runtime under test and the
+    // supplied metadata describes its contiguous bytes exactly.
     unsafe {
         Lease::try_from_handle(
             client.create_from_slice(f32::as_bytes(values)),
@@ -93,9 +93,8 @@ fn assert_caught_panic(
     operation: EnvironmentOperation,
     disposition: MutationDisposition,
 ) {
-    let error = match result {
-        Ok(_) => panic!("panic injection unexpectedly returned a step"),
-        Err(error) => error,
+    let Err(error) = result else {
+        panic!("panic injection unexpectedly returned a step")
     };
     match &error {
         GymnasiumError::EnvironmentOperationError {

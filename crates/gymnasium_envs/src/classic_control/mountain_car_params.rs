@@ -10,6 +10,8 @@ use gymnasium_core::{
     ParamSchema, Scale,
 };
 
+use super::f64_param_values;
+
 pub(crate) const DEFAULT_MIN_POSITION: f64 = -1.2;
 pub(crate) const DEFAULT_MAX_POSITION: f64 = 0.6;
 pub(crate) const DEFAULT_MAX_SPEED: f64 = 0.07;
@@ -198,32 +200,16 @@ impl EnvParams for MountainCarParams {
         Self::default()
     }
 
-    fn to_values(&self) -> Vec<f64> {
-        vec![
-            self.force,
-            self.gravity,
-            self.goal_position,
-            self.goal_velocity,
-            self.reset_low,
-            self.reset_high,
-            self.min_position,
-            self.max_position,
-            self.max_speed,
-        ]
-    }
-
-    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
-        Ok(Self {
-            force: values[IDX_FORCE],
-            gravity: values[IDX_GRAVITY],
-            goal_position: values[IDX_GOAL_POSITION],
-            goal_velocity: values[IDX_GOAL_VELOCITY],
-            reset_low: values[IDX_RESET_LOW],
-            reset_high: values[IDX_RESET_HIGH],
-            min_position: values[IDX_MIN_POSITION],
-            max_position: values[IDX_MAX_POSITION],
-            max_speed: values[IDX_MAX_SPEED],
-        })
+    f64_param_values! {
+        force => IDX_FORCE,
+        gravity => IDX_GRAVITY,
+        goal_position => IDX_GOAL_POSITION,
+        goal_velocity => IDX_GOAL_VELOCITY,
+        reset_low => IDX_RESET_LOW,
+        reset_high => IDX_RESET_HIGH,
+        min_position => IDX_MIN_POSITION,
+        max_position => IDX_MAX_POSITION,
+        max_speed => IDX_MAX_SPEED,
     }
 
     fn validate(&self) -> GymnasiumResult<()> {

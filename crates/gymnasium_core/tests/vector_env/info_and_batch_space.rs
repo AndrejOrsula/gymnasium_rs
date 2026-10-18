@@ -181,7 +181,7 @@ fn batch_space_sample_reserves_worker_collection_before_sampling() {
     let single = BoxSpace::<f32>::new_identical_bounds(vec![0], 0.0, 0.0).unwrap();
     let batched = BatchSpace::new::<f32, Obs>(single, usize::MAX).unwrap();
 
-    let result: gymnasium_core::GymnasiumResult<Obs> = batched.sample_seeded(0);
+    let result: GymnasiumResult<Obs> = batched.sample_seeded(0);
     let error = result.expect_err("an impossible worker collection must return a typed error");
     assert!(matches!(error, GymnasiumError::ValueError(message) if message.contains("reserve")));
 }
@@ -202,9 +202,8 @@ fn zero_element_tensors_split_and_validate_in_batch_space() {
     assert!(batched_space.check(&batched).is_valid());
 
     let text = TextSpace::<u8>::new(3).unwrap();
-    let error = match BatchSpace::new::<u8, Array<u8, IxDyn>>(text, 2) {
-        Ok(_) => panic!("variable-length text must not be batchable"),
-        Err(error) => error,
+    let Err(error) = BatchSpace::new::<u8, Array<u8, IxDyn>>(text, 2) else {
+        panic!("variable-length text must not be batchable")
     };
     assert!(matches!(
         error,
@@ -217,12 +216,11 @@ fn zero_element_tensors_split_and_validate_in_batch_space() {
 fn sync_vector_rejects_equal_shaped_incompatible_box_and_discrete_spaces() {
     let mut discrete_mismatch = CounterEnv::with(1, 10).unwrap();
     discrete_mismatch.action_space = DiscreteSpace::new_at(1, 2).unwrap();
-    let action_error = match SyncVectorEnv::from_envs(
+    let Err(action_error) = SyncVectorEnv::from_envs(
         vec![CounterEnv::with(0, 10).unwrap(), discrete_mismatch],
         VectorAutoResetMode::Disabled,
-    ) {
-        Ok(_) => panic!("equal-shaped incompatible discrete spaces must be rejected"),
-        Err(error) => error,
+    ) else {
+        panic!("equal-shaped incompatible discrete spaces must be rejected")
     };
     assert!(matches!(
         action_error,
@@ -233,12 +231,11 @@ fn sync_vector_rejects_equal_shaped_incompatible_box_and_discrete_spaces() {
 
     let mut box_mismatch = CounterEnv::with(1, 10).unwrap();
     box_mismatch.observation_space = BoxSpace::new_identical_bounds(vec![1], -2.0, 1.0).unwrap();
-    let observation_error = match SyncVectorEnv::from_envs(
+    let Err(observation_error) = SyncVectorEnv::from_envs(
         vec![CounterEnv::with(0, 10).unwrap(), box_mismatch],
         VectorAutoResetMode::Disabled,
-    ) {
-        Ok(_) => panic!("equal-shaped incompatible box spaces must be rejected"),
-        Err(error) => error,
+    ) else {
+        panic!("equal-shaped incompatible box spaces must be rejected")
     };
     assert!(matches!(
         observation_error,

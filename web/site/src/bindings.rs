@@ -38,6 +38,11 @@ pub fn environment_ids() -> Vec<String> {
 }
 
 /// Maximum lane count accepted by [`WebSwarm::new`] for `env`.
+///
+/// # Errors
+///
+/// Returns a [`JsError`] carrying [`crate::max_lanes`]'s refusal when `env` is neither a short
+/// name nor a canonical ID in [`ENVIRONMENTS`].
 #[wasm_bindgen(js_name = maxLanes)]
 pub fn max_lanes(env: &str) -> Result<u32, JsError> {
     crate::max_lanes(env)
@@ -77,6 +82,7 @@ fn parse_policy(env: &str, policy: &str, action: &[f32]) -> Result<Policy, JsErr
 /// in flight, so the swarm is shared with the step's future. No borrow outlives a call or spans
 /// an await.
 #[wasm_bindgen(js_name = Swarm)]
+#[derive(Debug)]
 pub struct WebSwarm {
     inner: Rc<RefCell<Swarm>>,
     packed: Vec<f32>,
@@ -102,15 +108,26 @@ impl WebSwarm {
 #[wasm_bindgen(js_class = Swarm)]
 impl WebSwarm {
     /// A swarm on the host batch: the native environments stepped by this WASM module.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::new`], such as an
+    /// unknown `env` or a `lanes` of zero or above [`crate::max_lanes`] for it.
     #[wasm_bindgen(constructor)]
-    pub fn new(env: &str, lanes: u32, seed: u32) -> Result<WebSwarm, JsError> {
+    pub fn new(env: &str, lanes: u32, seed: u32) -> Result<Self, JsError> {
         let inner = Swarm::new(env, lanes as usize, u64::from(seed)).map_err(|e| js_error(&e))?;
         Ok(Self::wrap(inner))
     }
 
     /// Construct a host swarm from a canonical decimal `u64` seed without JavaScript number loss.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] if `seed` is not the canonical decimal form of a `u64` (no sign,
+    /// leading zeros, whitespace or value above `u64::MAX`), or carrying the message of any error
+    /// from [`Swarm::new`].
     #[wasm_bindgen(js_name = withSeed64)]
-    pub fn with_seed64(env: &str, lanes: u32, seed: &str) -> Result<WebSwarm, JsError> {
+    pub fn with_seed64(env: &str, lanes: u32, seed: &str) -> Result<Self, JsError> {
         let parsed = parse_seed64(seed).map_err(JsError::new)?;
         let inner = Swarm::new(env, lanes as usize, parsed).map_err(|e| js_error(&e))?;
         Ok(Self::wrap(inner))
@@ -119,19 +136,31 @@ impl WebSwarm {
     /// A swarm on `simulator`: `"rust"` for the host batch, `"cubecl-gpu"` or `"cubecl-cpu"`
     /// for the resident (CubeCL) twins on the browser's high-performance or fallback (CPU)
     /// WebGPU adapter. Resolves once the lanes' first states are on the host.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] if `simulator` is not one of those names (native builds accept only
+    /// `"rust"`), or carrying the message of any error from [`Swarm::new`] for `"rust"` or from
+    /// `Swarm::new_resident` for a resident simulator, which also fails when the adapter cannot
+    /// be connected or the device fails while building or reading the lanes.
     // Native builds (the unit tests) have only the host simulator, which needs no await.
     // Clippy 1.92 (the Pages toolchain) predates `unused_async_trait_impl`; later stable
     // Clippy reports this wasm-bindgen export under it.
     #[cfg_attr(
         not(target_arch = "wasm32"),
-        allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)
+        allow(
+            unknown_lints,
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "the native build awaits nothing in this wasm-bindgen export"
+        )
     )]
     pub async fn create(
         env: String,
         lanes: u32,
         seed: u32,
         simulator: String,
-    ) -> Result<WebSwarm, JsError> {
+    ) -> Result<Self, JsError> {
         let (lanes, seed) = (lanes as usize, u64::from(seed));
         let inner = match simulator.as_str() {
             "rust" => Swarm::new(&env, lanes, seed),
@@ -166,6 +195,12 @@ impl WebSwarm {
     /// visitor-editable neural policy) or `"manual"`; a manual step applies `action` to every
     /// lane. A resident swarm refuses; it steps through
     /// `stepAsync`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] if `policy` is not one of those names or is `"rl"` for an
+    /// environment without a shipped policy, or carrying the message of the first error from
+    /// [`Swarm::step`]; steps taken before that error stay taken.
     pub fn step(&mut self, policy: &str, action: &[f32], repeat: u32) -> Result<(), JsError> {
         let mut swarm = self.swarm_mut();
         let policy = parse_policy(swarm.short_name(), policy, action)?;
@@ -178,6 +213,14 @@ impl WebSwarm {
     /// [`WebSwarm::step`] for any simulator, resolving once the steps have landed. While a
     /// resident step is in flight the swarm still answers reads; device operations are refused
     /// as busy, so callers wait for the promise first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] at once if `policy` is not a [`WebSwarm::step`] policy name or is
+    /// `"rl"` for an environment without a shipped policy. On the host batch the steps run before
+    /// this returns, and the first error from [`Swarm::step`] is returned the same way; steps
+    /// taken before it stay taken. On a resident swarm the returned promise rejects instead with
+    /// the first step's error, such as a busy or failed device or a refused action.
     #[wasm_bindgen(js_name = stepAsync)]
     pub fn step_async(
         &self,
@@ -222,12 +265,23 @@ impl WebSwarm {
         js_sys::Promise::resolve(&JsValue::UNDEFINED)
     }
 
+    /// See [`Swarm::reset`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::reset`].
     pub fn reset(&mut self) -> Result<(), JsError> {
         self.swarm_mut().reset().map_err(|e| js_error(&e))
     }
 
     /// Clear completed-return statistics and exclude episodes already in progress until their
     /// next reset. Refuses while a resident device step is pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of [`Swarm::clear_policy_returns`]'s refusal,
+    /// which happens only for a resident swarm whose device step is pending or whose device has
+    /// failed.
     #[wasm_bindgen(js_name = clearPolicyReturns)]
     pub fn clear_policy_returns(&mut self) -> Result<(), JsError> {
         self.swarm_mut()
@@ -237,6 +291,11 @@ impl WebSwarm {
 
     /// The first `max_lanes` lanes' current frames, each packed by `pack_scene`, preceded by the
     /// number of lanes packed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of the first error from [`Swarm::scene`] for
+    /// one of those lanes, such as a frame the environment cannot draw.
     pub fn scenes(&mut self, max_lanes: u32) -> Result<js_sys::Float32Array, JsError> {
         self.pack_scenes(max_lanes)?;
         Ok(js_sys::Float32Array::from(self.packed.as_slice()))
@@ -245,6 +304,11 @@ impl WebSwarm {
     /// [`WebSwarm::scenes`] written over the start of `out` when it is long enough, else into a
     /// new array, so a caller painting every frame can reuse its buffers. Returns the array
     /// written, which may run past the frames it holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] under the same conditions as [`WebSwarm::scenes`]; `out` is then
+    /// left unchanged.
     #[wasm_bindgen(js_name = scenesInto)]
     pub fn scenes_into(
         &mut self,
@@ -263,6 +327,10 @@ impl WebSwarm {
     }
 
     /// Aspect ratio (width / height) of lane 0's frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::scene`] for lane 0.
     #[wasm_bindgen(js_name = aspectRatio)]
     pub fn aspect_ratio(&mut self) -> Result<f32, JsError> {
         Ok(self
@@ -374,6 +442,13 @@ impl WebSwarm {
         self.swarm().heuristic_values().to_vec()
     }
 
+    /// Replace the heuristic's settings; see [`Swarm::set_heuristic_values`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from
+    /// [`Swarm::set_heuristic_values`], such as a wrong value count or a value outside its
+    /// setting's range.
     #[wasm_bindgen(js_name = setHeuristicValues)]
     pub fn set_heuristic_values(&mut self, values: &[f32]) -> Result<(), JsError> {
         self.swarm_mut()
@@ -381,6 +456,12 @@ impl WebSwarm {
             .map_err(|e| js_error(&e))
     }
 
+    /// Restore the heuristic's default settings; see [`Swarm::reset_heuristic`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of [`Swarm::reset_heuristic`]'s refusal, which
+    /// happens only for a resident swarm whose device step is pending or whose device has failed.
     #[wasm_bindgen(js_name = resetHeuristic)]
     pub fn reset_heuristic(&mut self) -> Result<(), JsError> {
         self.swarm_mut().reset_heuristic().map_err(|e| js_error(&e))
@@ -396,6 +477,13 @@ impl WebSwarm {
         self.swarm().editable_weights().to_vec()
     }
 
+    /// Replace the editable policy's weights; see [`Swarm::set_editable_weights`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from
+    /// [`Swarm::set_editable_weights`], such as a wrong value count or a value that is not finite
+    /// or lies outside `[-100, 100]`.
     #[wasm_bindgen(js_name = setEditableWeights)]
     pub fn set_editable_weights(&mut self, values: &[f32]) -> Result<(), JsError> {
         self.swarm_mut()
@@ -403,6 +491,13 @@ impl WebSwarm {
             .map_err(|e| js_error(&e))
     }
 
+    /// Restore the editable policy's default weights; see [`Swarm::reset_editable_policy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of [`Swarm::reset_editable_policy`]'s refusal,
+    /// which happens only for a resident swarm whose device step is pending or whose device has
+    /// failed.
     #[wasm_bindgen(js_name = resetEditablePolicy)]
     pub fn reset_editable_policy(&mut self) -> Result<(), JsError> {
         self.swarm_mut()
@@ -411,6 +506,11 @@ impl WebSwarm {
     }
 
     /// See [`Swarm::set_param`]; returns the canonical name, so an alias is recorded once.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::set_param`], such
+    /// as an unknown name, a value of the wrong kind or a value a lane refuses.
     #[wasm_bindgen(js_name = setParam)]
     pub fn set_param(&mut self, name: &str, value: f64) -> Result<String, JsError> {
         self.swarm_mut()
@@ -421,6 +521,11 @@ impl WebSwarm {
 
     /// See [`Swarm::randomize`]; `spread` is a finite number, clamped to `[0, 1]`, and `roll` a
     /// JavaScript integer below 2^53.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] if `spread` is not finite or `roll` is not a non-negative integer
+    /// below 2^53, or carrying the message of any error from [`Swarm::randomize`].
     pub fn randomize(&mut self, spread: f64, roll: f64) -> Result<(), JsError> {
         if !spread.is_finite() {
             return Err(JsError::new(&format!(
@@ -454,7 +559,16 @@ impl WebSwarm {
 
     /// Grid the lanes `columns` cells wide over two parameters; see [`Swarm::sweep`]. Returns
     /// the row count.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::sweep`], such as a
+    /// lane count not divisible by `columns`, equal or unsearchable axes, an invalid range, or a
+    /// cell a lane refuses.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a wasm-bindgen export takes plain arguments"
+    )]
     pub fn sweep(
         &mut self,
         x: &str,
@@ -502,6 +616,11 @@ impl WebSwarm {
     }
 
     /// One lane's current frame, packed like [`WebSwarm::scenes`] with a count of 1.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::scene`], such as a
+    /// `lane` out of range or a frame the environment cannot draw.
     #[wasm_bindgen(js_name = sceneOf)]
     pub fn scene_of(&mut self, lane: u32) -> Result<js_sys::Float32Array, JsError> {
         self.packed.clear();
@@ -519,10 +638,11 @@ impl WebSwarm {
     /// Pack the first `max_lanes` lanes' frames into `self.packed`, preceded by their count.
     fn pack_scenes(&mut self, max_lanes: u32) -> Result<(), JsError> {
         self.packed.clear();
-        let lanes = self.swarm().lanes().min(max_lanes as usize);
+        let mut swarm = self.inner.borrow_mut();
+        let lanes = swarm.lanes().min(max_lanes as usize);
         self.packed.push(lanes as f32);
         for lane in 0..lanes {
-            let scene = self.swarm_mut().scene(lane).map_err(|e| js_error(&e))?;
+            let scene = swarm.scene(lane).map_err(|e| js_error(&e))?;
             pack_scene(&scene, &mut self.packed);
         }
         Ok(())

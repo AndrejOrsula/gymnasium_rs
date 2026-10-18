@@ -80,6 +80,15 @@ pub use writer::TrajectoryWriter;
 /// contract. Relative paths are resolved together from one current-directory
 /// snapshot. Callers must keep validated parents stable until all outputs finish;
 /// concurrent hostile directory changes remain outside this contract.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::ValueError`] if a path contains `..`, a symlink or
+/// reparse-point ancestor or final target, a parent that is missing or not a
+/// directory, a missing final name the platform policy cannot compare, a
+/// Windows alias form, an identity that cannot be inspected, or if two paths
+/// resolve to the same target. Returns [`GymnasiumError::IoError`] if a
+/// relative path is given and the current directory cannot be read.
 pub fn preflight_output_paths(paths: &[&Path]) -> GymnasiumResult<()> {
     writer::preflight_output_paths(paths)
 }
@@ -90,6 +99,13 @@ pub fn preflight_output_paths(paths: &[&Path]) -> GymnasiumResult<()> {
 /// useful for operations that validate or open multiple outputs across later
 /// stages: call [`preflight_output_paths`] with the returned paths before
 /// opening any writer. No filesystem identity checks are performed here.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::IoError`] if any path is relative and the current
+/// directory cannot be read. On Windows, also returns
+/// [`GymnasiumError::ValueError`] for a path using a namespace, device, stream,
+/// short-name, or `~` alias form.
 pub fn pin_output_paths(paths: &[&Path]) -> GymnasiumResult<Vec<PathBuf>> {
     writer::pin_output_paths(paths)
 }
@@ -535,7 +551,7 @@ impl From<&InfoValue> for InfoValueKind {
     }
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(try_from = "TensorRecordWire<T>")]
 pub struct TensorRecord<T> {
     shape: Vec<usize>,
@@ -558,6 +574,11 @@ impl<T> TryFrom<TensorRecordWire<T>> for TensorRecord<T> {
 
 impl<T> TensorRecord<T> {
     /// Validated constructor: the shape's element product must equal `values.len()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if the shape's element count
+    /// overflows `usize` or differs from `values.len()`.
     pub fn new(shape: Vec<usize>, values: Vec<T>) -> GymnasiumResult<Self> {
         validate_tensor_element_count(&shape, values.len())?;
         Ok(Self { shape, values })
@@ -578,6 +599,12 @@ impl<T> TensorRecord<T>
 where
     T: DType,
 {
+    /// Copies a contiguous tensor's shape and values into a record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `tensor` is not contiguous, its
+    /// values cannot be read, or its shape does not match its value count.
     pub fn from_tensor<A>(tensor: &A) -> GymnasiumResult<Self>
     where
         A: TensorLike<T>,
@@ -595,6 +622,12 @@ where
         )
     }
 
+    /// Rebuilds a tensor from this record's shape and values.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`TensorLike::from_shape_vec`] when the backend
+    /// rejects the shape or values.
     pub fn into_tensor<A>(self) -> GymnasiumResult<A>
     where
         A: TensorLike<T>,
@@ -863,6 +896,11 @@ impl<O, A, R> Episode<O, A, R> {
     pub const fn view(&self) -> EpisodeView<'_, O, A, R> {
         EpisodeView { episode: self }
     }
+
+    /// Iterate over this episode's state/action/next-state transitions.
+    pub fn iter(&self) -> TransitionViewIter<'_, O, A, R> {
+        self.view().transitions()
+    }
 }
 
 /// Borrowed view of a recorded episode.
@@ -965,7 +1003,7 @@ impl<'a, O, A, R> IntoIterator for &'a Episode<O, A, R> {
     type Item = TransitionView<'a, O, A, R>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.view().transitions()
+        self.iter()
     }
 }
 

@@ -1,3 +1,4 @@
+use super::num_elements;
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
     with_checked_tensor_values,
@@ -82,6 +83,15 @@ impl MultiBinarySpace {
     /// and fully validated before the first draw, so an `Err` leaves `rng`
     /// untouched. With neither option, use [`SpaceSampleUniform::sample`] to
     /// preserve its RNG stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if both `mask` and `probability` are
+    /// given, `mask` does not have one value per element or contains a value above
+    /// `2`, `probability` does not have one value per element or contains a
+    /// non-finite value or one outside `[0, 1]`, or sample storage cannot be
+    /// allocated. Propagates tensor errors from [`TensorLike::from_shape_vec`],
+    /// which runs after the draws.
     pub fn sample_with_mask<T>(
         &self,
         rng: &mut rand::rngs::StdRng,
@@ -155,8 +165,14 @@ impl MultiBinarySpace {
             })
     }
 
+    /// Creates a binary space with the given shape.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if the shape's element count is zero
+    /// or overflows `usize`.
     pub fn new(shape: Vec<usize>) -> Result<Self> {
-        let num_elements = num_elements(&shape)?;
+        let num_elements = num_elements("MultiBinary", &shape)?;
         if num_elements == 0 {
             return Err(GymnasiumError::SpaceError(
                 "MultiBinary space must contain at least one element".to_string(),
@@ -173,6 +189,11 @@ impl MultiBinarySpace {
         })
     }
 
+    /// Creates a rank-one binary space with `n` elements.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::SpaceError`] if `n` is zero.
     pub fn flat(n: usize) -> Result<Self> {
         Self::new(vec![n])
     }
@@ -182,16 +203,14 @@ impl MultiBinarySpace {
         &self.shape
     }
 
+    /// Number of binary elements, the product of the shape's dimensions.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic in practice: [`Self::new`] rejects a shape whose element
+    /// count overflows `usize`, and the private shape is never changed afterwards.
     #[must_use]
     pub fn num_elements(&self) -> usize {
-        num_elements(&self.shape).expect("validated MultiBinary shape")
+        num_elements("MultiBinary", &self.shape).expect("validated MultiBinary shape")
     }
-}
-
-fn num_elements(shape: &[usize]) -> Result<usize> {
-    crate::space::checked_element_count(shape).ok_or_else(|| {
-        GymnasiumError::SpaceError(format!(
-            "MultiBinary space shape element count overflows usize ({shape:?})"
-        ))
-    })
 }

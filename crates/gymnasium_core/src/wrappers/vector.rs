@@ -114,6 +114,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// the provider: [`WrappedVectorEnv`] reports its error as a refusal with
     /// [`MutationDisposition::Unchanged`] (an error that already carries a disposition keeps it)
     /// and stays usable, so a masked reset remains available.
+    ///
+    /// # Errors
+    ///
+    /// Return an error to refuse the actions; [`WrappedVectorEnv::step`] reports it
+    /// as described above. The default implementation never fails.
     fn wrap_actions(&self, _env: &V, _actions: &mut V::BatchedActionTensorLike) -> Result<()> {
         Ok(())
     }
@@ -124,11 +129,26 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// [`MutationDisposition::Unchanged`], the refusal is
     /// returned as-is and the wrapped environment stays usable, so this hook must not commit state
     /// that assumes the step happened; the same holds for the reset hook.
+    ///
+    /// # Errors
+    ///
+    /// Return an error to abort the step before [`VectorEnv::step()`] runs.
+    /// [`WrappedVectorEnv::step`] returns an error reporting
+    /// [`MutationDisposition::Unchanged`] as-is and reports any other with
+    /// [`MutationDisposition::ProviderUnknown`]. The default implementation never
+    /// fails.
     fn pre_step(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
 
     /// Custom call after [`VectorEnv::step()`].
+    ///
+    /// # Errors
+    ///
+    /// Return an error to fail the step after [`VectorEnv::step()`] ran;
+    /// [`WrappedVectorEnv::step`] reports it with
+    /// [`MutationDisposition::ProviderUnknown`]. The default implementation never
+    /// fails.
     fn post_step(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
@@ -141,16 +161,36 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// `terminations`/`truncations`/`auto_reset_mask`, which a reward normalizer needs in order to
     /// tell a real transition from a synthetic autoreset entry and to know when a per-lane
     /// accumulator must restart; [`VectorWrapper::wrap_rewards`] sees the rewards alone.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::post_step()`]. The default implementation
+    /// never fails.
     fn wrap_step_return(&mut self, _env: &V, _step_return: &mut VectorStepReturn<V>) -> Result<()> {
         Ok(())
     }
 
     /// Custom call before [`VectorEnv::reset()`].
+    ///
+    /// # Errors
+    ///
+    /// Return an error to abort the reset before [`VectorEnv::reset()`] runs.
+    /// [`WrappedVectorEnv::reset`] returns an error reporting
+    /// [`MutationDisposition::Unchanged`] as-is and reports any other with
+    /// [`MutationDisposition::ProviderUnknown`]. The default implementation never
+    /// fails.
     fn pre_reset(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
 
     /// Custom call after [`VectorEnv::reset()`].
+    ///
+    /// # Errors
+    ///
+    /// Return an error to fail the reset after [`VectorEnv::reset()`] ran;
+    /// [`WrappedVectorEnv::reset`] reports it with
+    /// [`MutationDisposition::ProviderUnknown`]. The default implementation never
+    /// fails.
     fn post_reset(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
@@ -161,6 +201,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// Takes `&mut self` so a wrapper can carry running state; it is the only reset-side hook that
     /// sees [`VectorResetReturn::reset_mask`], i.e. which workers a (possibly partial) reset
     /// actually touched.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::post_reset()`]. The default
+    /// implementation never fails.
     fn wrap_reset_return(
         &mut self,
         _env: &V,
@@ -177,6 +222,12 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// mean/variance estimator, see the module-level docs). Note this does **not** touch
     /// [`VectorStepReturn::final_observations`]; see [`VectorWrapper::wrap_final_observations`]
     /// for that.
+    ///
+    /// # Errors
+    ///
+    /// Return an error to fail the enclosing step or reset; [`WrappedVectorEnv`]
+    /// reports it with [`MutationDisposition::ProviderUnknown`]. The default
+    /// implementation never fails.
     fn wrap_batched_observation(
         &mut self,
         _env: &V,
@@ -199,6 +250,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// Implementations must be transform-only here and must not advance running statistics
     /// (e.g. a running mean/variance estimator) from final observations, to keep stat updates
     /// consistent with the scalar wrapper equivalence documented on such wrappers.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::post_step()`]. The default implementation
+    /// never fails.
     fn wrap_final_observations(
         &mut self,
         _env: &V,
@@ -215,6 +271,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// once per scalar reward, this is called once per [`VectorEnv::step()`] with every worker's
     /// reward for that step. Takes `&mut self` so a wrapper can carry running state that is
     /// properly shared across all workers instead of duplicated per-worker.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::post_step()`]. The default implementation
+    /// never fails.
     fn wrap_rewards(&mut self, _env: &V, _rewards: &mut Vec<V::RewardType>) -> Result<()> {
         Ok(())
     }
@@ -223,6 +284,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// [`VectorStepReturn::infos`]/[`VectorStepReturn::final_infos`] and
     /// [`VectorResetReturn::infos`]. Applied after [`VectorWrapper::wrap_step_return()`]/
     /// [`VectorWrapper::wrap_reset_return()`].
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::wrap_batched_observation()`]. The default
+    /// implementation never fails.
     fn wrap_infos(&self, _env: &V, _infos: &mut VectorInfo) -> Result<()> {
         Ok(())
     }
@@ -267,26 +333,53 @@ pub trait VectorWrapper<V: VectorEnv> {
     }
 
     /// Custom call before [`VectorEnv::render()`].
+    ///
+    /// # Errors
+    ///
+    /// Return an error to fail the render; [`WrappedVectorEnv::render`] reports it
+    /// with [`MutationDisposition::ProviderUnknown`]. The default implementation
+    /// never fails.
     fn pre_render(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
 
     /// Custom call after [`VectorEnv::render()`].
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::pre_render()`]. The default
+    /// implementation never fails.
     fn post_render(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
 
     /// In-place modification of the per-worker render output.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::pre_render()`]. The default
+    /// implementation never fails.
     fn wrap_render_output(&self, _env: &V, _render_output: &mut [RenderOutput]) -> Result<()> {
         Ok(())
     }
 
     /// Custom call before [`VectorEnv::close()`].
+    ///
+    /// # Errors
+    ///
+    /// An error is recorded as a failed close stage; [`WrappedVectorEnv::close`]
+    /// still runs the inner close and `post_close`, then reports all failures. The
+    /// default implementation never fails.
     fn pre_close(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
 
     /// Custom call after [`VectorEnv::close()`].
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`VectorWrapper::pre_close()`]. The default implementation
+    /// never fails.
     fn post_close(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
@@ -299,6 +392,7 @@ pub trait VectorWrapper<V: VectorEnv> {
 /// [`VectorWrapper`]; stacking multiple behaviors is left to composing `W` (e.g. a tuple-struct
 /// wrapper that itself forwards to further wrappers) rather than baking dynamic dispatch into
 /// this minimal adapter shell.
+#[derive(Debug)]
 pub struct WrappedVectorEnv<V: VectorEnv, W: VectorWrapper<V>> {
     /// Inner [`VectorEnv`] instance.
     ///
@@ -420,6 +514,12 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// The returned borrow pessimistically invalidates this wrapper's provider knowledge. Call
     /// a full `reset` before the next step or render. Direct access through the legacy public `env`
     /// field cannot be observed by this adapter; use this method when possible.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::InnerMut`] with [`MutationDisposition::Closed`] if
+    /// close has started.
     pub fn env_mut(&mut self) -> Result<&mut V> {
         self.ensure_mutable_access_allowed()?;
         self.lifecycle.invalidate();
@@ -431,6 +531,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// Wrapper state may affect output semantics, so this door also requires a successful full
     /// reset before ordinary use. Direct access through the legacy public `wrapper` field cannot be
     /// observed by this adapter; use this method when possible.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::env_mut`].
     pub fn wrapper_mut(&mut self) -> Result<&mut W> {
         self.ensure_mutable_access_allowed()?;
         self.lifecycle.invalidate();
@@ -441,6 +545,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     ///
     /// A mutable escape remains pessimistically unknown even after metadata refresh; callers must
     /// full reset before stepping. The closure is not run after close has started.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::env_mut`]; the closure does not run in that case.
     pub fn with_env_mut<R>(&mut self, mutate: impl FnOnce(&mut V) -> R) -> Result<R>
     where
         V::ObservationSpace: Clone,
@@ -456,6 +564,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// Mutate the wrapper and refresh its cached observation spaces.
     ///
     /// The mutable escape remains pessimistically unknown; call a full `reset` before ordinary use.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::env_mut`]; the closure does not run in that case.
     pub fn with_wrapper_mut<R>(&mut self, mutate: impl FnOnce(&mut W) -> R) -> Result<R>
     where
         V::ObservationSpace: Clone,
@@ -472,6 +584,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     ///
     /// The provider remains pessimistically unknown because direct replacement can also alter its
     /// lifecycle state. A successful full reset is required before stepping.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::env_mut`].
     pub fn refresh_spaces(&mut self) -> Result<()>
     where
         V::ObservationSpace: Clone,
@@ -494,6 +610,20 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     }
 
     /// Wrapper for [`VectorEnv::step()`] that applies the [`VectorWrapper`] hooks in sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`] with [`MutationDisposition::Closed`] after
+    /// close has started, or with the current disposition while the provider state
+    /// is unknown. A refusal reporting [`MutationDisposition::Unchanged`] from the
+    /// inner [`VectorEnv::step`], [`VectorWrapper::pre_step`], or
+    /// [`VectorWrapper::wrap_actions`] (whose plain errors are classified as
+    /// `Unchanged`) is returned as-is and leaves the wrapper usable. Any other
+    /// error, including a hook failure, a [`VectorStepReturn::validate_for`]
+    /// failure on the inner or post-wrap return, or a caught panic (reported as
+    /// [`GymnasiumError::ValueError`]), is wrapped with
+    /// [`MutationDisposition::ProviderUnknown`] and requires a full reset.
     pub fn step(&mut self, actions: V::BatchedActionTensorLike) -> Result<VectorStepReturn<V>>
     where
         V: Sized,
@@ -561,6 +691,19 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     }
 
     /// Wrapper for [`VectorEnv::reset()`] that applies the [`VectorWrapper`] hooks in sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Reset`] with [`MutationDisposition::Closed`] after
+    /// close has started. While the provider state is unknown it is returned with
+    /// that disposition if `options` cannot be resolved for this vector's worker
+    /// count or does not reset every worker. A refusal reporting
+    /// [`MutationDisposition::Unchanged`] (or
+    /// [`GymnasiumError::UnsupportedResetOptions`]) raised before the inner reset
+    /// completes is returned as-is; any other hook, inner,
+    /// [`VectorResetReturn::validate_for`], or caught-panic error is wrapped with
+    /// [`MutationDisposition::ProviderUnknown`].
     pub fn reset(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<V>>
     where
         V: Sized,
@@ -607,6 +750,15 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     }
 
     /// Wrapper for [`VectorEnv::render()`] that applies the [`VectorWrapper`] hooks in sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Render`] with [`MutationDisposition::Closed`] after
+    /// close has started, or with the current disposition while the provider state
+    /// is unknown. Any error from a render hook or [`VectorEnv::render`],
+    /// including a caught panic, is wrapped with
+    /// [`MutationDisposition::ProviderUnknown`].
     pub fn render(&mut self) -> Result<Vec<RenderOutput>> {
         self.lifecycle.ensure(EnvironmentOperation::Render)?;
         match catch_provider_call(EnvironmentOperation::Render, || self.render_inner()) {
@@ -625,6 +777,19 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     }
 
     /// Wrapper for [`VectorEnv::close()`] that applies the [`VectorWrapper`] hooks in sequence.
+    ///
+    /// # Errors
+    ///
+    /// The first call attempts [`VectorWrapper::pre_close`], [`VectorEnv::close`],
+    /// and [`VectorWrapper::post_close`] even after a failure. One failing stage
+    /// is reported as [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Close`] with
+    /// [`MutationDisposition::ProviderUnknown`] and a
+    /// [`GymnasiumError::DependencyError`] source naming the stage; several are
+    /// reported as [`GymnasiumError::PrimaryAndCleanupError`]. Closing again
+    /// returns `Ok(())` after a clean close and an
+    /// [`GymnasiumError::EnvironmentOperationError`] with
+    /// [`MutationDisposition::Closed`] after a failed one.
     pub fn close(&mut self) -> Result<()> {
         let mut stack = (&mut self.wrapper, &mut self.env);
         self.lifecycle.run_close(
@@ -683,7 +848,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> VectorEnv for WrappedVectorEnv<V, W> {
     where
         Self: Sized,
     {
-        let reset = WrappedVectorEnv::reset(self, options)?;
+        let reset = Self::reset(self, options)?;
         Ok(VectorResetReturn {
             observations: reset.observations,
             infos: reset.infos,
@@ -695,7 +860,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> VectorEnv for WrappedVectorEnv<V, W> {
     where
         Self: Sized,
     {
-        let step = WrappedVectorEnv::step(self, actions)?;
+        let step = Self::step(self, actions)?;
         Ok(VectorStepReturn {
             observations: step.observations,
             rewards: step.rewards,
@@ -710,11 +875,11 @@ impl<V: VectorEnv, W: VectorWrapper<V>> VectorEnv for WrappedVectorEnv<V, W> {
     }
 
     fn render(&mut self) -> Result<Vec<RenderOutput>> {
-        WrappedVectorEnv::render(self)
+        Self::render(self)
     }
 
     fn close(&mut self) -> Result<()> {
-        WrappedVectorEnv::close(self)
+        Self::close(self)
     }
 }
 

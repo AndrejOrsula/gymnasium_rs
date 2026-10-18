@@ -36,7 +36,10 @@ fn short_name(env_id: &str, path: &Path) -> Result<&'static str, String> {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear pass validates every manifest and writes the generated constants"
+)]
 fn main() {
     let manifest_dir =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -57,26 +60,14 @@ fn main() {
             path.display(),
             policy.env_id
         );
-        let weights_path = path.parent().unwrap_or(Path::new(".")).join(
-            std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|contents| serde_json::from_str::<serde_json::Value>(&contents).ok())
-                .and_then(|manifest| {
-                    manifest
-                        .get("weights")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default(),
-        );
-        println!("cargo:rerun-if-changed={}", weights_path.display());
+        println!("cargo:rerun-if-changed={}", policy.weights_path.display());
         policies.push((path, policy));
     }
 
     // Weights are emitted as shortest round-trip literals, which digit separators would not
     // make readable.
     let mut generated = String::from(
-        "#[allow(clippy::unreadable_literal)]\npub(super) static SHIPPED: &[PretrainedPolicy] = &[\n",
+        "#[allow(\n    clippy::unreadable_literal,\n    reason = \"generated weights keep the producer's exact digits\"\n)]\npub(super) static SHIPPED: &[PretrainedPolicy] = &[\n",
     );
     for (path, policy) in policies {
         let short = short_name(&policy.env_id, &path).unwrap_or_else(|error| panic!("{error}"));

@@ -57,7 +57,7 @@ impl Default for CheckOptions {
 #[cfg(all(test, feature = "ndarray"))]
 mod factory_determinism_tests {
     use super::*;
-    use crate::{GymnasiumError, RenderOutput, ResetReturn, StepReturn, env::EnvConfig};
+    use crate::{RenderOutput, ResetReturn, StepReturn, env::EnvConfig};
     use ndarray::{Array, IxDyn};
     use std::{
         cell::{Cell, RefCell},
@@ -782,6 +782,12 @@ impl CheckReport {
 /// before strict-mode failure; post-close rejection is probed only after successful close.
 /// An invalid reset observation skips the normal step; an invalid step observation skips the
 /// terminal-misuse step probe. Provider panics and arbitrary hidden state are not recovered.
+///
+/// # Errors
+///
+/// Probe failures are recorded in the returned [`CheckReport`], not returned as errors. In
+/// [`EnvCheckMode::Strict`] a report with any issue is returned as
+/// [`GymnasiumError::EnvCheckError`] carrying its summary.
 pub fn check_env<E>(env: &mut E, options: CheckOptions) -> Result<CheckReport>
 where
     E: Env,
@@ -853,24 +859,21 @@ where
     }
 
     let close_action = sample_action(env, &mut rng, &mut report, "sample_action_before_close");
-    match env.close() {
-        Err(err) => {
-            report.push("close", format!("close failed: {err}"));
+    if let Err(err) = env.close() {
+        report.push("close", format!("close failed: {err}"));
+    } else {
+        if env.reset().is_ok() {
+            report.push("reset_after_close", "reset succeeded after close");
         }
-        Ok(()) => {
-            if env.reset().is_ok() {
-                report.push("reset_after_close", "reset succeeded after close");
-            }
 
-            if env.render().is_ok() {
-                report.push("render_after_close", "render succeeded after close");
-            }
+        if env.render().is_ok() {
+            report.push("render_after_close", "render succeeded after close");
+        }
 
-            if let Ok(action) = close_action
-                && env.step(action).is_ok()
-            {
-                report.push("step_after_close", "step succeeded after close");
-            }
+        if let Ok(action) = close_action
+            && env.step(action).is_ok()
+        {
+            report.push("step_after_close", "step succeeded after close");
         }
     }
 
@@ -911,6 +914,13 @@ where
 /// constructed probe instance, including when the second construction fails; each close failure is
 /// reported as its own `determinism` issue after the probe outcomes, matching how [`check_env`]
 /// reports close failures. Provider panics are not contained.
+///
+/// # Errors
+///
+/// Propagates the error from the first `factory()` call, which builds the instance
+/// [`check_env`] inspects. In [`EnvCheckMode::Strict`], returns
+/// [`GymnasiumError::EnvCheckError`] when the conformance pass reports any issue (before the
+/// determinism probe runs) or when the combined report does.
 pub fn check_env_with_factory<E, F>(mut factory: F, options: CheckOptions) -> Result<CheckReport>
 where
     E: Env,
@@ -1316,6 +1326,11 @@ where
 /// [`check_params_reset_stability`] for observable reset-stream stability.
 /// A faulty write may mutate the provider: restoration is attempted for changed
 /// parameters, but hidden state cannot be rolled back by this checker.
+///
+/// # Errors
+///
+/// Every finding is recorded in the returned [`CheckReport`]. In [`EnvCheckMode::Strict`] a
+/// report with any issue is returned as [`GymnasiumError::EnvCheckError`].
 pub fn check_parameterized_env<E>(env: &mut E, options: CheckOptions) -> Result<CheckReport>
 where
     E: Env + ParameterizedEnv,
@@ -1335,6 +1350,12 @@ where
 /// when possible; failed restoration stops further probes and remains in the
 /// report alongside the original issue. Space/frame-rate changes are also
 /// reported. Strict mode converts a nonempty report to an error.
+///
+/// # Errors
+///
+/// Every finding, including a failed restoration, is recorded in the returned
+/// [`CheckReport`]. In [`EnvCheckMode::Strict`] a report with any issue is returned as
+/// [`GymnasiumError::EnvCheckError`].
 pub fn check_parameterized_env_with_probes<E>(
     env: &mut E,
     options: CheckOptions,
@@ -1442,7 +1463,7 @@ where
         ),
     }
 
-    let mut via_text = defaults.clone();
+    let mut via_text = defaults;
     match via_text.apply_text(&current.to_text(), false) {
         Ok(()) => {
             if via_text.to_values() != current_values {
@@ -1726,6 +1747,22 @@ pub(super) fn finish(report: CheckReport, options: CheckOptions) -> Result<Check
 /// observed reset. It tests observable reset behavior, not every hidden state
 /// component or future random draw. Changed parameters are restored on error
 /// when possible; a failed restoration is retained alongside the primary error.
+///
+/// # Errors
+///
+/// Before touching the environment, propagates errors from [`ParamSchema::validate_schema`],
+/// [`ParamSchema::check_values`] and [`EnvParams::validate`] for both the current parameters and
+/// `perturbation`, and from [`ParameterizedEnv::validate_params`] for `perturbation`. During the
+/// probe, propagates errors from [`Env::reset_with`], [`TensorLike::to_vec`] and
+/// [`ParameterizedEnv::set_params`]. If the parameters were left changed, restoration is
+/// attempted: a restoration failure, or a restoring write that returns `Ok` without restoring the
+/// original values ([`GymnasiumError::ValueError`]), is returned on its own or, when a probe
+/// error also occurred, as [`GymnasiumError::PrimaryAndCleanupError`]. Observed instabilities
+/// are report issues; in [`EnvCheckMode::Strict`] a report with any issue is returned as
+/// [`GymnasiumError::EnvCheckError`].
+///
+/// [`ParamSchema::validate_schema`]: crate::ParamSchema::validate_schema
+/// [`ParamSchema::check_values`]: crate::ParamSchema::check_values
 pub fn check_params_reset_stability<E>(
     env: &mut E,
     options: CheckOptions,

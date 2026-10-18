@@ -141,8 +141,7 @@ fn first_action_clone_unwind_preserves_healthy_repeat_without_provider_call() {
     assert_eq!(control.borrow().steps, 0);
     let error = result
         .expect("first action clone unwind must be contained")
-        .err()
-        .expect("injected clone failure");
+        .expect_err("injected clone failure");
     assert_environment_error(
         error,
         EnvironmentOperation::Step,
@@ -176,8 +175,7 @@ fn later_action_clone_unwind_requires_repeat_recovery() {
         assert_eq!(control.borrow().steps, failed_clone - 1);
         let error = result
             .expect("later action clone unwind must be contained")
-            .err()
-            .expect("injected clone failure");
+            .expect_err("injected clone failure");
         assert_environment_error(
             error,
             EnvironmentOperation::Step,
@@ -292,26 +290,21 @@ impl Env for TestEnv {
         &self.observation_space
     }
 
-    fn new(config: Self::Config) -> gymnasium_core::GymnasiumResult<Self>
+    fn new(config: Self::Config) -> GymnasiumResult<Self>
     where
         Self: Sized,
     {
         Ok(Self::new(config.control))
     }
 
-    fn step(
-        &mut self,
-        _action: Self::ActionTensorLike,
-    ) -> gymnasium_core::GymnasiumResult<StepReturn<Self>>
+    fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>>
     where
         Self: Sized,
     {
         let mut control = self.control.borrow_mut();
         control.steps += 1;
         let step = control.steps;
-        if control.panic_step == Some(step) {
-            panic!("injected step panic");
-        }
+        assert!(control.panic_step != Some(step), "injected step panic");
         if control.fail_step == Some(step) {
             return Err(GymnasiumError::ValueError(format!(
                 "injected step failure at {step}"
@@ -330,7 +323,7 @@ impl Env for TestEnv {
         })
     }
 
-    fn reset(&mut self) -> gymnasium_core::GymnasiumResult<ResetReturn<Self>>
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
@@ -365,11 +358,11 @@ impl Env for TestEnv {
         Ok(())
     }
 
-    fn render(&mut self) -> gymnasium_core::GymnasiumResult<RenderOutput> {
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         Ok(RenderOutput::None)
     }
 
-    fn close(&mut self) -> gymnasium_core::GymnasiumResult<()> {
+    fn close(&mut self) -> GymnasiumResult<()> {
         let mut control = self.control.borrow_mut();
         control.close_attempts += 1;
         if control.fail_close {
@@ -399,7 +392,7 @@ fn assert_environment_error(
     }
 }
 
-fn expect_error<T>(result: gymnasium_core::GymnasiumResult<T>) -> GymnasiumError {
+fn expect_error<T>(result: GymnasiumResult<T>) -> GymnasiumError {
     match result {
         Ok(_) => panic!("expected failure"),
         Err(error) => error,
@@ -738,7 +731,7 @@ fn checked_env_failed_close_is_terminal_and_not_retried() {
     let panic = match std::panic::catch_unwind(AssertUnwindSafe(|| {
         let _inner = checked.inner_mut();
     })) {
-        Ok(_) => panic!("legacy inner_mut must reject a closed owner"),
+        Ok(()) => panic!("legacy inner_mut must reject a closed owner"),
         Err(panic) => panic,
     };
     assert_eq!(
@@ -774,7 +767,7 @@ fn checked_env_post_close_lifecycle_calls_keep_raw_preflight_errors() {
     for error in [
         expect_error(checked.step(action())),
         expect_error(checked.reset()),
-        expect_error(checked.reset_with(gymnasium_core::ResetOptions::new().with_seed(7))),
+        expect_error(checked.reset_with(ResetOptions::new().with_seed(7))),
         expect_error(checked.render()),
     ] {
         assert!(
@@ -1076,9 +1069,6 @@ impl VectorWrapper<SyncVectorEnv<TestEnv>> for RefusingActionHook {
 /// and the stack stays usable; an error that already carries a disposition keeps it.
 #[test]
 fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
-    let control = Rc::new(RefCell::new(Control::default()));
-    let refuse = Rc::new(Cell::new(false));
-    let events = Rc::new(Cell::new(0_usize));
     struct CountPreStep(Rc<Cell<usize>>);
     impl Wrapper<TestEnv> for CountPreStep {
         fn pre_step(&mut self, _: &TestEnv) -> GymnasiumResult<()> {
@@ -1086,6 +1076,10 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
             Ok(())
         }
     }
+
+    let control = Rc::new(RefCell::new(Control::default()));
+    let refuse = Rc::new(Cell::new(false));
+    let events = Rc::new(Cell::new(0_usize));
     // The refusing hook is added first, so it runs after the counting wrapper's pre-step.
     let mut scalar = WrappedEnv::new(env(control.clone()))
         .with_wrapper(RefusingActionHook {
@@ -1116,7 +1110,7 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
 
     let control = Rc::new(RefCell::new(Control::default()));
     let refuse = Rc::new(Cell::new(false));
-    let mut typed = WrappedEnv::new(env(control.clone())).with_wrapper(RefusingActionHook {
+    let mut typed = WrappedEnv::new(env(control)).with_wrapper(RefusingActionHook {
         refuse: refuse.clone(),
         typed: true,
     });

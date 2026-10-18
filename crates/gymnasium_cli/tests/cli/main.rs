@@ -391,7 +391,7 @@ fn gymnasium_command() -> Command {
 #[test]
 fn cli_subprocesses_use_feature_specific_hashed_binary() {
     let path = gymnasium_binary_path();
-    let cargo_path = std::path::Path::new(env!("CARGO_BIN_EXE_gymnasium"));
+    let cargo_path = Path::new(env!("CARGO_BIN_EXE_gymnasium"));
     assert_ne!(
         path, cargo_path,
         "CLI tests must not execute Cargo's mutable unhashed binary path"
@@ -503,7 +503,7 @@ fn gymnasium(args: &[&str]) -> Output {
 }
 
 #[cfg(feature = "python")]
-fn gymnasium_with_pythonpath(args: &[&str], python_path: &std::path::Path) -> Output {
+fn gymnasium_with_pythonpath(args: &[&str], python_path: &Path) -> Output {
     let paths = std::iter::once(python_path.to_path_buf())
         .chain(
             std::env::var_os("PYTHONPATH")
@@ -523,9 +523,9 @@ fn gymnasium_with_pythonpath(args: &[&str], python_path: &std::path::Path) -> Ou
 #[cfg(feature = "python")]
 fn gymnasium_with_pythonpath_and_env(
     args: &[&str],
-    python_path: &std::path::Path,
+    python_path: &Path,
     key: &str,
-    value: &std::path::Path,
+    value: &Path,
 ) -> Output {
     let paths = std::iter::once(python_path.to_path_buf())
         .chain(
@@ -553,20 +553,101 @@ fn stderr(output: &Output) -> String {
 }
 
 #[cfg(any(feature = "dataset", feature = "arrow"))]
-fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id()
-    ))
+fn temp_path(prefix: &str, extension: &str) -> TestTempPath {
+    let directory = TestTempDir::fresh(prefix);
+    let path = directory.path().join(format!("output.{extension}"));
+    TestTempPath { directory, path }
+}
+
+/// An exclusively created directory owned by one integration test.
+struct TestTempDir {
+    path: PathBuf,
+}
+
+impl TestTempDir {
+    fn fresh(prefix: &str) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        loop {
+            let nanos = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after the Unix epoch")
+                .as_nanos();
+            let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self { path },
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!(
+                    "failed to create test directory {}: {error}",
+                    path.display()
+                ),
+            }
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// A CLI output path whose containing directory is removed when its owner drops.
+#[cfg(any(feature = "dataset", feature = "arrow"))]
+struct TestTempPath {
+    directory: TestTempDir,
+    path: PathBuf,
+}
+
+#[cfg(any(feature = "dataset", feature = "arrow"))]
+impl TestTempPath {
+    fn path(&self) -> &Path {
+        debug_assert!(self.path.starts_with(self.directory.path()));
+        &self.path
+    }
+}
+
+#[cfg(any(feature = "dataset", feature = "arrow"))]
+impl std::ops::Deref for TestTempPath {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        self.path()
+    }
+}
+
+#[cfg(any(feature = "dataset", feature = "arrow"))]
+impl AsRef<Path> for TestTempPath {
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
+
+#[test]
+fn temporary_output_directory_is_removed_during_unwind() {
+    let directory = TestTempDir::fresh("gymnasium-cli-unwind");
+    let path = directory.path().to_path_buf();
+
+    let _ = std::panic::catch_unwind(|| {
+        let _directory = directory;
+        panic!("exercise guard cleanup during unwinding");
+    });
+
+    assert!(
+        !path.exists(),
+        "owned temporary directory should be removed"
+    );
 }
 
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
-fn fixture_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn fixture_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
         .join(name)
@@ -592,21 +673,20 @@ fn python_gymnasium_available() -> bool {
         Err(error) => panic!("failed to run python3 for the CLI Python smoke: {error}"),
     };
 
-    if !output.status.success() {
-        panic!(
-            "Python Gymnasium import failed with status {:?}\nstdout:\n{}\nstderr:\n{}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-    }
+    assert!(
+        output.status.success(),
+        "Python Gymnasium import failed with status {:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 
     true
 }
 
 #[cfg(feature = "python")]
 fn unique_python_module_name(prefix: &str) -> String {
-    let nanos = std::time::SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -614,9 +694,8 @@ fn unique_python_module_name(prefix: &str) -> String {
 }
 
 #[cfg(feature = "python")]
-fn write_python_module(module_name: &str, source: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(module_name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{module_name}.py")), source).unwrap();
+fn write_python_module(module_name: &str, source: &str) -> TestTempDir {
+    let dir = TestTempDir::fresh(module_name);
+    fs::write(dir.path().join(format!("{module_name}.py")), source).unwrap();
     dir
 }

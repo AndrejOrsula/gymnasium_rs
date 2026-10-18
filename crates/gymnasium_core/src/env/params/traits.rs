@@ -26,10 +26,21 @@ pub trait EnvParams: Clone + Sized {
     /// Implementors may assume the vector already passed [`ParamSchema::check_values`]; callers
     /// should prefer [`EnvParams::from_values_checked`], which enforces that plus
     /// [`EnvParams::validate`].
+    ///
+    /// # Errors
+    ///
+    /// Implementations may return an error, conventionally
+    /// [`GymnasiumError::ValueError`], when `values` cannot be converted into this type, for
+    /// example because it has the wrong length or violates a construction invariant.
     fn from_values(values: &[f64]) -> Result<Self>;
 
     /// Check constraints that span more than one field. Per-field domains are checked by the
     /// schema and must not be repeated here.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error, conventionally [`GymnasiumError::ValueError`], when a
+    /// cross-field constraint is violated. The default accepts every instance.
     fn validate(&self) -> Result<()> {
         Ok(())
     }
@@ -46,6 +57,12 @@ pub trait EnvParams: Clone + Sized {
     }
 
     /// Rebuild from a flat vector, enforcing per-field and cross-field validity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] from [`ParamSchema::check_values`] when `values`
+    /// has the wrong length or a value violates its field's kind or domain, and propagates
+    /// errors from [`EnvParams::from_values`] and [`EnvParams::validate`].
     fn from_values_checked(values: &[f64]) -> Result<Self> {
         Self::schema().check_values(values)?;
         let params = Self::from_values(values)?;
@@ -67,7 +84,13 @@ pub trait EnvParams: Clone + Sized {
 
     /// Whether every field equals its schema default.
     fn is_default(&self) -> bool {
-        self.to_values() == Self::schema().default_values()
+        let values = self.to_values();
+        let fields = Self::schema().fields();
+        values.len() == fields.len()
+            && values
+                .iter()
+                .zip(fields)
+                .all(|(value, field)| *value == field.default)
     }
 
     /// This instance as a full map, one entry per field.
@@ -83,6 +106,13 @@ pub trait EnvParams: Clone + Sized {
     }
 
     /// Apply a partial map, rejecting unknown names and, when `require_dynamic`, static writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] from [`ParamSchema::apply_map`] for an unknown
+    /// name, a refused `Static` write, a value of the wrong kind or outside its domain, or a
+    /// [`EnvParams::to_values`] length that disagrees with the schema, and
+    /// propagates errors from [`EnvParams::from_values_checked`]. On error `self` is unchanged.
     fn apply_map(
         &mut self,
         map: &BTreeMap<String, InfoValue>,
@@ -100,6 +130,14 @@ pub trait EnvParams: Clone + Sized {
     }
 
     /// Apply `name=value` text, rejecting unknown names and, when `require_dynamic`, static writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] from [`ParamSchema::apply_text`] for a malformed
+    /// assignment, an unknown name, a refused `Static` write, an unparsable, out-of-domain or
+    /// inexact literal, or a [`EnvParams::to_values`] length that disagrees with the schema, and
+    /// propagates errors from [`EnvParams::from_values_checked`]. On error
+    /// `self` is unchanged.
     fn apply_text(&mut self, text: &str, require_dynamic: bool) -> Result<()> {
         let mut values = self.to_values();
         Self::schema().apply_text(&mut values, text, require_dynamic)?;
@@ -138,6 +176,13 @@ pub trait ParameterizedEnv {
     /// Validate without changing parameters, state, spaces, or randomness.
     /// Override for additional instance constraints. Preflight cannot guarantee a
     /// third-party provider's later commit succeeds.
+    ///
+    /// # Errors
+    ///
+    /// The default returns [`GymnasiumError::ValueError`] when `params` or the current
+    /// parameters fail [`ParamSchema::check_values`], when `params` fails
+    /// [`EnvParams::validate`], or when `params` changes a `Static` field. Overrides may add
+    /// instance-specific rejections.
     fn validate_params(&self, params: &Self::Params) -> Result<()> {
         let schema = Self::Params::schema();
         let values = params.to_values();
@@ -163,6 +208,12 @@ pub trait ParameterizedEnv {
     /// override this to check the shape and bounds of their reset state before
     /// a reset seed, parameter write, or provider reset is attempted. The
     /// randomization wrappers use this seam to stage a selected episode level.
+    ///
+    /// # Errors
+    ///
+    /// The default propagates errors from [`ParameterizedEnv::validate_params`] and ignores
+    /// `initial_state`. Overrides may also reject an initial state whose length or values the
+    /// environment does not accept.
     fn validate_reset_candidate(
         &self,
         params: &Self::Params,
@@ -175,6 +226,12 @@ pub trait ParameterizedEnv {
     ///
     /// Implementations validate before storing, so a rejected call leaves the previous parameters
     /// in place.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error, conventionally [`GymnasiumError::ValueError`], when
+    /// `params` fails validation (see [`ParameterizedEnv::validate_params`]), including a change
+    /// to a `Static` field; the previous parameters then remain installed.
     fn set_params(&mut self, params: Self::Params) -> Result<()>;
 
     /// The declared schema, available without an instance in hand.
@@ -191,6 +248,11 @@ pub trait ParameterizedEnv {
     }
 
     /// Apply a partial map of `Dynamic` parameters, leaving the rest untouched.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvParams::apply_map`] with `require_dynamic` set (so a `Static`
+    /// field is refused) and from [`ParameterizedEnv::set_params`].
     fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> Result<()> {
         let mut params = self.params().clone();
         params.apply_map(map, true)?;
@@ -200,6 +262,10 @@ pub trait ParameterizedEnv {
     /// The physics-only surface a domain-randomization loop searches.
     ///
     /// See [`ParamSchema::box_space`] for what it includes and why.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`ParamSchema::box_space`].
     fn param_space() -> Result<crate::space::BoxSpace<f32>>
     where
         Self: Sized,
@@ -212,6 +278,10 @@ pub trait ParameterizedEnv {
     /// This is deliberately a different surface from [`Self::param_space`]. Randomizing the
     /// physics and designing the level are different jobs, and an optimiser handed one when it
     /// asked for the other would silently search the wrong space.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`ParamSchema::box_space`] over [`EnvParams::level_schema`].
     fn level_space() -> Result<crate::space::BoxSpace<f32>>
     where
         Self: Sized,
@@ -228,6 +298,11 @@ pub trait ParameterizedEnv {
     }
 
     /// Apply `name=value` text describing `Dynamic` parameters.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvParams::apply_text`] with `require_dynamic` set (so a `Static`
+    /// field is refused) and from [`ParameterizedEnv::set_params`].
     fn set_params_text(&mut self, text: &str) -> Result<()> {
         let mut params = self.params().clone();
         params.apply_text(text, true)?;

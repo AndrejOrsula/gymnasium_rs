@@ -1,6 +1,6 @@
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
+    Env, EnvSpec, GymnasiumResult, Info, Registry, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Scene, StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 
@@ -9,7 +9,8 @@ use super::lanes::{LaneDynamics, LaneStep, admit_finite};
 use super::mountain_car_continuous_params::MountainCarContinuousParams;
 use super::{
     ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
+    scene_before_reset, seeded_rng, step_before_reset, validate_finite_config,
     validate_reset_range, validate_state_field, write_f64_observation,
 };
 
@@ -37,6 +38,13 @@ impl MountainCarContinuousState {
         Self { position, velocity }
     }
 
+    /// The observation tensor `[position, velocity]` of this state, narrowed to `f32`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always the two values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.position, self.velocity])
     }
@@ -146,6 +154,7 @@ impl_classic_config!(
     MountainCarContinuousParams
 );
 
+#[derive(Debug)]
 pub struct MountainCarContinuousEnv {
     cfg: MountainCarContinuousConfig,
     action_space: BoxSpace<f32>,
@@ -160,10 +169,26 @@ impl MountainCarContinuousEnv {
         self.state
     }
 
+    /// Build the one-element continuous action tensor holding `force`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always `[1]`, so this does not fail in practice. `force` is not checked here;
+    /// [`Env::step`] refuses a non-finite value and clips one outside the bounds.
     pub fn action(force: f32) -> GymnasiumResult<ContinuousAction> {
         continuous_action(force)
     }
 
+    /// The registration spec: canonical ID, alias, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_alias`],
+    /// [`EnvSpec::with_max_episode_steps`], [`EnvSpec::with_reward_threshold`] and
+    /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
+    /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(MOUNTAIN_CAR_CONTINUOUS_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/mountaincarcontinuous")?
@@ -235,7 +260,7 @@ impl MountainCarContinuousEnv {
                 "MountainCarContinuous position={:.6} velocity={:.6}",
                 state.position, state.velocity,
             ),
-            None => "MountainCarContinuous <needs reset>".to_string(),
+            None => needs_reset_text("MountainCarContinuous"),
         }
     }
 }
@@ -291,11 +316,9 @@ impl Env for MountainCarContinuousEnv {
         Self: Sized,
     {
         let raw = extract_continuous_action(&action, "MountainCarContinuous")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError(
-                "MountainCarContinuous step called before reset".to_string(),
-            )
-        })?;
+        let state = self
+            .state
+            .ok_or_else(|| step_before_reset("MountainCarContinuous"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[raw], &mut self.rng)?;
         let terminated = step.terminated;
@@ -350,12 +373,9 @@ impl Env for MountainCarContinuousEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "MountainCarContinuous scene render requires reset before render"
-                            .to_string(),
-                    )
-                })?;
+                let state = self
+                    .state
+                    .ok_or_else(|| scene_before_reset("MountainCarContinuous"))?;
                 Ok(super::visual::mountain_car_continuous_scene(
                     state,
                     &self.cfg.params,
@@ -369,28 +389,9 @@ impl Env for MountainCarContinuousEnv {
     }
 }
 
-/// MountainCarContinuous's parameters, through the shared contract.
-impl ParameterizedEnv for MountainCarContinuousEnv {
-    type Params = MountainCarContinuousParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        MountainCarContinuousState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    /// MountainCarContinuous's parameters, through the shared contract.
+    MountainCarContinuousEnv, MountainCarContinuousState, MountainCarContinuousParams
 }
 
 /// Every check the constructor applies to the parameters, then to the pinned initial state.
@@ -508,6 +509,15 @@ impl LaneDynamics for MountainCarContinuousEnv {
     }
 }
 
+/// Register [`MountainCarContinuousEnv`] in `registry` under
+/// [`MountainCarContinuousEnv::spec`].
+///
+/// # Errors
+///
+/// Returns
+/// [`GymnasiumError::RegistrationError`](gymnasium_core::GymnasiumError::RegistrationError) if
+/// the canonical ID or its alias `rs/classic_control/mountaincarcontinuous` is already
+/// registered in `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<MountainCarContinuousEnv>(MountainCarContinuousEnv::spec()?)
 }

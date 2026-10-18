@@ -6,13 +6,11 @@
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{
-    PyAny, PyAnyMethods, PyBool, PyInt, PyList, PyListMethods, PyTuple, PyTupleMethods,
-};
+use pyo3::types::{PyBool, PyInt, PyList, PyTuple};
 
 use super::{
     error::gymnasium_error_to_py,
-    limits::{PythonConversionBudget, PythonConversionLimits, optional_shape},
+    limits::{ListOrTuple, PythonConversionBudget, PythonConversionLimits, convert_tolist},
     numpy::is_exact_numpy_array,
 };
 
@@ -47,27 +45,19 @@ fn discrete_action_from_py_with_budget(
         )));
     }
 
-    if let Ok(list) = action.cast::<PyList>() {
+    if let Some(sequence) = ListOrTuple::cast(action) {
         return budget.with_object(action, "discrete action", |budget| {
-            single_usize_from_sequence(list.len(), |index| list.get_item(index), budget)
-        });
-    }
-
-    if let Ok(tuple) = action.cast::<PyTuple>() {
-        return budget.with_object(action, "discrete action", |budget| {
-            single_usize_from_sequence(tuple.len(), |index| tuple.get_item(index), budget)
+            single_usize_from_sequence(sequence.len(), |index| sequence.get_item(index), budget)
         });
     }
 
     if action.hasattr("tolist")? {
-        let shape = optional_shape(action, "discrete action", budget)?;
-        return budget.with_object(action, "discrete action", |budget| {
-            let value = action.call_method0("tolist")?;
-            if let Some(shape) = shape {
-                budget.validate_shape(&shape, "discrete action")?;
-            }
-            discrete_action_from_py_with_budget(&value, budget)
-        });
+        return convert_tolist(
+            action,
+            "discrete action",
+            budget,
+            discrete_action_from_py_with_budget,
+        );
     }
 
     if action.hasattr("item")? {
@@ -112,56 +102,37 @@ pub(crate) fn discrete_actions_from_py(
         budget = PythonConversionBudget::default();
     }
 
-    if let Ok(list) = actions.cast::<PyList>() {
+    if let Some(sequence) = ListOrTuple::cast(actions) {
         return budget.with_object(actions, "vector discrete action", |budget| {
             discrete_actions_from_sequence(
-                list.len(),
+                sequence.len(),
                 num_envs,
-                |index| list.get_item(index),
-                budget,
-            )
-        });
-    }
-
-    if let Ok(tuple) = actions.cast::<PyTuple>() {
-        return budget.with_object(actions, "vector discrete action", |budget| {
-            discrete_actions_from_sequence(
-                tuple.len(),
-                num_envs,
-                |index| tuple.get_item(index),
+                |index| sequence.get_item(index),
                 budget,
             )
         });
     }
 
     if actions.hasattr("tolist")? {
-        let shape = optional_shape(actions, "vector discrete action", &budget)?;
-        return budget.with_object(actions, "vector discrete action", |budget| {
-            let value = actions.call_method0("tolist")?;
-            if let Some(shape) = shape {
-                budget.validate_shape(&shape, "vector discrete action")?;
-            }
-            if let Ok(list) = value.cast::<PyList>() {
-                return discrete_actions_from_sequence(
-                    list.len(),
-                    num_envs,
-                    |index| list.get_item(index),
-                    budget,
-                );
-            }
-            if let Ok(tuple) = value.cast::<PyTuple>() {
-                return discrete_actions_from_sequence(
-                    tuple.len(),
-                    num_envs,
-                    |index| tuple.get_item(index),
-                    budget,
-                );
-            }
-            Err(PyValueError::new_err(format!(
-                "Vector discrete actions must be a sequence with length {num_envs}, got {}",
-                value.get_type().name()?
-            )))
-        });
+        return convert_tolist(
+            actions,
+            "vector discrete action",
+            &mut budget,
+            |value, budget| {
+                if let Some(sequence) = ListOrTuple::cast(value) {
+                    return discrete_actions_from_sequence(
+                        sequence.len(),
+                        num_envs,
+                        |index| sequence.get_item(index),
+                        budget,
+                    );
+                }
+                Err(PyValueError::new_err(format!(
+                    "Vector discrete actions must be a sequence with length {num_envs}, got {}",
+                    value.get_type().name()?
+                )))
+            },
+        );
     }
 
     Err(PyValueError::new_err(format!(
@@ -407,15 +378,9 @@ fn flatten_continuous_action(
         ));
     }
 
-    if let Ok(list) = action.cast::<PyList>() {
+    if let Some(sequence) = ListOrTuple::cast(action) {
         return budget.with_object(action, "continuous action", |budget| {
-            flatten_continuous_sequence(list.len(), |index| list.get_item(index), budget)
-        });
-    }
-
-    if let Ok(tuple) = action.cast::<PyTuple>() {
-        return budget.with_object(action, "continuous action", |budget| {
-            flatten_continuous_sequence(tuple.len(), |index| tuple.get_item(index), budget)
+            flatten_continuous_sequence(sequence.len(), |index| sequence.get_item(index), budget)
         });
     }
 
@@ -424,14 +389,12 @@ fn flatten_continuous_action(
     // one-element array directly to a scalar but emits a deprecation warning and
     // will reject it in a future release.
     if action.hasattr("tolist")? {
-        let shape = optional_shape(action, "continuous action", budget)?;
-        return budget.with_object(action, "continuous action", |budget| {
-            let value = action.call_method0("tolist")?;
-            if let Some(shape) = shape {
-                budget.validate_shape(&shape, "continuous action")?;
-            }
-            flatten_continuous_action(&value, budget)
-        });
+        return convert_tolist(
+            action,
+            "continuous action",
+            budget,
+            flatten_continuous_action,
+        );
     }
 
     if let Ok(value) = action.extract::<f32>() {
@@ -486,19 +449,19 @@ fn flatten_continuous_sequence<'py>(
 #[cfg(all(test, feature = "envs"))]
 mod tests {
     use super::*;
-    use pyo3::types::{PyList, PyListMethods};
 
     #[test]
     fn recursive_actions_reject_cycles_and_excessive_depth() {
         Python::initialize();
         Python::attach(|py| {
+            use pyo3::ffi::c_str;
+
             let self_cycle = PyList::empty(py);
             self_cycle.append(self_cycle.as_any()).unwrap();
             let error = continuous_action_from_py(self_cycle.as_any(), &[1])
                 .expect_err("self-cycle action must be rejected");
             assert!(error.to_string().contains("cyclic"), "{error}");
 
-            use pyo3::ffi::c_str;
             let nested = py
                 .eval(
                     c_str!(

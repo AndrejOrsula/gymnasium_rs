@@ -8,7 +8,7 @@ use std::{
     io::{self, BufWriter, IsTerminal, Write},
     panic,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU8, Ordering},
     },
     thread::{self, ThreadId},
@@ -26,6 +26,8 @@ use ratatui::{
         },
     },
 };
+
+use crate::event::lock_recover;
 
 use super::RunnerError;
 
@@ -81,9 +83,11 @@ impl FailureInjection {
     }
 
     pub(super) fn panic_if_requested(self, stage: FailureStage) {
-        if self.0 == Some(stage) {
-            panic!("injected terminal panic at {}", stage.as_str());
-        }
+        assert!(
+            self.0 != Some(stage),
+            "injected terminal panic at {}",
+            stage.as_str()
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -98,7 +102,7 @@ impl FailureInjection {
     }
 
     #[cfg(not(debug_assertions))]
-    #[allow(
+    #[expect(
         clippy::unnecessary_wraps,
         reason = "Keep the same fallible interface as debug builds while ignoring test injection"
     )]
@@ -356,9 +360,7 @@ fn unregister_session(registry: &ActiveRegistry, state: &Arc<RestoreSession>) {
 }
 
 fn install_once(cell: &OnceLock<()>, install: impl FnOnce()) {
-    cell.get_or_init(|| {
-        install();
-    });
+    cell.get_or_init(install);
 }
 
 pub(super) fn install_panic_hook() {
@@ -385,12 +387,6 @@ fn restore_registered_then(registry: &ActiveRegistry, continuation: impl FnOnce(
         let _ = active.restore();
     }
     continuation();
-}
-
-pub(super) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(super) fn perform_setup(
@@ -449,6 +445,11 @@ where
 }
 
 /// Validates the stdin/stdout TTY contract without mutating terminal state.
+///
+/// # Errors
+///
+/// Returns a [`RunnerError`] with no cleanup errors if stdin or stdout is not
+/// a terminal.
 pub fn validate_stdout_terminal() -> Result<(), RunnerError> {
     validate_terminal_matrix(
         io::stdin().is_terminal(),
@@ -458,6 +459,11 @@ pub fn validate_stdout_terminal() -> Result<(), RunnerError> {
 }
 
 /// Validates the stdin/stderr TTY contract without consulting stdout.
+///
+/// # Errors
+///
+/// Returns a [`RunnerError`] with no cleanup errors if stdin or stderr is not
+/// a terminal.
 pub fn validate_stderr_terminal() -> Result<(), RunnerError> {
     validate_terminal_matrix(
         io::stdin().is_terminal(),

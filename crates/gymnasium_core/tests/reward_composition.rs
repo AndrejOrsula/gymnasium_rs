@@ -117,7 +117,7 @@ fn composition_normalizers_have_distinct_closed_form_semantics() {
             result
                 .contributions()
                 .iter()
-                .map(|term| term.reward())
+                .map(gymnasium_core::reward::RewardContribution::reward)
                 .sum::<f64>()
                 .to_bits()
         );
@@ -252,7 +252,7 @@ fn composition_rejects_invalid_catalogs_and_horizons() {
     let components = (0..MAX_REWARD_COMPONENTS)
         .map(|index| constant(&format!("term_{index}"), 1.0, RewardTiming::EveryStep))
         .collect::<Vec<_>>();
-    assert!(RewardComposer::new(components.clone(), RewardNormalization::None).is_ok());
+    RewardComposer::new(components.clone(), RewardNormalization::None).unwrap();
     let mut too_many = components;
     too_many.push(constant("extra", 1.0, RewardTiming::EveryStep));
     assert!(RewardComposer::new(too_many, RewardNormalization::None).is_err());

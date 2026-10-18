@@ -208,7 +208,7 @@ fn numpy_shape_errors_and_contiguity_repair_are_fallible() {
             .unwrap()
             .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
             .unwrap();
-        let mut tensor = view.to_owned().unbind();
+        let mut tensor = view.clone().unbind();
 
         assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
 
@@ -249,7 +249,7 @@ fn numpy_fortran_contiguous_array_is_not_treated_as_row_major_contiguous() {
             .unwrap()
             .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
             .unwrap();
-        let mut tensor = view.to_owned().unbind();
+        let mut tensor = view.clone().unbind();
 
         // NumPy's array is BOTH "contiguous" in the loose (C-or-F) sense and F-contiguous,
         // but it is not C-contiguous, so `TensorLike::is_contiguous` must report false.
@@ -285,7 +285,7 @@ fn numpy_to_vec_exports_noncontiguous_views_without_mutating() {
             .unwrap()
             .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
             .unwrap();
-        let tensor = view.to_owned().unbind();
+        let tensor = view.clone().unbind();
 
         assert!(!<PyArrayF32 as TensorLike<f32>>::is_contiguous(&tensor));
         assert_eq!(tensor.shape().as_ref(), &[2, 2]);
@@ -336,7 +336,7 @@ fn numpy_unaligned_contiguous_array_is_rejected_by_owned_export() {
             .unwrap()
             .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
             .unwrap();
-        let tensor = view.to_owned().unbind();
+        let tensor = view.clone().unbind();
 
         // The array is contiguous in the C sense, so alignment is the decisive gate.
         assert!(<PyArrayF32 as TensorLike<f32>>::is_contiguous(&tensor));

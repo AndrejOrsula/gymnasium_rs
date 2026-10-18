@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
-    ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode, RenderOutput, ResetOptions,
-    ResetReturn, Scene, StepReturn,
+    ParamSchema, Primitive, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, Scene,
+    StepReturn,
     space::{BoxBounds, BoxSpace, DiscreteSpace},
 };
 use rand::rngs::StdRng;
@@ -17,8 +17,9 @@ use crate::classic_control::{
     DiscreteAction, Observation,
     contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state},
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config,
+    impl_classic_parameterized,
     lanes::{LaneDynamics, LaneStep, admit_discrete},
-    observation, render_frame, seeded_rng,
+    needs_reset_text, observation, render_frame, scene_before_reset, seeded_rng, step_before_reset,
 };
 
 pub const CLIFF_WALKING_ID: &str = "rs/toy_text/cliff_walking";
@@ -91,6 +92,13 @@ impl CliffWalkingState {
         Self { position }
     }
 
+    /// Encodes the public `[position]` observation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// rank-1 shape, which always equals the value count, so this does not fail in
+    /// practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.position as f64])
     }
@@ -232,6 +240,7 @@ fn scene(state: CliffWalkingState, _params: &CliffWalkingParams) -> Scene {
     }
 }
 
+#[derive(Debug)]
 pub struct CliffWalkingEnv {
     cfg: CliffWalkingConfig,
     action_space: DiscreteSpace,
@@ -246,10 +255,24 @@ impl CliffWalkingEnv {
         self.state
     }
 
+    /// Builds a one-element action tensor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::NdarrayShapeError`] only if `ndarray` rejects the
+    /// one-element shape, which cannot happen for a single value. The value is not
+    /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
         discrete_action(action)
     }
 
+    /// Builds the registration [`EnvSpec`] for this environment.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`GymnasiumError::ValueError`] that the [`EnvSpec`] builders
+    /// return for invalid metadata. The constant metadata used here passes that
+    /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(CLIFF_WALKING_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(CLIFF_WALKING_MAX_EPISODE_STEPS)?
@@ -285,7 +308,7 @@ impl CliffWalkingEnv {
 
     fn render_text(&self) -> String {
         let Some(state) = self.state else {
-            return "CliffWalking <needs reset>".to_string();
+            return needs_reset_text("CliffWalking");
         };
         let mut out = String::from("CliffWalking\n");
         for row in 0..ROWS {
@@ -344,9 +367,9 @@ impl Env for CliffWalkingEnv {
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_discrete_action(&self.action_space, &action, "CliffWalking")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("CliffWalking step called before reset".to_string())
-        })?;
+        let state = self
+            .state
+            .ok_or_else(|| step_before_reset("CliffWalking"))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -379,11 +402,9 @@ impl Env for CliffWalkingEnv {
             crate::classic_control::RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "CliffWalking scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self
+                    .state
+                    .ok_or_else(|| scene_before_reset("CliffWalking"))?;
                 Ok(scene(state, &self.cfg.params))
             },
         )
@@ -394,27 +415,8 @@ impl Env for CliffWalkingEnv {
     }
 }
 
-impl ParameterizedEnv for CliffWalkingEnv {
-    type Params = CliffWalkingParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        CliffWalkingState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    CliffWalkingEnv, CliffWalkingState, CliffWalkingParams
 }
 
 impl LaneDynamics for CliffWalkingEnv {
@@ -477,6 +479,12 @@ impl LaneDynamics for CliffWalkingEnv {
     }
 }
 
+/// Registers [`CliffWalkingEnv`] under [`CLIFF_WALKING_ID`] in `registry`.
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if `registry` already holds that
+/// ID (see [`Registry::register`]), and propagates [`CliffWalkingEnv::spec`] errors.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<CliffWalkingEnv>(CliffWalkingEnv::spec()?)
 }
@@ -569,9 +577,11 @@ mod tests {
         };
         let marker = [245_u8, 190, 35];
         let pixels = data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .enumerate()
-            .filter_map(|(index, rgb)| (rgb == marker).then_some((index % width, index / width)))
+            .filter_map(|(index, &rgb)| (rgb == marker).then_some((index % width, index / width)))
             .collect::<Vec<_>>();
         let x_min = pixels.iter().map(|(x, _)| *x).min().expect("marker pixels");
         let x_max = pixels.iter().map(|(x, _)| *x).max().expect("marker pixels");

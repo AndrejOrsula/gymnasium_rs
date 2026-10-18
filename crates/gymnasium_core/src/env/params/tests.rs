@@ -251,39 +251,44 @@ fn text_codec_accepts_whitespace_and_comma_separators() {
 
 #[test]
 fn malformed_schemas_are_caught_by_validate_schema() {
-    const DUPLICATE: ParamSchema = ParamSchema::new(&[
-        ParamField::new("g", ParamKind::F64, 1.0, (0.0, 2.0)),
-        ParamField::new("gravity", ParamKind::F64, 1.0, (0.0, 2.0)).with_aliases(&["g"]),
-    ]);
-    assert!(DUPLICATE.validate_schema().is_err());
-
     const DOTTED: ParamSchema = ParamSchema::new(&[ParamField::new(
         "env.gravity",
         ParamKind::F64,
         1.0,
         (0.0, 2.0),
     )]);
-    assert!(DOTTED.validate_schema().is_err());
 
     const LOG_ZERO: ParamSchema =
         ParamSchema::new(&[
             ParamField::new("gravity", ParamKind::F64, 1.0, (0.0, 2.0)).with_scale(Scale::Log)
         ]);
-    assert!(LOG_ZERO.validate_schema().is_err());
 
     const RANGE_OUTSIDE: ParamSchema =
         ParamSchema::new(
             &[ParamField::new("gravity", ParamKind::F64, 1.0, (0.0, 2.0))
                 .with_default_range(0.0, 9.0)],
         );
-    assert!(RANGE_OUTSIDE.validate_schema().is_err());
 
     const DEFAULT_OUTSIDE: ParamSchema =
         ParamSchema::new(&[ParamField::new("gravity", ParamKind::F64, 9.0, (0.0, 2.0))]);
-    assert!(DEFAULT_OUTSIDE.validate_schema().is_err());
 
     const BOOL_DOMAIN: ParamSchema =
         ParamSchema::new(&[ParamField::new("shaped", ParamKind::Bool, 0.0, (0.0, 2.0))]);
+
+    const DUPLICATE: ParamSchema = ParamSchema::new(&[
+        ParamField::new("g", ParamKind::F64, 1.0, (0.0, 2.0)),
+        ParamField::new("gravity", ParamKind::F64, 1.0, (0.0, 2.0)).with_aliases(&["g"]),
+    ]);
+    assert!(DUPLICATE.validate_schema().is_err());
+
+    assert!(DOTTED.validate_schema().is_err());
+
+    assert!(LOG_ZERO.validate_schema().is_err());
+
+    assert!(RANGE_OUTSIDE.validate_schema().is_err());
+
+    assert!(DEFAULT_OUTSIDE.validate_schema().is_err());
+
     assert!(BOOL_DOMAIN.validate_schema().is_err());
 }
 

@@ -1,6 +1,6 @@
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
+    Env, EnvSpec, GymnasiumResult, Info, Registry, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Scene, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
@@ -10,7 +10,8 @@ use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::mountain_car_params::MountainCarParams;
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
+    scene_before_reset, seeded_rng, step_before_reset, validate_finite_config,
     validate_reset_range, validate_state_field, write_f64_observation,
 };
 
@@ -32,6 +33,13 @@ impl MountainCarState {
         Self { position, velocity }
     }
 
+    /// The observation tensor `[position, velocity]` of this state, narrowed to `f32`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always the two values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.position, self.velocity])
     }
@@ -134,6 +142,7 @@ impl MountainCarConfig {
 
 impl_classic_config!(MountainCarConfig, MountainCarState, MountainCarParams);
 
+#[derive(Debug)]
 pub struct MountainCarEnv {
     cfg: MountainCarConfig,
     action_space: DiscreteSpace,
@@ -148,10 +157,26 @@ impl MountainCarEnv {
         self.state
     }
 
+    /// Build the one-element discrete action tensor holding `action`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates
+    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// the shape is always `[1]`, so this does not fail in practice. `action` is not checked
+    /// against the action space here; [`Env::step`] refuses an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
         discrete_action(action)
     }
 
+    /// The registration spec: canonical ID, alias, episode limit and declared metadata.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`EnvSpec::new_rs`], [`EnvSpec::with_alias`],
+    /// [`EnvSpec::with_max_episode_steps`], [`EnvSpec::with_reward_threshold`] and
+    /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
+    /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(MOUNTAIN_CAR_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/mountaincar")?
@@ -209,7 +234,7 @@ impl MountainCarEnv {
                     self.cfg.params.max_position,
                 ),
             ),
-            None => "MountainCar <needs reset>".to_string(),
+            None => needs_reset_text("MountainCar"),
         }
     }
 }
@@ -260,9 +285,7 @@ impl Env for MountainCarEnv {
         Self: Sized,
     {
         let action = extract_discrete_action(&self.action_space, &action, "MountainCar")?;
-        let state = self.state.ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError("MountainCar step called before reset".to_string())
-        })?;
+        let state = self.state.ok_or_else(|| step_before_reset("MountainCar"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         let terminated = step.terminated;
@@ -316,11 +339,9 @@ impl Env for MountainCarEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| {
-                    GymnasiumError::EnvLifecycleError(
-                        "MountainCar scene render requires reset before render".to_string(),
-                    )
-                })?;
+                let state = self
+                    .state
+                    .ok_or_else(|| scene_before_reset("MountainCar"))?;
                 Ok(super::visual::mountain_car_scene(state, &self.cfg.params))
             },
         )
@@ -331,28 +352,9 @@ impl Env for MountainCarEnv {
     }
 }
 
-/// MountainCar's parameters, through the shared contract.
-impl ParameterizedEnv for MountainCarEnv {
-    type Params = MountainCarParams;
-
-    fn params(&self) -> &Self::Params {
-        &self.cfg.params
-    }
-
-    fn validate_reset_candidate(
-        &self,
-        params: &Self::Params,
-        initial_state: Option<&[f64]>,
-    ) -> GymnasiumResult<()> {
-        self.validate_params(params)?;
-        MountainCarState::validate_values(initial_state, params)
-    }
-
-    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        self.validate_params(&params)?;
-        self.cfg.params = params;
-        Ok(())
-    }
+impl_classic_parameterized! {
+    /// MountainCar's parameters, through the shared contract.
+    MountainCarEnv, MountainCarState, MountainCarParams
 }
 
 /// Every check the constructor applies to the parameters, then to the pinned initial state.
@@ -441,6 +443,14 @@ impl LaneDynamics for MountainCarEnv {
     }
 }
 
+/// Register [`MountainCarEnv`] in `registry` under [`MountainCarEnv::spec`].
+///
+/// # Errors
+///
+/// Returns
+/// [`GymnasiumError::RegistrationError`](gymnasium_core::GymnasiumError::RegistrationError) if
+/// the canonical ID or its alias `rs/classic_control/mountaincar` is already registered in
+/// `registry` as an ID or alias.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<MountainCarEnv>(MountainCarEnv::spec()?)
 }

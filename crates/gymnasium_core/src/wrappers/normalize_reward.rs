@@ -46,6 +46,7 @@ const SITE: RewardSite = RewardSite::Scalar("NormalizeReward");
 ///
 /// [`set_update_running_mean(false)`](NormalizeReward::set_update_running_mean) freezes statistics for evaluation.
 /// Changing mode starts a new discounted-return segment; snapshot fields remain unchanged.
+#[derive(Debug)]
 pub struct NormalizeReward<E: Env> {
     discounted_return: f64,
     scaler: ReturnScaler,
@@ -102,6 +103,11 @@ impl<E: Env> NormalizeReward<E> {
     }
 
     /// Set gamma while rejecting values outside the `[0, 1)` discount interval immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`](crate::GymnasiumError::ValueError) if `gamma` is
+    /// not finite or lies outside `[0, 1)`.
     pub fn try_with_gamma(mut self, gamma: f64) -> Result<Self> {
         validate_gamma(gamma)?;
         self.gamma = gamma;
@@ -119,6 +125,11 @@ impl<E: Env> NormalizeReward<E> {
     }
 
     /// Set epsilon while rejecting non-finite or non-positive values immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`](crate::GymnasiumError::ValueError) if `epsilon` is
+    /// not finite or not greater than zero.
     pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
         validate_epsilon(epsilon)?;
         self.epsilon = epsilon;
@@ -184,6 +195,12 @@ impl<E: Env> NormalizeReward<E> {
     /// [`super::normalize::NormalizeObservation::set_state`] there is no dimensionality to
     /// validate. Finite values, non-negative `m2`, and a coherent zero-count state are checked
     /// before any field is installed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`](crate::GymnasiumError::ValueError), leaving the
+    /// current state untouched, if `discounted_return`, `mean`, or `m2` is non-finite, `m2` is
+    /// negative, or `count` is zero while `discounted_return`, `mean`, or `m2` is non-zero.
     pub fn set_state(&mut self, state: NormalizeRewardState) -> Result<()> {
         self.scaler = ReturnScaler::validate_state(
             std::slice::from_ref(&state.discounted_return),

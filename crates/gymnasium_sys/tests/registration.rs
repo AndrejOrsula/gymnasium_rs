@@ -1,7 +1,10 @@
 #![cfg(feature = "python")]
 
 // The shared module is compiled per target; each target uses a subset.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the shared module is compiled per target and each target uses a subset"
+)]
 #[path = "../examples/generate_registration/provenance.rs"]
 mod provenance;
 

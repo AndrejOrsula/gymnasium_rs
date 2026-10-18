@@ -77,7 +77,7 @@ use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, Registry};
 use crate::preview::{NativeTextPreview, NativeTextPreviewConfig};
 
 /// Catalog of Rust-native environments and their construction adapters.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct NativeEnvCatalog {
     registry: Registry,
     /// Specs for rows that ship no host implementation.
@@ -104,6 +104,15 @@ fn resident_specs() -> GymnasiumResult<Vec<EnvSpec>> {
 }
 
 impl NativeEnvCatalog {
+    /// Builds the catalog: registers every host row in a fresh [`Registry`], checks that the
+    /// registration table and registry form a closed set, and builds the resident-only specs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::RegistrationError`] if two rows claim the same ID or alias, or if
+    /// the registry and registration table disagree, and [`GymnasiumError::ValueError`] if a
+    /// row's static spec metadata fails [`EnvSpec`] validation. The rows are compile-time
+    /// constants checked by the crate's tests, so this does not fail in practice.
     pub fn new() -> GymnasiumResult<Self> {
         let mut registry = Registry::new();
         register_all(&mut registry)?;
@@ -127,6 +136,12 @@ impl NativeEnvCatalog {
         &self.registry
     }
 
+    /// Renders `count` text preview frames of `id_or_alias`, tile `i` seeded `seed + i`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`NativeTextPreview::render`] errors, including
+    /// [`GymnasiumError::InvalidConfigError`] if `count` is zero.
     pub fn text_frames(
         &self,
         id_or_alias: &str,
@@ -149,65 +164,97 @@ impl NativeEnvCatalog {
     /// separate entry points here; [`Self::record_continuous_rollout`] is the continuous twin.
     /// Callers that do not know the family ahead of time read
     /// [`NativeEnvDescriptor::action_kind`] and pick.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias, and
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row is not discrete-action.
+    /// Otherwise propagates [`NativeRolloutRecorder::record_rollout`] errors.
     pub fn record_rollout(
         &self,
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout> {
-        let descriptor = self.descriptor(cfg.env_id())?;
-        if descriptor.action_kind() != NativeActionKind::Discrete {
-            return Err(unsupported_capability(
-                descriptor.id(),
-                "discrete-action trajectory recording",
-            ));
-        }
+        self.require_action_kind(
+            cfg.env_id(),
+            NativeActionKind::Discrete,
+            "discrete-action trajectory recording",
+        )?;
         NativeRolloutRecorder::new(self).record_rollout(cfg)
     }
 
     /// Records a continuous-action scalar rollout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias, and
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row is not continuous-action.
+    /// Otherwise propagates [`NativeRolloutRecorder::record_continuous_rollout`] errors.
     #[cfg(feature = "dataset")]
     pub fn record_continuous_rollout(
         &self,
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout<f32>> {
-        let descriptor = self.descriptor(cfg.env_id())?;
-        if descriptor.action_kind() != NativeActionKind::Continuous {
-            return Err(unsupported_capability(
-                descriptor.id(),
-                "continuous-action trajectory recording",
-            ));
-        }
+        self.require_action_kind(
+            cfg.env_id(),
+            NativeActionKind::Continuous,
+            "continuous-action trajectory recording",
+        )?;
         NativeRolloutRecorder::new(self).record_continuous_rollout(cfg)
     }
 
+    /// Records a discrete-action vector rollout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias, and
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row is not discrete-action.
+    /// Otherwise propagates [`NativeRolloutRecorder::record_vector_rollout`] errors.
     #[cfg(feature = "dataset")]
     pub fn record_vector_rollout(
         &self,
         cfg: NativeVectorRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedVectorRollout> {
-        let descriptor = self.descriptor(cfg.env_id())?;
-        if descriptor.action_kind() != NativeActionKind::Discrete {
-            return Err(unsupported_capability(
-                descriptor.id(),
-                "discrete-action vector trajectory recording",
-            ));
-        }
+        self.require_action_kind(
+            cfg.env_id(),
+            NativeActionKind::Discrete,
+            "discrete-action vector trajectory recording",
+        )?;
         NativeRolloutRecorder::new(self).record_vector_rollout(cfg)
     }
 
     /// Records a continuous-action vector rollout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias, and
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row is not continuous-action.
+    /// Otherwise propagates [`NativeRolloutRecorder::record_continuous_vector_rollout`] errors.
     #[cfg(feature = "dataset")]
     pub fn record_continuous_vector_rollout(
         &self,
         cfg: NativeVectorRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedVectorRollout<f32>> {
-        let descriptor = self.descriptor(cfg.env_id())?;
-        if descriptor.action_kind() != NativeActionKind::Continuous {
-            return Err(unsupported_capability(
-                descriptor.id(),
-                "continuous-action vector trajectory recording",
-            ));
-        }
+        self.require_action_kind(
+            cfg.env_id(),
+            NativeActionKind::Continuous,
+            "continuous-action vector trajectory recording",
+        )?;
         NativeRolloutRecorder::new(self).record_continuous_vector_rollout(cfg)
+    }
+
+    /// Refuse a recording `capability` unless the row's action family is `kind`.
+    #[cfg(feature = "dataset")]
+    fn require_action_kind(
+        &self,
+        id_or_alias: &str,
+        kind: NativeActionKind,
+        capability: &'static str,
+    ) -> GymnasiumResult<()> {
+        let descriptor = self.descriptor(id_or_alias)?;
+        if descriptor.action_kind() != kind {
+            return Err(unsupported_capability(descriptor.id(), capability));
+        }
+        Ok(())
     }
 }
 

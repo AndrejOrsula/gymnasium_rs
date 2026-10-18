@@ -216,6 +216,91 @@ macro_rules! impl_classic_config {
 }
 pub(crate) use impl_classic_config;
 
+/// Generate the [`gymnasium_core::ParameterizedEnv`] impl the host envs share when their
+/// parameters live in `cfg.params` and their state implements [`contract::ClassicState`]: both
+/// `set_params` and `validate_reset_candidate` run the trait's `validate_params`, and a reset
+/// candidate's `initial_state` is then decoded and validated by `$state`. Leading attributes
+/// (such as the impl's doc comment) are forwarded to the generated impl.
+macro_rules! impl_classic_parameterized {
+    ($(#[$attr:meta])* $env:ty, $state:ty, $params:ty) => {
+        $(#[$attr])*
+        impl gymnasium_core::ParameterizedEnv for $env {
+            type Params = $params;
+
+            fn params(&self) -> &Self::Params {
+                &self.cfg.params
+            }
+
+            fn validate_reset_candidate(
+                &self,
+                params: &Self::Params,
+                initial_state: Option<&[f64]>,
+            ) -> gymnasium_core::GymnasiumResult<()> {
+                <Self as gymnasium_core::ParameterizedEnv>::validate_params(self, params)?;
+                <$state as $crate::classic_control::contract::ClassicState>::validate_values(
+                    initial_state,
+                    params,
+                )
+            }
+
+            fn set_params(&mut self, params: Self::Params) -> gymnasium_core::GymnasiumResult<()> {
+                <Self as gymnasium_core::ParameterizedEnv>::validate_params(self, &params)?;
+                self.cfg.params = params;
+                Ok(())
+            }
+        }
+    };
+}
+pub(crate) use impl_classic_parameterized;
+
+/// Generate `EnvParams::to_values` and `EnvParams::from_values` for an all-`f64` parameter
+/// struct from one ordered `field => IDX_FIELD` list, invoked inside its `impl EnvParams` block:
+/// `to_values` emits the fields in list order and `from_values` reads each field at its index
+/// constant (unchecked, as the hand-written pairs did). The list order must match the indices.
+macro_rules! f64_param_values {
+    ($($field:ident => $index:ident),+ $(,)?) => {
+        fn to_values(&self) -> Vec<f64> {
+            vec![$(self.$field),+]
+        }
+
+        fn from_values(values: &[f64]) -> gymnasium_core::GymnasiumResult<Self> {
+            Ok(Self {
+                $($field: values[$index]),+
+            })
+        }
+    };
+}
+pub(crate) use f64_param_values;
+
+/// The lifecycle error `step` raises before the first reset.
+pub(crate) fn step_before_reset(env_name: &str) -> gymnasium_core::GymnasiumError {
+    gymnasium_core::GymnasiumError::EnvLifecycleError(format!(
+        "{env_name} step called before reset"
+    ))
+}
+
+/// The lifecycle error a scene or image render raises before the first reset.
+pub(crate) fn scene_before_reset(env_name: &str) -> gymnasium_core::GymnasiumError {
+    gymnasium_core::GymnasiumError::EnvLifecycleError(format!(
+        "{env_name} scene render requires reset before render"
+    ))
+}
+
+/// The text frame a text render produces before the first reset.
+pub(crate) fn needs_reset_text(env_name: &str) -> String {
+    format!("{env_name} <needs reset>")
+}
+
+/// Register every native catalog environment in `registry` and verify that the registry now
+/// holds exactly the catalog's registration set.
+///
+/// # Errors
+///
+/// Returns [`gymnasium_core::GymnasiumError::RegistrationError`] if a catalog ID or alias is
+/// already registered in `registry`, or if, after registration, `registry` holds any
+/// environment outside the native catalog (so it must not already contain other environments)
+/// or a catalog entry disagrees with its registered spec. Registration is not rolled back:
+/// environments registered before the failing step stay in `registry`.
 pub fn register_all(
     registry: &mut gymnasium_core::Registry,
 ) -> gymnasium_core::GymnasiumResult<()> {
