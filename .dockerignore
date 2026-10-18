@@ -60,3 +60,14 @@ target/
 !.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/*.code-snippets
+
+## Secrets and local credentials
+.env
+.env.*
+*.pem
+*.key
+.netrc
+
+## Local check and log output
+*.log
+site-evidence/

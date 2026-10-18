@@ -31,3 +31,14 @@ target/
 # cargo-mutants working directory
 mutants.out/
 mutants.out.old/
+
+## Secrets and local credentials (never committed)
+.env
+.env.*
+*.pem
+*.key
+.netrc
+
+## Local check and log output (regenerable)
+*.log
+site-evidence/
