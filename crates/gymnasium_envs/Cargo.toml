@@ -46,6 +46,10 @@ required-features = ["ndarray"]
 name = "resident_collection_scaling"
 
 [[example]]
+name = "vector_rollout_scaling"
+required-features = ["ndarray"]
+
+[[example]]
 name = "pixel_render_scaling"
 
 [[test]]
