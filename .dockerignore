@@ -71,3 +71,17 @@ target/
 ## Local check and log output
 *.log
 site-evidence/
+
+## Profiling and coverage output (cargo llvm-cov, perf, cargo-flamegraph)
+*.profraw
+*.profdata
+lcov.info
+perf.data
+perf.data.old
+flamegraph.svg
+
+## Editor and OS temporary files
+*~
+*.swp
+*.swo
+.DS_Store
