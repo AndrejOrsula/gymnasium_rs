@@ -1,6 +1,6 @@
 //! Stack recent observations along a new leading axis.
 
-use std::{borrow::Cow, cell::RefCell, marker::PhantomData};
+use std::{borrow::Cow, cell::RefCell, collections::VecDeque, marker::PhantomData};
 
 use num_traits::Zero;
 use rand::distr::uniform::SampleUniform;
@@ -50,7 +50,8 @@ pub struct FrameStackObservation<E: Env> {
     /// Fixed padding frame resolved against the wrapped space by the space hook, or the reason it
     /// could not be. `None` until the hook runs; also `None` for [`FrameStackPadding::Reset`].
     resolved_padding: RefCell<Option<std::result::Result<Vec<E::DType>, String>>>,
-    history: Vec<Vec<E::DType>>,
+    /// The `stack_size - 1` frames before the current one, oldest first.
+    history: VecDeque<Vec<E::DType>>,
     reset_pending: bool,
     marker: PhantomData<fn() -> E>,
 }
@@ -71,7 +72,7 @@ impl<E: Env> FrameStackObservation<E> {
             stack_size,
             padding: FrameStackPadding::Reset,
             resolved_padding: RefCell::new(None),
-            history: Vec::new(),
+            history: VecDeque::new(),
             reset_pending: false,
             marker: PhantomData,
         })
@@ -92,7 +93,11 @@ impl<E: Env> FrameStackObservation<E> {
         self.stack_size
     }
 
-    fn stack(&self, history: &[Vec<E::DType>], current: &[E::DType]) -> Result<Vec<E::DType>> {
+    fn stack(
+        &self,
+        history: &VecDeque<Vec<E::DType>>,
+        current: &[E::DType],
+    ) -> Result<Vec<E::DType>> {
         let capacity = current.len().checked_mul(self.stack_size).ok_or_else(|| {
             GymnasiumError::ValueError(
                 "FrameStackObservation output size overflows usize".to_owned(),
@@ -110,12 +115,12 @@ impl<E: Env> FrameStackObservation<E> {
         let history_size = self.stack_size.saturating_sub(1);
         if history_size == 0 {
             self.history.clear();
-        } else if self.history.len() == history_size {
-            self.history.remove(0);
+            return;
         }
-        if history_size > 0 {
-            self.history.push(frame);
+        if self.history.len() == history_size {
+            self.history.pop_front();
         }
+        self.history.push_back(frame);
     }
 }
 
@@ -242,15 +247,14 @@ where
                     frame.len()
                 )));
             }
-            Some(vec![padding; self.stack_size - 1])
+            Some(VecDeque::from(vec![padding; self.stack_size - 1]))
         } else {
             None
         };
 
         // Construct first so a backend failure neither consumes the pending reset padding nor
         // advances the rolling history.
-        let stacked_values =
-            self.stack(reset_history.as_deref().unwrap_or(&self.history), &frame)?;
+        let stacked_values = self.stack(reset_history.as_ref().unwrap_or(&self.history), &frame)?;
         let mut stacked_shape = Vec::with_capacity(shape.len() + 1);
         stacked_shape.push(self.stack_size);
         stacked_shape.extend_from_slice(&shape);
@@ -448,6 +452,29 @@ mod tests {
         let step = env.step(tensor(&[1.0, 2.0])).unwrap().observation;
         assert_eq!(values(&step), [0.5, 1.0, -0.5, 0.0, 1.0, 2.0]);
         assert!(env.observation_space().contains(&step));
+    }
+
+    #[test]
+    fn rolling_history_keeps_the_latest_frames_for_every_stack_size() {
+        for stack_size in 1..=4 {
+            let mut env = WrappedEnv::new(TestEnv::new(Config).unwrap())
+                .with_wrapper(FrameStackObservation::<TestEnv>::new(stack_size).unwrap());
+            // Reset padding repeats the reset observation across the whole initial stack.
+            let mut timeline = vec![[0.5_f32, 1.0]; stack_size];
+            let latest = |timeline: &[[f32; 2]]| timeline[timeline.len() - stack_size..].concat();
+            assert_eq!(values(&env.reset().unwrap().observation), latest(&timeline));
+            // Roll well past the history length so the oldest frame is evicted repeatedly.
+            for step in 0_u8..12 {
+                let frame = [f32::from(step) / 20.0, 1.0];
+                timeline.push(frame);
+                let observation = env.step(tensor(&frame)).unwrap().observation;
+                assert_eq!(
+                    values(&observation),
+                    latest(&timeline),
+                    "stack_size {stack_size}, step {step}"
+                );
+            }
+        }
     }
 
     #[test]
