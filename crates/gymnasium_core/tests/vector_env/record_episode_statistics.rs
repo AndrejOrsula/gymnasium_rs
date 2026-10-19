@@ -523,9 +523,93 @@ fn vector_record_episode_statistics_state_round_trip_restores_mid_episode_lane_c
     assert_eq!(original.wrapper.state(), restored.wrapper.state());
 }
 
+/// A NaN or infinite reward propagates into its lane's return (the documented accumulation rule),
+/// so the mid-episode snapshot taken after it must restore onto a fresh wrapper, and both wrappers
+/// must then report the same non-finite returns, bit for bit, at the episode end.
+#[test]
+fn vector_record_episode_statistics_state_round_trip_after_non_finite_rewards() {
+    use gymnasium_core::InfoValue;
+
+    let env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let step_return = |rewards: [f32; 2], truncated: bool| VectorStepReturn::<CounterVectorEnv> {
+        observations: Array::from_shape_vec(IxDyn(&[2, 1]), vec![0.0_f32; 2]).unwrap(),
+        rewards: rewards.to_vec(),
+        terminations: vec![false; 2],
+        truncations: vec![truncated; 2],
+        infos: VectorInfo::new(2),
+        auto_reset_mask: vec![false; 2],
+        final_observation_mask: vec![false; 2],
+        final_observations: None,
+        final_infos: VectorInfo::new(2),
+    };
+    let bits = |returns: &[f64]| {
+        returns
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+
+    let mut original: VectorRecordEpisodeStatistics<CounterVectorEnv> =
+        VectorRecordEpisodeStatistics::new();
+    for rewards in [[1.5, 2.0], [f32::NAN, f32::INFINITY]] {
+        original
+            .wrap_step_return(&env, &mut step_return(rewards, false))
+            .unwrap();
+    }
+    let snapshot = original.state();
+    assert!(snapshot.episode_returns[0].is_nan());
+    assert_eq!(snapshot.episode_returns[1], f64::INFINITY);
+    assert_eq!(
+        snapshot.episode_lengths,
+        vec![2, 2],
+        "snapshot is mid-episode"
+    );
+
+    let mut restored: VectorRecordEpisodeStatistics<CounterVectorEnv> =
+        VectorRecordEpisodeStatistics::new();
+    restored
+        .set_state(snapshot.clone())
+        .expect("a state the wrapper reached must restore");
+    assert_eq!(
+        bits(restored.episode_returns()),
+        bits(&snapshot.episode_returns)
+    );
+    assert_eq!(
+        restored.episode_lengths(),
+        snapshot.episode_lengths.as_slice()
+    );
+
+    let mut reports = Vec::new();
+    for wrapper in [&mut original, &mut restored] {
+        let mut ending = step_return([1.0, 1.0], true);
+        wrapper.wrap_step_return(&env, &mut ending).unwrap();
+        let lanes = (0..2)
+            .map(|lane| {
+                let Some(InfoValue::Map(episode)) =
+                    vector_record_episode_entry(&ending.infos, lane)
+                else {
+                    panic!("lane {lane}: expected a nested episode map");
+                };
+                let Some(InfoValue::F64(episode_return)) = episode.get("r") else {
+                    panic!("lane {lane}: expected an f64 episode return");
+                };
+                assert_eq!(episode.get("l"), Some(&InfoValue::U64(3)), "lane {lane}");
+                episode_return.to_bits()
+            })
+            .collect::<Vec<_>>();
+        reports.push(lanes);
+    }
+    assert_eq!(
+        reports[0], reports[1],
+        "reported returns diverged after the restore"
+    );
+    assert!(f64::from_bits(reports[0][0]).is_nan());
+    assert_eq!(f64::from_bits(reports[0][1]), f64::INFINITY);
+}
+
 /// Every invalid [`VectorRecordEpisodeStatisticsState`] is rejected without mutating the wrapper:
-/// internal length disagreement, non-finite returns, a zero-length lane with a non-zero return,
-/// and a lane count that disagrees with the established vector width.
+/// internal length disagreement, a zero-length lane with a non-zero or NaN return, and a lane count
+/// that disagrees with the established vector width.
 #[test]
 fn vector_record_episode_statistics_set_state_rejects_invalid_states_without_mutation() {
     use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatisticsState;
@@ -547,10 +631,10 @@ fn vector_record_episode_statistics_set_state_rejects_invalid_states_without_mut
             },
         ),
         (
-            "non-finite return",
+            "zero-length lane with a NaN return",
             VectorRecordEpisodeStatisticsState {
                 episode_returns: vec![f64::NAN, 2.0],
-                episode_lengths: vec![1, 1],
+                episode_lengths: vec![0, 1],
             },
         ),
         (
@@ -611,4 +695,39 @@ fn an_existing_episode_info_entry_is_refused_before_any_mutation() {
     assert!(error.to_string().contains("already have it"), "{error}");
     assert_eq!(wrapper.state(), before);
     assert_eq!(step.infos, infos);
+}
+
+/// A snapshot holding non-finite lane returns must survive JSON, which has no NaN or infinity:
+/// finite lanes stay numbers and non-finite ones travel as named strings.
+#[cfg(feature = "serde")]
+#[test]
+fn vector_record_episode_statistics_state_json_round_trip_keeps_non_finite_returns() {
+    use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatisticsState;
+
+    let state = VectorRecordEpisodeStatisticsState {
+        episode_returns: vec![1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+        episode_lengths: vec![1, 2, 3, 4],
+    };
+    let json = serde_json::to_string(&state).unwrap();
+    assert_eq!(
+        json,
+        r#"{"episode_returns":[1.5,"NaN","inf","-inf"],"episode_lengths":[1,2,3,4]}"#
+    );
+    let restored: VectorRecordEpisodeStatisticsState = serde_json::from_str(&json).unwrap();
+    let bits = |returns: &[f64]| {
+        returns
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bits(&restored.episode_returns),
+        bits(&state.episode_returns)
+    );
+    assert_eq!(restored.episode_lengths, state.episode_lengths);
+    let mut wrapper: VectorRecordEpisodeStatistics<CounterVectorEnv> =
+        VectorRecordEpisodeStatistics::new();
+    wrapper
+        .set_state(restored)
+        .expect("a JSON-restored snapshot must install");
 }

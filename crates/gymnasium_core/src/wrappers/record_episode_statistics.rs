@@ -22,8 +22,9 @@ use crate::{
 /// across the wrapper/vector/dataset boundary, the same bound
 /// [`SyncVectorEnv`](crate::env::SyncVectorEnv) already requires.
 /// Exhausted episode lengths return a typed error before stepping; reset clears the counters.
-/// Rewards that cannot be converted to `f64` contribute `0.0`; a floating-point NaN reward
-/// propagates to the reported return.
+/// Rewards that cannot be converted to `f64` contribute `0.0`; a floating-point NaN or infinite
+/// reward propagates to the reported return and to the [`RecordEpisodeStatistics::state`]
+/// snapshot, which [`RecordEpisodeStatistics::set_state`] restores like any other.
 #[derive(Debug)]
 pub struct RecordEpisodeStatistics<E: Env> {
     episode_return: f64,
@@ -41,7 +42,14 @@ pub struct RecordEpisodeStatistics<E: Env> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordEpisodeStatisticsState {
     /// Return accumulated so far in the current episode (the value
-    /// [`Wrapper::post_reset`] zeroes).
+    /// [`Wrapper::post_reset`] zeroes). Non-finite once a NaN or infinite reward was accumulated;
+    /// human-readable serde formats such as JSON then carry it as `"NaN"`, `"inf"` or `"-inf"`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            with = "crate::wrappers::record_episode_statistics_shared::episode_return_serde::single"
+        )
+    )]
     pub episode_return: f64,
     /// Number of steps taken so far in the current episode (the value
     /// [`Wrapper::post_reset`] zeroes).
@@ -81,21 +89,16 @@ impl<E: Env> RecordEpisodeStatistics<E> {
     }
 
     /// Restore previously snapshotted episode counters, e.g. when resuming training from a
-    /// mid-episode checkpoint.
+    /// mid-episode checkpoint. A [`Self::state`] snapshot whose return is non-finite because a
+    /// NaN or infinite reward was accumulated restores like any other.
     ///
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] instead of panicking when `state` cannot be
-    /// installed, leaving this wrapper unchanged:
-    /// - `state.episode_return` is non-finite, or
-    /// - `state.episode_length` is zero while `state.episode_return` is non-zero (a non-zero
-    ///   return can only have been accumulated across at least one counted step).
+    /// installed, leaving this wrapper unchanged: `state.episode_length` is zero while
+    /// `state.episode_return` is non-zero or NaN (such a return can only have been accumulated
+    /// across at least one counted step).
     pub fn set_state(&mut self, state: RecordEpisodeStatisticsState) -> Result<()> {
-        if !state.episode_return.is_finite() {
-            return Err(GymnasiumError::ValueError(
-                "RecordEpisodeStatistics episode return must be finite".to_string(),
-            ));
-        }
         if state.episode_length == 0 && state.episode_return != 0.0 {
             return Err(GymnasiumError::ValueError(
                 "RecordEpisodeStatistics episode length is zero but the episode return is non-zero"
@@ -427,9 +430,75 @@ mod tests {
         assert_eq!(original.state(), restored.state());
     }
 
+    /// A NaN or infinite reward propagates into the accumulated return (the documented
+    /// accumulation rule), so the mid-episode snapshot taken after it must restore, and the
+    /// restored wrapper must report the same non-finite return, bit for bit, at the episode end.
     #[cfg(feature = "ndarray")]
     #[test]
-    fn set_state_rejects_non_finite_and_incoherent_states_without_mutation() {
+    fn state_round_trip_after_a_non_finite_reward_restores_and_reports_it() {
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+        for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut original = RecordEpisodeStatistics::<TestEnv>::new();
+            for reward in [1.5_f32, poison] {
+                original.post_step(&env).expect("post_step succeeds");
+                let mut reward = reward;
+                original
+                    .wrap_reward(&env, &mut reward)
+                    .expect("wrap_reward succeeds");
+            }
+            let snapshot = original.state();
+            assert!(
+                !snapshot.episode_return.is_finite(),
+                "{poison}: the snapshot must carry the propagated non-finite return"
+            );
+            assert_eq!(snapshot.episode_length, 2, "snapshot is mid-episode");
+
+            let mut restored = RecordEpisodeStatistics::<TestEnv>::new();
+            restored
+                .set_state(snapshot.clone())
+                .unwrap_or_else(|error| {
+                    panic!("{poison}: a reachable state must restore: {error}")
+                });
+            assert_eq!(
+                restored.episode_return().to_bits(),
+                snapshot.episode_return.to_bits()
+            );
+            assert_eq!(restored.episode_length(), snapshot.episode_length);
+
+            let mut returns = Vec::new();
+            for wrapper in [&mut original, &mut restored] {
+                wrapper.post_step(&env).expect("post_step succeeds");
+                let mut step = step_return(1.0, true, false);
+                wrapper
+                    .wrap_step_return(&env, &mut step)
+                    .expect("wrap_step_return succeeds");
+                wrapper
+                    .wrap_reward(&env, &mut step.reward)
+                    .expect("wrap_reward succeeds");
+                let Some(InfoValue::Map(episode)) = step.info.get("episode") else {
+                    panic!("{poison}: expected a nested episode map");
+                };
+                let Some(InfoValue::F64(episode_return)) = episode.get("r") else {
+                    panic!("{poison}: expected an f64 episode return");
+                };
+                assert_eq!(episode.get("l"), Some(&InfoValue::U64(3)));
+                returns.push(episode_return.to_bits());
+            }
+            assert_eq!(
+                returns[0], returns[1],
+                "{poison}: reported returns diverged"
+            );
+            assert_eq!(
+                returns[0],
+                (snapshot.episode_return + 1.0).to_bits(),
+                "{poison}: the terminal return is the restored return plus this step's reward"
+            );
+        }
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn set_state_rejects_incoherent_states_without_mutation() {
         let env = TestEnv::new(TestEnvConfig).expect("env construction");
         let mut wrapper = RecordEpisodeStatistics::<TestEnv>::new();
         wrapper.post_step(&env).expect("post_step succeeds");
@@ -439,14 +508,16 @@ mod tests {
             .expect("wrap_reward succeeds");
         let before = wrapper.state();
 
+        // A zero-length episode has accumulated nothing, so any non-zero return, NaN and the
+        // infinities included, is incoherent.
         for state in [
             RecordEpisodeStatisticsState {
                 episode_return: f64::NAN,
-                episode_length: 1,
+                episode_length: 0,
             },
             RecordEpisodeStatisticsState {
                 episode_return: f64::INFINITY,
-                episode_length: 1,
+                episode_length: 0,
             },
             RecordEpisodeStatisticsState {
                 episode_return: 1.0,
@@ -478,6 +549,44 @@ mod tests {
             serde_json::from_str(&json).expect("state must deserialize");
 
         assert_eq!(state, restored, "serde round-trip must be lossless");
+        assert_eq!(json, r#"{"episode_return":-3.75,"episode_length":11}"#);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn non_finite_state_survives_a_json_round_trip() {
+        for (episode_return, encoded) in [
+            (f64::NAN, r#""NaN""#),
+            (f64::INFINITY, r#""inf""#),
+            (f64::NEG_INFINITY, r#""-inf""#),
+        ] {
+            let state = RecordEpisodeStatisticsState {
+                episode_return,
+                episode_length: 3,
+            };
+            let json = serde_json::to_string(&state).expect("state must serialize");
+            assert_eq!(
+                json,
+                format!(r#"{{"episode_return":{encoded},"episode_length":3}}"#)
+            );
+            let restored: RecordEpisodeStatisticsState =
+                serde_json::from_str(&json).expect("a non-finite return must deserialize");
+            assert_eq!(
+                restored.episode_return.to_bits(),
+                episode_return.to_bits(),
+                "{json}"
+            );
+            assert_eq!(restored.episode_length, 3);
+        }
+        let integral: RecordEpisodeStatisticsState =
+            serde_json::from_str(r#"{"episode_return":4,"episode_length":1}"#).unwrap();
+        assert_eq!(integral.episode_return, 4.0);
+        assert!(
+            serde_json::from_str::<RecordEpisodeStatisticsState>(
+                r#"{"episode_return":"nan","episode_length":1}"#
+            )
+            .is_err()
+        );
     }
 
     #[cfg(feature = "ndarray")]

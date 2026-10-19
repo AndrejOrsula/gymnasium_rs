@@ -70,8 +70,10 @@ use crate::{
 /// stacking it outside e.g.
 /// [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward) records
 /// normalized ones. Neither is more correct; the stack order chooses.
-/// Rewards that cannot be converted to `f64` contribute `0.0`; a floating-point NaN reward
-/// propagates to the reported return.
+/// Rewards that cannot be converted to `f64` contribute `0.0`; a floating-point NaN or infinite
+/// reward propagates to the reported return and to the
+/// [`VectorRecordEpisodeStatistics::state`] snapshot, which
+/// [`VectorRecordEpisodeStatistics::set_state`] restores like any other.
 #[derive(Debug)]
 pub struct VectorRecordEpisodeStatistics<V: VectorEnv> {
     /// One episode-return accumulator per lane, lazily sized to `num_envs` on first use.
@@ -91,7 +93,15 @@ pub struct VectorRecordEpisodeStatistics<V: VectorEnv> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorRecordEpisodeStatisticsState {
     /// Per-lane return accumulated so far in each lane's current episode. Empty while no
-    /// vector width has been established yet.
+    /// vector width has been established yet. A lane's return is non-finite once a NaN or
+    /// infinite reward was accumulated; human-readable serde formats such as JSON then carry
+    /// that lane's return as `"NaN"`, `"inf"` or `"-inf"`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            with = "crate::wrappers::record_episode_statistics_shared::episode_return_serde::lanes"
+        )
+    )]
     pub episode_returns: Vec<f64>,
     /// Per-lane number of steps taken so far in each lane's current episode. Empty while no
     /// vector width has been established yet.
@@ -133,7 +143,8 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
     }
 
     /// Restore previously snapshotted per-lane episode counters, e.g. when resuming training from
-    /// a mid-episode checkpoint.
+    /// a mid-episode checkpoint. A [`Self::state`] snapshot whose lane returns are non-finite
+    /// because NaN or infinite rewards were accumulated restores like any other.
     ///
     /// # Errors
     ///
@@ -141,9 +152,8 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
     /// installed, leaving this wrapper unchanged:
     /// - `state.episode_returns` and `state.episode_lengths` disagree in length (an internally
     ///   inconsistent state),
-    /// - any restored episode return is non-finite,
-    /// - a lane's episode length is zero while its episode return is non-zero (a non-zero return
-    ///   can only have been accumulated across at least one counted step), or
+    /// - a lane's episode length is zero while its episode return is non-zero or NaN (such a
+    ///   return can only have been accumulated across at least one counted step), or
     /// - this wrapper has already established a vector width (from a prior step/reset) that
     ///   differs from the state's lane count — restoring a checkpoint taken with a different
     ///   vector width would silently mis-attribute every lane's counters.
@@ -175,11 +185,6 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
             .zip(state.episode_lengths.iter())
             .enumerate()
         {
-            if !episode_return.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "VectorRecordEpisodeStatistics episode return at lane {index} must be finite"
-                )));
-            }
             if *episode_length == 0 && *episode_return != 0.0 {
                 return Err(GymnasiumError::ValueError(format!(
                     "VectorRecordEpisodeStatistics lane {index} episode length is zero but its \
