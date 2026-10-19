@@ -1,5 +1,7 @@
 //! Owned TensorLike / device-buffer contract of the native backends (ndarray, Burn, CubeCL-wgpu) plus cross-backend `from_tensor` conversion: fallible construction, metadata truthfulness, contiguity repair, and batch/split round-trips.
 
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl_runtime::runtime::Runtime;
 use std::borrow::Cow;
 use std::cell::Cell;
 
@@ -317,18 +319,21 @@ fn ndarray_to_vec_exports_noncontiguous_views_without_mutating() {
 
 #[cfg(feature = "burn")]
 #[test]
+#[allow(
+    deprecated,
+    reason = "qualify the requested Burn NdArray provider line"
+)]
 fn ranked_burn_conversions_preserve_float_dtype_and_f64_precision() {
     use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
-    type Backend = burn_ndarray::NdArray<f32>;
-    type Ranked = burn::tensor::Tensor<Backend, 1>;
-    let device = burn_ndarray::NdArrayDevice::Cpu;
+    type Ranked = burn::tensor::Tensor<1>;
+    let device = burn::tensor::Device::new(burn_ndarray::NdArrayDevice::Cpu);
     let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
     let from_helper =
-        burn_tensor_from_shape_vec_on::<f64, Backend, 1>(&[2], values.clone(), &device).unwrap();
+        burn_tensor_from_shape_vec_on::<f64, 1>(&[2], values.clone(), &device).unwrap();
     let from_trait = <Ranked as TensorLike<f64>>::from_shape_vec(&[2], values.clone()).unwrap();
     let host = BurnTensor::<f64>::from_shape_vec(&[2], values.clone()).unwrap();
-    let from_host = host.clone().into_ranked_on::<Backend, 1>(&device).unwrap();
-    let from_default = host.into_ranked::<Backend, 1>().unwrap();
+    let from_host = host.clone().into_ranked_on::<1>(&device).unwrap();
+    let from_default = host.into_ranked::<1>().unwrap();
     for tensor in [from_helper, from_trait, from_host, from_default] {
         assert_eq!(tensor.dtype(), burn::tensor::DType::F64);
         assert_eq!(
@@ -341,9 +346,13 @@ fn ranked_burn_conversions_preserve_float_dtype_and_f64_precision() {
 
 #[cfg(feature = "burn")]
 #[test]
+#[allow(
+    deprecated,
+    reason = "qualify the requested Burn NdArray provider line"
+)]
 fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
-    type Ranked = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 1>;
-    let device = burn_ndarray::NdArrayDevice::Cpu;
+    type Ranked = burn::tensor::Tensor<1>;
+    let device = burn::tensor::Device::new(burn_ndarray::NdArrayDevice::Cpu);
     let original = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
     let mut tensor = Ranked::from_data(
         burn::tensor::TensorData::new(original.clone(), [2]),
@@ -381,12 +390,15 @@ fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
 
 #[cfg(feature = "burn")]
 #[test]
+#[allow(
+    deprecated,
+    reason = "qualify the requested Burn NdArray provider line"
+)]
 fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
     use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
-    type Backend = burn_ndarray::NdArray<f32>;
-    let device = burn_ndarray::NdArrayDevice::Cpu;
+    let device = burn::tensor::Device::new(burn_ndarray::NdArrayDevice::Cpu);
     let scalar = std::panic::catch_unwind(|| {
-        burn_tensor_from_shape_vec_on::<f32, Backend, 0>(&[], vec![1.0], &device)
+        burn_tensor_from_shape_vec_on::<f32, 0>(&[], vec![1.0], &device)
     });
     assert!(
         scalar
@@ -394,32 +406,34 @@ fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
             .is_err()
     );
     let scalar = BurnTensor::<f32>::from_shape_vec(&[], vec![1.0]).unwrap();
-    assert!(scalar.into_ranked_on::<Backend, 0>(&device).is_err());
+    assert!(scalar.into_ranked_on::<0>(&device).is_err());
     assert!(matches!(
-        burn_tensor_from_shape_vec_on::<i32, Backend, 1>(&[1], vec![1], &device),
+        burn_tensor_from_shape_vec_on::<i32, 1>(&[1], vec![1], &device),
         Err(gymnasium_core::GymnasiumError::TypeError(_))
     ));
     let integers = BurnTensor::<i32>::from_shape_vec(&[1], vec![1]).unwrap();
     assert!(matches!(
-        integers.into_ranked_on::<Backend, 1>(&device),
+        integers.into_ranked_on::<1>(&device),
         Err(gymnasium_core::GymnasiumError::TypeError(_))
     ));
-    let empty =
-        burn_tensor_from_shape_vec_on::<f64, Backend, 2>(&[0, 3], Vec::new(), &device).unwrap();
+    let empty = burn_tensor_from_shape_vec_on::<f64, 2>(&[0, 3], Vec::new(), &device).unwrap();
     assert_eq!(empty.dtype(), burn::tensor::DType::F64);
     assert_eq!(
-        <burn::tensor::Tensor<Backend, 2> as TensorLike<f64>>::to_vec(&empty).unwrap(),
+        <burn::tensor::Tensor<2> as TensorLike<f64>>::to_vec(&empty).unwrap(),
         [] as [f64; 0]
     );
 }
 
 #[cfg(feature = "burn")]
 #[test]
+#[allow(
+    deprecated,
+    reason = "qualify the requested Burn NdArray provider line"
+)]
 fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
     use gymnasium_core::{BurnTensor, GymnasiumError};
-    type Backend = burn_ndarray::NdArray<f32>;
-    type Ranked = burn::tensor::Tensor<Backend, 2>;
-    let device = burn_ndarray::NdArrayDevice::Cpu;
+    type Ranked = burn::tensor::Tensor<2>;
+    let device = burn::tensor::Device::new(burn_ndarray::NdArrayDevice::Cpu);
     let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
     let tensor = Ranked::from_data(
         burn::tensor::TensorData::new(values.clone(), [1, 2]),
@@ -438,7 +452,7 @@ fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
     let legacy = BurnTensor::<f32>::from_ranked(tensor);
     assert!(matches!(legacy.to_vec(), Err(GymnasiumError::TypeError(_))));
     assert!(matches!(
-        legacy.into_ranked_on::<Backend, 2>(&device),
+        legacy.into_ranked_on::<2>(&device),
         Err(GymnasiumError::TypeError(_))
     ));
 
@@ -453,13 +467,15 @@ fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
 
 #[cfg(feature = "burn")]
 #[test]
+#[allow(
+    deprecated,
+    reason = "qualify the requested Burn NdArray provider line"
+)]
 fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
-    use burn_ndarray::NdArrayDevice;
     use gymnasium_core::burn_tensor_from_shape_vec_on;
 
     type BurnTensor = gymnasium_core::BurnTensor<f32>;
-    type BurnBackend = burn_ndarray::NdArray<f32>;
-    type RankedBurnTensor2 = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 2>;
+    type RankedBurnTensor2 = burn::tensor::Tensor<2>;
 
     let mut tensor =
         <BurnTensor as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
@@ -480,14 +496,14 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     tensor.replace_from_vec(vec![4.0, 3.0, 2.0, 1.0]).unwrap();
     assert_eq!(tensor.to_vec().unwrap(), vec![4.0, 3.0, 2.0, 1.0]);
 
-    let target_device = NdArrayDevice::Cpu;
+    let target_device = burn::tensor::Device::new(burn_ndarray::NdArrayDevice::Cpu);
     let ranked: RankedBurnTensor2 = tensor.clone().into_ranked_on(&target_device).unwrap();
     let ranked_metadata = <RankedBurnTensor2 as TensorLike<f32>>::metadata(&ranked);
     assert_eq!(ranked_metadata.backend, BackendKind::Burn);
     match ranked_metadata.device {
         DeviceKind::Provider { backend, device } => {
-            assert!(backend.contains("burn_ndarray"));
-            assert_eq!(device, "Cpu");
+            assert!(backend.contains("burn_tensor::device::Device"));
+            assert_eq!(device, "Device<NdArray(Cpu)>");
         }
         other => panic!("unexpected ranked Burn device metadata: {other:?}"),
     }
@@ -514,30 +530,22 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
         vec![1.0, 2.0, 3.0, 4.0]
     );
 
-    let explicit: RankedBurnTensor2 = burn_tensor_from_shape_vec_on::<f32, BurnBackend, 2>(
-        &[2, 1],
-        vec![5.0, 6.0],
-        &target_device,
-    )
-    .unwrap();
+    let explicit: RankedBurnTensor2 =
+        burn_tensor_from_shape_vec_on::<f32, 2>(&[2, 1], vec![5.0, 6.0], &target_device).unwrap();
     assert_eq!(
         <RankedBurnTensor2 as TensorLike<f32>>::to_vec(&explicit).unwrap(),
         vec![5.0, 6.0]
     );
 
-    let wrong_rank =
-        burn_tensor_from_shape_vec_on::<f32, BurnBackend, 2>(&[2], vec![1.0, 2.0], &target_device);
+    let wrong_rank = burn_tensor_from_shape_vec_on::<f32, 2>(&[2], vec![1.0, 2.0], &target_device);
     let error = match wrong_rank {
         Ok(_) => panic!("wrong-rank explicit Burn construction should fail"),
         Err(error) => error.to_string(),
     };
     assert!(error.contains("rank 2"));
 
-    let wrong_len = burn_tensor_from_shape_vec_on::<f32, BurnBackend, 2>(
-        &[2, 2],
-        vec![1.0, 2.0, 3.0],
-        &target_device,
-    );
+    let wrong_len =
+        burn_tensor_from_shape_vec_on::<f32, 2>(&[2, 2], vec![1.0, 2.0, 3.0], &target_device);
     let error = match wrong_len {
         Ok(_) => panic!("wrong-length explicit Burn construction should fail"),
         Err(error) => error.to_string(),
@@ -634,7 +642,7 @@ fn cubecl_wgpu_buffer_metadata_and_expect_are_truthful() {
     use gymnasium_core::{BackendKind, CubeClWgpuBuffer, DeviceDType, DeviceKind, GymnasiumError};
 
     let device = WgpuDevice::default();
-    let client = WgpuRuntime::client(&device);
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&device);
     let n = 3usize;
     let handle = client.create_from_slice(u32::as_bytes(&vec![7u32; n]));
     // SAFETY: `handle` was allocated directly above by the client for `device`.
@@ -673,7 +681,11 @@ fn cubecl_wgpu_buffer_metadata_and_expect_are_truthful() {
     assert!(dtype_error.to_string().contains("dtype"));
 
     let device_error = buffer
-        .expect(&[n], DeviceDType::U32, &WgpuDevice::Cpu)
+        .expect(
+            &[n],
+            DeviceDType::U32,
+            &WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::Cpu),
+        )
         .expect_err("wrong device must fail expect()");
     assert!(matches!(device_error, GymnasiumError::ValueError(_)));
     assert!(device_error.to_string().contains("device"));

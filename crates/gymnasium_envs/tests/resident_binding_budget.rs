@@ -9,6 +9,7 @@
 //! every compiled kernel.
 #![cfg(feature = "cubecl-wgpu")]
 
+use cubecl_runtime::runtime::Runtime;
 use std::collections::BTreeMap;
 
 use cubecl::config::compilation::CompilationLogLevel;
@@ -68,7 +69,7 @@ fn drive_continuous<E: ResidentContinuousEnv>() {
             .expect("valid resident step");
     }
     let obs = env.obs_packed_buffer().expect("resident observations");
-    let client = cubecl::wgpu::WgpuRuntime::client(obs.device());
+    let client = cubecl::wgpu::WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(obs.device());
     client.read_one_unchecked(obs.into_handle());
 }
 
@@ -78,7 +79,7 @@ fn drive_discrete<E: gymnasium_envs::ResidentDiscreteEnv>() {
     for _ in 0..STEPS {
         let actions = vec![0u32; LANES];
         let device = E::device(&env).clone();
-        let client = cubecl::wgpu::WgpuRuntime::client(&device);
+        let client = cubecl::wgpu::WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&device);
         // SAFETY: upload and lease have the same device, shape and dtype.
         let action = unsafe {
             gymnasium_core::CubeClBuffer::try_from_handle(
@@ -92,7 +93,7 @@ fn drive_discrete<E: gymnasium_envs::ResidentDiscreteEnv>() {
         env.step_device(action).expect("valid resident step");
     }
     let obs = env.obs_packed_buffer().expect("resident observations");
-    let client = cubecl::wgpu::WgpuRuntime::client(obs.device());
+    let client = cubecl::wgpu::WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(obs.device());
     client.read_one_unchecked(obs.into_handle());
 }
 
@@ -148,9 +149,17 @@ fn every_resident_pipeline_fits_the_default_webgpu_storage_buffer_budget() {
     std::fs::remove_file(&log_path).expect("remove the compilation log");
     let counts = storage_bindings(&log);
     println!("resident storage bindings: {counts:?}");
+    // CubeCL 0.11 names each specialization `<kernel>_<8 hex digits>`. Keep the full names
+    // in `counts`: every specialization still receives its own binding-budget check below.
     for kernel in EXPECTED_KERNELS {
         assert!(
-            counts.contains_key(*kernel),
+            counts.keys().any(|name| {
+                name.strip_prefix(*kernel)
+                    .and_then(|suffix| suffix.strip_prefix('_'))
+                    .is_some_and(|suffix| {
+                        suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            }),
             "{kernel} was never compiled; compiled kernels: {counts:?}"
         );
     }

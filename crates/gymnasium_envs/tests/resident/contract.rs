@@ -2,6 +2,7 @@
 
 use super::Rt;
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::MutationDisposition;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
 use gymnasium_envs::{

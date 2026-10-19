@@ -9,7 +9,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::stream_id::StreamId;
+use cubecl_environment::stream::StreamId;
 use gymnasium_core::{CubeClBackend, DeviceDType, GymnasiumError, GymnasiumResult};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -20,25 +20,22 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 ///
 /// CubeCL's `client` is synchronous and infallible by signature but may panic; callers that need
 /// a typed error wrap the acquisition in [`catch_provider_panic`], exactly as before.
-pub(crate) fn runtime_client<R: CubeClBackend>(device: &R::Device) -> ComputeClient<R> {
+pub(crate) fn runtime_client<R: CubeClBackend>(device: &R::Device) -> Client {
     R::client(device)
 }
 
 /// The runtime client for `device`, queuing all of its work on `stream`.
 ///
 /// Each resident environment queues everything on the stream it was built on, whatever thread
-/// it is driven from. CubeCL 0.10 otherwise queues on one stream per calling thread, each with its
+/// it is driven from. CubeCL 0.11 otherwise queues on one stream per calling thread, each with its
 /// own memory pool, and a queued task does not keep the memory it binds reserved: an environment
 /// moved to another thread (an async door resuming elsewhere, a worker pool) could free a buffer
 /// its still-unsubmitted step reads, and work on the buffer's home stream could reuse and rewrite
 /// that memory first. On one stream every free is ordered after the work queued before it.
-pub(crate) fn stream_client<R: CubeClBackend>(
-    device: &R::Device,
-    stream: StreamId,
-) -> ComputeClient<R> {
+pub(crate) fn stream_client<R: CubeClBackend>(device: &R::Device, stream: StreamId) -> Client {
     let mut client = runtime_client::<R>(device);
-    // SAFETY: CubeCL 0.10 reads the pinned id only where it would otherwise read
-    // `StreamId::current()` to choose the stream a client call queues on (`client.rs:85`); every
+    // SAFETY: CubeCL 0.11 reads the pinned id only where it would otherwise read
+    // `StreamId::current()` to choose the stream a client call queues on (`Client::stream_id`); every
     // server call takes that id explicitly. The device channel also forwards the calling thread's
     // id to its device thread, but no server code reads it there: neither the WGPU nor the CPU
     // server, nor the shared multi-stream scheduler, calls `StreamId::current()`. The one client
@@ -53,7 +50,7 @@ pub(crate) fn stream_client<R: CubeClBackend>(
 /// typed provider error. All resident configuration checks must happen before entering this
 /// wrapper so malformed dimensions never acquire a runtime or allocate provider memory.
 ///
-/// CubeCL 0.10 does not expose fallible `client`, `empty`, or `create_from_slice` operations. This
+/// CubeCL 0.11 does not expose fallible `client`, `empty`, or `create_from_slice` operations. This
 /// wrapper contains Rust panics from those calls on either supported CubeCL backend; a process
 /// abort/SIGSEGV, a panic in foreign code, or an asynchronous device failure remains
 /// provider-owned and cannot be made fallible here.
@@ -74,7 +71,7 @@ pub(crate) fn catch_provider_panic<T>(
 /// family launches (through `family::bind`), the device-action validation kernels and
 /// `cart_pole_cubecl`'s host-state physics all route here.
 ///
-/// CubeCL's `ArrayArg::from_raw_parts` trusts the length it is given; this checks it against the
+/// CubeCL's `BufferArg::from_raw_parts` trusts the length it is given; this checks it against the
 /// byte extent the handle itself records, so a wrong extent fails as a Rust panic, which callers
 /// inside [`catch_provider_panic`] report as a provider failure, rather than as an out-of-bounds
 /// kernel access.
@@ -82,10 +79,7 @@ pub(crate) fn catch_provider_panic<T>(
 /// # Panics
 ///
 /// Panics if `elements` values of `E` do not fit in `handle`'s in-use bytes.
-pub(crate) fn kernel_array<E: CubePrimitive, R: Runtime>(
-    handle: Handle,
-    elements: usize,
-) -> ArrayArg<R> {
+pub(crate) fn kernel_array<E: CubePrimitive>(handle: Handle, elements: usize) -> BufferArg {
     let available = handle.size_in_used();
     let fits = elements
         .checked_mul(size_of::<E>())
@@ -100,7 +94,7 @@ pub(crate) fn kernel_array<E: CubePrimitive, R: Runtime>(
     // assertion above proved `elements · size_of::<E>()` bytes fit in `Handle::size_in_used`, the
     // handle's own extent after any sub-allocation offsets, and the kernel reads the array as `E`
     // values, so every index below `elements` is in bounds.
-    unsafe { ArrayArg::from_raw_parts(handle, elements) }
+    unsafe { BufferArg::from_raw_parts(handle, elements) }
 }
 
 /// Check an allocation's byte extent before the provider runtime is acquired.
@@ -212,11 +206,7 @@ pub(crate) fn cube_grid(num_cubes: u32) -> CubeCount {
 /// A runtime that reports host CPU cores (CubeCL CPU) gets a different shape; see
 /// [`cpu_launch_dims`]. Only the launch shape differs: every kernel guards
 /// `ABSOLUTE_POS < len` and computes each element independently.
-pub(crate) fn launch_dims<R: Runtime>(
-    client: &ComputeClient<R>,
-    count: u32,
-    block: u32,
-) -> (CubeCount, CubeDim) {
+pub(crate) fn launch_dims(client: &Client, count: u32, block: u32) -> (CubeCount, CubeDim) {
     if let Some(cores) = client.properties().hardware.num_cpu_cores {
         return cpu_launch_dims(count, cores);
     }
@@ -256,11 +246,7 @@ pub(crate) const fn fold_seed(seed: u64) -> u32 {
 /// starts all-1s (`value = 1`, so the very first step is an all-lanes autoreset),
 /// `episode`/`step_count`/`pipe_serial` start all-0s (`value = 0`). Used by every resident env's
 /// `new()`, `reset()` / `reset_device()` (and Flappy's `reset_env()`).
-pub(crate) fn fresh_u32_flag_buffer<R: Runtime>(
-    client: &ComputeClient<R>,
-    num_envs: usize,
-    value: u32,
-) -> Handle {
+pub(crate) fn fresh_u32_flag_buffer(client: &Client, num_envs: usize, value: u32) -> Handle {
     let flags: Vec<u32> = vec![value; num_envs];
     client.create_from_slice(u32::as_bytes(&flags))
 }
@@ -271,6 +257,7 @@ mod tests {
         catch_provider_panic, cpu_launch_dims, cube_grid, fold_seed, kernel_array, runtime_client,
     };
     use cubecl::prelude::*;
+    use cubecl_runtime::runtime::Runtime;
 
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
@@ -286,9 +273,9 @@ mod tests {
         let refused = |elements: usize, wide: bool| {
             catch_provider_panic("kernel_array test", || {
                 if wide {
-                    let _ = kernel_array::<f64, Rt>(handle.clone(), elements);
+                    let _ = kernel_array::<f64>(handle.clone(), elements);
                 } else {
-                    let _ = kernel_array::<u32, Rt>(handle.clone(), elements);
+                    let _ = kernel_array::<u32>(handle.clone(), elements);
                 }
                 Ok(())
             })

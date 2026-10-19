@@ -7,6 +7,7 @@
 //! falls back to synchronous device reads.
 #![cfg(all(feature = "cubecl-wgpu", target_arch = "wasm32", target_os = "unknown"))]
 
+use cubecl_runtime::runtime::Runtime;
 use std::task::{Context, Poll, Waker};
 
 use cubecl::{
@@ -46,7 +47,7 @@ struct StepDigest {
 }
 
 async fn read_values<T: CubeElement>(buffer: &CubeClWgpuBuffer) -> Vec<T> {
-    let client = WgpuRuntime::client(buffer.device());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(buffer.device());
     let mut results = client
         .read_async(vec![buffer.as_handle().clone()])
         .await
@@ -142,7 +143,7 @@ fn u32_lease(
         device, &metadata_device,
         "test lease must retain its actual origin"
     );
-    let client = WgpuRuntime::client(device);
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device);
     let handle = client.create_from_slice(u32::as_bytes(values));
     // SAFETY: the handle is allocated by `device`, whose identity matches the recorded selector.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, metadata_device) }
@@ -160,7 +161,7 @@ fn f32_lease(
         device, &metadata_device,
         "test lease must retain its actual origin"
     );
-    let client = WgpuRuntime::client(device);
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device);
     let handle = client.create_from_slice(f32::as_bytes(values));
     // SAFETY: the handle is allocated by `device`, whose identity matches the recorded selector.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, metadata_device) }

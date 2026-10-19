@@ -4,6 +4,7 @@
 
 use super::Rt;
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
 use gymnasium_envs::{ResidentContinuousEnv, ResidentMountainCarContinuous};
 
@@ -64,7 +65,7 @@ fn read_lease_u32(lease: GymnasiumResult<Lease>) -> Vec<u32> {
 }
 
 /// A typed `[N, ACT_DIM]` `f32` force lease over freshly uploaded host values.
-fn force(client: &ComputeClient<Rt>, values: &[f32]) -> Lease {
+fn force(client: &Client, values: &[f32]) -> Lease {
     let n = values.len() / MountainCar::ACT_DIM;
     // SAFETY: the handle is allocated here by the default client, whose selector is
     // `Dev::default()`.

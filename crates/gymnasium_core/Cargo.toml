@@ -29,11 +29,12 @@ arrow-ipc = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
 burn = { workspace = true, optional = true }
 cubecl = { workspace = true, optional = true }
+cubecl-runtime = { workspace = true, optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 # Browser entropy is explicit; WASI and native targets keep their own backends.
 getrandom = { workspace = true, features = ["wasm_js"] }
-# CubeCL 0.10 omits this feature from its browser runtime dependency graph.
+# Keep CubeCL serialization explicit in the browser runtime dependency graph.
 cubecl-common = { workspace = true, optional = true, features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -55,12 +56,12 @@ numpy = ["python", "dep:numpy"]
 # Dataset and Arrow remain off the default environment stepping path.
 dataset = ["serde", "dep:serde_json"]
 arrow = ["dataset", "dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema"]
-burn = ["dep:burn"]
+burn = ["dep:burn", "burn/ndarray"]
 # Opt-in CubeCL wgpu (GPU) runtime — the f32 on-device env path.
-cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu", "dep:cubecl-common", "dep:serde_json"]
-# Opt-in CubeCL CPU runtime: the same on-device kernels JIT-compiled through MLIR/LLVM for host
+cubecl-wgpu = ["dep:cubecl", "dep:cubecl-runtime", "cubecl/wgpu", "dep:cubecl-common", "dep:serde_json"]
+# Opt-in CubeCL CPU runtime: the same on-device kernels JIT-compiled through LLVM for host
 # threads. Native targets only; `tracel-llvm` fetches its LLVM bundle at build time.
-cubecl-cpu = ["dep:cubecl", "cubecl/cpu"]
+cubecl-cpu = ["dep:cubecl", "dep:cubecl-runtime", "cubecl/cpu"]
 serde = ["dep:serde"]
 
 # docs.rs builds without network access, and `cubecl-cpu` fetches its LLVM bundle at build

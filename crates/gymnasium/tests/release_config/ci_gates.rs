@@ -439,7 +439,7 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
 
     for required in [
         "python:3.10.21-bookworm@sha256:94c362db08c5b38857943d31b10558ff1856e918605c474d205d72a534929d4e",
-        "rust:1.92.0-bookworm@sha256:e90e846de4124376164ddfbaab4b0774c7bdeef5e738866295e5a90a34a307a2",
+        "rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1",
         "gymnasium==${GYMNASIUM_VERSION}",
         "numpy==${NUMPY_VERSION}",
         "maturin==${MATURIN_VERSION}",

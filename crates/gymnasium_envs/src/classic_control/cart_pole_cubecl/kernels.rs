@@ -25,16 +25,16 @@ pub(super) const CARTPOLE_CUBE_BLOCK: u32 = 64;
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 pub(super) fn cartpole_step_kernel(
-    in_x: &Array<f64>,
-    in_x_dot: &Array<f64>,
-    in_theta: &Array<f64>,
-    in_theta_dot: &Array<f64>,
-    in_action: &Array<u32>,
-    params: &Array<f64>,
-    out_x: &mut Array<f64>,
-    out_x_dot: &mut Array<f64>,
-    out_theta: &mut Array<f64>,
-    out_theta_dot: &mut Array<f64>,
+    in_x: &[f64],
+    in_x_dot: &[f64],
+    in_theta: &[f64],
+    in_theta_dot: &[f64],
+    in_action: &[u32],
+    params: &[f64],
+    out_x: &mut [f64],
+    out_x_dot: &mut [f64],
+    out_theta: &mut [f64],
+    out_theta_dot: &mut [f64],
 ) {
     // Tiled launch: ABSOLUTE_POS is the global lane index across the CubeCount
     // grid; lanes past num_envs (the block remainder) are guarded out.
@@ -84,16 +84,16 @@ pub(super) fn cartpole_step_kernel(
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 pub(super) fn cartpole_step_kernel_f32(
-    in_x: &Array<f32>,
-    in_x_dot: &Array<f32>,
-    in_theta: &Array<f32>,
-    in_theta_dot: &Array<f32>,
-    in_action: &Array<u32>,
-    params: &Array<f32>,
-    out_x: &mut Array<f32>,
-    out_x_dot: &mut Array<f32>,
-    out_theta: &mut Array<f32>,
-    out_theta_dot: &mut Array<f32>,
+    in_x: &[f32],
+    in_x_dot: &[f32],
+    in_theta: &[f32],
+    in_theta_dot: &[f32],
+    in_action: &[u32],
+    params: &[f32],
+    out_x: &mut [f32],
+    out_x_dot: &mut [f32],
+    out_theta: &mut [f32],
+    out_theta_dot: &mut [f32],
 ) {
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
@@ -140,14 +140,14 @@ pub(super) fn cartpole_step_kernel_f32(
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 pub(super) fn cartpole_autoreset_step(
-    in_state: &Array<f32>,
-    in_action: &Array<u32>,
+    in_state: &[f32],
+    in_action: &[u32],
     seed: u32,
-    counters: &mut Array<u32>,
-    params: &Array<f32>,
-    out_state: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
+    counters: &mut [u32],
+    params: &[f32],
+    out_state: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
 ) {
     // `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at
     // `state[i*4 + d]`, d = 0:x, 1:x_dot, 2:theta, 3:theta_dot). `in_action` is `[N]`,
@@ -228,7 +228,7 @@ pub(super) fn cartpole_autoreset_step(
 /// launch grids over those elements, so the guard is on `in_state.len()`.
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
-pub(super) fn pack_obs(in_state: &Array<f32>, out: &mut Array<f32>) {
+pub(super) fn pack_obs(in_state: &[f32], out: &mut [f32]) {
     if ABSOLUTE_POS < in_state.len() {
         let i = ABSOLUTE_POS;
         out[i] = in_state[i];
@@ -262,9 +262,9 @@ pub(super) fn pack_obs(in_state: &Array<f32>, out: &mut Array<f32>) {
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
 pub(super) fn render_pixels(
-    in_state: &Array<f32>,
-    params: &Array<f32>,
-    out: &mut Array<f32>,
+    in_state: &[f32],
+    params: &[f32],
+    out: &mut [f32],
     #[comptime] row_per_unit: bool,
 ) {
     let span = comptime![if row_per_unit { 16usize } else { 1usize }];
@@ -347,11 +347,7 @@ pub(super) fn render_pixels(
 /// split. Launch it over `N·C·H·W` units. Test-only; production launches `render_pixels`.
 #[cfg(all(test, any(feature = "cubecl-cpu", feature = "cubecl-wgpu")))]
 #[cube(launch)]
-pub(super) fn render_pixels_reference(
-    in_state: &Array<f32>,
-    params: &Array<f32>,
-    out: &mut Array<f32>,
-) {
+pub(super) fn render_pixels_reference(in_state: &[f32], params: &[f32], out: &mut [f32]) {
     if ABSOLUTE_POS < out.len() {
         let idx = ABSOLUTE_POS;
         let w = 16usize;

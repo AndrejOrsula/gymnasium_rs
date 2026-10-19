@@ -631,7 +631,7 @@ pub trait ResidentPixelEnv {
     ///
     /// Existing third-party implementors default to a typed unsupported-capability
     /// error. There is no synchronous fallback and no `Send` guarantee on the future.
-    /// CubeCL 0.10 can still abort WASM on provider mapping/device-loss failures;
+    /// CubeCL 0.11 can still abort WASM on provider mapping/device-loss failures;
     /// this API does not claim to contain those upstream aborts.
     fn step_device_async(
         &mut self,
@@ -866,6 +866,7 @@ pub trait ResidentContinuousEnv {
         let buffer = self.obs_packed_buffer()?;
         let values = read_lease_f32(&buffer, &shape, self.device(), "observation")?;
         #[allow(
+            unknown_lints,
             clippy::chunks_exact_to_as_chunks,
             reason = "a generic associated constant cannot size `as_chunks`"
         )]
@@ -959,7 +960,7 @@ pub trait ResidentContinuousEnv {
     ///
     /// Existing third-party implementors default to a typed unsupported-capability
     /// error. There is no synchronous fallback and no `Send` guarantee on the future.
-    /// CubeCL 0.10 can still abort WASM on provider mapping/device-loss failures;
+    /// CubeCL 0.11 can still abort WASM on provider mapping/device-loss failures;
     /// this API does not claim to contain those upstream aborts.
     fn step_device_async(
         &mut self,

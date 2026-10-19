@@ -7,6 +7,7 @@
 use super::Rt;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, EnvParams, GymnasiumResult};
 use gymnasium_envs::classic_control::acrobot_params::{ACROBOT_PARAM_COUNT, AcrobotParams};
 use gymnasium_envs::classic_control::mountain_car_continuous_params::{
@@ -52,7 +53,7 @@ type Pendulum = ResidentPendulum<Rt>;
 type MountainCar = ResidentMountainCarContinuous<Rt>;
 type PointMass = ResidentPointMass<Rt>;
 
-fn client() -> ComputeClient<Rt> {
+fn client() -> Client {
     Rt::client(&Dev::default())
 }
 

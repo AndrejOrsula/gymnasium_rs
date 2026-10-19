@@ -699,7 +699,7 @@ mod tests {
             .spawn(move || {
                 let _requests = request_rx;
                 let _responses = response_tx;
-                let _ = release_rx.recv_timeout(Duration::from_secs(3600));
+                let _ = release_rx.recv_timeout(Duration::from_hours(1));
             })
             .unwrap();
         let protocol = ThreadProtocol::new(

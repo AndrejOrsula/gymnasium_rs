@@ -92,14 +92,14 @@ const _: () = assert!(super::pendulum::PENDULUM_MAX_EPISODE_STEPS <= u32::MAX as
     reason = "a CubeCL kernel binds each buffer as its own argument, and its literals mirror the host oracle's digits"
 )]
 fn pendulum_autoreset_step(
-    in_state: &Array<f32>,
-    in_action: &Array<f32>,
+    in_state: &[f32],
+    in_action: &[f32],
     seed: u32,
-    counters: &mut Array<u32>,
-    params: &Array<f32>,
-    out_state: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
+    counters: &mut [u32],
+    params: &[f32],
+    out_state: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
 ) {
     // `in_state`/`out_state` are packed `[N, 2]` lane-major (lane `i`'s dims at
     // `state[i*2 + d]`, d = 0:theta, 1:theta_dot). `in_action` is `[N]`, so its len is N —
@@ -180,7 +180,7 @@ fn pendulum_autoreset_step(
 /// Pack the resident state into one row-major `[N, 3]` obs buffer `[cos θ, sin θ, θ̇]` (the
 /// gymnasium Pendulum observation), entirely on-device — the obs `Handle` a policy net wraps.
 #[cube(launch)]
-fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
+fn pack_obs_pendulum(state: &[f32], out: &mut [f32]) {
     // `state` is packed `[N, 2]` lane-major: lane `i`'s dims at `state[i*2 + d]`,
     // d = 0:theta, 1:theta_dot. The launch grids over the N obs rows, so the guard is on
     // `out.len() / 3 == N` — expressed via the packed-state length `state.len() / 2 == N`.
@@ -320,7 +320,7 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
 
     /// Give one lane its own level, leaving every other lane untouched.
     ///
-    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// CubeCL 0.11 exposes no sub-range device write through `Client`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     ///
@@ -498,13 +498,13 @@ impl<R: CubeClBackend> ResidentFamily for ResidentPendulum<R> {
         <Self as ResidentContinuousEnv<R>>::OBS_DIM,
         "Pendulum observation",
     )];
-    const STEP: StepKernel<R> = pendulum_autoreset_step::launch::<R>;
-    const BOUNDARY: Boundary<R> = Boundary::TimeLimit;
-    const OBSERVATION: OutputPass<R> = OutputPass {
+    const STEP: StepKernel = pendulum_autoreset_step::launch;
+    const BOUNDARY: Boundary = Boundary::TimeLimit;
+    const OBSERVATION: OutputPass = OutputPass {
         label: "Pendulum observation allocation and pack",
         row: &[<Self as ResidentContinuousEnv<R>>::OBS_DIM],
         launch: OutputLaunch::Pack {
-            kernel: pack_obs_pendulum::launch::<R>,
+            kernel: pack_obs_pendulum::launch,
             units_per_lane: 1,
         },
     };
@@ -594,7 +594,7 @@ mod tests {
     type TestEnv = ResidentPendulum<Rt>;
 
     /// Read a `[len]`/`[N, D]` f32 device lease back to the host.
-    fn read_f32(client: &ComputeClient<Rt>, lease: GymnasiumResult<Lease>) -> Vec<f32> {
+    fn read_f32(client: &Client, lease: GymnasiumResult<Lease>) -> Vec<f32> {
         f32::from_bytes(
             &client.read_one_unchecked(lease.expect("typed resident lease").into_handle()),
         )

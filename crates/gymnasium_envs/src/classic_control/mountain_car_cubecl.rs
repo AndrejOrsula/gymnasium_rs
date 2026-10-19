@@ -72,14 +72,14 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentMountainCar<R> {
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 fn mc_autoreset_step(
-    in_state: &Array<f32>,
-    in_action: &Array<u32>,
+    in_state: &[f32],
+    in_action: &[u32],
     seed: u32,
-    counters: &mut Array<u32>,
-    params: &Array<f32>,
-    out_state: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
+    counters: &mut [u32],
+    params: &[f32],
+    out_state: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
 ) {
     if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
@@ -146,7 +146,7 @@ fn mc_autoreset_step(
 
 /// Copy the packed `[N, 2]` state into a FRESH `[N, 2]` observation buffer, on-device.
 #[cube(launch)]
-fn pack_obs_mc(state: &Array<f32>, out: &mut Array<f32>) {
+fn pack_obs_mc(state: &[f32], out: &mut [f32]) {
     if ABSOLUTE_POS < state.len() / 2 {
         let i = ABSOLUTE_POS * 2;
         out[i] = state[i];
@@ -162,13 +162,13 @@ fn pack_obs_mc(state: &Array<f32>, out: &mut Array<f32>) {
 /// eight storage buffers.
 #[cube(launch)]
 fn classify_and_pack_mc(
-    state: &Array<f32>,
-    done: &Array<u32>,
-    counters: &Array<u32>,
-    params: &Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_truncated: &mut Array<u32>,
-    out_obs: &mut Array<f32>,
+    state: &[f32],
+    done: &[u32],
+    counters: &[u32],
+    params: &[f32],
+    out_terminated: &mut [u32],
+    out_truncated: &mut [u32],
+    out_obs: &mut [f32],
 ) {
     if ABSOLUTE_POS < done.len() {
         let i = ABSOLUTE_POS;
@@ -337,7 +337,7 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
 
     /// Give one lane its own level, leaving every other lane untouched.
     ///
-    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// CubeCL 0.11 exposes no sub-range device write through `Client`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     ///
@@ -503,16 +503,16 @@ impl<R: CubeClBackend> ResidentFamily for ResidentMountainCar<R> {
         <Self as ResidentDiscreteEnv<R>>::OBS_DIM,
         "MountainCar observation",
     )];
-    const STEP: StepKernel<R> = mc_autoreset_step::launch::<R>;
-    const BOUNDARY: Boundary<R> = Boundary::Classified {
+    const STEP: StepKernel = mc_autoreset_step::launch;
+    const BOUNDARY: Boundary = Boundary::Classified {
         label: "MountainCar boundary classification and observation pack",
-        kernel: Classifier::WithParams(classify_and_pack_mc::launch::<R>),
+        kernel: Classifier::WithParams(classify_and_pack_mc::launch),
     };
-    const OBSERVATION: OutputPass<R> = OutputPass {
+    const OBSERVATION: OutputPass = OutputPass {
         label: "MountainCar observation pack",
         row: &[<Self as ResidentDiscreteEnv<R>>::OBS_DIM],
         launch: OutputLaunch::Pack {
-            kernel: pack_obs_mc::launch::<R>,
+            kernel: pack_obs_mc::launch,
             units_per_lane: 1,
         },
     };

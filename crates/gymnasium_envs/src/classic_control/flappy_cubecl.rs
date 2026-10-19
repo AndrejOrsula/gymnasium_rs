@@ -38,6 +38,7 @@ impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentFlappy<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "Flappy scene state")?;
         #[allow(
+            unknown_lints,
             clippy::chunks_exact_to_as_chunks,
             reason = "a generic type's associated constant cannot size `as_chunks`"
         )]
@@ -105,14 +106,14 @@ use super::resident::{
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 fn flappy_autoreset_step(
-    in_state: &Array<f32>,
-    in_action: &Array<u32>,
+    in_state: &[f32],
+    in_action: &[u32],
     seed: u32,
-    counters: &mut Array<u32>,
-    params: &Array<f32>,
-    out_state: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
+    counters: &mut [u32],
+    params: &[f32],
+    out_state: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
 ) {
     // `in_action` is `[N]`, so its len is N — the correct loop bound now that state is 4·N long.
     if ABSOLUTE_POS < in_action.len() {
@@ -208,7 +209,7 @@ fn flappy_autoreset_step(
 /// `in_state` is packed `[N, 4]` lane-major (see [`flappy_autoreset_step()`]'s doc for the field
 /// order); `bird_vy` (d=1) isn't needed for rendering.
 #[cube(launch)]
-fn render_flappy(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32>) {
+fn render_flappy(in_state: &[f32], params: &[f32], out: &mut [f32]) {
     if ABSOLUTE_POS < out.len() {
         let idx = ABSOLUTE_POS;
         let w = 16usize;
@@ -378,7 +379,7 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
 
     /// Give one lane its own level, leaving every other lane untouched.
     ///
-    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// CubeCL 0.11 exposes no sub-range device write through `Client`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     ///
@@ -538,18 +539,18 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentFlappy<R> {
 
 /// Draw `render_flappy` with one output pixel per unit.
 fn launch_render<R: CubeClBackend>(
-    client: &ComputeClient<R>,
+    client: &Client,
     num_envs: usize,
-    state: ArrayArg<R>,
-    params: ArrayArg<R>,
-    out: ArrayArg<R>,
+    state: BufferArg,
+    params: BufferArg,
+    out: BufferArg,
 ) {
     let pixels = num_envs
         * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_C
         * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_H
         * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_W;
     let (cubes, dim) = launch_dims(client, pixels as u32, RESIDENT_CUBE_BLOCK);
-    render_flappy::launch::<R>(client, cubes, dim, state, params, out);
+    render_flappy::launch(client, cubes, dim, state, params, out);
 }
 
 /// The resident Flappy's kernels and layout: a packed `[N, OBS_DIM]` state, the episode counter
@@ -570,9 +571,9 @@ impl<R: CubeClBackend> ResidentFamily for ResidentFlappy<R> {
             * <Self as ResidentPixelEnv<R>>::RENDER_W,
         "Flappy render",
     )];
-    const STEP: StepKernel<R> = flappy_autoreset_step::launch::<R>;
-    const BOUNDARY: Boundary<R> = Boundary::Terminal;
-    const OBSERVATION: OutputPass<R> = OutputPass {
+    const STEP: StepKernel = flappy_autoreset_step::launch;
+    const BOUNDARY: Boundary = Boundary::Terminal;
+    const OBSERVATION: OutputPass = OutputPass {
         label: "Flappy render allocation and launch",
         row: &[
             <Self as ResidentPixelEnv<R>>::RENDER_C,
@@ -655,6 +656,7 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
 mod tests {
     use super::*;
     use crate::classic_control::FlappyState;
+    use cubecl_runtime::runtime::Runtime;
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]

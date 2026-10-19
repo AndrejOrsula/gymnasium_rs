@@ -7,6 +7,7 @@
 //! operation would flip a pixel.
 
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::EnvParams;
 
 use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams, IDX_LENGTH};
@@ -210,11 +211,7 @@ fn scenario(num_envs: usize, offset: usize, seed: u64) -> (Vec<f32>, Vec<f32>) {
 /// Render `state`/`params` through the reference and through `render_pixels` in each unit shape
 /// on runtime `R`, with the production launch shapes. Returns the raw output bytes of
 /// `(reference, [one pixel per unit, one row per unit])`.
-fn render_all<R: Runtime>(
-    client: &ComputeClient<R>,
-    state: &[f32],
-    params: &[f32],
-) -> (Vec<u8>, [Vec<u8>; 2]) {
+fn render_all(client: &Client, state: &[f32], params: &[f32]) -> (Vec<u8>, [Vec<u8>; 2]) {
     let num_envs = state.len() / OBS_DIM;
     let elems = num_envs * PIXELS_PER_LANE;
     let bytes = elems * size_of::<f32>();
@@ -226,13 +223,13 @@ fn render_all<R: Runtime>(
     // SAFETY: every handle was allocated by `client` with exactly the element counts passed
     // here, the kernels length-guard their units, and no launch aliases an input with its output.
     unsafe {
-        render_pixels_reference::launch::<R>(
+        render_pixels_reference::launch(
             client,
             cubes,
             dim,
-            ArrayArg::from_raw_parts(state_h.clone(), state.len()),
-            ArrayArg::from_raw_parts(params_h.clone(), params.len()),
-            ArrayArg::from_raw_parts(ref_out.clone(), elems),
+            BufferArg::from_raw_parts(state_h.clone(), state.len()),
+            BufferArg::from_raw_parts(params_h.clone(), params.len()),
+            BufferArg::from_raw_parts(ref_out.clone(), elems),
         );
     }
     let shapes = [false, true].map(|row_per_unit| {
@@ -245,13 +242,13 @@ fn render_all<R: Runtime>(
         let (cubes, dim) = launch_dims(client, units as u32, CARTPOLE_CUBE_BLOCK);
         // SAFETY: as for the reference launch above.
         unsafe {
-            render_pixels::launch::<R>(
+            render_pixels::launch(
                 client,
                 cubes,
                 dim,
-                ArrayArg::from_raw_parts(state_h.clone(), state.len()),
-                ArrayArg::from_raw_parts(params_h.clone(), params.len()),
-                ArrayArg::from_raw_parts(out.clone(), elems),
+                BufferArg::from_raw_parts(state_h.clone(), state.len()),
+                BufferArg::from_raw_parts(params_h.clone(), params.len()),
+                BufferArg::from_raw_parts(out.clone(), elems),
                 row_per_unit,
             );
         }
@@ -290,7 +287,7 @@ fn assert_render_matches_reference<R: Runtime>() {
                     "{}: render_pixels ({shape}) diverges from the per-pixel reference at \
                      N={num_envs} offset={offset}: lane {lane} channel {} row {} col {}: {} vs \
                      reference {}; state {:?}, length {}",
-                    R::name(&client),
+                    client.name(),
                     rem / 256,
                     (rem % 256) / 16,
                     rem % 16,

@@ -1,6 +1,6 @@
 use super::{BackendKind, DType, DeviceKind, Result, TensorLike, common::num_elements};
 use crate::GymnasiumError;
-use ::burn::tensor::backend::Backend;
+use ::burn::tensor::Device;
 use ::std::borrow::Cow;
 use ::std::marker::PhantomData;
 
@@ -33,7 +33,7 @@ where
     /// This compatibility constructor reads device data to the host. A mismatched
     /// dtype is rejected by later typed reads or ranked export. Prefer
     /// [`Self::try_from_ranked`] to validate the imported data immediately.
-    pub fn from_ranked<B: Backend, const D: usize>(tensor: ::burn::tensor::Tensor<B, D>) -> Self {
+    pub fn from_ranked<const D: usize>(tensor: ::burn::tensor::Tensor<D>) -> Self {
         Self {
             data: tensor.into_data(),
             _dtype: PhantomData,
@@ -46,26 +46,21 @@ where
     ///
     /// Returns an error if the host data cannot be interpreted as `T`, its shape
     /// overflows, or its storage length does not match its shape.
-    pub fn try_from_ranked<B: Backend, const D: usize>(
-        tensor: ::burn::tensor::Tensor<B, D>,
-    ) -> Result<Self> {
+    pub fn try_from_ranked<const D: usize>(tensor: ::burn::tensor::Tensor<D>) -> Result<Self> {
         let tensor = Self::from_ranked(tensor);
         tensor.validate_data()?;
         Ok(tensor)
     }
 
-    /// Materialise the stored data as a ranked Burn tensor on backend `B`'s default device.
+    /// Materialise the stored data as a ranked Burn tensor on Burn's default device.
     ///
     /// Prefer [`Self::into_ranked_on`] when device placement matters.
     ///
     /// # Errors
     ///
     /// Propagates errors from [`Self::into_ranked_on`].
-    pub fn into_ranked<B: Backend, const D: usize>(self) -> Result<::burn::tensor::Tensor<B, D>>
-    where
-        B::Device: Default,
-    {
-        self.into_ranked_on(&B::Device::default())
+    pub fn into_ranked<const D: usize>(self) -> Result<::burn::tensor::Tensor<D>> {
+        self.into_ranked_on(&Device::default())
     }
 
     /// Materialise the stored host data as a ranked Burn tensor on `device`.
@@ -74,11 +69,11 @@ where
     ///
     /// Returns an error when `D` is zero, the stored rank does not match `D`,
     /// `T` is not a floating element type, or the stored dtype/shape is invalid.
-    pub fn into_ranked_on<B: Backend, const D: usize>(
+    pub fn into_ranked_on<const D: usize>(
         self,
-        device: &B::Device,
-    ) -> Result<::burn::tensor::Tensor<B, D>> {
-        validate_ranked_shape::<D>(&self.data.shape)?;
+        device: &Device,
+    ) -> Result<::burn::tensor::Tensor<D>> {
+        validate_ranked_shape::<D>(self.data.shape())?;
         let dtype = ranked_float_dtype::<T>()?;
         self.validate_data()?;
         Ok(::burn::tensor::Tensor::from_data(
@@ -91,7 +86,7 @@ where
         let values = self.data.as_slice::<T>().map_err(|err| {
             GymnasiumError::TypeError(format!("failed to read Burn tensor values: {err:?}"))
         })?;
-        validate_shape_data_len(&self.data.shape, values.len())
+        validate_shape_data_len(self.data.shape(), values.len())
     }
 }
 
@@ -108,7 +103,7 @@ where
     }
 
     fn shape(&self) -> Cow<'_, [usize]> {
-        Cow::Borrowed(&self.data.shape)
+        Cow::Borrowed(self.data.shape())
     }
 
     fn from_shape_vec(shape: &[usize], data: Vec<T>) -> Result<Self>
@@ -132,9 +127,9 @@ where
 
     /// Borrows the host `TensorData` bytes as a typed slice.
     ///
-    /// Burn 0.21 stores host data contiguously in logical order, so the borrow
+    /// Burn 0.22 stores host data contiguously in logical order, so the borrow
     /// always succeeds for a matching element type; a dtype/alignment mismatch
-    /// is a real error (`to_vec` fails identically, since it is built on the
+    /// is a real error (`try_to_vec` fails identically, since it is built on the
     /// same `as_slice`), not a `None` fallback.
     fn with_host_read<R>(&self, f: impl FnOnce(&[T]) -> R) -> Result<Option<R>> {
         let values = self.data.as_slice::<T>().map_err(|err| {
@@ -155,17 +150,15 @@ where
     }
 
     fn to_vec(&self) -> Result<Vec<T>> {
-        self.data.to_vec::<T>().map_err(|err| {
+        self.data.try_to_vec::<T>().map_err(|err| {
             GymnasiumError::TypeError(format!("failed to export Burn tensor values: {err:?}"))
         })
     }
 }
 
-impl<T, B, const D: usize> TensorLike<T> for ::burn::tensor::Tensor<B, D>
+impl<T, const D: usize> TensorLike<T> for ::burn::tensor::Tensor<D>
 where
     T: DType + ::burn::tensor::Element,
-    B: Backend,
-    B::Device: Default,
 {
     fn backend(&self) -> BackendKind {
         BackendKind::Burn
@@ -174,7 +167,7 @@ where
     fn device(&self) -> DeviceKind {
         let device = Self::device(self);
         DeviceKind::Provider {
-            backend: ::std::any::type_name::<B>(),
+            backend: ::std::any::type_name::<Device>(),
             device: format!("{device:?}"),
         }
     }
@@ -187,7 +180,7 @@ where
     where
         Self: Sized,
     {
-        burn_tensor_from_shape_vec_on(shape, data, &B::Device::default())
+        burn_tensor_from_shape_vec_on(shape, data, &Device::default())
     }
 
     fn is_contiguous(&self) -> bool {
@@ -199,7 +192,7 @@ where
     }
 
     fn to_vec(&self) -> Result<Vec<T>> {
-        self.to_data().to_vec::<T>().map_err(|err| {
+        self.to_data().try_to_vec::<T>().map_err(|err| {
             GymnasiumError::TypeError(format!("failed to export Burn tensor values: {err:?}"))
         })
     }
@@ -231,14 +224,13 @@ where
 /// Returns an error when `D` is zero, `shape` has the wrong rank, its element
 /// count overflows, it does not match `data.len()`, or `T` is not a floating
 /// element type. The tensor uses `T`'s dtype rather than the device default.
-pub fn burn_tensor_from_shape_vec_on<T, B, const D: usize>(
+pub fn burn_tensor_from_shape_vec_on<T, const D: usize>(
     shape: &[usize],
     data: Vec<T>,
-    device: &B::Device,
-) -> Result<::burn::tensor::Tensor<B, D>>
+    device: &Device,
+) -> Result<::burn::tensor::Tensor<D>>
 where
     T: DType + ::burn::tensor::Element,
-    B: Backend,
 {
     validate_ranked_shape::<D>(shape)?;
     let dtype = ranked_float_dtype::<T>()?;

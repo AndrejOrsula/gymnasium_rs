@@ -35,15 +35,23 @@ mod wgpu {
 
         #[test]
         fn continuous_host_readback_rejects_other_device() {
-            let mut env =
-                Continuous::<2, 1>::try_new_on(2, 0, WgpuDevice::DiscreteGpu(usize::MAX)).unwrap();
+            let mut env = Continuous::<2, 1>::try_new_on(
+                2,
+                0,
+                WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::DiscreteGpu(usize::MAX)),
+            )
+            .unwrap();
             env.0.output = Some(lease(vec![2, 2], DeviceDType::F32));
             assert_metadata_error(env.lane_observations(), "device");
         }
         #[test]
         fn pixel_host_readback_rejects_other_device() {
-            let mut env =
-                Pixel::<1, 1, 2>::try_new_on(2, 0, WgpuDevice::DiscreteGpu(usize::MAX)).unwrap();
+            let mut env = Pixel::<1, 1, 2>::try_new_on(
+                2,
+                0,
+                WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::DiscreteGpu(usize::MAX)),
+            )
+            .unwrap();
             env.0.output = Some(lease(vec![2, 1, 1, 2], DeviceDType::F32));
             assert_metadata_error(env.render_frames(), "device");
         }

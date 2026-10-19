@@ -302,20 +302,20 @@ impl CpuPhysics {
         // uploaded from one holds `n` values; each output was allocated with the same byte length,
         // and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n` times.
         // `kernel_array` re-checks each extent.
-        cartpole_step_kernel::launch::<CpuRuntime>(
+        cartpole_step_kernel::launch(
             &client,
             cubes,
             dim,
-            kernel_array::<f64, CpuRuntime>(h_x, n),
-            kernel_array::<f64, CpuRuntime>(h_x_dot, n),
-            kernel_array::<f64, CpuRuntime>(h_theta, n),
-            kernel_array::<f64, CpuRuntime>(h_theta_dot, n),
-            kernel_array::<u32, CpuRuntime>(h_action, n),
-            kernel_array::<f64, CpuRuntime>(h_params, n * CART_POLE_PARAM_COUNT),
-            kernel_array::<f64, CpuRuntime>(o_x.clone(), n),
-            kernel_array::<f64, CpuRuntime>(o_x_dot.clone(), n),
-            kernel_array::<f64, CpuRuntime>(o_theta.clone(), n),
-            kernel_array::<f64, CpuRuntime>(o_theta_dot.clone(), n),
+            kernel_array::<f64>(h_x, n),
+            kernel_array::<f64>(h_x_dot, n),
+            kernel_array::<f64>(h_theta, n),
+            kernel_array::<f64>(h_theta_dot, n),
+            kernel_array::<u32>(h_action, n),
+            kernel_array::<f64>(h_params, n * CART_POLE_PARAM_COUNT),
+            kernel_array::<f64>(o_x.clone(), n),
+            kernel_array::<f64>(o_x_dot.clone(), n),
+            kernel_array::<f64>(o_theta.clone(), n),
+            kernel_array::<f64>(o_theta_dot.clone(), n),
         );
 
         (
@@ -448,20 +448,20 @@ impl WgpuPhysics {
         // uploaded from one holds `n` values; each output was allocated with the same byte length,
         // and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n` times.
         // `kernel_array` re-checks each extent.
-        cartpole_step_kernel_f32::launch::<WgpuRuntime>(
+        cartpole_step_kernel_f32::launch(
             &client,
             cubes,
             dim,
-            kernel_array::<f32, WgpuRuntime>(h_x, n),
-            kernel_array::<f32, WgpuRuntime>(h_x_dot, n),
-            kernel_array::<f32, WgpuRuntime>(h_theta, n),
-            kernel_array::<f32, WgpuRuntime>(h_theta_dot, n),
-            kernel_array::<u32, WgpuRuntime>(h_action, n),
-            kernel_array::<f32, WgpuRuntime>(h_params, n * CART_POLE_PARAM_COUNT),
-            kernel_array::<f32, WgpuRuntime>(o_x.clone(), n),
-            kernel_array::<f32, WgpuRuntime>(o_x_dot.clone(), n),
-            kernel_array::<f32, WgpuRuntime>(o_theta.clone(), n),
-            kernel_array::<f32, WgpuRuntime>(o_theta_dot.clone(), n),
+            kernel_array::<f32>(h_x, n),
+            kernel_array::<f32>(h_x_dot, n),
+            kernel_array::<f32>(h_theta, n),
+            kernel_array::<f32>(h_theta_dot, n),
+            kernel_array::<u32>(h_action, n),
+            kernel_array::<f32>(h_params, n * CART_POLE_PARAM_COUNT),
+            kernel_array::<f32>(o_x.clone(), n),
+            kernel_array::<f32>(o_x_dot.clone(), n),
+            kernel_array::<f32>(o_theta.clone(), n),
+            kernel_array::<f32>(o_theta_dot.clone(), n),
         );
 
         let widen = |bytes: &[u8]| -> Vec<f64> {
@@ -469,7 +469,9 @@ impl WgpuPhysics {
         };
         // One provider read stages all four columns behind a single host wait. Like the
         // per-column `read_one_unchecked` it replaces, it panics on a provider failure.
-        let columns = client.read(vec![o_x, o_x_dot, o_theta, o_theta_dot]);
+        let columns = client
+            .read(vec![o_x, o_x_dot, o_theta, o_theta_dot])
+            .expect("CubeCL CartPole physics read failed");
         let [x, x_dot, theta, theta_dot] = columns.as_slice() else {
             panic!(
                 "CubeCL returned {} CartPole physics columns, expected 4",

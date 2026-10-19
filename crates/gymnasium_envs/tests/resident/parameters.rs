@@ -10,6 +10,7 @@
 use super::{HostCartPole, Rt};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, EnvParams, GymnasiumResult};
 use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
@@ -66,7 +67,7 @@ fn new_discrete_families_read_lane_parameters() {
     assert_eq!(&a[6..], &b[6..]);
 }
 
-fn client() -> ComputeClient<Rt> {
+fn client() -> Client {
     Rt::client(&Dev::default())
 }
 

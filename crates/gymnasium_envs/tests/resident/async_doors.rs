@@ -1,6 +1,7 @@
 //! Native compatibility and admission tests for asynchronous resident stepping.
 
 use super::{Rt, foreign_device};
+use cubecl_runtime::runtime::Runtime;
 use std::{
     fmt::Debug,
     pin::Pin,

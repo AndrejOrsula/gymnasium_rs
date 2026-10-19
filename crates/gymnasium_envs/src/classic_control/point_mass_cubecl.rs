@@ -87,14 +87,14 @@ const _: () = assert!(super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MA
     reason = "a CubeCL kernel binds each buffer as its own argument, and its literals mirror the host oracle's digits"
 )]
 fn point_mass_autoreset_step(
-    in_state: &Array<f32>,
-    in_action: &Array<f32>,
+    in_state: &[f32],
+    in_action: &[f32],
     seed: u32,
-    counters: &mut Array<u32>,
-    params: &Array<f32>,
-    out_state: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
+    counters: &mut [u32],
+    params: &[f32],
+    out_state: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
 ) {
     // `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at
     // `state[i*4 + d]`, d = 0:x, 1:y, 2:vx, 3:vy). `in_action` is `[N, 2]` lane-major, so the
@@ -211,7 +211,7 @@ fn point_mass_autoreset_step(
 /// Pack the resident state into one row-major `[N, 4]` obs buffer `[x, y, vx, vy]` (the
 /// PointMass observation IS the state), entirely on-device.
 #[cube(launch)]
-fn pack_obs_point_mass(state: &Array<f32>, out: &mut Array<f32>) {
+fn pack_obs_point_mass(state: &[f32], out: &mut [f32]) {
     // `state` is packed `[N, 4]` lane-major; a straight per-lane copy into the FRESH obs buffer.
     let n = state.len() / 4;
     if ABSOLUTE_POS < n {
@@ -348,7 +348,7 @@ impl<R: CubeClBackend> ResidentPointMass<R> {
 
     /// Give one lane its own level, leaving every other lane untouched.
     ///
-    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// CubeCL 0.11 exposes no sub-range device write through `Client`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     ///
@@ -540,13 +540,13 @@ impl<R: CubeClBackend> ResidentFamily for ResidentPointMass<R> {
             "PointMass action",
         ),
     ];
-    const STEP: StepKernel<R> = point_mass_autoreset_step::launch::<R>;
-    const BOUNDARY: Boundary<R> = Boundary::TimeLimit;
-    const OBSERVATION: OutputPass<R> = OutputPass {
+    const STEP: StepKernel = point_mass_autoreset_step::launch;
+    const BOUNDARY: Boundary = Boundary::TimeLimit;
+    const OBSERVATION: OutputPass = OutputPass {
         label: "PointMass observation allocation and pack",
         row: &[<Self as ResidentContinuousEnv<R>>::OBS_DIM],
         launch: OutputLaunch::Pack {
-            kernel: pack_obs_point_mass::launch::<R>,
+            kernel: pack_obs_point_mass::launch,
             units_per_lane: 1,
         },
     };

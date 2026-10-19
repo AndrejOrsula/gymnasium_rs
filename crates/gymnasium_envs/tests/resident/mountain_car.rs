@@ -4,6 +4,7 @@
 
 use super::Rt;
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType};
 use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
 use gymnasium_envs::{ResidentDiscreteEnv, ResidentMountainCar};

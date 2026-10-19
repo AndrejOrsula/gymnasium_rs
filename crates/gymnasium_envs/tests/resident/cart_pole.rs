@@ -4,8 +4,8 @@
 //! K-step sequence, with one batched read of its retained summary buffers per chunk of steps.
 
 use super::Rt;
-use cubecl::prelude::Runtime;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
     BackendKind, CubeClBackend, CubeClBuffer, DeviceDType, DeviceKind, VectorAutoResetMode,
 };
@@ -354,7 +354,11 @@ fn resident_typed_pixel_buffers_preserve_transport_metadata() {
     let metadata = render.metadata();
     // Each runtime's literal transport identity, not the trait constants under test.
     let (backend, provider, device) = match <Rt as CubeClBackend>::LABEL {
-        "CubeCL/WGPU" => (BackendKind::CubeClWgpu, "cubecl-wgpu", "DefaultDevice"),
+        "CubeCL/WGPU" => (
+            BackendKind::CubeClWgpu,
+            "cubecl-wgpu",
+            "WgpuDevice { kind: DefaultDevice, backend: Auto }",
+        ),
         "CubeCL/CPU" => (BackendKind::CubeClCpu, "cubecl-cpu", "CpuDevice"),
         other => panic!("unexpected runtime {other}"),
     };

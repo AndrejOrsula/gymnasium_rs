@@ -7,7 +7,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::stream_id::StreamId;
+use cubecl_environment::stream::StreamId;
 use gymnasium_core::{
     CubeClBackend, EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition,
 };
@@ -99,11 +99,7 @@ pub(crate) fn autoreset_flag_index(lane: usize, num_envs: usize, counter_slots: 
 
 /// A fresh counter buffer for `num_envs` lanes: every counter 0 and every autoreset flag 1, so
 /// the next step starts every lane's first episode.
-fn fresh_counters<R: CubeClBackend>(
-    client: &ComputeClient<R>,
-    num_envs: usize,
-    counter_slots: usize,
-) -> Handle {
+fn fresh_counters(client: &Client, num_envs: usize, counter_slots: usize) -> Handle {
     let counter_prefix_len = num_envs * counter_slots;
     let counter_len = num_envs * (counter_slots + 1);
     let mut values = vec![0u32; counter_len];
@@ -274,7 +270,7 @@ pub(crate) struct ResidentCore<R: CubeClBackend> {
     pub params: Handle,
     /// Host mirror of the parameter buffer, in the same lane-major layout.
     ///
-    /// CubeCL 0.10's `ComputeClient` exposes no sub-range write, so retargeting one lane means
+    /// CubeCL 0.11's `Client` exposes no sub-range write, so retargeting one lane means
     /// uploading the whole buffer. Keeping the mirror means that upload needs no device read
     /// first, so a per-lane write costs one allocation and no synchronisation.
     host_params: Vec<f32>,
@@ -420,7 +416,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
 
     /// Runtime client for this environment's selected device, queuing on this environment's own
     /// stream from any thread (see [`stream_client`]).
-    pub(crate) fn client(&self) -> ComputeClient<R> {
+    pub(crate) fn client(&self) -> Client {
         stream_client::<R>(&self.device, self.stream)
     }
 
@@ -447,7 +443,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     }
 
     /// Gate a stateful resident operation after a provider failure. A full reset is deliberately
-    /// not accepted after `ProviderUnknown`/`Poisoned`: CubeCL 0.10 exposes neither cancellation
+    /// not accepted after `ProviderUnknown`/`Poisoned`: CubeCL 0.11 exposes neither cancellation
     /// nor completion proof for a failed launch, so reconstruction is the only sound recovery.
     pub(crate) fn ensure_ready(&self, operation: EnvironmentOperation) -> GymnasiumResult<()> {
         ResidentHealth {
@@ -886,7 +882,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     /// the returned [`DeviceStep`], whose leases must read as unshared once it drops.
     pub(crate) fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep<R>>
     where
-        F: FnOnce(&ComputeClient<R>, CubeCount, CubeDim, &StepBuffers),
+        F: FnOnce(&Client, CubeCount, CubeDim, &StepBuffers),
     {
         self.ensure_ready(EnvironmentOperation::Step)?;
         #[cfg(test)]
@@ -986,6 +982,7 @@ mod tests {
     use super::{ActionValidationSpec, ResidentCore};
     use cubecl::prelude::*;
     use cubecl::server::Handle;
+    use cubecl_runtime::runtime::Runtime;
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
@@ -1014,7 +1011,7 @@ mod tests {
 
     /// Stands in for a step kernel: the next state is the current one.
     #[cube(launch)]
-    fn copy_state(source: &Array<f32>, destination: &mut Array<f32>) {
+    fn copy_state(source: &[f32], destination: &mut [f32]) {
         if ABSOLUTE_POS < source.len() {
             destination[ABSOLUTE_POS] = source[ABSOLUTE_POS];
         }
@@ -1023,7 +1020,7 @@ mod tests {
     /// Stands in for a step kernel whose every output differs from its input: the next state is
     /// the current one plus one.
     #[cube(launch)]
-    fn increment_state(source: &Array<f32>, destination: &mut Array<f32>) {
+    fn increment_state(source: &[f32], destination: &mut [f32]) {
         if ABSOLUTE_POS < source.len() {
             destination[ABSOLUTE_POS] = source[ABSOLUTE_POS] + 1.0f32;
         }
@@ -1035,12 +1032,12 @@ mod tests {
         // `elements` values.
         let step = core
             .step(64, |client, _, _, buffers| unsafe {
-                increment_state::launch::<Rt>(
+                increment_state::launch(
                     client,
                     CubeCount::Static(1, 1, 1),
                     CubeDim::new_1d(elements as u32),
-                    ArrayArg::from_raw_parts(buffers.in_state.clone(), elements),
-                    ArrayArg::from_raw_parts(buffers.out_state.clone(), elements),
+                    BufferArg::from_raw_parts(buffers.in_state.clone(), elements),
+                    BufferArg::from_raw_parts(buffers.out_state.clone(), elements),
                 );
             })
             .expect("a healthy resident step");
@@ -1101,12 +1098,12 @@ mod tests {
                     // SAFETY: the test core's `in_state` and `out_state` each hold `num_envs ·
                     // state_dim` = `elements` values.
                     core.step(64, |client, _, _, buffers| unsafe {
-                        copy_state::launch::<Rt>(
+                        copy_state::launch(
                             client,
                             CubeCount::Static(1, 1, 1),
                             CubeDim::new_1d(elements as u32),
-                            ArrayArg::from_raw_parts(buffers.in_state.clone(), elements),
-                            ArrayArg::from_raw_parts(buffers.out_state.clone(), elements),
+                            BufferArg::from_raw_parts(buffers.in_state.clone(), elements),
+                            BufferArg::from_raw_parts(buffers.out_state.clone(), elements),
                         );
                     })
                     .expect("a healthy resident step");

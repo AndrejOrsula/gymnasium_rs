@@ -8,7 +8,8 @@
 //! runtime; a WGPU run needs a real device and is recorded as unavailable without one.
 
 use super::{HostCartPole, Rt};
-use cubecl::prelude::{CubeElement, Runtime};
+use cubecl::prelude::CubeElement;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::CubeClBuffer;
 use gymnasium_core::{
     Primitive, RenderFrame, RenderMode, RenderOutput, Scene, VectorAutoResetMode, VectorEnv,
@@ -357,7 +358,7 @@ fn cart_pixels_follow_lane_lengths_and_preserve_old_leases() {
     env.step_k(&[vec![0, 1]]).expect("step after rendering");
     let _ = read_cart_pixels(&env);
     let client = Rt::client(&Dev::default());
-    eprintln!("resident pixel backend: {:?}", client.info());
+    eprintln!("resident pixel backend: {:?}", client.target_properties());
     let retained = f32::from_bytes(&client.read_one_unchecked(old_lease.into_handle())).to_vec();
     assert_eq!(retained, before, "old pixel lease must remain immutable");
 }
@@ -420,6 +421,7 @@ fn cart_pixel_projection_preserves_defaults_and_lookahead_at_nonzero_states() {
 pub(super) mod external_host_helpers {
     use super::{Dev, Lease, Rt};
     use cubecl::prelude::*;
+    use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::{DeviceDType, GymnasiumError, GymnasiumResult};
     use gymnasium_envs::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
     use std::cell::Cell;

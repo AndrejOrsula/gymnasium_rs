@@ -13,6 +13,8 @@ version.workspace = true
 
 [dependencies]
 cubecl = { workspace = true, optional = true }
+cubecl-runtime = { workspace = true, optional = true }
+cubecl-environment = { workspace = true, optional = true }
 gymnasium_core = { workspace = true, default-features = false }
 libm = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
@@ -32,12 +34,12 @@ default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
 rapier = ["dep:rapier2d-f64", "dep:libm", "ndarray"]
 dataset = ["gymnasium_core/dataset", "ndarray"]
-# CubeCL CPU: the resident kernels JIT-compiled through MLIR/LLVM for host threads, beside the
+# CubeCL CPU: the resident kernels JIT-compiled through LLVM for host threads, beside the
 # CartPole host-state physics. Native targets only; `tracel-llvm` fetches its LLVM bundle at build
 # time. Implies ndarray (observation helpers).
-cubecl-cpu = ["dep:cubecl", "cubecl/cpu", "gymnasium_core/cubecl-cpu", "ndarray"]
+cubecl-cpu = ["dep:cubecl", "dep:cubecl-runtime", "dep:cubecl-environment", "cubecl/cpu", "gymnasium_core/cubecl-cpu", "ndarray"]
 # Opt-in CubeCL wgpu (GPU) perf-tier — the f32 on-device env path (GPU-resident).
-cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu", "gymnasium_core/cubecl-wgpu", "ndarray"]
+cubecl-wgpu = ["dep:cubecl", "dep:cubecl-runtime", "dep:cubecl-environment", "cubecl/wgpu", "gymnasium_core/cubecl-wgpu", "ndarray"]
 
 [[example]]
 name = "classic_control"

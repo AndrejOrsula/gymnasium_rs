@@ -18,6 +18,7 @@ use crate::classic_control::{
 };
 use cubecl::future::block_on;
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
     CubeClBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
     MutationDisposition,

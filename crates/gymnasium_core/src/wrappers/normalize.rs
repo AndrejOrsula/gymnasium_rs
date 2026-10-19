@@ -392,7 +392,7 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn normalization_over_a_backend_without_borrowed_slices() {
-        type RankedBurnTensor1 = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 1>;
+        type RankedBurnTensor1 = burn::tensor::Tensor<1>;
 
         let env = TestEnv::<RankedBurnTensor1>::new(TestEnvConfig).expect("env construction");
         let mut wrapper = NormalizeObservation::<TestEnv<RankedBurnTensor1>>::new();

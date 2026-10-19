@@ -33,7 +33,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_VERSION: "1.92.0"
+  RUST_VERSION: "1.95.0"
   # Oniro's rust-toolchain.toml at the pinned web/oniro.revision selects this
   # toolchain for the oniro_web bundle. It is installed explicitly and the build
   # runs with RUSTUP_AUTO_INSTALL=0, so a pin that drifts fails instead of

@@ -415,7 +415,7 @@ impl ProducerEnvironment for StalledEnvironment {
 
     fn step(&mut self) -> Result<ProducedStep, String> {
         self.state.steps.fetch_add(1, Ordering::AcqRel);
-        let _ = self.release.recv_timeout(Duration::from_secs(3600));
+        let _ = self.release.recv_timeout(Duration::from_hours(1));
         Err("stalled provider released".to_string())
     }
 
@@ -550,7 +550,7 @@ fn producer_stop_interrupts_long_wait_and_drop_is_a_fallback_join() {
     let stopped = Arc::new(MockState::default());
     let mut app = DashboardApp::new_with_factory(
         16,
-        config(u64::MAX, Duration::from_secs(60)),
+        config(u64::MAX, Duration::from_mins(1)),
         mock_factory(
             Arc::clone(&stopped),
             StepMode::Success {
@@ -573,7 +573,7 @@ fn producer_stop_interrupts_long_wait_and_drop_is_a_fallback_join() {
     let dropped = Arc::new(MockState::default());
     let app = DashboardApp::new_with_factory(
         16,
-        config(u64::MAX, Duration::from_secs(60)),
+        config(u64::MAX, Duration::from_mins(1)),
         mock_factory(
             Arc::clone(&dropped),
             StepMode::Success {

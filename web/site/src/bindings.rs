@@ -152,7 +152,7 @@ impl WebSwarm {
     /// `Swarm::new_resident` for a resident simulator, which also fails when the adapter cannot
     /// be connected or the device fails while building or reading the lanes.
     // Native builds (the unit tests) have only the host simulator, which needs no await.
-    // Clippy 1.92 (the Pages toolchain) predates `unused_async_trait_impl`; later stable
+    // Older Clippy versions predate `unused_async_trait_impl`; later stable
     // Clippy reports this wasm-bindgen export under it.
     #[cfg_attr(
         not(target_arch = "wasm32"),

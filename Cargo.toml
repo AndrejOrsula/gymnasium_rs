@@ -37,7 +37,7 @@ keywords = ["gym", "ml", "rl"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/AndrejOrsula/gymnasium_rs"
-rust-version = "1.92"
+rust-version = "1.95"
 version = "0.1.0"
 
 [workspace.dependencies]
@@ -70,10 +70,12 @@ windows-sys = { version = "0.61.2" }
 arrow-array = { version = "60.0.0" }
 arrow-ipc = { version = "60.0.0" }
 arrow-schema = { version = "60.0.0" }
-burn = { version = "0.21.0", default-features = false, features = ["std"] }
-burn-ndarray = { version = "0.21.0", default-features = false, features = ["std"] }
-cubecl = { version = "0.10.0" }
-cubecl-common = { version = "0.10.0", default-features = false }
+burn = { version = "0.22.0", default-features = false, features = ["std"] }
+burn-ndarray = { version = "0.22.0", default-features = false, features = ["std"] }
+cubecl = { version = "0.11.0" }
+cubecl-common = { version = "0.11.0", default-features = false }
+cubecl-environment = { version = "0.11.0", default-features = false }
+cubecl-runtime = { version = "0.11.0", default-features = false }
 getrandom = { version = "0.4.2", default-features = false }
 insta = { version = "1.48.0" }
 ndarray = { version = "0.17" }

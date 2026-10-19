@@ -6,7 +6,8 @@
 //! supports (WGPU with feature `cubecl-wgpu`, CubeCL CPU with feature `cubecl-cpu`);
 //! `CubeClWgpuBuffer` and `CubeClCpuBuffer` are the lease for each.
 
-use cubecl::{Runtime, server::Handle};
+use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 
 use super::{BackendKind, DeviceKind, TensorMetadata, common::num_elements};
 use crate::{GymnasiumError, Result};
@@ -86,8 +87,8 @@ impl DeviceDType {
 /// work that reads a lease from another thread's stream must be submitted before the lease is
 /// dropped.
 ///
-/// [`CubeClBuffer::try_from_handle`] validates the byte extent against shape and dtype. CubeCL
-/// does not encode the originating device in a public `Handle`, so importing a raw handle is
+/// [`CubeClBuffer::try_from_handle`] validates the byte extent against shape and dtype. The lease
+/// trusts the caller to pair the handle with its device selector, so importing a raw handle is
 /// explicitly unsafe. Buffers produced by gymnasium resident environments record the device
 /// selector used by those environments and expose safe typed leases. Error messages name the
 /// provider through [`CubeClBackend::LABEL`].
@@ -296,7 +297,7 @@ mod tests {
 
     /// Allocates a real CubeCL/WGPU handle of the requested shape/dtype and wraps it.
     fn buffer(shape: Vec<usize>, dtype: DeviceDType, device: WgpuDevice) -> CubeClWgpuBuffer {
-        let client = WgpuRuntime::client(&device);
+        let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&device);
         let elements = shape.iter().product::<usize>();
         let bytes = vec![0u8; elements * dtype.size_bytes()];
         let handle = client.create_from_slice(&bytes);
@@ -371,7 +372,7 @@ mod tests {
         let device = WgpuDevice::default();
         let buf = buffer(vec![4], DeviceDType::U32, device);
 
-        let other_device = WgpuDevice::Cpu;
+        let other_device = WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::Cpu);
         let error = buf
             .expect(&[4], DeviceDType::U32, &other_device)
             .expect_err("mismatched device must be rejected");

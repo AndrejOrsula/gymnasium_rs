@@ -5,6 +5,7 @@
 use super::Rt;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult, VectorAutoResetMode};
 use gymnasium_envs::{ResidentContinuousEnv, ResidentPendulum};
 
@@ -28,7 +29,7 @@ fn action_lease(handle: Handle, shape: Vec<usize>) -> GymnasiumResult<Lease> {
 }
 
 /// A well-formed `[N, ACT_DIM]` torque lease holding `value` in every slot.
-fn torque(client: &ComputeClient<Rt>, n: usize, value: f32) -> Lease {
+fn torque(client: &Client, n: usize, value: f32) -> Lease {
     action_lease(
         client.create_from_slice(f32::as_bytes(&vec![value; n * Pendulum::ACT_DIM])),
         vec![n, Pendulum::ACT_DIM],

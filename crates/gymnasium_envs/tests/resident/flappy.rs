@@ -6,6 +6,7 @@
 use super::Rt;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
 use gymnasium_envs::{ResidentFlappy, ResidentPixelEnv};
 
@@ -26,7 +27,7 @@ fn render_handle(env: &Flappy) -> Handle {
 }
 
 /// A typed `[N]` `u32` action lease over freshly uploaded host values.
-fn action(client: &ComputeClient<Rt>, values: &[u32]) -> Lease {
+fn action(client: &Client, values: &[u32]) -> Lease {
     // SAFETY: the handle is allocated here by the default client, whose selector is
     // `Dev::default()`.
     unsafe {

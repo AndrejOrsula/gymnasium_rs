@@ -68,7 +68,7 @@ fn check_read_extent<R: CubeClBackend>(
 /// provider error on failure. The read is length-checked against the expectation BEFORE the bytes
 /// are reinterpreted, so a short or oversized provider read cannot masquerade as data.
 pub(crate) fn read_device_values<R: CubeClBackend, T: CubeElement>(
-    client: &ComputeClient<R>,
+    client: &Client,
     handle: Handle,
     expected_len: usize,
     label: &str,
@@ -108,7 +108,7 @@ impl<'a> DeviceRead<'a> {
     }
 }
 
-/// Read many resident device handles back to the host in ONE provider read: CubeCL 0.10's
+/// Read many resident device handles back to the host in ONE provider read: CubeCL 0.11's
 /// `read_async` copies every handle into staging, flushes once and waits once, so a host summary
 /// over several buffers pays one synchronization instead of one per buffer.
 ///
@@ -117,7 +117,7 @@ impl<'a> DeviceRead<'a> {
 /// label and [`read_device_values`]'s message — before any bytes are returned. A provider error
 /// or panic carries `label`, since it belongs to the whole read. An empty batch submits nothing.
 pub(crate) fn read_device_bytes_batch<R: CubeClBackend>(
-    client: &ComputeClient<R>,
+    client: &Client,
     reads: Vec<DeviceRead<'_>>,
     label: &str,
 ) -> GymnasiumResult<Vec<Bytes>> {
@@ -130,7 +130,7 @@ pub(crate) fn read_device_bytes_batch<R: CubeClBackend>(
             .into_iter()
             .map(|read| (read.handle, (read.expected_bytes, read.label)))
             .unzip();
-        let results = cubecl::reader::read_sync(client.read_async(handles))
+        let results = cubecl::future::reader::read_sync(client.read_async(handles))
             .map_err(|error| provider_read_error::<R, _>(label, error))?;
         if results.len() != extents.len() {
             return Err(GymnasiumError::DependencyError(format!(
@@ -298,7 +298,7 @@ where
         if !self.started {
             return;
         }
-        cubecl::future::spawn_detached_fut(DrainFuture {
+        cubecl::future::spawn_detached(DrainFuture {
             pending: Some(future),
         });
     }
@@ -310,7 +310,7 @@ where
 /// private drain guard. Result count and byte extent are checked before bytes are reinterpreted,
 /// matching [`read_device_values`].
 pub(crate) async fn read_device_values_async<R: CubeClBackend, T: CubeElement>(
-    client: &ComputeClient<R>,
+    client: &Client,
     handle: Handle,
     expected_len: usize,
     label: &'static str,
@@ -368,6 +368,7 @@ mod tests {
     use super::{ObserveProviderRead, ReadDrainGuard, provider_read_error};
     use core::pin::Pin;
     use core::task::{Context, Poll, Waker};
+    use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::GymnasiumError;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
@@ -733,13 +734,13 @@ mod tests {
         use super::{DeviceRead, read_device_bytes_batch, read_device_values};
         use cubecl::prelude::*;
 
-        let client = runtime_client(&<Rt as Runtime>::Device::default());
+        let client = runtime_client::<Rt>(&<Rt as Runtime>::Device::default());
         let state = [1.5f32, -0.0, f32::MIN_POSITIVE, 3.25e7, -2.5, 0.1];
         let flags = [0u32, 1, 7, u32::MAX];
         let state_h = client.create_from_slice(f32::as_bytes(&state));
         let flags_h = client.create_from_slice(u32::as_bytes(&flags));
 
-        let batch = read_device_bytes_batch(
+        let batch = read_device_bytes_batch::<Rt>(
             &client,
             vec![
                 DeviceRead::new::<f32>(state_h.clone(), state.len(), "fake state")
@@ -767,7 +768,7 @@ mod tests {
         // A wrong expected length on any handle fails the whole batch with that handle's message.
         let single_error = read_device_values::<Rt, u32>(&client, flags_h.clone(), 5, "fake flags")
             .expect_err("single read rejects a wrong extent");
-        let batch_error = read_device_bytes_batch(
+        let batch_error = read_device_bytes_batch::<Rt>(
             &client,
             vec![
                 DeviceRead::new::<f32>(state_h.clone(), state.len(), "fake state")
@@ -800,7 +801,7 @@ mod tests {
         assert_eq!(batch_overflow.to_string(), single_overflow.to_string());
 
         let empty =
-            read_device_bytes_batch(&client, Vec::new(), "empty batch").expect("empty batch");
+            read_device_bytes_batch::<Rt>(&client, Vec::new(), "empty batch").expect("empty batch");
         assert_eq!(empty.len(), 0, "an empty batch reads nothing");
     }
 }

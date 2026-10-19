@@ -7,6 +7,7 @@
 use super::Rt;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, EnvParams};
 use gymnasium_envs::classic_control::cart_pole_params::{
     CART_POLE_PARAM_COUNT, CartPoleParams, IDX_FORCE_MAG, IDX_GRAVITY, IDX_LENGTH, IDX_MASS_CART,
@@ -28,7 +29,7 @@ fn device() -> Dev {
     Dev::default()
 }
 
-fn client() -> ComputeClient<Rt> {
+fn client() -> Client {
     Rt::client(&device())
 }
 
@@ -156,6 +157,10 @@ fn cart_step_reference(params: CartPoleParams, state: [f32; 4], action: u32) -> 
     ]
 }
 
+#[allow(
+    clippy::manual_range_contains,
+    reason = "ordered comparisons preserve the kernel oracle's NaN behavior"
+)]
 fn flappy_step_reference(params: FlappyParams, state: [f32; 4], action: u32) -> ([f32; 4], u32) {
     let vy = if action == 1 {
         params.flap_velocity as f32

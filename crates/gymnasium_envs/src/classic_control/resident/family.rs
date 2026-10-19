@@ -20,6 +20,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, DeviceDType, EnvParams, EnvironmentOperation, GymnasiumError,
     GymnasiumResult, Scene,
@@ -45,83 +46,83 @@ const _: () = assert!(size_of::<f32>() == size_of::<u32>());
 /// The safe `launch` entry point `#[cube(launch)]` generates for a resident autoreset step kernel
 /// `(in_state, in_action, seed, counters, params, out_state, out_terminated, out_reward)`; see
 /// `StepBuffers` for the buffer protocol and its binding budget.
-pub(in crate::classic_control) type StepKernel<R> = fn(
-    &ComputeClient<R>,
+pub(in crate::classic_control) type StepKernel = fn(
+    &Client,
     CubeCount,
     CubeDim,
-    ArrayArg<R>,
-    ArrayArg<R>,
+    BufferArg,
+    BufferArg,
     u32,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
 );
 
 /// The `launch` entry point of a `(state, out)` observation pack kernel.
-pub(in crate::classic_control) type PackKernel<R> =
-    fn(&ComputeClient<R>, CubeCount, CubeDim, ArrayArg<R>, ArrayArg<R>);
+pub(in crate::classic_control) type PackKernel =
+    fn(&Client, CubeCount, CubeDim, BufferArg, BufferArg);
 
 /// A `(state, params, out)` output launch over `num_envs` lanes that dimensions its own grid
 /// (a render whose unit shape depends on the provider).
-pub(in crate::classic_control) type ParamOutputLaunch<R> =
-    fn(&ComputeClient<R>, usize, ArrayArg<R>, ArrayArg<R>, ArrayArg<R>);
+pub(in crate::classic_control) type ParamOutputLaunch =
+    fn(&Client, usize, BufferArg, BufferArg, BufferArg);
 
 /// The `launch` entry point of a boundary classification kernel that reads the lane parameters:
 /// `(state, done, counters, params, out_terminated, out_truncated, out_obs)`.
-pub(in crate::classic_control) type ParamClassifyKernel<R> = fn(
-    &ComputeClient<R>,
+pub(in crate::classic_control) type ParamClassifyKernel = fn(
+    &Client,
     CubeCount,
     CubeDim,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
 );
 
 /// The `launch` entry point of a boundary classification kernel without parameters:
 /// `(state, done, counters, out_terminated, out_truncated, out_obs)`.
-pub(in crate::classic_control) type ClassifyKernel<R> = fn(
-    &ComputeClient<R>,
+pub(in crate::classic_control) type ClassifyKernel = fn(
+    &Client,
     CubeCount,
     CubeDim,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
-    ArrayArg<R>,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
+    BufferArg,
 );
 
 /// A fresh `[N, row..]` `f32` output a family derives from its resident state: a state-vector
 /// observation pack or a pixel render.
-pub(in crate::classic_control) struct OutputPass<R: Runtime> {
+pub(in crate::classic_control) struct OutputPass {
     /// Provider-boundary label of the allocation and launch, part of the published error text.
     pub label: &'static str,
     /// Per-lane output shape: `[OBS_DIM]` for a state-vector observation, `[C, H, W]` for pixels.
     pub row: &'static [usize],
     /// The kernel launch that writes the output.
-    pub launch: OutputLaunch<R>,
+    pub launch: OutputLaunch,
 }
 
 /// How an [`OutputPass`] launches its kernel.
-pub(in crate::classic_control) enum OutputLaunch<R: Runtime> {
+pub(in crate::classic_control) enum OutputLaunch {
     /// A `(state, out)` pack over `units_per_lane · N` units: 1 when a unit packs one lane's row,
     /// the row width when a unit copies one element.
     Pack {
-        kernel: PackKernel<R>,
+        kernel: PackKernel,
         units_per_lane: usize,
     },
     /// A `(state, params, out)` launch that dimensions its own grid.
-    WithParams(ParamOutputLaunch<R>),
+    WithParams(ParamOutputLaunch),
 }
 
 /// How a family's kernel `done` flag becomes the transition's end flags.
-pub(in crate::classic_control) enum Boundary<R: Runtime> {
+pub(in crate::classic_control) enum Boundary {
     /// `done` is a terminal state: published as `terminated`, with `truncated` all zero.
     Terminal,
     /// The family never terminates; `done` is its step-cap TimeLimit, published as `truncated`
@@ -134,14 +135,14 @@ pub(in crate::classic_control) enum Boundary<R: Runtime> {
         /// Provider-boundary label of the classification launch.
         label: &'static str,
         /// The classification kernel.
-        kernel: Classifier<R>,
+        kernel: Classifier,
     },
 }
 
 /// A boundary classification kernel, by whether it reads the lane parameters.
-pub(in crate::classic_control) enum Classifier<R: Runtime> {
-    WithParams(ParamClassifyKernel<R>),
-    WithoutParams(ClassifyKernel<R>),
+pub(in crate::classic_control) enum Classifier {
+    WithParams(ParamClassifyKernel),
+    WithoutParams(ClassifyKernel),
 }
 
 /// What one resident family supplies to the shared lifecycle.
@@ -164,12 +165,12 @@ pub(in crate::classic_control) trait ResidentFamily {
     /// acquired, each with its published preflight label.
     const OUTPUT_EXTENTS: &'static [(usize, &'static str)];
     /// The autoreset step kernel.
-    const STEP: StepKernel<Self::Runtime>;
+    const STEP: StepKernel;
     /// How the step's `done` flag becomes the transition's end flags.
-    const BOUNDARY: Boundary<Self::Runtime>;
+    const BOUNDARY: Boundary;
     /// The family's observation: attached to each step-door transition (unless
     /// [`Boundary::Classified`] packs it already) and leased by the observation/render door.
-    const OBSERVATION: OutputPass<Self::Runtime>;
+    const OBSERVATION: OutputPass;
     /// Provider-boundary label of the all-lanes reset launch.
     const RESET_LABEL: &'static str;
     /// Provider-boundary label of the unchecked step launch.
@@ -215,8 +216,8 @@ pub(in crate::classic_control) const fn continuous_action(
 ///
 /// Panics if `elements` 4-byte values do not fit in `handle`'s in-use bytes. Every caller runs
 /// inside a `catch_provider_panic` boundary, which turns the panic into a gating provider failure.
-fn bind<R: Runtime>(handle: Handle, elements: usize) -> ArrayArg<R> {
-    kernel_array::<f32, R>(handle, elements)
+fn bind(handle: Handle, elements: usize) -> BufferArg {
+    kernel_array::<f32>(handle, elements)
 }
 
 /// `[num_envs, row..]`.
@@ -346,7 +347,7 @@ fn classify<R: CubeClBackend>(
     core: &mut ResidentCore<R>,
     step: DeviceStep<R>,
     label: &str,
-    kernel: &Classifier<R>,
+    kernel: &Classifier,
     observation_len: usize,
 ) -> GymnasiumResult<(DeviceStep<R>, Handle)> {
     let num_envs = core.num_envs;
@@ -450,7 +451,7 @@ pub(in crate::classic_control) fn launch_host_step<F: ResidentFamily>(
 /// independent of it, so reading the output never blocks a later step.
 pub(in crate::classic_control) fn output_handle<F: ResidentFamily>(
     env: &F,
-    pass: &OutputPass<F::Runtime>,
+    pass: &OutputPass,
 ) -> GymnasiumResult<Handle> {
     let core = env.core();
     catch_provider_panic(pass.label, || {
@@ -483,7 +484,7 @@ pub(in crate::classic_control) fn output_handle<F: ResidentFamily>(
 /// The typed `[N, pass.row..]` `f32` lease over a fresh [`output_handle`], gated as a render.
 pub(in crate::classic_control) fn output_lease<F: ResidentFamily>(
     env: &F,
-    pass: &OutputPass<F::Runtime>,
+    pass: &OutputPass,
 ) -> GymnasiumResult<CubeClBuffer<F::Runtime>> {
     let core = env.core();
     core.ensure_ready(EnvironmentOperation::Render)?;
@@ -635,7 +636,7 @@ pub(in crate::classic_control) fn state_values<R: CubeClBackend>(
     label: &str,
 ) -> GymnasiumResult<Vec<f32>> {
     core.ensure_ready(EnvironmentOperation::Render)?;
-    read_device_values::<_, f32>(
+    read_device_values::<R, f32>(
         &core.client(),
         core.state.clone(),
         core.num_envs * width,

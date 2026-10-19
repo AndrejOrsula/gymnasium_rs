@@ -5,7 +5,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::stream_id::StreamId;
+use cubecl_environment::stream::StreamId;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
 
 use std::sync::Arc;
@@ -116,6 +116,10 @@ fn discrete_action_count(n_actions: usize) -> GymnasiumResult<u32> {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one cache per resident environment keeps CubeCL 0.11 handles inline without extra allocations"
+)]
 enum ActionValidationKind {
     Discrete {
         n_actions: u32,
@@ -145,8 +149,8 @@ impl ActionValidationCache {
     /// Allocate the reusable invalid-flag scratch and, for continuous actions, the immutable
     /// bound buffers. Callers must run [`ActionValidationSpec::validate`] before entering this
     /// constructor so all configuration checks precede provider acquisition.
-    pub(super) fn try_new<R: CubeClBackend>(
-        client: &ComputeClient<R>,
+    pub(super) fn try_new(
+        client: &Client,
         stream: StreamId,
         num_envs: usize,
         spec: ActionValidationSpec,
@@ -186,7 +190,7 @@ impl ActionValidationCache {
     }
 
     /// The client every validation launch and read uses, on the owning environment's stream.
-    fn client<R: CubeClBackend>(&self, device: &R::Device) -> GymnasiumResult<ComputeClient<R>> {
+    fn client<R: CubeClBackend>(&self, device: &R::Device) -> GymnasiumResult<Client> {
         self.provider_result(catch_provider_panic("action validation client", || {
             Ok(stream_client::<R>(device, self.stream))
         }))
@@ -260,7 +264,7 @@ impl ActionValidationCache {
 
 /// Allocate one validation-owned provider buffer. The test-only counter is source-owned evidence
 /// that construction performs the fixed allocation set and hot validation only its fresh snapshot.
-fn validation_empty<R: CubeClBackend>(client: &ComputeClient<R>, bytes: usize) -> Handle {
+fn validation_empty(client: &Client, bytes: usize) -> Handle {
     #[cfg(test)]
     VALIDATION_PROVIDER_ALLOCATIONS.with(|count| count.set(count.get() + 1));
     client.empty(bytes)
@@ -271,13 +275,13 @@ fn validation_empty<R: CubeClBackend>(client: &ComputeClient<R>, bytes: usize) -
 /// It is fresh per call rather than cached like `invalid`: the step consumes it as its action
 /// lease, and `step_device_unchecked` requires that nothing else retains that lease. A fresh
 /// handle has exactly one writer and one reader. Both action dtypes are four bytes wide.
-fn snapshot_empty<R: CubeClBackend>(client: &ComputeClient<R>, elements: usize) -> Handle {
+fn snapshot_empty(client: &Client, elements: usize) -> Handle {
     validation_empty(client, elements * size_of::<u32>())
 }
 
 /// Upload one immutable validation buffer. Kept separate from the hot validator so its test-only
 /// allocation counter can pin the construction-versus-validation boundary.
-fn validation_upload<R: CubeClBackend>(client: &ComputeClient<R>, bytes: &[u8]) -> Handle {
+fn validation_upload(client: &Client, bytes: &[u8]) -> Handle {
     #[cfg(test)]
     VALIDATION_PROVIDER_ALLOCATIONS.with(|count| count.set(count.get() + 1));
     client.create_from_slice(bytes)
@@ -409,9 +413,9 @@ fn validate_continuous_bounds(low: &[f32], high: &[f32]) -> GymnasiumResult<()> 
 /// checked one even if the caller's buffer changes afterwards.
 #[cube(launch)]
 fn validate_u32_action_values(
-    action: &Array<u32>,
-    invalid: &mut Array<u32>,
-    snapshot: &mut Array<u32>,
+    action: &[u32],
+    invalid: &mut [u32],
+    snapshot: &mut [u32],
     n_actions: u32,
 ) {
     if ABSOLUTE_POS < action.len() {
@@ -423,11 +427,11 @@ fn validate_u32_action_values(
 
 #[cube(launch)]
 fn validate_f32_action_values(
-    action: &Array<f32>,
-    low: &Array<f32>,
-    high: &Array<f32>,
-    invalid: &mut Array<u32>,
-    snapshot: &mut Array<f32>,
+    action: &[f32],
+    low: &[f32],
+    high: &[f32],
+    invalid: &mut [u32],
+    snapshot: &mut [f32],
 ) {
     if ABSOLUTE_POS < action.len() {
         let dimension = ABSOLUTE_POS % low.len();
@@ -447,8 +451,8 @@ fn validate_f32_action_values(
 /// resident kernel expects, BEFORE the validation or environment launch. Every resident env's
 /// `step_device` calls this first, so invalid metadata leaves resident state untouched.
 ///
-/// The device selector check is necessarily metadata-only: CubeCL 0.10's raw `Handle` carries no
-/// public runtime/device identity or allocation extent. A `CubeClBuffer<R>` made through its
+/// This admission check compares the lease's recorded device selector; CubeCL 0.11 also checks
+/// its raw handle's service identity when submitting provider operations. A `CubeClBuffer<R>` made through its
 /// unsafe constructor must therefore still obey that constructor's provider-origin contract.
 pub(crate) fn validate_action_buffer<R: CubeClBackend>(
     action: &CubeClBuffer<R>,
@@ -549,8 +553,8 @@ fn discrete_validation_inputs<R: CubeClBackend>(
     ))
 }
 
-fn launch_discrete_validation<R: CubeClBackend>(
-    client: &ComputeClient<R>,
+fn launch_discrete_validation(
+    client: &Client,
     action_handle: Handle,
     invalid_handle: Handle,
     elements: usize,
@@ -562,13 +566,13 @@ fn launch_discrete_validation<R: CubeClBackend>(
         // `discrete_validation_inputs` checked the action lease's shape against `elements`, which
         // also equals the cache's invalid-flag scratch length; the snapshot was just allocated for
         // `elements` `u32` values on this client. `kernel_array` re-checks each extent.
-        validate_u32_action_values::launch::<R>(
+        validate_u32_action_values::launch(
             client,
             cubes,
             dim,
-            kernel_array::<u32, R>(action_handle, elements),
-            kernel_array::<u32, R>(invalid_handle.clone(), elements),
-            kernel_array::<u32, R>(snapshot_handle.clone(), elements),
+            kernel_array::<u32>(action_handle, elements),
+            kernel_array::<u32>(invalid_handle.clone(), elements),
+            kernel_array::<u32>(snapshot_handle.clone(), elements),
             n_actions,
         );
         Ok(snapshot_handle)
@@ -705,8 +709,8 @@ fn continuous_validation_inputs<R: CubeClBackend>(
     ))
 }
 
-fn launch_continuous_validation<R: CubeClBackend>(
-    client: &ComputeClient<R>,
+fn launch_continuous_validation(
+    client: &Client,
     action_handle: Handle,
     invalid_handle: Handle,
     low_handle: Handle,
@@ -722,15 +726,15 @@ fn launch_continuous_validation<R: CubeClBackend>(
         // uploaded from the cache's `low`/`high` slices, whose shared length is `low_len`; and the
         // snapshot was just allocated for `elements` `u32` values on this client. `kernel_array`
         // re-checks each extent.
-        validate_f32_action_values::launch::<R>(
+        validate_f32_action_values::launch(
             client,
             cubes,
             dim,
-            kernel_array::<f32, R>(action_handle, elements),
-            kernel_array::<f32, R>(low_handle, low_len),
-            kernel_array::<f32, R>(high_handle, low_len),
-            kernel_array::<u32, R>(invalid_handle.clone(), elements),
-            kernel_array::<u32, R>(snapshot_handle.clone(), elements),
+            kernel_array::<f32>(action_handle, elements),
+            kernel_array::<f32>(low_handle, low_len),
+            kernel_array::<f32>(high_handle, low_len),
+            kernel_array::<u32>(invalid_handle.clone(), elements),
+            kernel_array::<u32>(snapshot_handle.clone(), elements),
         );
         Ok(snapshot_handle)
     })
@@ -836,7 +840,8 @@ mod tests {
         validate_host_discrete_action_row, validation_provider_allocations,
     };
     use cubecl::prelude::*;
-    use cubecl::stream_id::StreamId;
+    use cubecl_environment::stream::StreamId;
+    use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::DeviceDType;
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
@@ -849,7 +854,7 @@ mod tests {
 
     /// Stands in for another task writing the caller's action buffer after validation returned.
     #[cube(launch)]
-    fn overwrite_u32(values: &mut Array<u32>, value: u32) {
+    fn overwrite_u32(values: &mut [u32], value: u32) {
         if ABSOLUTE_POS < values.len() {
             values[ABSOLUTE_POS] = value;
         }
@@ -857,7 +862,7 @@ mod tests {
 
     /// Stands in for a step kernel that reads the validated snapshot.
     #[cube(launch)]
-    fn copy_u32(source: &Array<u32>, destination: &mut Array<u32>) {
+    fn copy_u32(source: &[u32], destination: &mut [u32]) {
         if ABSOLUTE_POS < source.len() {
             destination[ABSOLUTE_POS] = source[ABSOLUTE_POS];
         }
@@ -895,7 +900,7 @@ mod tests {
         let first = validate_device_discrete_action_buffer(&lease([1, 1]), &[2], &device, &cache)
             .expect("an in-domain action validates");
         // The environment's client, as a door driven from another thread uses it.
-        let owner = cache.client(&device).expect("the owner's client");
+        let owner = cache.client::<Rt>(&device).expect("the owner's client");
         let stepped = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -904,12 +909,12 @@ mod tests {
                     // SAFETY: `first` is a validated two-element `u32` snapshot and `out` was just
                     // allocated for two `u32` values.
                     unsafe {
-                        copy_u32::launch::<Rt>(
+                        copy_u32::launch(
                             &owner,
                             CubeCount::Static(1, 1, 1),
                             CubeDim::new_1d(2),
-                            ArrayArg::from_raw_parts(first.into_handle(), 2),
-                            ArrayArg::from_raw_parts(out.clone(), 2),
+                            BufferArg::from_raw_parts(first.into_handle(), 2),
+                            BufferArg::from_raw_parts(out.clone(), 2),
                         );
                     }
                     out
@@ -952,11 +957,11 @@ mod tests {
 
         // SAFETY: `caller` holds the two `u32` values the launch overwrites.
         unsafe {
-            overwrite_u32::launch::<Rt>(
+            overwrite_u32::launch(
                 &client,
                 CubeCount::Static(1, 1, 1),
                 CubeDim::new_1d(2),
-                ArrayArg::from_raw_parts(caller.clone(), 2),
+                BufferArg::from_raw_parts(caller.clone(), 2),
                 7,
             );
         }

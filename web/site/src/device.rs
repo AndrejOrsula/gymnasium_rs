@@ -19,8 +19,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cubecl::Runtime;
 use cubecl::wgpu::{RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup, init_device};
+use cubecl_runtime::runtime::Runtime;
 use gymnasium::envs::classic_control::{
     acrobot_params::AcrobotParams, cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
     mountain_car_params::MountainCarParams, pendulum_params::PendulumParams,
@@ -35,7 +35,7 @@ use gymnasium::{CubeClWgpuBuffer, DeviceDType, EnvParams, GymnasiumError, Gymnas
 use wasm_bindgen::prelude::*;
 
 // wgpu's browser backend forwards only the power preference to `navigator.gpu.requestAdapter`
-// (`force_fallback_adapter` is dropped) and maps no fallback flag back. The next request is
+// (`force_fallback_adapter` is dropped). The next request is
 // therefore steered here: forced to the fallback adapter when asked, and its answer's fallback
 // flag and name recorded, so `software_adapter`'s test (the page's too) catches a software answer
 // to a high-performance request. wasm-bindgen calls the method on the `GPU`
@@ -146,6 +146,7 @@ async fn request_adapter(
         },
         force_fallback_adapter: adapter == Adapter::Cpu,
         compatible_surface: None,
+        apply_limit_buckets: false,
     });
     release_adapter_request();
     (pending.await, seen)
@@ -480,7 +481,7 @@ async fn read(
     device: &WgpuDevice,
     handles: Vec<cubecl::server::Handle>,
 ) -> GymnasiumResult<Vec<Vec<u8>>> {
-    let client = WgpuRuntime::client(device);
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device);
     let bytes = client.read_async(handles).await.map_err(|error| {
         GymnasiumError::EnvLifecycleError(format!("CubeCL readback failed: {error:?}"))
     })?;
@@ -575,7 +576,7 @@ fn lease(
     dtype: DeviceDType,
     device: &WgpuDevice,
 ) -> GymnasiumResult<CubeClWgpuBuffer> {
-    let handle = WgpuRuntime::client(device).create_from_slice(bytes);
+    let handle = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device).create_from_slice(bytes);
     // SAFETY: `handle` was allocated just above by the CubeCL WGPU runtime's client for
     // `device`, the selector the lease records. The constructor checks the byte extent.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, device.clone()) }

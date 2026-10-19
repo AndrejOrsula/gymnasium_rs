@@ -34,6 +34,7 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "CartPole scene state")?;
         #[allow(
+            unknown_lints,
             clippy::chunks_exact_to_as_chunks,
             reason = "a generic type's associated constant cannot size `as_chunks`"
         )]
@@ -206,7 +207,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
 
     /// Give one lane its own level, leaving every other lane untouched.
     ///
-    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// CubeCL 0.11 exposes no sub-range device write through `Client`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     ///
@@ -354,7 +355,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         self.try_reset_device()?;
         let s = catch_provider_panic("CartPole reset observation readback", || {
             let client = self.core.client();
-            read_device_values::<_, f32>(
+            read_device_values::<R, f32>(
                 &client,
                 self.core.state.clone(),
                 self.core.num_envs * Self::OBS_DIM,
@@ -495,7 +496,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
                 "CartPole rollout first",
             )?);
         }
-        let bytes = read_device_bytes_batch(&client, reads, "CartPole rollout")?;
+        let bytes = read_device_bytes_batch::<R>(&client, reads, "CartPole rollout")?;
         for [s, term, rew, fst] in bytes.as_chunks::<READS_PER_STEP>().0 {
             // `s` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
             let s = f32::from_bytes(s);
@@ -616,11 +617,11 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// The state-vector observation behind [`Self::obs_packed_buffer`]: the packed `[N, OBS_DIM]`
     /// state copied element by element (one element per unit) into a fresh buffer, which can
     /// never alias the resident state a later step replaces.
-    const STATE_OBSERVATION: OutputPass<R> = OutputPass {
+    const STATE_OBSERVATION: OutputPass = OutputPass {
         label: "CartPole observation allocation and pack",
         row: &[Self::OBS_DIM],
         launch: OutputLaunch::Pack {
-            kernel: pack_obs::launch::<R>,
+            kernel: pack_obs::launch,
             units_per_lane: Self::OBS_DIM,
         },
     };
@@ -631,11 +632,11 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
 /// identical (see `render_pixels`). The constructor checked that the pixel count fits the u32
 /// index limit, so the smaller row count does too.
 fn launch_render<R: CubeClBackend>(
-    client: &ComputeClient<R>,
+    client: &Client,
     num_envs: usize,
-    state: ArrayArg<R>,
-    params: ArrayArg<R>,
-    out: ArrayArg<R>,
+    state: BufferArg,
+    params: BufferArg,
+    out: BufferArg,
 ) {
     let rows = num_envs * ResidentCartPole::<R>::RENDER_C * ResidentCartPole::<R>::RENDER_H;
     let row_per_unit = client.properties().hardware.num_cpu_cores.is_some();
@@ -645,7 +646,7 @@ fn launch_render<R: CubeClBackend>(
         rows * ResidentCartPole::<R>::RENDER_W
     };
     let (cubes, dim) = launch_dims(client, units as u32, RESIDENT_CUBE_BLOCK);
-    render_pixels::launch::<R>(client, cubes, dim, state, params, out, row_per_unit);
+    render_pixels::launch(client, cubes, dim, state, params, out, row_per_unit);
 }
 
 /// The resident CartPole's kernels and layout: a packed `[N, OBS_DIM]` state, one of two actions
@@ -664,9 +665,9 @@ impl<R: CubeClBackend> ResidentFamily for ResidentCartPole<R> {
         Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
         "CartPole render",
     )];
-    const STEP: StepKernel<R> = cartpole_autoreset_step::launch::<R>;
-    const BOUNDARY: Boundary<R> = Boundary::Terminal;
-    const OBSERVATION: OutputPass<R> = OutputPass {
+    const STEP: StepKernel = cartpole_autoreset_step::launch;
+    const BOUNDARY: Boundary = Boundary::Terminal;
+    const OBSERVATION: OutputPass = OutputPass {
         label: "CartPole render allocation and launch",
         row: &[
             <Self as ResidentPixelEnv<R>>::RENDER_C,

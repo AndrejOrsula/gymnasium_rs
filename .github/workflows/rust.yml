@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
 env:
-  MSRV: "1.92"
+  MSRV: "1.95"
   PYTHON_VERSION: "3.10"
   GYMNASIUM_VERSION: "1.4.0"
   CARGO_TERM_COLOR: always

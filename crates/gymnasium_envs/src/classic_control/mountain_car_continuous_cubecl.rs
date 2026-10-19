@@ -82,14 +82,14 @@ const _: () = assert!(
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 fn mcc_autoreset_step(
-    in_state: &Array<f32>,
-    in_action: &Array<f32>,
+    in_state: &[f32],
+    in_action: &[f32],
     seed: u32,
-    counters: &mut Array<u32>,
-    params: &Array<f32>,
-    out_state: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
+    counters: &mut [u32],
+    params: &[f32],
+    out_state: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
 ) {
     // `in_state`/`out_state` are packed `[N, 2]` lane-major (lane `i`'s dims at
     // `state[i*2 + d]`, d = 0:position, 1:velocity). `in_action` is `[N]`, so its len is N —
@@ -187,7 +187,7 @@ fn mcc_autoreset_step(
 /// Pack the resident state into one row-major `[N, 2]` obs buffer `[position, velocity]` (the
 /// gymnasium MountainCarContinuous observation IS the state), entirely on-device.
 #[cube(launch)]
-fn pack_obs_mcc(state: &Array<f32>, out: &mut Array<f32>) {
+fn pack_obs_mcc(state: &[f32], out: &mut [f32]) {
     // `state` is packed `[N, 2]` lane-major: lane `i`'s dims at `state[i*2 + d]`,
     // d = 0:position, 1:velocity. The gymnasium MountainCarContinuous observation IS the state,
     // so this is a straight per-lane copy into the FRESH `[N, 2]` obs buffer.
@@ -211,13 +211,13 @@ fn pack_obs_mcc(state: &Array<f32>, out: &mut Array<f32>) {
 /// binds 7 arrays plus the metadata buffer: 8 storage buffers, WebGPU's default per-stage limit.
 #[cube(launch)]
 fn classify_and_pack_mcc(
-    state: &Array<f32>,
-    done: &Array<u32>,
-    counters: &Array<u32>,
-    params: &Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_truncated: &mut Array<u32>,
-    out_obs: &mut Array<f32>,
+    state: &[f32],
+    done: &[u32],
+    counters: &[u32],
+    params: &[f32],
+    out_terminated: &mut [u32],
+    out_truncated: &mut [u32],
+    out_obs: &mut [f32],
 ) {
     if ABSOLUTE_POS < done.len() {
         let idx = ABSOLUTE_POS;
@@ -386,7 +386,7 @@ impl<R: CubeClBackend> ResidentMountainCarContinuous<R> {
 
     /// Give one lane its own level, leaving every other lane untouched.
     ///
-    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// CubeCL 0.11 exposes no sub-range device write through `Client`, so this uploads the
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     ///
@@ -574,16 +574,16 @@ impl<R: CubeClBackend> ResidentFamily for ResidentMountainCarContinuous<R> {
         <Self as ResidentContinuousEnv<R>>::OBS_DIM,
         "MountainCarContinuous observation",
     )];
-    const STEP: StepKernel<R> = mcc_autoreset_step::launch::<R>;
-    const BOUNDARY: Boundary<R> = Boundary::Classified {
+    const STEP: StepKernel = mcc_autoreset_step::launch;
+    const BOUNDARY: Boundary = Boundary::Classified {
         label: "MountainCarContinuous boundary classification and observation pack",
-        kernel: Classifier::WithParams(classify_and_pack_mcc::launch::<R>),
+        kernel: Classifier::WithParams(classify_and_pack_mcc::launch),
     };
-    const OBSERVATION: OutputPass<R> = OutputPass {
+    const OBSERVATION: OutputPass = OutputPass {
         label: "MountainCarContinuous observation allocation and pack",
         row: &[<Self as ResidentContinuousEnv<R>>::OBS_DIM],
         launch: OutputLaunch::Pack {
-            kernel: pack_obs_mcc::launch::<R>,
+            kernel: pack_obs_mcc::launch,
             units_per_lane: 1,
         },
     };

@@ -42,9 +42,9 @@ policy settings and are limited to 24 KiB; export JSON for larger settings.
 
 ## Rust and Python
 
-The workspace uses Rust edition 2024 and requires Rust 1.92 or newer. No toolchain
+The workspace uses Rust edition 2024 and requires Rust 1.95 or newer. No toolchain
 file pins a version, so local builds use your rustup default; run
-`cargo +1.92.0 check --locked --workspace` as the local MSRV preflight before
+`cargo +1.95.0 check --locked --workspace` as the local MSRV preflight before
 pushing. CI's MSRV job remains the proof. The release dependency spelling is:
 
 ```toml
@@ -164,7 +164,7 @@ env.close()
 | arrow | Experimental Arrow interchange and summaries; implies dataset |
 | burn | Tensor conversion, not a complete training backend |
 | cubecl-wgpu | Facade native resident environments on WGPU; implies envs |
-| cubecl-cpu | Facade native resident environments on CubeCL CPU (MLIR/LLVM JIT, host threads); implies envs |
+| cubecl-cpu | Facade native resident environments on CubeCL CPU (LLVM JIT, host threads); implies envs |
 | serde | Serialize/Deserialize for Info, parameter schemas and wrapper statistics snapshots (dataset enables it in core) |
 | envs (CLI, default) | Native catalog commands |
 | dataset, arrow (CLI) | `record`, `rollout` recording and (with ratatui) `watch`; arrow adds Arrow output, `dataset inspect` and Arrow watch summaries |
@@ -240,9 +240,9 @@ trace-path math uses `libm`, as Rapier's `enhanced-determinism` does, so their
 traces match bit for bit on x86_64 and aarch64; pinned digests check this on
 both. The original seven environments retain their resident implementations,
 which keep state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native
-only). CubeCL CPU fetches an LLVM bundle at build time; its MLIR bindings cover
-Linux x86_64/aarch64, macOS arm64 and Windows x86_64, not Intel macOS. Binaries
-linked by mold 1.0.3 crash in its JIT; link those
+only). CubeCL CPU fetches an LLVM bundle at build time. This repository retains
+support for Linux x86_64/aarch64, macOS arm64 and Windows x86_64; Intel macOS
+remains unsupported. Binaries linked by mold 1.0.3 crash in its JIT; link those
 builds with another linker.
 `view --resident` displays through host readback; live viewing of opaque render
 output is unsupported. `WgpuHostCartPoleVectorEnv` and `CpuHostCartPoleVectorEnv`

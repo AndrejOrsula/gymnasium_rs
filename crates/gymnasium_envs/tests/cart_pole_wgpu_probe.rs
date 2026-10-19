@@ -9,6 +9,7 @@
 
 use cubecl::prelude::*;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+use cubecl_runtime::runtime::Runtime;
 
 const BLOCK: u32 = 64;
 
@@ -21,15 +22,15 @@ const BLOCK: u32 = 64;
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 fn cartpole_step_f32(
-    in_x: &Array<f32>,
-    in_x_dot: &Array<f32>,
-    in_theta: &Array<f32>,
-    in_theta_dot: &Array<f32>,
-    in_action: &Array<u32>,
-    out_x: &mut Array<f32>,
-    out_x_dot: &mut Array<f32>,
-    out_theta: &mut Array<f32>,
-    out_theta_dot: &mut Array<f32>,
+    in_x: &[f32],
+    in_x_dot: &[f32],
+    in_theta: &[f32],
+    in_theta_dot: &[f32],
+    in_action: &[u32],
+    out_x: &mut [f32],
+    out_x_dot: &mut [f32],
+    out_theta: &mut [f32],
+    out_theta_dot: &mut [f32],
 ) {
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
@@ -80,7 +81,7 @@ fn scalar_step(
 
 #[test]
 fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
 
     let x = [0.0f32, 0.1, -0.2, 0.05];
     let x_dot = [0.0f32, -0.1, 0.2, 0.0];
@@ -105,19 +106,19 @@ fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
     // SAFETY: every state, action, done and output handle was created or allocated for exactly the
     // `n` lanes passed.
     unsafe {
-        cartpole_step_f32::launch::<WgpuRuntime>(
+        cartpole_step_f32::launch(
             &client,
             CubeCount::Static(num_cubes, 1, 1),
             CubeDim::new_1d(block),
-            ArrayArg::from_raw_parts(h_x, n),
-            ArrayArg::from_raw_parts(h_x_dot, n),
-            ArrayArg::from_raw_parts(h_theta, n),
-            ArrayArg::from_raw_parts(h_theta_dot, n),
-            ArrayArg::from_raw_parts(h_action, n),
-            ArrayArg::from_raw_parts(o_x.clone(), n),
-            ArrayArg::from_raw_parts(o_x_dot.clone(), n),
-            ArrayArg::from_raw_parts(o_theta.clone(), n),
-            ArrayArg::from_raw_parts(o_theta_dot.clone(), n),
+            BufferArg::from_raw_parts(h_x, n),
+            BufferArg::from_raw_parts(h_x_dot, n),
+            BufferArg::from_raw_parts(h_theta, n),
+            BufferArg::from_raw_parts(h_theta_dot, n),
+            BufferArg::from_raw_parts(h_action, n),
+            BufferArg::from_raw_parts(o_x.clone(), n),
+            BufferArg::from_raw_parts(o_x_dot.clone(), n),
+            BufferArg::from_raw_parts(o_theta.clone(), n),
+            BufferArg::from_raw_parts(o_theta_dot.clone(), n),
         );
     }
     let g_x = f32::from_bytes(&client.read_one_unchecked(o_x)).to_vec();
@@ -158,7 +159,7 @@ fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
 /// kernel probe proves the separate resident pattern the mature GPU env needs.)
 #[test]
 fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let bytes = n * size_of::<f32>();
 
@@ -183,19 +184,19 @@ fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
         // SAFETY: every state, action, done and output handle was created or allocated for exactly
         // the `n` lanes passed.
         unsafe {
-            cartpole_step_f32::launch::<WgpuRuntime>(
+            cartpole_step_f32::launch(
                 &client,
                 CubeCount::Static(1, 1, 1),
                 CubeDim::new_1d(n as u32),
-                ArrayArg::from_raw_parts(hx, n),
-                ArrayArg::from_raw_parts(hxd, n),
-                ArrayArg::from_raw_parts(hth, n),
-                ArrayArg::from_raw_parts(hthd, n),
-                ArrayArg::from_raw_parts(haction.clone(), n),
-                ArrayArg::from_raw_parts(ox.clone(), n),
-                ArrayArg::from_raw_parts(oxd.clone(), n),
-                ArrayArg::from_raw_parts(oth.clone(), n),
-                ArrayArg::from_raw_parts(othd.clone(), n),
+                BufferArg::from_raw_parts(hx, n),
+                BufferArg::from_raw_parts(hxd, n),
+                BufferArg::from_raw_parts(hth, n),
+                BufferArg::from_raw_parts(hthd, n),
+                BufferArg::from_raw_parts(haction.clone(), n),
+                BufferArg::from_raw_parts(ox.clone(), n),
+                BufferArg::from_raw_parts(oxd.clone(), n),
+                BufferArg::from_raw_parts(oth.clone(), n),
+                BufferArg::from_raw_parts(othd.clone(), n),
             );
         }
         // RESIDENT: outputs become the next inputs with no host read.
@@ -291,17 +292,17 @@ fn scalar_step_f32(
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 fn cartpole_resident_step(
-    in_x: &Array<f32>,
-    in_x_dot: &Array<f32>,
-    in_theta: &Array<f32>,
-    in_theta_dot: &Array<f32>,
-    in_action: &Array<u32>,
-    out_x: &mut Array<f32>,
-    out_x_dot: &mut Array<f32>,
-    out_theta: &mut Array<f32>,
-    out_theta_dot: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
+    in_x: &[f32],
+    in_x_dot: &[f32],
+    in_theta: &[f32],
+    in_theta_dot: &[f32],
+    in_action: &[u32],
+    out_x: &mut [f32],
+    out_x_dot: &mut [f32],
+    out_theta: &mut [f32],
+    out_theta_dot: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
 ) {
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
@@ -348,7 +349,7 @@ fn cartpole_resident_step(
 /// thresholds). This is the core the resident `VectorEnv` will wrap.
 #[test]
 fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let bf = n * size_of::<f32>();
     let bu = n * size_of::<u32>();
@@ -378,21 +379,21 @@ fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
         // SAFETY: every state, action, done and output handle was created or allocated for exactly
         // the `n` lanes passed.
         unsafe {
-            cartpole_resident_step::launch::<WgpuRuntime>(
+            cartpole_resident_step::launch(
                 &client,
                 CubeCount::Static(1, 1, 1),
                 CubeDim::new_1d(n as u32),
-                ArrayArg::from_raw_parts(hx, n),
-                ArrayArg::from_raw_parts(hxd, n),
-                ArrayArg::from_raw_parts(hth, n),
-                ArrayArg::from_raw_parts(hthd, n),
-                ArrayArg::from_raw_parts(haction.clone(), n),
-                ArrayArg::from_raw_parts(ox.clone(), n),
-                ArrayArg::from_raw_parts(oxd.clone(), n),
-                ArrayArg::from_raw_parts(oth.clone(), n),
-                ArrayArg::from_raw_parts(othd.clone(), n),
-                ArrayArg::from_raw_parts(oterm.clone(), n),
-                ArrayArg::from_raw_parts(orew.clone(), n),
+                BufferArg::from_raw_parts(hx, n),
+                BufferArg::from_raw_parts(hxd, n),
+                BufferArg::from_raw_parts(hth, n),
+                BufferArg::from_raw_parts(hthd, n),
+                BufferArg::from_raw_parts(haction.clone(), n),
+                BufferArg::from_raw_parts(ox.clone(), n),
+                BufferArg::from_raw_parts(oxd.clone(), n),
+                BufferArg::from_raw_parts(oth.clone(), n),
+                BufferArg::from_raw_parts(othd.clone(), n),
+                BufferArg::from_raw_parts(oterm.clone(), n),
+                BufferArg::from_raw_parts(orew.clone(), n),
             );
         }
         let gx = f32::from_bytes(&client.read_one_unchecked(ox.clone())).to_vec();
@@ -443,7 +444,7 @@ fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
 /// collection.
 #[test]
 fn cube_wgpu_resident_multistep_collection_separate_reads() {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let k_steps = 12usize;
     let bf = n * size_of::<f32>();
@@ -480,21 +481,21 @@ fn cube_wgpu_resident_multistep_collection_separate_reads() {
         // SAFETY: every state, action, done and output handle was created or allocated for exactly
         // the `n` lanes passed.
         unsafe {
-            cartpole_resident_step::launch::<WgpuRuntime>(
+            cartpole_resident_step::launch(
                 &client,
                 CubeCount::Static(1, 1, 1),
                 CubeDim::new_1d(n as u32),
-                ArrayArg::from_raw_parts(hx, n),
-                ArrayArg::from_raw_parts(hxd, n),
-                ArrayArg::from_raw_parts(hth, n),
-                ArrayArg::from_raw_parts(hthd, n),
-                ArrayArg::from_raw_parts(haction, n),
-                ArrayArg::from_raw_parts(ox.clone(), n),
-                ArrayArg::from_raw_parts(oxd.clone(), n),
-                ArrayArg::from_raw_parts(oth.clone(), n),
-                ArrayArg::from_raw_parts(othd.clone(), n),
-                ArrayArg::from_raw_parts(oterm.clone(), n),
-                ArrayArg::from_raw_parts(orew.clone(), n),
+                BufferArg::from_raw_parts(hx, n),
+                BufferArg::from_raw_parts(hxd, n),
+                BufferArg::from_raw_parts(hth, n),
+                BufferArg::from_raw_parts(hthd, n),
+                BufferArg::from_raw_parts(haction, n),
+                BufferArg::from_raw_parts(ox.clone(), n),
+                BufferArg::from_raw_parts(oxd.clone(), n),
+                BufferArg::from_raw_parts(oth.clone(), n),
+                BufferArg::from_raw_parts(othd.clone(), n),
+                BufferArg::from_raw_parts(oterm.clone(), n),
+                BufferArg::from_raw_parts(orew.clone(), n),
             );
         }
         // Resident: this step's state becomes the next input (clone the handle, no read).
@@ -568,7 +569,7 @@ fn uniform_reset(h: u32) -> f32 {
 /// mask / u32->f32 cast). Because those are exact integer ops, the GPU draw must match the
 /// host reference bit-for-bit — proving the RNG before it is folded into the reset kernel.
 #[cube(launch)]
-fn prng_probe_kernel(in_seed: &Array<u32>, out: &mut Array<f32>) {
+fn prng_probe_kernel(in_seed: &[u32], out: &mut [f32]) {
     if ABSOLUTE_POS < out.len() {
         let idx = ABSOLUTE_POS;
         let lane = u32::cast_from(ABSOLUTE_POS);
@@ -587,7 +588,7 @@ fn prng_probe_kernel(in_seed: &Array<u32>, out: &mut Array<f32>) {
 
 #[test]
 fn cube_wgpu_in_kernel_prng_matches_host_bitexact() {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
     let n = 64usize;
     let seed = 0x1234_5678u32;
 
@@ -595,12 +596,12 @@ fn cube_wgpu_in_kernel_prng_matches_host_bitexact() {
     let out = client.empty(n * size_of::<f32>());
     // SAFETY: `in_seed` holds the one seed and `out` was allocated for the `n` draws passed.
     unsafe {
-        prng_probe_kernel::launch::<WgpuRuntime>(
+        prng_probe_kernel::launch(
             &client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(n as u32),
-            ArrayArg::from_raw_parts(in_seed, 1),
-            ArrayArg::from_raw_parts(out.clone(), n),
+            BufferArg::from_raw_parts(in_seed, 1),
+            BufferArg::from_raw_parts(out.clone(), n),
         );
     }
     let g = f32::from_bytes(&client.read_one_unchecked(out)).to_vec();
@@ -658,21 +659,21 @@ fn reset_draw(counter: u32) -> f32 {
     reason = "a CubeCL kernel binds each buffer as its own argument"
 )]
 fn cartpole_autoreset_step(
-    in_x: &Array<f32>,
-    in_x_dot: &Array<f32>,
-    in_theta: &Array<f32>,
-    in_theta_dot: &Array<f32>,
-    in_action: &Array<u32>,
-    in_done: &Array<u32>,
-    seed: &Array<u32>,
-    episode: &mut Array<u32>,
-    out_x: &mut Array<f32>,
-    out_x_dot: &mut Array<f32>,
-    out_theta: &mut Array<f32>,
-    out_theta_dot: &mut Array<f32>,
-    out_terminated: &mut Array<u32>,
-    out_reward: &mut Array<f32>,
-    out_first: &mut Array<u32>,
+    in_x: &[f32],
+    in_x_dot: &[f32],
+    in_theta: &[f32],
+    in_theta_dot: &[f32],
+    in_action: &[u32],
+    in_done: &[u32],
+    seed: &[u32],
+    episode: &mut [u32],
+    out_x: &mut [f32],
+    out_x_dot: &mut [f32],
+    out_theta: &mut [f32],
+    out_theta_dot: &mut [f32],
+    out_terminated: &mut [u32],
+    out_reward: &mut [f32],
+    out_first: &mut [u32],
 ) {
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
@@ -730,7 +731,7 @@ fn cartpole_autoreset_step(
 /// reference and advancing its episode counter — while other lanes step undisturbed.
 #[test]
 fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let seed = 0xABCD_1234u32;
     let bf = n * size_of::<f32>();
@@ -764,25 +765,25 @@ fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
         // SAFETY: every state, action, done and output handle was created or allocated for exactly
         // the `n` lanes passed, and `hseed` holds the one seed.
         unsafe {
-            cartpole_autoreset_step::launch::<WgpuRuntime>(
+            cartpole_autoreset_step::launch(
                 &client,
                 CubeCount::Static(1, 1, 1),
                 CubeDim::new_1d(n as u32),
-                ArrayArg::from_raw_parts(hx, n),
-                ArrayArg::from_raw_parts(hxd, n),
-                ArrayArg::from_raw_parts(hth, n),
-                ArrayArg::from_raw_parts(hthd, n),
-                ArrayArg::from_raw_parts(haction.clone(), n),
-                ArrayArg::from_raw_parts(hdone, n),
-                ArrayArg::from_raw_parts(hseed.clone(), 1),
-                ArrayArg::from_raw_parts(episode.clone(), n),
-                ArrayArg::from_raw_parts(ox.clone(), n),
-                ArrayArg::from_raw_parts(oxd.clone(), n),
-                ArrayArg::from_raw_parts(oth.clone(), n),
-                ArrayArg::from_raw_parts(othd.clone(), n),
-                ArrayArg::from_raw_parts(oterm.clone(), n),
-                ArrayArg::from_raw_parts(orew.clone(), n),
-                ArrayArg::from_raw_parts(ofirst.clone(), n),
+                BufferArg::from_raw_parts(hx, n),
+                BufferArg::from_raw_parts(hxd, n),
+                BufferArg::from_raw_parts(hth, n),
+                BufferArg::from_raw_parts(hthd, n),
+                BufferArg::from_raw_parts(haction.clone(), n),
+                BufferArg::from_raw_parts(hdone, n),
+                BufferArg::from_raw_parts(hseed.clone(), 1),
+                BufferArg::from_raw_parts(episode.clone(), n),
+                BufferArg::from_raw_parts(ox.clone(), n),
+                BufferArg::from_raw_parts(oxd.clone(), n),
+                BufferArg::from_raw_parts(oth.clone(), n),
+                BufferArg::from_raw_parts(othd.clone(), n),
+                BufferArg::from_raw_parts(oterm.clone(), n),
+                BufferArg::from_raw_parts(orew.clone(), n),
+                BufferArg::from_raw_parts(ofirst.clone(), n),
             );
         }
         // Resident: state = outputs, and next step's `done` = this step's terminated
@@ -853,12 +854,12 @@ fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
 /// the resident obs, never round-tripping to the host.
 #[cube(launch)]
 fn linear_policy(
-    in_x: &Array<f32>,
-    in_x_dot: &Array<f32>,
-    in_theta: &Array<f32>,
-    in_theta_dot: &Array<f32>,
-    weights: &Array<f32>,
-    out_action: &mut Array<u32>,
+    in_x: &[f32],
+    in_x_dot: &[f32],
+    in_theta: &[f32],
+    in_theta_dot: &[f32],
+    weights: &[f32],
+    out_action: &mut [u32],
 ) {
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
@@ -877,7 +878,7 @@ fn linear_policy(
 /// after the rollout). Proves the loop structure a real Burn-net policy will slot into.
 #[test]
 fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
     let n = 8usize;
     let k = 100usize;
     let seed = 7u32;
@@ -909,16 +910,16 @@ fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
         // SAFETY: every state, action, done and output handle was created or allocated for exactly
         // the `n` lanes passed, and `hw` holds the four policy weights.
         unsafe {
-            linear_policy::launch::<WgpuRuntime>(
+            linear_policy::launch(
                 &client,
                 CubeCount::Static(1, 1, 1),
                 CubeDim::new_1d(n as u32),
-                ArrayArg::from_raw_parts(hx.clone(), n),
-                ArrayArg::from_raw_parts(hxd.clone(), n),
-                ArrayArg::from_raw_parts(hth.clone(), n),
-                ArrayArg::from_raw_parts(hthd.clone(), n),
-                ArrayArg::from_raw_parts(hw.clone(), 4),
-                ArrayArg::from_raw_parts(oaction.clone(), n),
+                BufferArg::from_raw_parts(hx.clone(), n),
+                BufferArg::from_raw_parts(hxd.clone(), n),
+                BufferArg::from_raw_parts(hth.clone(), n),
+                BufferArg::from_raw_parts(hthd.clone(), n),
+                BufferArg::from_raw_parts(hw.clone(), 4),
+                BufferArg::from_raw_parts(oaction.clone(), n),
             );
         }
         // 2) env: step with that DEVICE action (never read to host).
@@ -932,25 +933,25 @@ fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
         // SAFETY: every state, action, done and output handle was created or allocated for exactly
         // the `n` lanes passed, and `hseed` holds the one seed.
         unsafe {
-            cartpole_autoreset_step::launch::<WgpuRuntime>(
+            cartpole_autoreset_step::launch(
                 &client,
                 CubeCount::Static(1, 1, 1),
                 CubeDim::new_1d(n as u32),
-                ArrayArg::from_raw_parts(hx, n),
-                ArrayArg::from_raw_parts(hxd, n),
-                ArrayArg::from_raw_parts(hth, n),
-                ArrayArg::from_raw_parts(hthd, n),
-                ArrayArg::from_raw_parts(oaction.clone(), n),
-                ArrayArg::from_raw_parts(hdone, n),
-                ArrayArg::from_raw_parts(hseed.clone(), 1),
-                ArrayArg::from_raw_parts(episode.clone(), n),
-                ArrayArg::from_raw_parts(ox.clone(), n),
-                ArrayArg::from_raw_parts(oxd.clone(), n),
-                ArrayArg::from_raw_parts(oth.clone(), n),
-                ArrayArg::from_raw_parts(othd.clone(), n),
-                ArrayArg::from_raw_parts(oterm.clone(), n),
-                ArrayArg::from_raw_parts(orew.clone(), n),
-                ArrayArg::from_raw_parts(ofirst.clone(), n),
+                BufferArg::from_raw_parts(hx, n),
+                BufferArg::from_raw_parts(hxd, n),
+                BufferArg::from_raw_parts(hth, n),
+                BufferArg::from_raw_parts(hthd, n),
+                BufferArg::from_raw_parts(oaction.clone(), n),
+                BufferArg::from_raw_parts(hdone, n),
+                BufferArg::from_raw_parts(hseed.clone(), 1),
+                BufferArg::from_raw_parts(episode.clone(), n),
+                BufferArg::from_raw_parts(ox.clone(), n),
+                BufferArg::from_raw_parts(oxd.clone(), n),
+                BufferArg::from_raw_parts(oth.clone(), n),
+                BufferArg::from_raw_parts(othd.clone(), n),
+                BufferArg::from_raw_parts(oterm.clone(), n),
+                BufferArg::from_raw_parts(orew.clone(), n),
+                BufferArg::from_raw_parts(ofirst.clone(), n),
             );
         }
         hx = ox.clone();

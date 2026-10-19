@@ -143,10 +143,10 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         .expect("pre-commit config should exist");
 
     for required in [
-        "rust-version = \"1.92\"",
-        "burn = { version = \"0.21.0\"",
-        "burn-ndarray = { version = \"0.21.0\"",
-        "cubecl = { version = \"0.10.0\"",
+        "rust-version = \"1.95\"",
+        "burn = { version = \"0.22.0\"",
+        "burn-ndarray = { version = \"0.22.0\"",
+        "cubecl = { version = \"0.11.0\"",
     ] {
         assert!(
             cargo_toml.contains(required),
@@ -154,7 +154,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         );
     }
     assert!(
-        rust_workflow.contains("MSRV: \"1.92\""),
+        rust_workflow.contains("MSRV: \"1.95\""),
         "GitHub Actions MSRV should satisfy Burn/CubeCL's Rust floor"
     );
     assert!(
@@ -163,7 +163,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         "cargo-deny CI should audit advisories and all optional backend dependency licenses"
     );
     assert!(
-        dockerfile.contains("ARG RUST_IMAGE=\"rust:1.92.0-bookworm@sha256:"),
+        dockerfile.contains("ARG RUST_IMAGE=\"rust:1.95.0-bookworm@sha256:"),
         "Docker release build should satisfy Burn/CubeCL's Rust floor"
     );
     assert!(

@@ -3,7 +3,7 @@ name = "gymnasium_web_demo"
 version = "0.1.0"
 edition = "2024"
 # Detached workspaces do not inherit the root `rust-version`; mirror it here.
-rust-version = "1.92"
+rust-version = "1.95"
 publish = false
 license = "MIT OR Apache-2.0"
 description = "Browser demo site for gymnasium_rs: native and CubeCL environments stepped and rendered live via WASM and WebGPU."
@@ -31,8 +31,9 @@ sha2 = "0.11.0"
 # the page's WebGPU adapter, and raw wgpu to request that adapter fallibly.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs", "rapier", "cubecl-wgpu"] }
-cubecl = { version = "0.10.0", features = ["wgpu"] }
-wgpu = "29.0.3"
+cubecl = { version = "0.11.0", features = ["wgpu"] }
+cubecl-runtime = { version = "0.11.0", default-features = false }
+wgpu = "30.0.1"
 
 # A DETACHED sub-workspace: it is not a member of the root workspace, has its own lockfile, and
 # never takes part in crate or wheel publication.
