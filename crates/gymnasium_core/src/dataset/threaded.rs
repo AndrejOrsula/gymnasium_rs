@@ -18,8 +18,9 @@ use crate::{GymnasiumError, GymnasiumResult};
 /// it, and returns; the worker hands queued batches to the wrapped writer one at a time in
 /// submission order. The queue is bounded by `max_queued_bytes`, charged with each batch's
 /// deterministic logical bytes (the accounting the recorders' active-episode byte budget uses:
-/// tensor shapes and values, info payloads and record headers, excluding allocator capacity and
-/// metadata) from admission until the wrapped writer returns from that batch. A submission waits
+/// tensor shapes and values, info payloads and record headers, the batch's own included, excluding
+/// allocator capacity and metadata) from admission until the wrapped writer returns from that
+/// batch. Every charge is positive, so the budget also bounds a run of empty batches. A submission waits
 /// while its charge would exceed the budget; a batch larger than the whole budget is admitted
 /// alone once nothing is queued or being written. The copy waiting for admission is not charged.
 ///
@@ -486,6 +487,55 @@ mod tests {
         for _ in 0..count {
             permits.send(()).unwrap();
         }
+    }
+
+    /// Blocks every batch, empty ones included, until the test releases one permit.
+    struct BlockingWriter(mpsc::Receiver<()>);
+
+    impl TrajectoryWriter<f32, usize, f32> for BlockingWriter {
+        fn write_batch(&mut self, _batch: &Batch) -> GymnasiumResult<()> {
+            self.0.recv().expect("the test releases every batch");
+            Ok(())
+        }
+
+        fn finish(&mut self) -> GymnasiumResult<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn empty_batches_are_charged_so_the_budget_bounds_them() {
+        let empty = Batch::new(DatasetMetadata::new("threaded", "Test-v0"), Vec::new());
+        let charge = batch_logical_bytes(&empty);
+        assert!(charge > 0, "an empty batch charges its record header");
+        let (permits, blocked) = mpsc::channel();
+        let mut threaded =
+            ThreadedTrajectoryWriter::new(BlockingWriter(blocked), 2 * charge).unwrap();
+        let (accepted_tx, accepted) = mpsc::channel();
+
+        thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                for id in 1..=4 {
+                    threaded.write_batch(&empty)?;
+                    accepted_tx.send(id).unwrap();
+                }
+                threaded.finish()
+            });
+
+            assert_eq!(accepted.recv().unwrap(), 1);
+            assert_eq!(accepted.recv().unwrap(), 2);
+            // The writer holds the first batch, so a third would exceed the two-batch budget.
+            assert_eq!(
+                accepted.recv_timeout(BLOCKED),
+                Err(RecvTimeoutError::Timeout)
+            );
+            release(&permits, 4);
+            assert_eq!(accepted.recv().unwrap(), 3);
+            assert_eq!(accepted.recv().unwrap(), 4);
+            producer.join().unwrap().unwrap();
+        });
+        assert_eq!(threaded.completed_batches(), 4);
+        assert_eq!(threaded.peak_queued_bytes(), 2 * charge);
     }
 
     #[test]

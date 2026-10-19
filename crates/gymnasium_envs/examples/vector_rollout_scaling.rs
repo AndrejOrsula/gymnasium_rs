@@ -41,6 +41,15 @@
 //!
 //! `--record` needs the `dataset` feature; `rs/physics/*` rows need `rapier`. `--record-only`
 //! skips the three stepping paths so the peak resident set belongs to the recorder alone.
+//!
+//! # Per-lane trace
+//!
+//! `--lane-digests <PATH>` also writes the vector path's rows to a JSON Lines file, one line per
+//! published step (`step` 0 is the reset): `lane_digests` holds every lane's FNV-1a 64 digest of
+//! that step's row alone, in lane order, so two hosts' files localize the first differing lane
+//! and step where the whole-trace digests only say that some row differs. `--dump-lane <L>` adds
+//! one line per step with lane `L`'s published numbers as exact `f32` bit patterns. The
+//! whole-trace digests are unchanged by either option.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -84,6 +93,7 @@ fn main() {
 const USAGE: &str = "\
 usage: vector_rollout_scaling --env <ID> [--lanes <N>] [--steps <K>] [--seed <S>]
                               [--record <PATH>] [--record-only] [--no-serial] [--no-batch]
+                              [--lane-digests <PATH> [--dump-lane <L>]]
 
   --env <ID>       catalog ID or alias (required)
   --lanes <N>      lane count, at least 1 (default 1024)
@@ -94,6 +104,9 @@ usage: vector_rollout_scaling --env <ID> [--lanes <N>] [--steps <K>] [--seed <S>
   --record-only    skip the vector, serial and batch stepping paths
   --no-serial      skip the lane-by-lane scalar reference
   --no-batch       skip the host batch path
+  --lane-digests <PATH>
+                   write every vector step's per-lane row digests to this JSON Lines file
+  --dump-lane <L>  with --lane-digests, also write lane L's numbers as f32 bit patterns
 ";
 
 #[derive(Debug)]
@@ -106,6 +119,8 @@ struct Args {
     record_only: bool,
     no_serial: bool,
     no_batch: bool,
+    lane_digests: Option<PathBuf>,
+    dump_lane: Option<usize>,
 }
 
 impl Args {
@@ -119,6 +134,8 @@ impl Args {
         let mut record_only = false;
         let mut no_serial = false;
         let mut no_batch = false;
+        let mut lane_digests = None;
+        let mut dump_lane = None;
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
             let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -132,6 +149,10 @@ impl Args {
                 "--record-only" => record_only = true,
                 "--no-serial" => no_serial = true,
                 "--no-batch" => no_batch = true,
+                "--lane-digests" => lane_digests = Some(PathBuf::from(value("--lane-digests")?)),
+                "--dump-lane" => {
+                    dump_lane = Some(parse_number(&value("--dump-lane")?, "--dump-lane")?);
+                }
                 other => return Err(format!("unknown argument '{other}'")),
             }
         }
@@ -145,6 +166,24 @@ impl Args {
         if record_only && record.is_none() {
             return Err("--record-only needs --record".to_string());
         }
+        if record_only && lane_digests.is_some() {
+            return Err(
+                "--lane-digests traces the vector path, which --record-only skips".to_string(),
+            );
+        }
+        if let (Some(record), Some(trace)) = (&record, &lane_digests)
+            && same_output(record, trace)
+        {
+            return Err("--record and --lane-digests must name different files".to_string());
+        }
+        if let Some(lane) = dump_lane {
+            if lane_digests.is_none() {
+                return Err("--dump-lane needs --lane-digests".to_string());
+            }
+            if lane >= lanes {
+                return Err(format!("--dump-lane {lane} is not below --lanes {lanes}"));
+            }
+        }
         Ok(Some(Self {
             env,
             lanes,
@@ -154,8 +193,26 @@ impl Args {
             record_only,
             no_serial,
             no_batch,
+            lane_digests,
+            dump_lane,
         }))
     }
+}
+
+/// Whether two output paths name one file: the same absolute path, or the same resolved file.
+fn same_output(first: &Path, second: &Path) -> bool {
+    let absolute = |path: &Path| std::path::absolute(path).ok();
+    // A file that does not exist yet cannot be canonicalized, so resolve its parent
+    // instead: two spellings through a symlinked directory still name one file.
+    let resolved = |path: &Path| {
+        let path = std::path::absolute(path).ok()?;
+        path.canonicalize().ok().or_else(|| {
+            let parent = path.parent()?.canonicalize().ok()?;
+            Some(parent.join(path.file_name()?))
+        })
+    };
+    absolute(first).is_some_and(|path| Some(path) == absolute(second))
+        || resolved(first).is_some_and(|path| Some(path) == resolved(second))
 }
 
 fn parse_number<T: std::str::FromStr>(text: &str, flag: &str) -> Result<T, String> {
@@ -308,6 +365,102 @@ impl Digest {
     }
 }
 
+/// The `--lane-digests` writer: one JSON line per published vector step.
+struct LaneTrace {
+    path: PathBuf,
+    out: std::io::BufWriter<std::fs::File>,
+    dump_lane: Option<usize>,
+    digests: Vec<String>,
+    pending_dump: Option<String>,
+}
+
+impl LaneTrace {
+    fn create(path: &Path, dump_lane: Option<usize>) -> GymnasiumResult<Self> {
+        let file = std::fs::File::create(path).map_err(|error| io_error(path, &error))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            out: std::io::BufWriter::new(file),
+            dump_lane,
+            digests: Vec::new(),
+            pending_dump: None,
+        })
+    }
+
+    /// Record one lane's row of the current step; `step` is `None` for a reset row.
+    fn row(&mut self, lane: usize, observation: &[f32], step: Option<(f32, bool, bool)>) {
+        let mut digest = Digest::new();
+        match step {
+            None => digest.reset_row(observation),
+            Some((reward, terminated, truncated)) => {
+                digest.step_row(observation, reward, terminated, truncated);
+            }
+        }
+        self.digests.push(digest.finish());
+        if self.dump_lane == Some(lane) {
+            let mut json = String::from("{");
+            push_field(&mut json, "lane", lane.to_string());
+            push_field(&mut json, "observation_bits", bits_json(observation));
+            if let Some((reward, terminated, truncated)) = step {
+                push_field(
+                    &mut json,
+                    "reward_bits",
+                    json_string(&format!("{:08x}", reward.to_bits())),
+                );
+                push_field(&mut json, "terminated", terminated.to_string());
+                push_field(&mut json, "truncated", truncated.to_string());
+            }
+            self.pending_dump = Some(json);
+        }
+    }
+
+    /// Write the current step's digest line (and the dumped lane's line) and start the next step.
+    fn end_step(&mut self, step: u64) -> GymnasiumResult<()> {
+        use std::io::Write as _;
+        let mut line = String::from("{");
+        push_field(&mut line, "step", step.to_string());
+        let digests = self
+            .digests
+            .drain(..)
+            .map(|digest| json_string(&digest))
+            .collect::<Vec<_>>()
+            .join(",");
+        push_field(&mut line, "lane_digests", format!("[{digests}]"));
+        line.pop();
+        line.push_str("}\n");
+        if let Some(mut dump) = self.pending_dump.take() {
+            dump.insert_str(1, &format!("\"step\":{step},"));
+            dump.pop();
+            line.push_str(&dump);
+            line.push_str("}\n");
+        }
+        self.out
+            .write_all(line.as_bytes())
+            .map_err(|error| io_error(&self.path, &error))
+    }
+
+    fn finish(mut self) -> GymnasiumResult<PathBuf> {
+        use std::io::Write as _;
+        self.out
+            .flush()
+            .map_err(|error| io_error(&self.path, &error))?;
+        Ok(self.path)
+    }
+}
+
+fn io_error(path: &Path, error: &std::io::Error) -> GymnasiumError {
+    GymnasiumError::ValueError(format!("{}: {error}", path.display()))
+}
+
+/// Exact `f32` values as zero-padded hexadecimal bit patterns.
+fn bits_json(values: &[f32]) -> String {
+    let bits = values
+        .iter()
+        .map(|value| json_string(&format!("{:08x}", value.to_bits())))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{bits}]")
+}
+
 /// A contiguous view of an observation tensor, copying only a non-standard layout.
 fn flat(observation: &Observation) -> Cow<'_, [f32]> {
     observation.as_slice().map_or_else(
@@ -355,6 +508,7 @@ fn lane_tensor<T: Clone>(values: &[T]) -> GymnasiumResult<ndarray::Array<T, ndar
 fn run_vector<V>(
     env: &mut V,
     plan: &Plan,
+    mut trace: Option<&mut LaneTrace>,
     build: impl Fn(Actions) -> GymnasiumResult<V::BatchedActionTensorLike>,
 ) -> GymnasiumResult<PathReport>
 where
@@ -367,8 +521,14 @@ where
     let reset = env.reset(VectorResetOptions::new())?;
     let observations = flat(&reset.observations);
     let width = lane_width(observations.len(), plan.lanes, "vector reset observations")?;
-    for lane in observations.chunks_exact(width) {
+    for (index, lane) in observations.chunks_exact(width).enumerate() {
         digest.reset_row(lane);
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.row(index, lane, None);
+        }
+    }
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.end_step(0)?;
     }
     for step in 0..plan.steps {
         let actions = build(plan.actions_for_step(step))?;
@@ -379,10 +539,20 @@ where
             let terminated = result.terminations[index];
             let truncated = result.truncations[index];
             digest.step_row(lane, result.rewards[index], terminated, truncated);
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.row(
+                    index,
+                    lane,
+                    Some((result.rewards[index], terminated, truncated)),
+                );
+            }
             if terminated || truncated {
                 episode_ends += 1;
                 first_end_step.get_or_insert(step + 1);
             }
+        }
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.end_step(step + 1)?;
         }
     }
     env.close()?;
@@ -496,20 +666,24 @@ fn vector_config(plan: &Plan) -> NativeVectorEnvConfig {
     NativeVectorEnvConfig::new(&plan.env_id, plan.lanes).with_seed(plan.seed)
 }
 
-fn vector_path(catalog: &NativeEnvCatalog, plan: &Plan) -> GymnasiumResult<PathReport> {
+fn vector_path(
+    catalog: &NativeEnvCatalog,
+    plan: &Plan,
+    trace: Option<&mut LaneTrace>,
+) -> GymnasiumResult<PathReport> {
     let lanes = plan.lanes;
     let width = plan.domain.action_len();
     match plan.kind {
         Kind::Discrete => {
             let mut env = catalog.make_discrete_vector(vector_config(plan))?;
-            run_vector(&mut env, plan, |actions| match actions {
+            run_vector(&mut env, plan, trace, |actions| match actions {
                 Actions::Discrete(values) => batched_tensor(values, lanes, width),
                 Actions::Continuous(_) => Err(wrong_family()),
             })
         }
         Kind::Continuous => {
             let mut env = catalog.make_continuous_vector(vector_config(plan))?;
-            run_vector(&mut env, plan, |actions| match actions {
+            run_vector(&mut env, plan, trace, |actions| match actions {
                 Actions::Continuous(values) => batched_tensor(values, lanes, width),
                 Actions::Discrete(_) => Err(wrong_family()),
             })
@@ -647,6 +821,7 @@ struct Report {
     serial: Option<PathReport>,
     batch: Option<PathReport>,
     batch_supported: bool,
+    lane_digests: Option<PathBuf>,
     peak_rss_kib: Option<u64>,
 }
 
@@ -703,6 +878,14 @@ impl Report {
             &mut json,
             "parity_batch",
             json_option(self.parity(self.batch.as_ref())),
+        );
+        push_field(
+            &mut json,
+            "lane_digests",
+            self.lane_digests.as_ref().map_or_else(
+                || "null".to_string(),
+                |path| json_string(&path.display().to_string()),
+            ),
         );
         push_field(&mut json, "peak_rss_kib", json_option(self.peak_rss_kib));
         json.pop();
@@ -859,10 +1042,15 @@ fn run(args: &Args) -> GymnasiumResult<Report> {
         .as_deref()
         .map(|path| record_path(&catalog, &plan, path))
         .transpose()?;
+    let mut trace = args
+        .lane_digests
+        .as_deref()
+        .map(|path| LaneTrace::create(path, args.dump_lane))
+        .transpose()?;
     let (vector, serial, batch) = if args.record_only {
         (None, None, None)
     } else {
-        let vector = vector_path(&catalog, &plan)?;
+        let vector = vector_path(&catalog, &plan, trace.as_mut())?;
         let serial = if args.no_serial {
             None
         } else {
@@ -875,6 +1063,7 @@ fn run(args: &Args) -> GymnasiumResult<Report> {
         };
         (Some(vector), serial, batch)
     };
+    let lane_digests = trace.map(LaneTrace::finish).transpose()?;
     Ok(Report {
         plan,
         max_episode_steps,
@@ -883,6 +1072,7 @@ fn run(args: &Args) -> GymnasiumResult<Report> {
         serial,
         batch,
         batch_supported,
+        lane_digests,
         peak_rss_kib: peak_rss_kib(),
     })
 }
