@@ -314,7 +314,7 @@ fn resident_mcc_is_run_to_run_deterministic() {
     assert_eq!(run(), run());
 }
 
-/// num_envs (2048) exceeds MCC_CUBE_BLOCK (64), forcing a multi-cube grid. Every lane — including
+/// num_envs (2048) exceeds RESIDENT_CUBE_BLOCK (64), forcing a multi-cube grid. Every lane — including
 /// the last — must init, pack its obs, and step (a non-executed lane would read stale `empty()`).
 #[test]
 fn resident_mcc_tiles_beyond_one_workgroup() {

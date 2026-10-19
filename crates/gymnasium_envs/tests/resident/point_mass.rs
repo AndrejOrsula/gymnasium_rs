@@ -292,7 +292,7 @@ fn resident_point_mass_is_run_to_run_deterministic() {
     assert_eq!(run(), run());
 }
 
-/// num_envs (2048) exceeds PM_CUBE_BLOCK (64), forcing a multi-cube grid. Every lane — including
+/// num_envs (2048) exceeds RESIDENT_CUBE_BLOCK (64), forcing a multi-cube grid. Every lane — including
 /// the last — must init, pack its obs, and step through the ACT_DIM = 2 action indexing.
 #[test]
 fn resident_point_mass_tiles_beyond_one_workgroup() {

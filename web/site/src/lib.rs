@@ -14,10 +14,11 @@
 //! Scene packing is documented on [`pack_scene`]. Nothing here is public API of
 //! any `gymnasium_rs` crate.
 //!
-//! Modules: `swarm` holds the host simulator, its catalog and its policies; `host_adapter` adapts
-//! catalog scalar lanes for rows without host batches; the adapter applies `SameStep` resets while
-//! preserving catalog-registered time limits. `device` holds the WebGPU
-//! connection and the resident batch; `lane` one lane's seed, action stream and statistics;
+//! Modules: `swarm` holds the simulator, its catalog, its policies, statistics and resident bridge,
+//! one submodule per concern; `host_adapter` adapts catalog scalar lanes for rows without host
+//! batches; the adapter applies `SameStep` resets while preserving catalog-registered time limits.
+//! `device` holds the WebGPU connection and the resident batch; `lane` one lane's seed, action
+//! stream and statistics;
 //! `params` the parameter-value rules and all-or-nothing lane writes; `wire` the packed-scene and
 //! schema-JSON encodings; `rng` the seeded generator; `software_adapter` the one software-adapter
 //! test the page and `device` share; `bindings` the wasm-bindgen surface.

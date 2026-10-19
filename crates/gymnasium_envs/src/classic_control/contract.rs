@@ -217,68 +217,6 @@ pub(crate) fn reset_info<P: EnvParams>(params: &P, tag: Option<&str>) -> Info {
     info
 }
 
-/// The schema-contract tests every parameter owner carries: a well-formed schema, a default
-/// randomization box whose corners are all accepted levels, and, for owners whose index constants
-/// are a device-buffer contract, an index table matching the declaration order.
-#[cfg(test)]
-macro_rules! params_contract_tests {
-    (
-        $params:ty, $env:literal
-        $(, index_table: [$(($index:expr, $name:literal)),+ $(,)?] $(, count: $count:expr)?)?
-        $(,)?
-    ) => {
-        #[test]
-        fn schema_is_well_formed() {
-            <$params as gymnasium_core::EnvParams>::schema()
-                .validate_schema()
-                .expect(concat!($env, " schema is well formed"));
-        }
-
-        /// A sampler told to draw from the declared default ranges must never produce a level the
-        /// environment then refuses; that would make randomization silently lossy.
-        #[test]
-        fn every_corner_of_the_default_randomization_box_is_valid() {
-            let schema = <$params as gymnasium_core::EnvParams>::schema();
-            let low: Vec<f64> = schema
-                .fields()
-                .iter()
-                .map(|field| field.default_range.0)
-                .collect();
-            let high: Vec<f64> = schema
-                .fields()
-                .iter()
-                .map(|field| field.default_range.1)
-                .collect();
-            for corner in [low, high] {
-                <$params as gymnasium_core::EnvParams>::from_values_checked(&corner)
-                    .expect("every corner of the default randomization box must be valid");
-            }
-        }
-
-        $(
-            /// The kernels index the device buffer by these constants, so a reordering of the
-            /// schema that left them alone would silently feed every kernel the wrong field.
-            #[test]
-            fn the_index_table_matches_the_schema_declaration_order() {
-                let schema = <$params as gymnasium_core::EnvParams>::schema();
-                let expected = [$(($index, $name)),+];
-                $(assert_eq!(schema.fields().len(), $count);)?
-                assert_eq!(
-                    schema.fields().len(),
-                    expected.len(),
-                    "every field has an index constant"
-                );
-                for (index, name) in expected {
-                    assert_eq!(schema.fields()[index].name, name);
-                    assert_eq!(schema.index_of(name), Some(index));
-                }
-            }
-        )?
-    };
-}
-#[cfg(test)]
-pub(crate) use params_contract_tests;
-
 #[cfg(test)]
 mod tests {
     use gymnasium_core::GymnasiumError;

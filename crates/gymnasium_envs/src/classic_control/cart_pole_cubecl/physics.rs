@@ -10,7 +10,7 @@ use gymnasium_core::{EnvParams, GymnasiumError, GymnasiumResult};
 
 use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
 use super::super::resident::{
-    catch_provider_panic, launch_dims, runtime_client, validate_launch_elements,
+    catch_provider_panic, kernel_array, launch_dims, runtime_client, validate_launch_elements,
 };
 use super::kernels::CARTPOLE_CUBE_BLOCK;
 #[cfg(feature = "cubecl-cpu")]
@@ -298,27 +298,25 @@ impl CpuPhysics {
         let o_theta_dot = client.empty(bytes);
 
         let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
-        // SAFETY: `validate_physics_inputs` proved every input slice holds `n` lanes, so each input
-        // handle uploaded from one holds `n` values; each output was allocated with the same byte
-        // length, and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n`
-        // times.
-        unsafe {
-            cartpole_step_kernel::launch::<CpuRuntime>(
-                &client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(h_x, n),
-                ArrayArg::from_raw_parts(h_x_dot, n),
-                ArrayArg::from_raw_parts(h_theta, n),
-                ArrayArg::from_raw_parts(h_theta_dot, n),
-                ArrayArg::from_raw_parts(h_action, n),
-                ArrayArg::from_raw_parts(h_params, n * CART_POLE_PARAM_COUNT),
-                ArrayArg::from_raw_parts(o_x.clone(), n),
-                ArrayArg::from_raw_parts(o_x_dot.clone(), n),
-                ArrayArg::from_raw_parts(o_theta.clone(), n),
-                ArrayArg::from_raw_parts(o_theta_dot.clone(), n),
-            );
-        }
+        // `validate_physics_inputs` proved every input slice holds `n` lanes, so each input handle
+        // uploaded from one holds `n` values; each output was allocated with the same byte length,
+        // and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n` times.
+        // `kernel_array` re-checks each extent.
+        cartpole_step_kernel::launch::<CpuRuntime>(
+            &client,
+            cubes,
+            dim,
+            kernel_array::<f64, CpuRuntime>(h_x, n),
+            kernel_array::<f64, CpuRuntime>(h_x_dot, n),
+            kernel_array::<f64, CpuRuntime>(h_theta, n),
+            kernel_array::<f64, CpuRuntime>(h_theta_dot, n),
+            kernel_array::<u32, CpuRuntime>(h_action, n),
+            kernel_array::<f64, CpuRuntime>(h_params, n * CART_POLE_PARAM_COUNT),
+            kernel_array::<f64, CpuRuntime>(o_x.clone(), n),
+            kernel_array::<f64, CpuRuntime>(o_x_dot.clone(), n),
+            kernel_array::<f64, CpuRuntime>(o_theta.clone(), n),
+            kernel_array::<f64, CpuRuntime>(o_theta_dot.clone(), n),
+        );
 
         (
             f64::from_bytes(&client.read_one_unchecked(o_x)).to_vec(),
@@ -446,27 +444,25 @@ impl WgpuPhysics {
         let o_theta_dot = client.empty(bytes);
 
         let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
-        // SAFETY: `validate_physics_inputs` proved every input slice holds `n` lanes, so each input
-        // handle uploaded from one holds `n` values; each output was allocated with the same byte
-        // length, and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n`
-        // times.
-        unsafe {
-            cartpole_step_kernel_f32::launch::<WgpuRuntime>(
-                &client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(h_x, n),
-                ArrayArg::from_raw_parts(h_x_dot, n),
-                ArrayArg::from_raw_parts(h_theta, n),
-                ArrayArg::from_raw_parts(h_theta_dot, n),
-                ArrayArg::from_raw_parts(h_action, n),
-                ArrayArg::from_raw_parts(h_params, n * CART_POLE_PARAM_COUNT),
-                ArrayArg::from_raw_parts(o_x.clone(), n),
-                ArrayArg::from_raw_parts(o_x_dot.clone(), n),
-                ArrayArg::from_raw_parts(o_theta.clone(), n),
-                ArrayArg::from_raw_parts(o_theta_dot.clone(), n),
-            );
-        }
+        // `validate_physics_inputs` proved every input slice holds `n` lanes, so each input handle
+        // uploaded from one holds `n` values; each output was allocated with the same byte length,
+        // and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n` times.
+        // `kernel_array` re-checks each extent.
+        cartpole_step_kernel_f32::launch::<WgpuRuntime>(
+            &client,
+            cubes,
+            dim,
+            kernel_array::<f32, WgpuRuntime>(h_x, n),
+            kernel_array::<f32, WgpuRuntime>(h_x_dot, n),
+            kernel_array::<f32, WgpuRuntime>(h_theta, n),
+            kernel_array::<f32, WgpuRuntime>(h_theta_dot, n),
+            kernel_array::<u32, WgpuRuntime>(h_action, n),
+            kernel_array::<f32, WgpuRuntime>(h_params, n * CART_POLE_PARAM_COUNT),
+            kernel_array::<f32, WgpuRuntime>(o_x.clone(), n),
+            kernel_array::<f32, WgpuRuntime>(o_x_dot.clone(), n),
+            kernel_array::<f32, WgpuRuntime>(o_theta.clone(), n),
+            kernel_array::<f32, WgpuRuntime>(o_theta_dot.clone(), n),
+        );
 
         let widen = |bytes: &[u8]| -> Vec<f64> {
             f32::from_bytes(bytes).iter().map(|&x| x as f64).collect()

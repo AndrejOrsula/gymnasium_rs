@@ -31,7 +31,6 @@
 //! and the u32 kernel-index limit; provider memory limits still apply.
 
 use cubecl::prelude::*;
-use cubecl::server::Handle;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
 
 use super::pendulum_params as param_layout;
@@ -55,14 +54,13 @@ impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentPendulum<R>
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
-use super::resident::family::{self, ResidentAction, ResidentFamily};
+use super::resident::family::{
+    self, Boundary, OutputLaunch, OutputPass, ResidentFamily, StepKernel,
+};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_f32_buffer,
+    hash_draw,
 };
-
-/// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
-const PENDULUM_CUBE_BLOCK: u32 = 64;
 
 /// The step cap at which the never-terminating Pendulum autoresets — Gymnasium's `Pendulum-v1`
 /// `max_episode_steps`. Baked into the kernel AND re-exported as
@@ -285,19 +283,7 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
         params: PendulumParams,
         device: R::Device,
     ) -> GymnasiumResult<Self> {
-        check_resident_params(&params)?;
-        validate_f32_buffer(num_envs, Self::OBS_DIM, "Pendulum observation")?;
-        let (low, high) = <Self as ResidentContinuousEnv<R>>::action_bounds()?;
-        let core = ResidentCore::try_new_on(
-            num_envs,
-            2,
-            2,
-            &params.to_f32_values(),
-            seed,
-            device,
-            ActionValidationSpec::Continuous { low, high },
-        )?;
-        Ok(Self { core })
+        family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
     /// device selector used by this environment.
@@ -400,77 +386,6 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
         self.core.inject_failure(stage);
     }
 
-    /// Launch one on-device autoreset step from an already-on-device `f32` action handle (`[N]`
-    /// f32 bytes), advance the resident state + `done` in place, and return this transition's
-    /// reward/terminated/truncated/first device signals.
-    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
-        // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
-        // The ONE packed `[N, 2]` lane-major output buffer and the merged counter buffer
-        // together keep the kernel at 7 arrays, including the per-lane parameter buffer; CubeCL
-        // adds its read-only metadata binding, so the pipeline needs 8 storage buffers per stage,
-        // WebGPU's default limit (see `StepBuffers`).
-        let n = self.core.num_envs;
-        let step = self
-            .core
-            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
-            // the `StepBuffers` for this env's N lanes of 2 state values, `counter_len` counters
-            // and `PENDULUM_PARAM_COUNT` parameters per lane, and both `launch_step_handle` callers
-            // (the all-lanes reset and `step_device_unchecked`) pass an exact `[N, 1]` action.
-            .step(PENDULUM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-                pendulum_autoreset_step::launch::<R>(
-                    client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(b.in_state.clone(), n * 2),
-                    ArrayArg::from_raw_parts(action_h, n),
-                    b.seed,
-                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
-                    ArrayArg::from_raw_parts(b.params.clone(), n * PENDULUM_PARAM_COUNT),
-                    ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
-                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                );
-            })?;
-        #[cfg(test)]
-        let step = self
-            .core
-            .finish_family_step(step, "Pendulum post-commit output boundary")?;
-        // Pendulum has no terminal state. The kernel's done signal is solely the 200-step
-        // TimeLimit boundary retained by `ResidentCore` for NextStep autoreset.
-        let truncated = step.terminated.clone();
-        Ok(step.with_end_flags(self.core.zero_flags(), truncated))
-    }
-
-    /// The CURRENT resident state as one row-major `[N, 3]` device obs buffer `[cos θ, sin θ, θ̇]`,
-    /// packed on-device via `pack_obs_pendulum` — no host read. A fresh buffer independent of the
-    /// resident state, so reading it never blocks a later step.
-    ///
-    /// Private producer detail: consumers take the typed
-    /// [`ResidentContinuousEnv::obs_packed_buffer`] lease, which attaches the shape/dtype/device
-    /// this bare handle cannot carry.
-    fn obs_packed_handle(&self) -> GymnasiumResult<Handle> {
-        catch_provider_panic("Pendulum observation allocation and pack", || {
-            let client = self.core.client();
-            let n = self.core.num_envs;
-            let obs_dim = <Self as ResidentContinuousEnv<R>>::OBS_DIM;
-            let out = client.empty(n * obs_dim * size_of::<f32>());
-            let (cubes, dim) = launch_dims(&client, n as u32, PENDULUM_CUBE_BLOCK);
-            // SAFETY: the resident state holds N·2 values and `out` was just allocated above for
-            // the N·`OBS_DIM` values the launch writes.
-            unsafe {
-                pack_obs_pendulum::launch::<R>(
-                    &client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
-                    ArrayArg::from_raw_parts(out.clone(), n * obs_dim),
-                );
-            }
-            Ok(out)
-        })
-    }
-
     /// Reset every lane to a fresh on-device init state WITHOUT any host read — the browser-safe
     /// counterpart of [`ResidentContinuousEnv::reset`] (mirrors the resident CartPole's
     /// `reset_device`). `launch_step` advances the resident state on-device (autoreset with every
@@ -545,13 +460,7 @@ impl<R: CubeClBackend> ResidentContinuousEnv<R> for ResidentPendulum<R> {
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY: `obs_packed_handle` allocates its output from THIS env's own
-        // `self.core.client()`, whose selector is `self.core.device()` — the device recorded.
-        unsafe {
-            family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
-                self.obs_packed_handle()
-            })
-        }
+        family::observation_lease(self)
     }
 
     /// One checked resident step driven by a DEVICE `f32` action lease (`[N, 1]` torque values).
@@ -571,15 +480,42 @@ impl<R: CubeClBackend> ResidentContinuousEnv<R> for ResidentPendulum<R> {
     }
 }
 
+/// The resident Pendulum's kernels and layout: a packed `[N, 2]` `(θ, θ̇)` state, the episode
+/// counter plus the step counter, one torque per lane, and the `[N, 3]` `[cos θ, sin θ, θ̇]`
+/// observation packed after each step. The 200-step cap is the kernel's done signal, published as
+/// a TimeLimit truncation because Pendulum has no terminal state.
 impl<R: CubeClBackend> ResidentFamily for ResidentPendulum<R> {
     type Runtime = R;
     type Params = PendulumParams;
-    const ACTION: ResidentAction = ResidentAction::Continuous {
-        act_dim: <Self as ResidentContinuousEnv<R>>::ACT_DIM,
+    const STATE_DIM: usize = 2;
+    const COUNTER_SLOTS: usize = 2;
+    const ACTION: ActionValidationSpec = family::continuous_action(
+        <Self as ResidentContinuousEnv<R>>::ACT_DIM,
+        <Self as ResidentContinuousEnv<R>>::ACTION_LOW_PER_DIM,
+        <Self as ResidentContinuousEnv<R>>::ACTION_HIGH_PER_DIM,
+    );
+    const OUTPUT_EXTENTS: &'static [(usize, &'static str)] = &[(
+        <Self as ResidentContinuousEnv<R>>::OBS_DIM,
+        "Pendulum observation",
+    )];
+    const STEP: StepKernel<R> = pendulum_autoreset_step::launch::<R>;
+    const BOUNDARY: Boundary<R> = Boundary::TimeLimit;
+    const OBSERVATION: OutputPass<R> = OutputPass {
+        label: "Pendulum observation allocation and pack",
+        row: &[<Self as ResidentContinuousEnv<R>>::OBS_DIM],
+        launch: OutputLaunch::Pack {
+            kernel: pack_obs_pendulum::launch::<R>,
+            units_per_lane: 1,
+        },
     };
-    const OBSERVATION_ROW: &'static [usize] = &[<Self as ResidentContinuousEnv<R>>::OBS_DIM];
     const RESET_LABEL: &'static str = "Pendulum reset allocation and launch";
     const UNCHECKED_STEP_LABEL: &'static str = "Pendulum unchecked resident step launch";
+    #[cfg(test)]
+    const POST_COMMIT_LABEL: &'static str = "Pendulum post-commit output boundary";
+
+    fn from_core(core: ResidentCore<R>) -> Self {
+        Self { core }
+    }
 
     fn core(&self) -> &ResidentCore<R> {
         &self.core
@@ -587,14 +523,6 @@ impl<R: CubeClBackend> ResidentFamily for ResidentPendulum<R> {
 
     fn core_mut(&mut self) -> &mut ResidentCore<R> {
         &mut self.core
-    }
-
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        Self::launch_step_handle(self, action)
-    }
-
-    fn observation_handle(&self) -> GymnasiumResult<Handle> {
-        self.obs_packed_handle()
     }
 }
 

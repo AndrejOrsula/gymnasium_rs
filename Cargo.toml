@@ -17,6 +17,17 @@ members = [
 ]
 resolver = "3"
 
+# The CLI, the Python wheels (maturin `--release`) and the container image build
+# with this profile. PyO3 turns Rust panics into Python exceptions, so panics must
+# unwind.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = "debuginfo"
+panic = "unwind"
+
 [workspace.package]
 authors = ["Andrej Orsula <orsula.andrej@gmail.com>"]
 categories = ["api-bindings", "science"]

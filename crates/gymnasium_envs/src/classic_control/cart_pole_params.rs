@@ -12,12 +12,10 @@
 //! `total_mass` and `polemass_length` are not fields. They are exact functions of `mass_cart`,
 //! `mass_pole`, and `length`, and storing them would let a caller set an inconsistent triple.
 
-use gymnasium_core::{
-    EnvParams, GymnasiumError, GymnasiumResult, ParamField, ParamKind, ParamMutability,
-    ParamSchema, Scale,
-};
+use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
 use super::contract::MAGNITUDE_MAX;
+use super::params_spec::{ensure_below, params_spec};
 
 pub(crate) const DEFAULT_GRAVITY: f64 = 9.8;
 pub(crate) const DEFAULT_MASS_CART: f64 = 1.0;
@@ -37,283 +35,122 @@ pub(crate) const DEFAULT_RESET_HIGH: f64 = 0.05;
 /// state is excluded, narrow enough to be a usable search bound.
 const VELOCITY_LEVEL_MAX: f64 = 10.0;
 
-/// CartPole's parameters.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CartPoleParams {
-    /// Gravitational acceleration.
-    pub gravity: f64,
-    /// Cart mass.
-    pub mass_cart: f64,
-    /// Pole mass.
-    pub mass_pole: f64,
-    /// HALF the pole's length, matching the reference's `length` attribute.
-    pub length: f64,
-    /// Magnitude of the force each action applies.
-    pub force_mag: f64,
-    /// Lower end of the uniform draw applied to all four state components.
-    pub reset_low: f64,
-    /// Upper end of that draw.
-    pub reset_high: f64,
-    /// Emit the Sutton and Barto reward convention (`-1` on failure) instead of `+1` per step.
-    pub sutton_barto_reward: bool,
-    /// Integration step; also the published decision interval, so it is fixed at construction.
-    pub tau: f64,
-    /// Cart-position failure threshold; the observation space declares twice this.
-    pub x_threshold: f64,
-    /// Pole-angle failure threshold in radians; the observation space declares twice this.
-    pub theta_threshold_radians: f64,
-}
-
-const FIELDS: &[ParamField] = &[
-    ParamField::new(
-        "gravity",
-        ParamKind::F64,
-        DEFAULT_GRAVITY,
-        (0.0, MAGNITUDE_MAX),
-    )
-    .with_aliases(&["g"])
-    .with_default_range(5.0, 15.0)
-    .with_doc("gravitational acceleration"),
-    ParamField::new(
-        "mass_cart",
-        ParamKind::F64,
-        DEFAULT_MASS_CART,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_aliases(&["masscart"])
-    .with_default_range(0.5, 2.0)
-    .with_scale(Scale::Log)
-    .with_doc("cart mass"),
-    ParamField::new(
-        "mass_pole",
-        ParamKind::F64,
-        DEFAULT_MASS_POLE,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_aliases(&["masspole"])
-    .with_default_range(0.05, 0.5)
-    .with_scale(Scale::Log)
-    .with_doc("pole mass"),
-    ParamField::new(
-        "length",
-        ParamKind::F64,
-        DEFAULT_LENGTH,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_default_range(0.25, 1.0)
-    .with_scale(Scale::Log)
-    .with_doc("half the pole's length, matching the reference attribute"),
-    ParamField::new(
-        "force_mag",
-        ParamKind::F64,
-        DEFAULT_FORCE_MAG,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_default_range(5.0, 20.0)
-    .with_scale(Scale::Log)
-    .with_doc("magnitude of the force each action applies"),
-    ParamField::new(
-        "reset_low",
-        ParamKind::F64,
-        DEFAULT_RESET_LOW,
-        (-MAGNITUDE_MAX, MAGNITUDE_MAX),
-    )
-    // Bounded by the smallest theta threshold a sampler may draw (0.1 rad), so that every
-    // corner of the declared randomization box is a level this environment accepts.
-    .with_default_range(-0.09, -0.01)
-    .with_doc("lower end of the uniform draw applied to all four state components"),
-    ParamField::new(
-        "reset_high",
-        ParamKind::F64,
-        DEFAULT_RESET_HIGH,
-        (-MAGNITUDE_MAX, MAGNITUDE_MAX),
-    )
-    .with_default_range(0.01, 0.09)
-    .with_doc("upper end of the uniform reset draw"),
-    ParamField::new("sutton_barto_reward", ParamKind::Bool, 0.0, (0.0, 1.0))
-        .with_doc("emit the Sutton and Barto reward convention instead of +1 per step"),
-    ParamField::new("tau", ParamKind::F64, DEFAULT_TAU, (1.0e-6, 1.0))
-        .with_mutability(ParamMutability::Static)
-        .with_default_range(0.01, 0.05)
-        .with_doc("integration step; published as the decision interval"),
-    ParamField::new(
-        "x_threshold",
-        ParamKind::F64,
-        DEFAULT_X_THRESHOLD,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_mutability(ParamMutability::Static)
-    .with_default_range(1.0, 5.0)
-    .with_doc("cart-position failure threshold; the observation space declares twice this"),
-    ParamField::new(
-        "theta_threshold_radians",
-        ParamKind::F64,
-        DEFAULT_THETA_THRESHOLD_RADIANS,
-        (1.0e-6, std::f64::consts::PI),
-    )
-    .with_mutability(ParamMutability::Static)
-    .with_default_range(0.1, 0.5)
-    .with_doc("pole-angle failure threshold; the observation space declares twice this"),
-];
-
-/// Index of each field in the flat vector and in the per-lane device parameter buffer.
-///
-/// The CubeCL kernels read `params[lane * CART_POLE_PARAM_COUNT + k]`, so these indices are a
-/// device-side contract, not an implementation detail. `total_mass` and `polemass_length` are
-/// deliberately absent: they are exact functions of the mass and length fields, and a kernel
-/// derives them from the slots below rather than reading a fifth mass number that could disagree.
-pub const IDX_GRAVITY: usize = 0;
-/// See [`IDX_GRAVITY`].
-pub const IDX_MASS_CART: usize = 1;
-/// See [`IDX_GRAVITY`].
-pub const IDX_MASS_POLE: usize = 2;
-/// See [`IDX_GRAVITY`].
-pub const IDX_LENGTH: usize = 3;
-/// See [`IDX_GRAVITY`].
-pub const IDX_FORCE_MAG: usize = 4;
-/// See [`IDX_GRAVITY`].
-pub const IDX_RESET_LOW: usize = 5;
-/// See [`IDX_GRAVITY`].
-pub const IDX_RESET_HIGH: usize = 6;
-/// See [`IDX_GRAVITY`]. Carries `0.0` or `1.0`, the `f64` transport of the boolean field.
-pub const IDX_SUTTON_BARTO_REWARD: usize = 7;
-/// See [`IDX_GRAVITY`].
-pub const IDX_TAU: usize = 8;
-/// See [`IDX_GRAVITY`].
-pub const IDX_X_THRESHOLD: usize = 9;
-/// See [`IDX_GRAVITY`].
-pub const IDX_THETA_THRESHOLD_RADIANS: usize = 10;
-
-/// Number of `f32` slots one lane occupies in the device parameter buffer.
-pub const CART_POLE_PARAM_COUNT: usize = 11;
-
-/// CartPole's declared schema, in flat-vector order.
-pub const CART_POLE_PARAM_SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
-
-/// CartPole's level fields: the searchable parameters, then one field per initial-state component.
-///
-/// The parameter half is written as `FIELDS[..]` rather than redeclared, so the two schemas
-/// cannot drift: there is one declaration of each field and the level schema borrows it.
-const LEVEL_FIELDS: &[ParamField] = &[
-    FIELDS[IDX_GRAVITY],
-    FIELDS[IDX_MASS_CART],
-    FIELDS[IDX_MASS_POLE],
-    FIELDS[IDX_LENGTH],
-    FIELDS[IDX_FORCE_MAG],
-    FIELDS[IDX_RESET_LOW],
-    FIELDS[IDX_RESET_HIGH],
-    ParamField::new(
-        "init_x",
-        ParamKind::F64,
-        0.0,
-        (-DEFAULT_X_THRESHOLD, DEFAULT_X_THRESHOLD),
-    )
-    .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
-    .with_doc("initial cart position"),
-    // The two velocities are only required to be finite by the environment, so the level domain
-    // is a documented finite range a designer can search rather than an unusable infinity.
-    ParamField::new(
-        "init_x_dot",
-        ParamKind::F64,
-        0.0,
-        (-VELOCITY_LEVEL_MAX, VELOCITY_LEVEL_MAX),
-    )
-    .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
-    .with_doc("initial cart velocity"),
-    ParamField::new(
-        "init_theta",
-        ParamKind::F64,
-        0.0,
-        (
-            -DEFAULT_THETA_THRESHOLD_RADIANS,
+params_spec! {
+    /// CartPole's parameters.
+    pub struct CartPoleParams {
+        /// Gravitational acceleration.
+        gravity: f64 [IDX_GRAVITY] = field(DEFAULT_GRAVITY, (0.0, MAGNITUDE_MAX))
+            .with_aliases(&["g"])
+            .with_default_range(5.0, 15.0)
+            .with_doc("gravitational acceleration"),
+        /// Cart mass.
+        mass_cart: f64 [IDX_MASS_CART] = field(DEFAULT_MASS_CART, (1.0e-6, MAGNITUDE_MAX))
+            .with_aliases(&["masscart"])
+            .with_default_range(0.5, 2.0)
+            .with_scale(Scale::Log)
+            .with_doc("cart mass"),
+        /// Pole mass.
+        mass_pole: f64 [IDX_MASS_POLE] = field(DEFAULT_MASS_POLE, (1.0e-6, MAGNITUDE_MAX))
+            .with_aliases(&["masspole"])
+            .with_default_range(0.05, 0.5)
+            .with_scale(Scale::Log)
+            .with_doc("pole mass"),
+        /// HALF the pole's length, matching the reference's `length` attribute.
+        length: f64 [IDX_LENGTH] = field(DEFAULT_LENGTH, (1.0e-6, MAGNITUDE_MAX))
+            .with_default_range(0.25, 1.0)
+            .with_scale(Scale::Log)
+            .with_doc("half the pole's length, matching the reference attribute"),
+        /// Magnitude of the force each action applies.
+        force_mag: f64 [IDX_FORCE_MAG] = field(DEFAULT_FORCE_MAG, (1.0e-6, MAGNITUDE_MAX))
+            .with_default_range(5.0, 20.0)
+            .with_scale(Scale::Log)
+            .with_doc("magnitude of the force each action applies"),
+        /// Lower end of the uniform draw applied to all four state components.
+        reset_low: f64 [IDX_RESET_LOW] = field(
+            DEFAULT_RESET_LOW,
+            (-MAGNITUDE_MAX, MAGNITUDE_MAX),
+        )
+            // Bounded by the smallest theta threshold a sampler may draw (0.1 rad), so that every
+            // corner of the declared randomization box is a level this environment accepts.
+            .with_default_range(-0.09, -0.01)
+            .with_doc("lower end of the uniform draw applied to all four state components"),
+        /// Upper end of that draw.
+        reset_high: f64 [IDX_RESET_HIGH] = field(
+            DEFAULT_RESET_HIGH,
+            (-MAGNITUDE_MAX, MAGNITUDE_MAX),
+        )
+            .with_default_range(0.01, 0.09)
+            .with_doc("upper end of the uniform reset draw"),
+        /// Emit the Sutton and Barto reward convention (`-1` on failure) instead of `+1` per step.
+        ///
+        /// Its device slot carries `0.0` or `1.0`, the `f64` transport of the boolean field.
+        sutton_barto_reward: bool [IDX_SUTTON_BARTO_REWARD] = field(0.0, (0.0, 1.0))
+            .with_doc("emit the Sutton and Barto reward convention instead of +1 per step"),
+        /// Integration step; also the published decision interval, so it is fixed at construction.
+        tau: f64 [IDX_TAU] = field(DEFAULT_TAU, (1.0e-6, 1.0))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(0.01, 0.05)
+            .with_doc("integration step; published as the decision interval"),
+        /// Cart-position failure threshold; the observation space declares twice this.
+        x_threshold: f64 [IDX_X_THRESHOLD] = field(DEFAULT_X_THRESHOLD, (1.0e-6, MAGNITUDE_MAX))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(1.0, 5.0)
+            .with_doc("cart-position failure threshold; the observation space declares twice this"),
+        /// Pole-angle failure threshold in radians; the observation space declares twice this.
+        theta_threshold_radians: f64 [IDX_THETA_THRESHOLD_RADIANS] = field(
             DEFAULT_THETA_THRESHOLD_RADIANS,
-        ),
-    )
-    .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
-    .with_doc("initial pole angle"),
-    ParamField::new(
-        "init_theta_dot",
-        ParamKind::F64,
-        0.0,
-        (-VELOCITY_LEVEL_MAX, VELOCITY_LEVEL_MAX),
-    )
-    .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
-    .with_doc("initial pole angular velocity"),
-];
-
-/// CartPole's declared level schema: what an environment designer proposes.
-pub const CART_POLE_LEVEL_SCHEMA: ParamSchema = ParamSchema::new(LEVEL_FIELDS);
-
-impl Default for CartPoleParams {
-    fn default() -> Self {
-        Self {
-            gravity: DEFAULT_GRAVITY,
-            mass_cart: DEFAULT_MASS_CART,
-            mass_pole: DEFAULT_MASS_POLE,
-            length: DEFAULT_LENGTH,
-            force_mag: DEFAULT_FORCE_MAG,
-            reset_low: DEFAULT_RESET_LOW,
-            reset_high: DEFAULT_RESET_HIGH,
-            sutton_barto_reward: false,
-            tau: DEFAULT_TAU,
-            x_threshold: DEFAULT_X_THRESHOLD,
-            theta_threshold_radians: DEFAULT_THETA_THRESHOLD_RADIANS,
-        }
+            (1.0e-6, std::f64::consts::PI),
+        )
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(0.1, 0.5)
+            .with_doc("pole-angle failure threshold; the observation space declares twice this"),
     }
+
+    /// Number of `f32` slots one lane occupies in the device parameter buffer.
+    ///
+    /// `total_mass` and `polemass_length` deliberately have no slot: they are exact functions of
+    /// the mass and length fields, and a kernel derives them from those slots rather than reading
+    /// a fifth mass number that could disagree.
+    count CART_POLE_PARAM_COUNT;
+
+    /// CartPole's declared schema, in flat-vector order.
+    schema CART_POLE_PARAM_SCHEMA;
+
+    /// CartPole's declared level schema: what an environment designer proposes, the searchable
+    /// parameters followed by one field per initial-state component.
+    level CART_POLE_LEVEL_SCHEMA = [
+        gravity, mass_cart, mass_pole, length, force_mag, reset_low, reset_high;
+        init_x = field(0.0, (-DEFAULT_X_THRESHOLD, DEFAULT_X_THRESHOLD))
+            .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
+            .with_doc("initial cart position"),
+        // The two velocities are only required to be finite by the environment, so the level
+        // domain is a documented finite range a designer can search rather than an unusable
+        // infinity.
+        init_x_dot = field(0.0, (-VELOCITY_LEVEL_MAX, VELOCITY_LEVEL_MAX))
+            .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
+            .with_doc("initial cart velocity"),
+        init_theta = field(
+            0.0,
+            (-DEFAULT_THETA_THRESHOLD_RADIANS, DEFAULT_THETA_THRESHOLD_RADIANS),
+        )
+            .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
+            .with_doc("initial pole angle"),
+        init_theta_dot = field(0.0, (-VELOCITY_LEVEL_MAX, VELOCITY_LEVEL_MAX))
+            .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
+            .with_doc("initial pole angular velocity"),
+    ];
+
+    validate cross_field_rules;
 }
 
-impl EnvParams for CartPoleParams {
-    fn schema() -> ParamSchema {
-        CART_POLE_PARAM_SCHEMA
-    }
-
-    fn level_schema() -> ParamSchema {
-        CART_POLE_LEVEL_SCHEMA
-    }
-
-    fn defaults() -> Self {
-        Self::default()
-    }
-
-    fn to_values(&self) -> Vec<f64> {
-        vec![
-            self.gravity,
-            self.mass_cart,
-            self.mass_pole,
-            self.length,
-            self.force_mag,
-            self.reset_low,
-            self.reset_high,
-            f64::from(u8::from(self.sutton_barto_reward)),
-            self.tau,
-            self.x_threshold,
-            self.theta_threshold_radians,
-        ]
-    }
-
-    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
-        Ok(Self {
-            gravity: values[IDX_GRAVITY],
-            mass_cart: values[IDX_MASS_CART],
-            mass_pole: values[IDX_MASS_POLE],
-            length: values[IDX_LENGTH],
-            force_mag: values[IDX_FORCE_MAG],
-            reset_low: values[IDX_RESET_LOW],
-            reset_high: values[IDX_RESET_HIGH],
-            sutton_barto_reward: values[IDX_SUTTON_BARTO_REWARD] != 0.0,
-            tau: values[IDX_TAU],
-            x_threshold: values[IDX_X_THRESHOLD],
-            theta_threshold_radians: values[IDX_THETA_THRESHOLD_RADIANS],
-        })
-    }
-
-    fn validate(&self) -> GymnasiumResult<()> {
-        if self.reset_low >= self.reset_high {
-            return Err(GymnasiumError::InvalidConfigError(format!(
-                "CartPole reset_low ({}) must be strictly below reset_high ({})",
-                self.reset_low, self.reset_high
-            )));
-        }
+impl CartPoleParams {
+    /// The cross-field rules `validate` runs, in reporting order.
+    fn cross_field_rules(&self) -> GymnasiumResult<()> {
+        ensure_below(
+            "CartPole",
+            ("reset_low", self.reset_low),
+            ("reset_high", self.reset_high),
+        )?;
         // The same draw seeds all four components, so it must fit inside BOTH thresholds or the
         // environment could reset into an already-terminal state.
         let bound = self.reset_low.abs().max(self.reset_high.abs());
@@ -326,9 +163,7 @@ impl EnvParams for CartPoleParams {
         }
         Ok(())
     }
-}
 
-impl CartPoleParams {
     /// Total system mass, derived so the two masses cannot disagree with it.
     #[must_use]
     pub fn total_mass(&self) -> f64 {
@@ -344,26 +179,9 @@ impl CartPoleParams {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use gymnasium_core::EnvParams;
 
-    super::super::contract::params_contract_tests!(
-        CartPoleParams,
-        "CartPole",
-        index_table: [
-            (IDX_GRAVITY, "gravity"),
-            (IDX_MASS_CART, "mass_cart"),
-            (IDX_MASS_POLE, "mass_pole"),
-            (IDX_LENGTH, "length"),
-            (IDX_FORCE_MAG, "force_mag"),
-            (IDX_RESET_LOW, "reset_low"),
-            (IDX_RESET_HIGH, "reset_high"),
-            (IDX_SUTTON_BARTO_REWARD, "sutton_barto_reward"),
-            (IDX_TAU, "tau"),
-            (IDX_X_THRESHOLD, "x_threshold"),
-            (IDX_THETA_THRESHOLD_RADIANS, "theta_threshold_radians"),
-        ],
-        count: CART_POLE_PARAM_COUNT,
-    );
+    use super::*;
 
     #[test]
     fn defaults_match_the_gymnasium_reference_values() {

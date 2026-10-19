@@ -5,12 +5,9 @@
 //! action rather than a continuous power), so the two owners are deliberately separate rather
 //! than one shared type with conditional fields.
 
-use gymnasium_core::{
-    EnvParams, GymnasiumError, GymnasiumResult, ParamField, ParamKind, ParamMutability,
-    ParamSchema, Scale,
-};
+use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
-use super::f64_param_values;
+use super::params_spec::{ensure_below, params_spec};
 
 pub(crate) const DEFAULT_MIN_POSITION: f64 = -1.2;
 pub(crate) const DEFAULT_MAX_POSITION: f64 = 0.6;
@@ -21,226 +18,145 @@ pub(crate) const DEFAULT_GRAVITY: f64 = 0.0025;
 pub(crate) const DEFAULT_RESET_LOW: f64 = -0.6;
 pub(crate) const DEFAULT_RESET_HIGH: f64 = -0.4;
 
-/// MountainCar's parameters.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MountainCarParams {
-    /// Impulse each non-neutral action applies.
-    pub force: f64,
-    /// Hill gravity coefficient.
-    pub gravity: f64,
-    /// Position at or beyond which the episode can terminate.
-    pub goal_position: f64,
-    /// Minimum velocity required, alongside the goal position, to terminate.
-    pub goal_velocity: f64,
-    /// Lower end of the uniform initial-position draw.
-    pub reset_low: f64,
-    /// Upper end of that draw.
-    pub reset_high: f64,
-    /// Track's left wall; also the observation-space lower bound.
-    pub min_position: f64,
-    /// Track's right wall; also the observation-space upper bound.
-    pub max_position: f64,
-    /// Velocity clamp; also the observation-space bound.
-    pub max_speed: f64,
+params_spec! {
+    /// MountainCar's parameters.
+    pub struct MountainCarParams {
+        /// Impulse each non-neutral action applies.
+        force: f64 [IDX_FORCE] = field(DEFAULT_FORCE, (1.0e-9, 1.0))
+            .with_default_range(0.0005, 0.005)
+            .with_scale(Scale::Log)
+            .with_doc("impulse each non-neutral action applies"),
+        /// Hill gravity coefficient.
+        gravity: f64 [IDX_GRAVITY] = field(DEFAULT_GRAVITY, (0.0, 1.0))
+            .with_default_range(0.001, 0.005)
+            .with_doc("hill gravity coefficient"),
+        /// Position at or beyond which the episode can terminate.
+        goal_position: f64 [IDX_GOAL_POSITION] = field(
+            DEFAULT_GOAL_POSITION,
+            (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION),
+        )
+            .with_default_range(0.3, 0.55)
+            .with_doc("position at or beyond which the episode can terminate"),
+        /// Minimum velocity required, alongside the goal position, to terminate.
+        goal_velocity: f64 [IDX_GOAL_VELOCITY] = field(
+            0.0,
+            (-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED),
+        )
+            .with_default_range(0.0, 0.03)
+            .with_doc("minimum velocity required, alongside the goal position, to terminate"),
+        /// Lower end of the uniform initial-position draw.
+        reset_low: f64 [IDX_RESET_LOW] = field(
+            DEFAULT_RESET_LOW,
+            (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION),
+        )
+            .with_default_range(-0.7, -0.55)
+            .with_doc("lower end of the uniform initial-position draw"),
+        /// Upper end of that draw.
+        reset_high: f64 [IDX_RESET_HIGH] = field(
+            DEFAULT_RESET_HIGH,
+            (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION),
+        )
+            .with_default_range(-0.5, -0.3)
+            .with_doc("upper end of the uniform initial-position draw"),
+        /// Track's left wall; also the observation-space lower bound.
+        min_position: f64 [IDX_MIN_POSITION] = field(DEFAULT_MIN_POSITION, (-1.0e3, 0.0))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(-2.0, -1.0)
+            .with_doc("track's left wall; also the observation-space lower bound"),
+        /// Track's right wall; also the observation-space upper bound.
+        max_position: f64 [IDX_MAX_POSITION] = field(DEFAULT_MAX_POSITION, (0.0, 1.0e3))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(0.5, 1.0)
+            .with_doc("track's right wall; also the observation-space upper bound"),
+        /// Velocity clamp; also the observation-space bound.
+        max_speed: f64 [IDX_MAX_SPEED] = field(DEFAULT_MAX_SPEED, (1.0e-6, 1.0e3))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(0.05, 0.1)
+            .with_doc("velocity clamp; also the observation-space bound"),
+    }
+
+    /// Number of `f32` slots one lane occupies in the device parameter buffer.
+    count MOUNTAIN_CAR_PARAM_COUNT;
+
+    /// MountainCar's declared schema, in flat-vector order.
+    schema MOUNTAIN_CAR_PARAM_SCHEMA;
+
+    /// MountainCar's declared level schema: what an environment designer proposes, the
+    /// searchable parameters followed by one field per initial-state component.
+    level MOUNTAIN_CAR_LEVEL_SCHEMA = [
+        force, gravity, goal_position, goal_velocity, reset_low, reset_high;
+        init_position = field(DEFAULT_RESET_LOW, (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION))
+            .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
+            .with_doc("initial position along the valley"),
+        init_velocity = field(0.0, (-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED))
+            .with_default_range(-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED)
+            .with_doc("initial velocity"),
+    ];
+
+    validate cross_field_rules;
 }
 
-const FIELDS: &[ParamField] = &[
-    ParamField::new("force", ParamKind::F64, DEFAULT_FORCE, (1.0e-9, 1.0))
-        .with_default_range(0.0005, 0.005)
-        .with_scale(Scale::Log)
-        .with_doc("impulse each non-neutral action applies"),
-    ParamField::new("gravity", ParamKind::F64, DEFAULT_GRAVITY, (0.0, 1.0))
-        .with_default_range(0.001, 0.005)
-        .with_doc("hill gravity coefficient"),
-    ParamField::new(
-        "goal_position",
-        ParamKind::F64,
-        DEFAULT_GOAL_POSITION,
-        (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION),
-    )
-    .with_default_range(0.3, 0.55)
-    .with_doc("position at or beyond which the episode can terminate"),
-    ParamField::new(
-        "goal_velocity",
-        ParamKind::F64,
-        0.0,
-        (-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED),
-    )
-    .with_default_range(0.0, 0.03)
-    .with_doc("minimum velocity required, alongside the goal position, to terminate"),
-    ParamField::new(
-        "reset_low",
-        ParamKind::F64,
-        DEFAULT_RESET_LOW,
-        (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION),
-    )
-    .with_default_range(-0.7, -0.55)
-    .with_doc("lower end of the uniform initial-position draw"),
-    ParamField::new(
-        "reset_high",
-        ParamKind::F64,
-        DEFAULT_RESET_HIGH,
-        (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION),
-    )
-    .with_default_range(-0.5, -0.3)
-    .with_doc("upper end of the uniform initial-position draw"),
-    ParamField::new(
-        "min_position",
-        ParamKind::F64,
-        DEFAULT_MIN_POSITION,
-        (-1.0e3, 0.0),
-    )
-    .with_mutability(ParamMutability::Static)
-    .with_default_range(-2.0, -1.0)
-    .with_doc("track's left wall; also the observation-space lower bound"),
-    ParamField::new(
-        "max_position",
-        ParamKind::F64,
-        DEFAULT_MAX_POSITION,
-        (0.0, 1.0e3),
-    )
-    .with_mutability(ParamMutability::Static)
-    .with_default_range(0.5, 1.0)
-    .with_doc("track's right wall; also the observation-space upper bound"),
-    ParamField::new(
-        "max_speed",
-        ParamKind::F64,
-        DEFAULT_MAX_SPEED,
-        (1.0e-6, 1.0e3),
-    )
-    .with_mutability(ParamMutability::Static)
-    .with_default_range(0.05, 0.1)
-    .with_doc("velocity clamp; also the observation-space bound"),
-];
+impl MountainCarParams {
+    /// The cross-field rules `validate` runs: the track rules both MountainCar twins share.
+    fn cross_field_rules(&self) -> GymnasiumResult<()> {
+        TrackRules {
+            reset_low: self.reset_low,
+            reset_high: self.reset_high,
+            min_position: self.min_position,
+            max_position: self.max_position,
+            goal_position: self.goal_position,
+            goal_velocity: self.goal_velocity,
+            max_speed: self.max_speed,
+        }
+        .check("MountainCar")
+    }
+}
 
-/// MountainCar's declared schema, in flat-vector order.
-/// Index of each field in the flat vector, so the level schema below can borrow a declaration
-/// rather than repeat it.
-pub const IDX_FORCE: usize = 0;
-/// See [`IDX_FORCE`].
-pub const IDX_GRAVITY: usize = 1;
-/// See [`IDX_FORCE`].
-pub const IDX_GOAL_POSITION: usize = 2;
-/// See [`IDX_FORCE`].
-pub const IDX_GOAL_VELOCITY: usize = 3;
-/// See [`IDX_FORCE`].
-pub const IDX_RESET_LOW: usize = 4;
-/// See [`IDX_FORCE`].
-pub const IDX_RESET_HIGH: usize = 5;
-/// See [`IDX_FORCE`].
-pub const IDX_MIN_POSITION: usize = 6;
-/// See [`IDX_FORCE`].
-pub const IDX_MAX_POSITION: usize = 7;
-/// See [`IDX_FORCE`].
-pub const IDX_MAX_SPEED: usize = 8;
-
-/// Number of `f32` slots one lane occupies in the device parameter buffer.
-pub const MOUNTAIN_CAR_PARAM_COUNT: usize = 9;
-
-pub const MOUNTAIN_CAR_PARAM_SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
-
-/// MountainCar's level fields: the searchable parameters, then one field per initial-state component.
+/// The track fields both MountainCar twins publish, and the cross-field rules over them.
 ///
-/// The parameter half is written as `FIELDS[..]` rather than redeclared, so the two schemas
-/// cannot drift: there is one declaration of each field and the level schema borrows it.
-const LEVEL_FIELDS: &[ParamField] = &[
-    FIELDS[IDX_FORCE],
-    FIELDS[IDX_GRAVITY],
-    FIELDS[IDX_GOAL_POSITION],
-    FIELDS[IDX_GOAL_VELOCITY],
-    FIELDS[IDX_RESET_LOW],
-    FIELDS[IDX_RESET_HIGH],
-    ParamField::new(
-        "init_position",
-        ParamKind::F64,
-        DEFAULT_RESET_LOW,
-        (DEFAULT_MIN_POSITION, DEFAULT_MAX_POSITION),
-    )
-    .with_default_range(DEFAULT_RESET_LOW, DEFAULT_RESET_HIGH)
-    .with_doc("initial position along the valley"),
-    ParamField::new(
-        "init_velocity",
-        ParamKind::F64,
-        0.0,
-        (-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED),
-    )
-    .with_default_range(-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED)
-    .with_doc("initial velocity"),
-];
-
-/// MountainCar's declared level schema: what an environment designer proposes.
-pub const MOUNTAIN_CAR_LEVEL_SCHEMA: ParamSchema = ParamSchema::new(LEVEL_FIELDS);
-
-impl Default for MountainCarParams {
-    fn default() -> Self {
-        Self {
-            force: DEFAULT_FORCE,
-            gravity: DEFAULT_GRAVITY,
-            goal_position: DEFAULT_GOAL_POSITION,
-            goal_velocity: 0.0,
-            reset_low: DEFAULT_RESET_LOW,
-            reset_high: DEFAULT_RESET_HIGH,
-            min_position: DEFAULT_MIN_POSITION,
-            max_position: DEFAULT_MAX_POSITION,
-            max_speed: DEFAULT_MAX_SPEED,
-        }
-    }
+/// The discrete and continuous owners stay separate types (their goals and force models differ),
+/// but their track rules and messages are one contract, so they are stated once here.
+pub(crate) struct TrackRules {
+    pub(crate) reset_low: f64,
+    pub(crate) reset_high: f64,
+    pub(crate) min_position: f64,
+    pub(crate) max_position: f64,
+    pub(crate) goal_position: f64,
+    pub(crate) goal_velocity: f64,
+    pub(crate) max_speed: f64,
 }
 
-impl EnvParams for MountainCarParams {
-    fn schema() -> ParamSchema {
-        MOUNTAIN_CAR_PARAM_SCHEMA
-    }
-
-    fn level_schema() -> ParamSchema {
-        MOUNTAIN_CAR_LEVEL_SCHEMA
-    }
-
-    fn defaults() -> Self {
-        Self::default()
-    }
-
-    f64_param_values! {
-        force => IDX_FORCE,
-        gravity => IDX_GRAVITY,
-        goal_position => IDX_GOAL_POSITION,
-        goal_velocity => IDX_GOAL_VELOCITY,
-        reset_low => IDX_RESET_LOW,
-        reset_high => IDX_RESET_HIGH,
-        min_position => IDX_MIN_POSITION,
-        max_position => IDX_MAX_POSITION,
-        max_speed => IDX_MAX_SPEED,
-    }
-
-    fn validate(&self) -> GymnasiumResult<()> {
-        if self.reset_low >= self.reset_high {
-            return Err(GymnasiumError::InvalidConfigError(format!(
-                "MountainCar reset_low ({}) must be strictly below reset_high ({})",
-                self.reset_low, self.reset_high
-            )));
-        }
-        if self.min_position >= self.max_position {
-            return Err(GymnasiumError::InvalidConfigError(format!(
-                "MountainCar min_position ({}) must be strictly below max_position ({})",
-                self.min_position, self.max_position
-            )));
-        }
+impl TrackRules {
+    /// Check the track rules in reporting order, naming `env` in every message.
+    pub(crate) fn check(&self, env: &str) -> GymnasiumResult<()> {
+        // The draw is `[low, high)`, so equal bounds are an empty range, not a point mass.
+        ensure_below(
+            env,
+            ("reset_low", self.reset_low),
+            ("reset_high", self.reset_high),
+        )?;
+        ensure_below(
+            env,
+            ("min_position", self.min_position),
+            ("max_position", self.max_position),
+        )?;
+        // A draw outside the track would put the first observation outside the declared space.
         if self.reset_low < self.min_position || self.reset_high > self.max_position {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "MountainCar reset range [{}, {}) must stay inside the track [{}, {}]",
+                "{env} reset range [{}, {}) must stay inside the track [{}, {}]",
                 self.reset_low, self.reset_high, self.min_position, self.max_position
             )));
         }
         // Position is clamped to `max_position` before the terminal predicate is evaluated.
         if self.goal_position > self.max_position {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "MountainCar goal_position ({}) is unreachable above the track maximum ({})",
+                "{env} goal_position ({}) is unreachable above the track maximum ({})",
                 self.goal_position, self.max_position
             )));
         }
         if self.goal_velocity.abs() > self.max_speed {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "MountainCar goal_velocity ({}) is unreachable: it exceeds max_speed ({})",
+                "{env} goal_velocity ({}) is unreachable: it exceeds max_speed ({})",
                 self.goal_velocity, self.max_speed
             )));
         }
@@ -250,24 +166,9 @@ impl EnvParams for MountainCarParams {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use gymnasium_core::EnvParams;
 
-    super::super::contract::params_contract_tests!(
-        MountainCarParams,
-        "MountainCar",
-        index_table: [
-            (IDX_FORCE, "force"),
-            (IDX_GRAVITY, "gravity"),
-            (IDX_GOAL_POSITION, "goal_position"),
-            (IDX_GOAL_VELOCITY, "goal_velocity"),
-            (IDX_RESET_LOW, "reset_low"),
-            (IDX_RESET_HIGH, "reset_high"),
-            (IDX_MIN_POSITION, "min_position"),
-            (IDX_MAX_POSITION, "max_position"),
-            (IDX_MAX_SPEED, "max_speed"),
-        ],
-        count: MOUNTAIN_CAR_PARAM_COUNT,
-    );
+    use super::*;
 
     #[test]
     fn defaults_match_the_gymnasium_reference_values() {

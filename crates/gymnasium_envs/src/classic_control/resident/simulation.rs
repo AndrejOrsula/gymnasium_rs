@@ -62,6 +62,8 @@ pub(crate) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
 pub(crate) struct StepBuffers {
     /// `[N·state_dim]` packed lane-major current state (clone of [`ResidentCore::state`]).
     pub in_state: Handle,
+    /// Element count of [`Self::in_state`] and [`Self::out_state`], `N · state_dim`.
+    pub state_len: usize,
     /// RNG seed feeding the in-kernel reset draws (the folded construction seed).
     pub seed: u32,
     /// `[N · counter_slots]` per-lane `u32` counters, lane-major, followed by the `[N]` autoreset
@@ -75,6 +77,8 @@ pub(crate) struct StepBuffers {
     /// [`ResidentCore::params`]). Read by kernels as `params[lane * param_count + k]`, with the
     /// `k` indices owned by the environment's params module.
     pub params: Handle,
+    /// Element count of [`Self::params`], `N · param_count`.
+    pub params_len: usize,
     /// `[N·state_dim]` fresh packed state this step writes (becomes the next `state`).
     pub out_state: Handle,
     /// `[N]` this step's termination flags (becomes the next `done`).
@@ -738,6 +742,23 @@ impl<R: CubeClBackend> ResidentCore<R> {
         self.host_params.len() / self.num_envs
     }
 
+    /// Element count of [`Self::state`], `N · state_dim`.
+    pub(crate) const fn state_len(&self) -> usize {
+        self.num_envs * self.state_dim
+    }
+
+    /// Element count of [`Self::params`], `N · param_count`: the host mirror always holds exactly
+    /// the device buffer's values.
+    pub(crate) fn params_len(&self) -> usize {
+        self.host_params.len()
+    }
+
+    /// Element count of the per-lane counter block [`Self::counters`] starts with,
+    /// `N · counter_slots`, excluding the autoreset flags that follow it.
+    pub(crate) const fn lane_counters_len(&self) -> usize {
+        self.num_envs * self.counter_slots
+    }
+
     fn check_row(&self, lane_params: &[f32]) -> GymnasiumResult<()> {
         let width = self.param_width();
         if lane_params.len() != width {
@@ -838,16 +859,18 @@ impl<R: CubeClBackend> ResidentCore<R> {
         let n = self.num_envs;
         let outputs = catch_provider_panic("resident step allocation and provider launch", || {
             let client = self.client();
-            let out_state = client.empty(n * self.state_dim * size_of::<f32>());
+            let out_state = client.empty(self.state_len() * size_of::<f32>());
             let out_terminated = client.empty(n * size_of::<u32>());
             let out_reward = client.empty(n * size_of::<f32>());
             let (cubes, dim) = launch_dims(&client, n as u32, block);
             let buffers = StepBuffers {
                 in_state: self.state.clone(),
+                state_len: self.state_len(),
                 seed: self.seed,
                 counters: self.counters.clone(),
                 counter_len: n * (self.counter_slots + 1),
                 params: self.params.clone(),
+                params_len: self.params_len(),
                 out_state: out_state.clone(),
                 out_terminated: out_terminated.clone(),
                 out_reward: out_reward.clone(),

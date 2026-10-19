@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::host::{read_device_values, read_device_values_async};
-use super::runtime::{catch_provider_panic, launch_dims, stream_client, validate_buffer_bytes};
+use super::runtime::{
+    catch_provider_panic, kernel_array, launch_dims, stream_client, validate_buffer_bytes,
+};
 
 #[cfg(test)]
 use core::cell::Cell;
@@ -62,6 +64,14 @@ pub(crate) enum ActionValidationSpec {
 }
 
 impl ActionValidationSpec {
+    /// Action values per lane: one discrete index, or one value per continuous dimension.
+    pub(crate) const fn lane_width(self) -> usize {
+        match self {
+            Self::Discrete { .. } => 1,
+            Self::Continuous { low, .. } => low.len(),
+        }
+    }
+
     /// Validate the fixed action layout before the provider runtime is acquired.
     pub(super) fn validate(self, num_envs: usize) -> GymnasiumResult<usize> {
         match self {
@@ -549,20 +559,18 @@ fn launch_discrete_validation<R: CubeClBackend>(
     catch_provider_panic("discrete action validation", || {
         let snapshot_handle = snapshot_empty(client, elements);
         let (cubes, dim) = launch_dims(client, elements as u32, 64);
-        // SAFETY: `discrete_validation_inputs` checked the action lease's shape against
-        // `elements`, which also equals the cache's invalid-flag scratch length, and the snapshot
-        // was just allocated for `elements` `u32` values on this client.
-        unsafe {
-            validate_u32_action_values::launch::<R>(
-                client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(action_handle, elements),
-                ArrayArg::from_raw_parts(invalid_handle.clone(), elements),
-                ArrayArg::from_raw_parts(snapshot_handle.clone(), elements),
-                n_actions,
-            );
-        }
+        // `discrete_validation_inputs` checked the action lease's shape against `elements`, which
+        // also equals the cache's invalid-flag scratch length; the snapshot was just allocated for
+        // `elements` `u32` values on this client. `kernel_array` re-checks each extent.
+        validate_u32_action_values::launch::<R>(
+            client,
+            cubes,
+            dim,
+            kernel_array::<u32, R>(action_handle, elements),
+            kernel_array::<u32, R>(invalid_handle.clone(), elements),
+            kernel_array::<u32, R>(snapshot_handle.clone(), elements),
+            n_actions,
+        );
         Ok(snapshot_handle)
     })
 }
@@ -709,22 +717,21 @@ fn launch_continuous_validation<R: CubeClBackend>(
     catch_provider_panic("continuous action validation", || {
         let snapshot_handle = snapshot_empty(client, elements);
         let (cubes, dim) = launch_dims(client, elements as u32, 64);
-        // SAFETY: `continuous_validation_inputs` checked the action lease's shape against
-        // `elements`, which also equals the cache's invalid-flag scratch length; the bound handles
-        // were uploaded from the cache's `low`/`high` slices, whose shared length is `low_len`; and
-        // the snapshot was just allocated for `elements` `u32` values on this client.
-        unsafe {
-            validate_f32_action_values::launch::<R>(
-                client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(action_handle, elements),
-                ArrayArg::from_raw_parts(low_handle, low_len),
-                ArrayArg::from_raw_parts(high_handle, low_len),
-                ArrayArg::from_raw_parts(invalid_handle.clone(), elements),
-                ArrayArg::from_raw_parts(snapshot_handle.clone(), elements),
-            );
-        }
+        // `continuous_validation_inputs` checked the action lease's shape against `elements`,
+        // which also equals the cache's invalid-flag scratch length; the bound handles were
+        // uploaded from the cache's `low`/`high` slices, whose shared length is `low_len`; and the
+        // snapshot was just allocated for `elements` `u32` values on this client. `kernel_array`
+        // re-checks each extent.
+        validate_f32_action_values::launch::<R>(
+            client,
+            cubes,
+            dim,
+            kernel_array::<f32, R>(action_handle, elements),
+            kernel_array::<f32, R>(low_handle, low_len),
+            kernel_array::<f32, R>(high_handle, low_len),
+            kernel_array::<u32, R>(invalid_handle.clone(), elements),
+            kernel_array::<u32, R>(snapshot_handle.clone(), elements),
+        );
         Ok(snapshot_handle)
     })
 }

@@ -1,5 +1,5 @@
 ---
-source: crates/gymnasium_tui/examples/dashboard.rs
+source: crates/gymnasium_tui/src/runner/dashboard/tests.rs
 expression: buffer_to_string(&first)
 ---
 telemetry dropped=1 metric=fixture_return episode=terminated

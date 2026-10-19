@@ -1,18 +1,12 @@
 //! Reward-normalization [`Wrapper`].
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, slice};
 
 use crate::{
     Result,
     env::Env,
-    wrappers::Wrapper,
-    wrappers::stats::{
-        ReturnScaler, RewardSite, checked_reward_from_f64, checked_reward_to_f64, validate_epsilon,
-        validate_gamma,
-    },
+    wrappers::{Wrapper, normalize_reward_shared::RewardNormalizer, stats::RewardSite},
 };
-
-const SITE: RewardSite = RewardSite::Scalar("NormalizeReward");
 
 /// A [`Wrapper`] that rescales each reward by the running standard deviation of the
 /// **discounted return**, not the raw reward. The analogue of Gymnasium's `NormalizeReward`.
@@ -49,10 +43,7 @@ const SITE: RewardSite = RewardSite::Scalar("NormalizeReward");
 #[derive(Debug)]
 pub struct NormalizeReward<E: Env> {
     discounted_return: f64,
-    scaler: ReturnScaler,
-    gamma: f64,
-    epsilon: f64,
-    update_running_mean: bool,
+    normalizer: RewardNormalizer,
     marker: PhantomData<fn() -> E>,
 }
 
@@ -82,10 +73,7 @@ impl<E: Env> NormalizeReward<E> {
     pub fn new() -> Self {
         Self {
             discounted_return: 0.0,
-            scaler: ReturnScaler::default(),
-            gamma: 0.99,
-            epsilon: 1e-8,
-            update_running_mean: true,
+            normalizer: RewardNormalizer::new(RewardSite::Scalar("NormalizeReward")),
             marker: PhantomData,
         }
     }
@@ -98,7 +86,7 @@ impl<E: Env> NormalizeReward<E> {
     /// wrapper operation.
     #[must_use]
     pub fn with_gamma(mut self, gamma: f64) -> Self {
-        self.gamma = gamma;
+        self.normalizer.set_gamma(gamma);
         self
     }
 
@@ -109,8 +97,7 @@ impl<E: Env> NormalizeReward<E> {
     /// Returns [`GymnasiumError::ValueError`](crate::GymnasiumError::ValueError) if `gamma` is
     /// not finite or lies outside `[0, 1)`.
     pub fn try_with_gamma(mut self, gamma: f64) -> Result<Self> {
-        validate_gamma(gamma)?;
-        self.gamma = gamma;
+        self.normalizer.try_set_gamma(gamma)?;
         Ok(self)
     }
 
@@ -120,7 +107,7 @@ impl<E: Env> NormalizeReward<E> {
     /// [`NormalizeReward::try_with_epsilon`] for immediate validation.
     #[must_use]
     pub fn with_epsilon(mut self, epsilon: f64) -> Self {
-        self.epsilon = epsilon;
+        self.normalizer.set_epsilon(epsilon);
         self
     }
 
@@ -131,21 +118,20 @@ impl<E: Env> NormalizeReward<E> {
     /// Returns [`GymnasiumError::ValueError`](crate::GymnasiumError::ValueError) if `epsilon` is
     /// not finite or not greater than zero.
     pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
-        validate_epsilon(epsilon)?;
-        self.epsilon = epsilon;
+        self.normalizer.try_set_epsilon(epsilon)?;
         Ok(self)
     }
 
     /// Number of discounted returns folded into the running statistics so far.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.scaler.count()
+        self.normalizer.statistics().count()
     }
 
     /// Whether rewards update the running statistics (`true`, the default).
     #[must_use]
     pub const fn update_running_mean(&self) -> bool {
-        self.update_running_mean
+        self.normalizer.update_running_mean()
     }
 
     /// Freeze (`false`) or resume (`true`) reward-statistic updates.
@@ -165,26 +151,22 @@ impl<E: Env> NormalizeReward<E> {
     /// Mode, gamma and epsilon remain caller-owned configuration, outside [`NormalizeRewardState`].
     /// [`Self::set_state`] does not change this mode.
     pub fn set_update_running_mean(&mut self, update_running_mean: bool) {
-        if self.update_running_mean != update_running_mean {
-            self.discounted_return = 0.0;
-            self.update_running_mean = update_running_mean;
-        }
-    }
-
-    fn validate_configuration(&self) -> Result<()> {
-        validate_gamma(self.gamma)?;
-        validate_epsilon(self.epsilon)
+        self.normalizer.set_update_running_mean(
+            update_running_mean,
+            slice::from_mut(&mut self.discounted_return),
+        );
     }
 
     /// Snapshot the running statistics (including the in-flight per-episode discounted-return
     /// accumulator) for checkpointing.
     #[must_use]
     pub fn state(&self) -> NormalizeRewardState {
+        let statistics = self.normalizer.statistics();
         NormalizeRewardState {
             discounted_return: self.discounted_return,
-            mean: self.scaler.mean(),
-            m2: self.scaler.m2(),
-            count: self.scaler.count(),
+            mean: statistics.mean(),
+            m2: statistics.m2(),
+            count: statistics.count(),
         }
     }
 
@@ -202,12 +184,11 @@ impl<E: Env> NormalizeReward<E> {
     /// current state untouched, if `discounted_return`, `mean`, or `m2` is non-finite, `m2` is
     /// negative, or `count` is zero while `discounted_return`, `mean`, or `m2` is non-zero.
     pub fn set_state(&mut self, state: NormalizeRewardState) -> Result<()> {
-        self.scaler = ReturnScaler::validate_state(
-            std::slice::from_ref(&state.discounted_return),
+        self.normalizer.restore(
+            slice::from_ref(&state.discounted_return),
             state.mean,
             state.m2,
             state.count,
-            SITE,
         )?;
         self.discounted_return = state.discounted_return;
         Ok(())
@@ -222,36 +203,24 @@ impl<E: Env> Default for NormalizeReward<E> {
 
 impl<E: Env> Wrapper<E> for NormalizeReward<E> {
     fn pre_step(&mut self, _env: &E) -> Result<()> {
-        self.validate_configuration()
+        self.normalizer.validate_configuration()
     }
 
+    /// The reward is the normalizer's single lane.
     fn wrap_reward(&mut self, _env: &E, reward: &mut E::RewardType) -> Result<()> {
-        self.validate_configuration()?;
-        let r = checked_reward_to_f64(*reward, 0, SITE)?;
-        // Prove the whole step, including the reward cast, before committing any of it.
-        let step = self.scaler.step(
-            self.discounted_return,
-            r,
-            self.gamma,
-            self.epsilon,
-            self.update_running_mean,
-        )?;
-        let converted = checked_reward_from_f64(step.normalized, 0, SITE)?;
-
-        *reward = converted;
-        self.discounted_return = step.discounted_return;
-        self.scaler = step.scaler;
-        Ok(())
+        self.normalizer.validate_configuration()?;
+        self.normalizer
+            .normalize(&mut self.discounted_return, reward, 0)
     }
 
     fn post_reset(&mut self, _env: &E) -> Result<()> {
-        self.validate_configuration()?;
+        self.normalizer.validate_configuration()?;
         self.discounted_return = 0.0;
         Ok(())
     }
 
     fn pre_reset(&mut self, _env: &E) -> Result<()> {
-        self.validate_configuration()
+        self.normalizer.validate_configuration()
     }
 }
 

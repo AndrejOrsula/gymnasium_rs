@@ -40,6 +40,81 @@ fn workspace_packages_live_under_crates_directory() {
     );
 }
 
+/// These keys were chosen by measurement, and `panic = "unwind"` is mandatory
+/// because PyO3 converts panics into Python exceptions where `abort` would kill
+/// the host interpreter.
+#[test]
+fn root_release_profile_matches_the_recorded_decision() {
+    let manifest = std::fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+    let mut profile: Vec<&str> = manifest_section(&manifest, "[profile.release]")
+        .into_iter()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    profile.sort_unstable();
+
+    assert_eq!(
+        profile,
+        [
+            "codegen-units = 1",
+            "debug = false",
+            "lto = \"fat\"",
+            "opt-level = 3",
+            "panic = \"unwind\"",
+            "strip = \"debuginfo\"",
+        ],
+        "root [profile.release] drifted; \
+         re-measure before changing these keys"
+    );
+}
+
+#[test]
+fn wheel_and_container_builds_do_not_override_the_release_profile() {
+    let root = workspace_root();
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap();
+    let maturin_tables: Vec<_> = pyproject
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("[tool.maturin"))
+        .collect();
+    assert_eq!(
+        maturin_tables,
+        ["[tool.maturin]"],
+        "pyproject.toml must keep every maturin setting in one [tool.maturin] table, \
+         the only one this guard reads"
+    );
+    let maturin = manifest_section(&pyproject, "[tool.maturin]");
+    assert!(
+        maturin
+            .iter()
+            .any(|line| line.starts_with("manifest-path = ")),
+        "pyproject.toml [tool.maturin] no longer names the wheel's manifest-path"
+    );
+    for line in maturin {
+        let key = line.split_once('=').map_or("", |(key, _)| key.trim());
+        assert!(
+            !matches!(key, "profile" | "strip" | "rustc-args" | "config"),
+            "pyproject.toml [tool.maturin] must not override the root release profile: {line}"
+        );
+    }
+
+    for path in [".github/workflows/python.yml", "Dockerfile"] {
+        let contents = std::fs::read_to_string(root.join(path)).unwrap();
+        for marker in [
+            "CARGO_PROFILE_RELEASE_",
+            "MATURIN_STRIP",
+            "--strip",
+            "--profile",
+            "--config",
+        ] {
+            assert!(
+                !contents.contains(marker),
+                "{path} must build with the root release profile, found override {marker}"
+            );
+        }
+    }
+}
+
 #[test]
 fn crate_descriptions_are_publish_specific() {
     let root = workspace_root();
@@ -120,7 +195,8 @@ fn gymnasium_tui_manifest_matches_supported_feature_policy() {
         "thiserror = { workspace = true }",
         "insta = { workspace = true }",
         "default = []",
-        "envs = [\"gymnasium/envs\"]",
+        "rand = { workspace = true, optional = true }",
+        "envs = [\"gymnasium/envs\", \"dep:rand\"]",
         "graphics = [\"runner\", \"dep:ratatui-image\"]",
         "runner = [\"dep:ratatui\"]",
         "[package.metadata.docs.rs]",

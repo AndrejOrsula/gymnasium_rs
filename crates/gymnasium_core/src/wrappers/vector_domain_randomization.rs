@@ -10,12 +10,15 @@
 //! only at the reset boundary that starts the next episode, so a live episode is never changed by
 //! preparation for a future reset.
 
-use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
+use super::{
+    domain_randomization_shared::{Guard, reset_candidate, staged_stream},
+    param_sampler::{ParamSampler, SamplerRng, sampler_rng},
+};
 use crate::env::VectorResetPlan;
 use crate::{
-    BatchSpace, ParameterizedEnv, Result, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn,
-    env::{Env, EnvParams, Info, RenderOutput},
+    BatchSpace, NativeResetRequest, ParameterizedEnv, Result, SyncVectorEnv, VectorAutoResetMode,
+    VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    env::{Env, Info, RenderOutput},
 };
 
 /// A batched environment whose lanes each carry their own randomized level.
@@ -134,51 +137,30 @@ where
         // draw. Provider preflight already admitted these exact options in
         // `reset_with_preparation`; this first pass keeps malformed native
         // option payloads from reaching an earlier selected lane's callback.
-        let mut requests = vec![None; envs.len()];
-        for &worker_index in &indices {
-            let options = &plan.worker_options()[worker_index];
-            if options.info().is_empty()
-                || options.info().keys().any(|key| {
-                    matches!(
-                        key.as_str(),
-                        crate::PARAMS_KEY | crate::INITIAL_STATE_KEY | crate::TAG_KEY
-                    )
-                })
-            {
-                requests[worker_index] = Some(options.native_scalar_reset_reserved()?);
-            }
-        }
+        let requests = indices
+            .iter()
+            .map(|&worker_index| plan.worker_options()[worker_index].native_scalar_reset_reserved())
+            .collect::<Result<Vec<_>>>()?;
 
         // The whole batch draws from one staged stream, published only after
         // every candidate passes, so each draw advances it in place.
-        let mut staged_rng = match indices
-            .iter()
-            .find_map(|index| plan.worker_options()[*index].seed())
-        {
-            Some(seed) => sampler_rng(Some(seed)),
-            None => SamplerRng::deserialize_state(&rng.serialize_state()),
-        };
+        let mut staged_rng = staged_stream(
+            rng,
+            indices
+                .iter()
+                .find_map(|index| plan.worker_options()[*index].seed()),
+        );
 
         let mut prepared = vec![None; envs.len()];
-        for worker_index in indices {
-            let request = requests[worker_index].as_ref();
-            let mut candidate = if sampler.is_empty() {
-                envs[worker_index].params().clone()
-            } else {
-                sampler.sample_staged(&bases[worker_index], &mut staged_rng)?
-            };
-            if let Some(map) = request.as_ref().and_then(|request| request.params) {
-                candidate.apply_map(map, true)?;
-            }
-            envs[worker_index].validate_reset_candidate(
-                &candidate,
-                request
-                    .as_ref()
-                    .and_then(|request| request.initial_state.as_deref()),
+        for (worker_index, request) in indices.into_iter().zip(&requests) {
+            prepared[worker_index] = reset_candidate(
+                &envs[worker_index],
+                sampler,
+                &bases[worker_index],
+                &mut staged_rng,
+                request,
+                Guard::Enclosing,
             )?;
-            if !sampler.is_empty() {
-                prepared[worker_index] = Some(candidate);
-            }
         }
         *rng = staged_rng;
         Ok(prepared)
@@ -191,17 +173,23 @@ where
         envs: &[E],
         indices: &[usize],
     ) -> Result<Vec<Option<E::Params>>> {
-        // As in `prepare_candidates`: one staged stream, published only on success.
-        let mut staged_rng = SamplerRng::deserialize_state(&rng.serialize_state());
+        // As in `prepare_candidates`: one staged stream, published only on success. An
+        // automatic reset carries no request, and an empty sampler stages nothing at all.
+        let mut staged_rng = staged_stream(rng, None);
         let mut prepared = Vec::with_capacity(indices.len());
         for &worker_index in indices {
-            if sampler.is_empty() {
-                prepared.push(None);
-                continue;
-            }
-            let candidate = sampler.sample_staged(&bases[worker_index], &mut staged_rng)?;
-            envs[worker_index].validate_reset_candidate(&candidate, None)?;
-            prepared.push(Some(candidate));
+            prepared.push(if sampler.is_empty() {
+                None
+            } else {
+                reset_candidate(
+                    &envs[worker_index],
+                    sampler,
+                    &bases[worker_index],
+                    &mut staged_rng,
+                    &NativeResetRequest::default(),
+                    Guard::Enclosing,
+                )?
+            });
         }
         *rng = staged_rng;
         Ok(prepared)

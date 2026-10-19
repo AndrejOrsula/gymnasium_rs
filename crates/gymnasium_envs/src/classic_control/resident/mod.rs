@@ -43,8 +43,9 @@
 //!
 //! - `runtime` — provider runtime acquisition (`runtime::runtime_client` is the one
 //!   client-acquisition point; `runtime::stream_client` pins it to the stream an environment was
-//!   built on), synchronous-panic containment, launch dimensioning, and launch-extent/allocation
-//!   preflight validation, and the per-runtime launch shape.
+//!   built on), synchronous-panic containment, launch dimensioning, launch-extent/allocation
+//!   preflight validation, the per-runtime launch shape, and `runtime::kernel_array`, the one
+//!   checked raw-handle-to-kernel-argument conversion every production launch binds through.
 //! - `lease` — typed device-lease minting (`runtime`-allocated handles → `CubeClBuffer<R>`)
 //!   and host/device action validation, so invalid actions fail before resident mutation.
 //! - `simulation` — the shared simulation policy: the resident state/autoreset buffer lifecycle
@@ -53,15 +54,19 @@
 //! - `host` — host summaries: the one checked device→host readback door (`read_device_values`,
 //!   and `read_device_bytes_batch` for many handles in one provider read) behind rollout
 //!   summaries and validation-flag reads.
-//! - `family` — the door bodies the seven resident types share (parameter setters, the
-//!   all-lanes reset launch, the typed output lease, the checked/unchecked step doors and the
-//!   per-lane scene decode), parameterised by the private `family::ResidentFamily` trait each
-//!   type implements next to its kernels. The public methods remain on the concrete types as
-//!   one-line delegates, so no public trait gains a supertrait.
-//! - Rendering stays a per-environment private kernel plus handle producer (e.g. CartPole's
-//!   `render_pixels`, Flappy's `render_flappy`) behind the public
-//!   `ResidentPixelEnv::render_packed_buffer` lease door; there is no shared render owner
-//!   because no two environments share a drawing policy.
+//! - `family` — the resident lifecycle the seven resident types share, generic over the private
+//!   `family::ResidentFamily` kernel description each type implements next to its kernels (lane
+//!   layout, action domain, constructor preflight extents, the step kernel, the end-flag
+//!   boundary or classification launch, the observation/render pass, and the published labels).
+//!   It owns construction, the parameter setters, the all-lanes reset launch, the step launch,
+//!   the output leases, the checked/unchecked step doors and the per-lane scene decode; its
+//!   launches bind every kernel argument through `runtime::kernel_array`, so the family path
+//!   holds no `unsafe` launch block. The public methods remain on the concrete types as one-line
+//!   delegates, so no public trait gains a supertrait.
+//! - Rendering stays a per-environment private kernel (e.g. CartPole's `render_pixels`, Flappy's
+//!   `render_flappy`) named by the family's observation pass behind the public
+//!   `ResidentPixelEnv::render_packed_buffer` lease door; there is no shared drawing policy
+//!   because no two environments share one.
 //!
 //! `runtime`'s grid/extent helpers also serve `cart_pole_cubecl`'s host-state physics backends.
 
@@ -95,7 +100,7 @@ mod runtime;
 mod simulation;
 
 pub(super) use runtime::{
-    catch_provider_panic, launch_dims, runtime_client, validate_f32_buffer,
+    catch_provider_panic, kernel_array, launch_dims, runtime_client, validate_f32_buffer,
     validate_launch_elements,
 };
 

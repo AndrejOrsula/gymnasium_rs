@@ -16,6 +16,7 @@ gymnasium = { workspace = true, default-features = false }
 
 image.workspace = true
 num-traits.workspace = true
+rand = { workspace = true, optional = true }
 ratatui = { workspace = true, optional = true, features = ["crossterm"] }
 ratatui-core = { workspace = true }
 ratatui-image = { workspace = true, optional = true, features = ["crossterm"] }
@@ -26,14 +27,15 @@ tracing = { workspace = true }
 [dev-dependencies]
 insta = { workspace = true }
 portable-pty = { workspace = true }
-rand = { workspace = true }
 
 [features]
 # Widgets and headless rendering are backend-independent. Native environment
 # scene snapshots/adapters stay an explicit opt-in, and the dashboard below
-# names both `envs` and `runner` in its required-features gate.
+# names both `envs` and `runner` in its required-features gate. The
+# dashboard's random policy is its only `rand` user, so `rand` rides on `envs`,
+# whose environment graph already contains it.
 default = []
-envs = ["gymnasium/envs"]
+envs = ["gymnasium/envs", "dep:rand"]
 graphics = ["runner", "dep:ratatui-image"]
 runner = ["dep:ratatui"]
 
@@ -44,7 +46,6 @@ all-features = true
 name = "dashboard"
 path = "examples/dashboard.rs"
 required-features = ["envs", "runner"]
-test = true
 
 [[test]]
 name = "dashboard_pty"

@@ -9,9 +9,7 @@ use ratatui_widgets::canvas::{Painter, Shape};
 
 use super::SceneOptions;
 use super::color::scene_color;
-use super::raster::{
-    RasterSpace, RasterTransform, raster_circle, raster_line, raster_polygon, raster_rect,
-};
+use super::raster::{RasterSpace, RasterTransform, raster_polygon, raster_rect};
 
 /// Orphan-safe adapter between gymnasium primitives and Ratatui's canvas.
 pub(super) struct SceneShape<'a> {
@@ -102,14 +100,19 @@ impl Shape for SceneShape<'_> {
                 ) else {
                     return;
                 };
-                let start = space.map(start.0, start.1);
-                let end = space.map(end.0, end.1);
-                raster_line(painter, space, start, end, radius, color);
+                space.grid().stroke_segment(
+                    space.map(start.0, start.1),
+                    space.map(end.0, end.1),
+                    radius,
+                    |x, y| painter.paint(x, y, color),
+                );
             }
             Primitive::Circle { x, y, radius, .. } => {
-                let center = space.map(f64::from(*x), f64::from(*y));
-                let radius = (f64::from(*radius) * space.horizontal_scale()).max(0.5);
-                raster_circle(painter, space, center, radius, color);
+                space.grid().fill_disc(
+                    space.map(f64::from(*x), f64::from(*y)),
+                    (f64::from(*radius) * space.horizontal_scale()).max(0.5),
+                    |x, y| painter.paint(x, y, color),
+                );
             }
             Primitive::Rect {
                 x,

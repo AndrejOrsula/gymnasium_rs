@@ -28,6 +28,8 @@ pub mod mountain_car_continuous_params;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod mountain_car_cubecl;
 pub mod mountain_car_params;
+/// The table-driven declaration every classic-control `*_params` owner is generated from.
+pub(crate) mod params_spec;
 pub mod pendulum;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod pendulum_cubecl;
@@ -252,25 +254,6 @@ macro_rules! impl_classic_parameterized {
     };
 }
 pub(crate) use impl_classic_parameterized;
-
-/// Generate `EnvParams::to_values` and `EnvParams::from_values` for an all-`f64` parameter
-/// struct from one ordered `field => IDX_FIELD` list, invoked inside its `impl EnvParams` block:
-/// `to_values` emits the fields in list order and `from_values` reads each field at its index
-/// constant (unchecked, as the hand-written pairs did). The list order must match the indices.
-macro_rules! f64_param_values {
-    ($($field:ident => $index:ident),+ $(,)?) => {
-        fn to_values(&self) -> Vec<f64> {
-            vec![$(self.$field),+]
-        }
-
-        fn from_values(values: &[f64]) -> gymnasium_core::GymnasiumResult<Self> {
-            Ok(Self {
-                $($field: values[$index]),+
-            })
-        }
-    };
-}
-pub(crate) use f64_param_values;
 
 /// The lifecycle error `step` raises before the first reset.
 pub(crate) fn step_before_reset(env_name: &str) -> gymnasium_core::GymnasiumError {

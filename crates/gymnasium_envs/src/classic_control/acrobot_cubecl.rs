@@ -26,22 +26,19 @@
 //! across a `CubeCount` grid, and provider memory limits still apply.
 
 use cubecl::prelude::*;
-use cubecl::server::Handle;
-use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, EnvParams, GymnasiumResult};
+use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
 
 use super::acrobot_params as param_layout;
 use super::acrobot_params::{ACROBOT_PARAM_COUNT, AcrobotParams};
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
-use super::resident::family::{self, ResidentAction, ResidentFamily};
+use super::resident::family::{
+    self, Boundary, Classifier, OutputLaunch, OutputPass, ResidentFamily, StepKernel,
+};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentDiscreteEnv, ResidentSceneEnv,
-    autoreset_flag_index, catch_provider_panic, check_resident_params, hash_draw, launch_dims,
-    read_device_values, validate_f32_buffer,
+    autoreset_flag_index, hash_draw, read_device_values,
 };
-
-/// Units per cube (mirrors the other resident blocks); bounds the CubeCL thread count.
-const AC_CUBE_BLOCK: u32 = 64;
 
 /// The step cap at which a non-terminating lane autoresets, derived from the host env's
 /// registered TimeLimit so the two cannot drift apart.
@@ -427,18 +424,7 @@ impl<R: CubeClBackend> ResidentAcrobot<R> {
         params: AcrobotParams,
         device: R::Device,
     ) -> GymnasiumResult<Self> {
-        check_resident_params(&params)?;
-        validate_f32_buffer(num_envs, 6, "Acrobot observation")?;
-        let core = ResidentCore::try_new_on(
-            num_envs,
-            4,
-            2,
-            &params.to_f32_values(),
-            seed,
-            device,
-            ActionValidationSpec::Discrete { n_actions: 3 },
-        )?;
-        Ok(Self { core })
+        family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
     /// device selector used by this environment.
@@ -541,99 +527,6 @@ impl<R: CubeClBackend> ResidentAcrobot<R> {
         self.core.inject_failure(stage);
     }
 
-    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        let n = self.core.num_envs;
-        let step = self
-            .core
-            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
-            // the `StepBuffers` for this env's N lanes of 4 state values, `counter_len` counters
-            // and `ACROBOT_PARAM_COUNT` parameters per lane, and both `launch_step_handle` callers
-            // (the all-lanes reset and `step_device_unchecked`) pass an exact `[N]` action.
-            .step(AC_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-                ac_autoreset_step::launch::<R>(
-                    client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(b.in_state.clone(), n * 4),
-                    ArrayArg::from_raw_parts(action_h, n),
-                    b.seed,
-                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
-                    ArrayArg::from_raw_parts(b.params.clone(), n * ACROBOT_PARAM_COUNT),
-                    ArrayArg::from_raw_parts(b.out_state.clone(), n * 4),
-                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                );
-            })?;
-        #[cfg(test)]
-        let step = self
-            .core
-            .finish_family_step(step, "Acrobot post-commit output boundary")?;
-        let finished = catch_provider_panic(
-            "Acrobot boundary classification and observation pack",
-            || {
-                let client = self.core.client();
-                let out_terminated = client.empty(n * size_of::<u32>());
-                let out_truncated = client.empty(n * size_of::<u32>());
-                let out_obs = client.empty(n * 6 * size_of::<f32>());
-                let (cubes, dim) = launch_dims(&client, n as u32, AC_CUBE_BLOCK);
-                // SAFETY: the resident state holds N·4 values, the step's terminated flags N values
-                // and the counters N·3 (two slots plus autoreset flags), covering the N·2 read
-                // here; each output was just allocated above for the length passed.
-                unsafe {
-                    classify_and_pack_ac::launch::<R>(
-                        &client,
-                        cubes,
-                        dim,
-                        ArrayArg::from_raw_parts(self.core.state.clone(), n * 4),
-                        ArrayArg::from_raw_parts(step.terminated.clone(), n),
-                        ArrayArg::from_raw_parts(self.core.counters.clone(), n * 2),
-                        ArrayArg::from_raw_parts(out_terminated.clone(), n),
-                        ArrayArg::from_raw_parts(out_truncated.clone(), n),
-                        ArrayArg::from_raw_parts(out_obs.clone(), n * 6),
-                    );
-                }
-                #[cfg(test)]
-                if self
-                    .core
-                    .take_failure_if(ResidentFailureStage::ClassificationPanic)
-                {
-                    panic!("Acrobot classification failure injection");
-                }
-                Ok((out_terminated, out_truncated, out_obs))
-            },
-        );
-        let (terminated, truncated, obs) = finished.map_err(|source| {
-            self.core
-                .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)
-        })?;
-        Ok(step.with_end_flags(terminated, truncated).with_observation(
-            obs,
-            vec![n, 6],
-            DeviceDType::F32,
-        ))
-    }
-
-    fn obs_packed_handle(&self) -> GymnasiumResult<Handle> {
-        catch_provider_panic("Acrobot observation pack", || {
-            let client = self.core.client();
-            let n = self.core.num_envs;
-            let out = client.empty(n * 6 * size_of::<f32>());
-            let (cubes, dim) = launch_dims(&client, n as u32, AC_CUBE_BLOCK);
-            // SAFETY: the resident state holds N·4 values and `out` was just allocated above for
-            // the N·6 values the launch writes.
-            unsafe {
-                pack_obs_ac::launch::<R>(
-                    &client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(self.core.state.clone(), n * 4),
-                    ArrayArg::from_raw_parts(out.clone(), n * 6),
-                );
-            }
-            Ok(out)
-        })
-    }
-
     /// Reset every lane to a fresh on-device init state WITHOUT any host read — the browser-safe
     /// counterpart of a host reset (mirrors the resident CartPole's
     /// `reset_device`). `launch_step` advances the resident state on-device (autoreset with every
@@ -691,13 +584,7 @@ impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentAcrobot<R> {
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY: `obs_packed_handle` allocates its output from THIS env's own
-        // `self.core.client()`, whose selector is `self.core.device()` — the device recorded.
-        unsafe {
-            family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
-                self.obs_packed_handle()
-            })
-        }
+        family::observation_lease(self)
     }
 
     /// One checked resident step driven by a device `[N]` `u32` action lease.
@@ -717,13 +604,43 @@ impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentAcrobot<R> {
     }
 }
 
+/// The resident Acrobot's kernels and layout: a packed `[N, 4]` `(θ1, θ2, θ̇1, θ̇2)` state, the
+/// episode counter plus the step counter, one of three torques per lane, and a classification
+/// launch after every step that reports the swing-up goal as `terminated` and the step cap as
+/// `truncated` while packing the `[N, 6]` observation.
 impl<R: CubeClBackend> ResidentFamily for ResidentAcrobot<R> {
     type Runtime = R;
     type Params = AcrobotParams;
-    const ACTION: ResidentAction = ResidentAction::Discrete;
-    const OBSERVATION_ROW: &'static [usize] = &[6];
+    const STATE_DIM: usize = 4;
+    const COUNTER_SLOTS: usize = 2;
+    const ACTION: ActionValidationSpec = ActionValidationSpec::Discrete {
+        n_actions: <Self as ResidentDiscreteEnv<R>>::N_ACTIONS,
+    };
+    const OUTPUT_EXTENTS: &'static [(usize, &'static str)] = &[(
+        <Self as ResidentDiscreteEnv<R>>::OBS_DIM,
+        "Acrobot observation",
+    )];
+    const STEP: StepKernel<R> = ac_autoreset_step::launch::<R>;
+    const BOUNDARY: Boundary<R> = Boundary::Classified {
+        label: "Acrobot boundary classification and observation pack",
+        kernel: Classifier::WithoutParams(classify_and_pack_ac::launch::<R>),
+    };
+    const OBSERVATION: OutputPass<R> = OutputPass {
+        label: "Acrobot observation pack",
+        row: &[<Self as ResidentDiscreteEnv<R>>::OBS_DIM],
+        launch: OutputLaunch::Pack {
+            kernel: pack_obs_ac::launch::<R>,
+            units_per_lane: 1,
+        },
+    };
     const RESET_LABEL: &'static str = "Acrobot reset allocation and launch";
     const UNCHECKED_STEP_LABEL: &'static str = "Acrobot unchecked resident step launch";
+    #[cfg(test)]
+    const POST_COMMIT_LABEL: &'static str = "Acrobot post-commit output boundary";
+
+    fn from_core(core: ResidentCore<R>) -> Self {
+        Self { core }
+    }
 
     fn core(&self) -> &ResidentCore<R> {
         &self.core
@@ -731,20 +648,6 @@ impl<R: CubeClBackend> ResidentFamily for ResidentAcrobot<R> {
 
     fn core_mut(&mut self) -> &mut ResidentCore<R> {
         &mut self.core
-    }
-
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        Self::launch_step_handle(self, action)
-    }
-
-    fn observation_handle(&self) -> GymnasiumResult<Handle> {
-        self.obs_packed_handle()
-    }
-
-    /// The launch already packed this transition's observation alongside its boundary
-    /// classification, so there is nothing left to attach.
-    fn attach_observation(&mut self, step: DeviceStep<R>) -> GymnasiumResult<DeviceStep<R>> {
-        Ok(step)
     }
 }
 

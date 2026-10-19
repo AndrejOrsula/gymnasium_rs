@@ -12,6 +12,7 @@
 // - normalize_reward: VectorNormalizeReward shared stats + per-lane accumulators.
 // - record_episode_statistics: per-lane episode return/length bookkeeping.
 // - metrics: bounded selected-value summaries and transactional scalar/vector observers.
+// - wrapper_seam: scalar/vector wrapper-pair transcript (error text and order, arithmetic bits).
 // - wrapper_stack: composed stack order + checkpoint/restore.
 // Shared fixtures (CounterEnv, NativeCounterVectorEnv, env builders, helpers) live below and are
 // reached from modules via `use crate::...`.
@@ -27,6 +28,7 @@ mod normalize_observation;
 mod normalize_reward;
 mod record_episode_statistics;
 mod reset_plan;
+mod wrapper_seam;
 mod wrapper_stack;
 
 use gymnasium_core::{

@@ -385,6 +385,35 @@ pub trait VectorWrapper<V: VectorEnv> {
     }
 }
 
+/// Reject a provider whose worker count drifted after `wrapper` sized its per-lane state to
+/// `established` lanes (`0`: not sized yet), before the provider can mutate.
+pub(super) fn check_lane_width(wrapper: &str, established: usize, num_envs: usize) -> Result<()> {
+    if established != 0 && established != num_envs {
+        return Err(GymnasiumError::ValueError(format!(
+            "{wrapper} is established for {established} vector worker(s), got {num_envs}"
+        )));
+    }
+    Ok(())
+}
+
+/// Reject restoring a snapshot of `restored` per-lane entries (counted in `unit`) into a wrapper
+/// whose per-lane state is sized to `established` lanes (`0`: not sized yet): a snapshot of another
+/// width would mis-attribute every lane.
+pub(super) fn check_restored_lane_width(
+    wrapper: &str,
+    established: usize,
+    restored: usize,
+    unit: &str,
+) -> Result<()> {
+    if established != 0 && established != restored {
+        return Err(GymnasiumError::ValueError(format!(
+            "{wrapper} state has {restored} {unit} but this wrapper is established for \
+             {established} vector worker(s)"
+        )));
+    }
+    Ok(())
+}
+
 /// Implementation of a wrapped [`VectorEnv`] with a single [`VectorWrapper`] instance.
 ///
 /// Unlike [`WrappedEnv`](crate::wrappers::WrappedEnv), which carries an ordered `Vec` of

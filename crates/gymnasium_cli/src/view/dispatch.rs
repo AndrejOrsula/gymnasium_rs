@@ -38,6 +38,7 @@ impl LiveViewApp {
         vector: bool,
         fallback_fps: NonZeroU32,
     ) -> CliResult<Self> {
+        let presentation = view_presentation(state, true);
         if vector {
             VectorLiveApp::new_with_presentation(
                 catalog,
@@ -46,11 +47,7 @@ impl LiveViewApp {
                 state.seed,
                 state.params.clone(),
                 fallback_fps,
-                Presentation {
-                    render: render_mode(state.render.unwrap_or_default()),
-                    pixels: pixel_mode(state.pixels),
-                    color: color_mode(state.color, true),
-                },
+                presentation,
             )
             .map(Box::new)
             .map(Self::Vector)
@@ -62,15 +59,21 @@ impl LiveViewApp {
                 state.seed,
                 state.params.clone(),
                 fallback_fps,
-                Presentation {
-                    render: render_mode(state.render.unwrap_or_default()),
-                    pixels: pixel_mode(state.pixels),
-                    color: color_mode(state.color, true),
-                },
+                presentation,
             )
             .map(Box::new)
             .map(Self::Scalar)
         }
+    }
+}
+
+/// The one mapping from the view arguments to a [`Presentation`]. `interactive` lets an `auto`
+/// color request probe the terminal, which the live runner does and the headless grid never does.
+fn view_presentation(state: &ViewState, interactive: bool) -> Presentation {
+    Presentation {
+        render: render_mode(state.render.unwrap_or_default()),
+        pixels: pixel_mode(state.pixels),
+        color: color_mode(state.color, interactive),
     }
 }
 
@@ -178,11 +181,7 @@ fn render_configured_headless_view(
     width: u16,
     height: u16,
 ) -> CliResult<String> {
-    let presentation = Presentation {
-        render: render_mode(state.render.unwrap_or_default()),
-        pixels: pixel_mode(state.pixels),
-        color: color_mode(state.color, false),
-    };
+    let presentation = view_presentation(state, false);
     let mut titles = Vec::with_capacity(state.count);
     let mut visuals = Vec::with_capacity(state.count);
     for index in 0..state.count {

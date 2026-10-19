@@ -7,17 +7,22 @@ use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
 };
 
-use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
+use super::super::cart_pole_params::CartPoleParams;
 #[cfg(test)]
 use super::super::resident::ResidentFailureStage;
-use super::super::resident::family::{self, ResidentAction, ResidentFamily};
+use super::super::resident::family::{
+    self, Boundary, OutputLaunch, OutputPass, RESIDENT_CUBE_BLOCK, ResidentFamily, StepKernel,
+};
 use super::super::resident::{
     ActionValidationSpec, DeviceRead, DeviceStep, ResidentCore, ResidentDiscreteEnv,
-    ResidentPixelEnv, ResidentSceneEnv, catch_provider_panic, check_resident_params, launch_dims,
-    read_device_bytes_batch, read_device_values, validate_f32_buffer,
-    validate_host_discrete_action_row, validate_host_discrete_action_rows,
+    ResidentPixelEnv, ResidentSceneEnv, catch_provider_panic, launch_dims, read_device_bytes_batch,
+    read_device_values, validate_host_discrete_action_rows,
 };
 use super::kernels::{CARTPOLE_CUBE_BLOCK, cartpole_autoreset_step, pack_obs, render_pixels};
+
+// The resident launches share the family block; the host-state physics backends keep their own
+// name for the same value.
+const _: () = assert!(CARTPOLE_CUBE_BLOCK == RESIDENT_CUBE_BLOCK);
 
 /// Resident CartPole's per-lane scene, drawn from the packed state lease.
 ///
@@ -159,29 +164,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         params: CartPoleParams,
         device: R::Device,
     ) -> GymnasiumResult<Self> {
-        check_resident_params(&params)?;
-        validate_f32_buffer(
-            num_envs,
-            Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
-            "CartPole render",
-        )?;
-        Ok(Self {
-            // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared
-            // done/counters/params/seed. This kernel takes nine arrays and needs only the episode
-            // counter, so it declares one counter slot and spends its free storage-buffer slot on
-            // the per-lane parameter buffer instead of a counter merge.
-            core: ResidentCore::try_new_on(
-                num_envs,
-                Self::OBS_DIM,
-                1,
-                &params.to_f32_values(),
-                seed,
-                device,
-                ActionValidationSpec::Discrete {
-                    n_actions: Self::N_ACTIONS,
-                },
-            )?,
-        })
+        family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
     /// device selector used by this environment.
@@ -274,41 +257,6 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         self.core.inject_failure(stage);
     }
 
-    /// The CURRENT resident observation as ONE row-major `[N, OBS_DIM]` device buffer (lane
-    /// `i` at `out[i*OBS_DIM ..][..OBS_DIM]`), packed on-device from the four per-dim state
-    /// handles via `pack_obs` — no host read. This is the obs `Handle` a policy net wraps
-    /// (bridge it to a Burn `Tensor<Wgpu>`); it is a fresh buffer independent of the resident
-    /// state, so holding/reading it never blocks a later step.
-    ///
-    /// Private producer detail: consumers take the typed [`Self::obs_packed_buffer`] lease, which
-    /// attaches the shape/dtype/device this bare handle cannot carry.
-    fn obs_packed_handle(&self) -> GymnasiumResult<Handle> {
-        catch_provider_panic("CartPole observation allocation and pack", || {
-            let client = self.core.client();
-            let n = self.core.num_envs;
-            let elems = n * Self::OBS_DIM;
-            let out = client.empty(elems * size_of::<f32>());
-            // `self.core.state` is ALREADY the packed `[N, OBS_DIM]` lane-major layout, so this is a
-            // straight element copy into a FRESH buffer. A fresh, independent handle is the safe
-            // choice: it can never alias the resident state a later step reuses (and `pack_obs`
-            // costs one trivial copy launch). Grid over the N·OBS_DIM elements; the kernel guards
-            // `ABSOLUTE_POS < in_state.len()`.
-            let (cubes, dim) = launch_dims(&client, elems as u32, CARTPOLE_CUBE_BLOCK);
-            // SAFETY: the resident state holds N·`OBS_DIM` values and `out` was just allocated
-            // above for the `elems` = N·`OBS_DIM` values the launch writes.
-            unsafe {
-                pack_obs::launch::<R>(
-                    &client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(self.core.state.clone(), elems),
-                    ArrayArg::from_raw_parts(out.clone(), elems),
-                );
-            }
-            Ok(out)
-        })
-    }
-
     /// Typed lease over the CURRENT resident STATE observation: `[N, OBS_DIM]` row-major `f32`,
     /// on-device.
     ///
@@ -331,117 +279,21 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
     pub fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY: `obs_packed_handle` allocates its output from THIS env's own
-        // `self.core.client()`, whose selector is `self.device()` — the device recorded.
-        unsafe {
-            family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
-                self.obs_packed_handle()
-            })
-        }
+        family::output_lease(self, &Self::STATE_OBSERVATION)
     }
 
-    /// The CURRENT resident state RENDERED as pixels — one `[N, C, H, W]` (C·H·W = 2·16·16)
-    /// row-major device buffer, drawn on-device by `render_pixels` (no host render). This is
-    /// the PIXEL obs `Handle` a conv policy wraps (bridge to a Burn `Tensor<Wgpu, 4>`); the
-    /// pixel regime where the wedge compounds — GPU-parallel rendering AND a GPU-favorable
-    /// Conv2d update. Independent fresh buffer, so reading it never blocks a later step.
-    ///
-    /// Private producer detail: consumers take the typed
-    /// [`ResidentPixelEnv::render_packed_buffer`]
-    /// lease, which attaches the shape/dtype/device this bare handle cannot carry.
-    fn render_packed_handle(&self) -> GymnasiumResult<Handle> {
-        catch_provider_panic("CartPole render allocation and launch", || {
-            let client = self.core.client();
-            let n = self.core.num_envs;
-            let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
-            let out = client.empty(elems * size_of::<f32>());
-            // CubeCL CPU pays a per-unit cost, so it draws one image row per unit (`N·C·H`
-            // units); a GPU keeps one pixel per unit for coalesced stores. Both shapes are bit
-            // identical (see `render_pixels`). The constructor checked that `elems` fits the u32
-            // index limit, so the smaller row count does too.
-            let row_per_unit = client.properties().hardware.num_cpu_cores.is_some();
-            let units = if row_per_unit {
-                n * Self::RENDER_C * Self::RENDER_H
-            } else {
-                elems
-            };
-            let (cubes, dim) = launch_dims(&client, units as u32, CARTPOLE_CUBE_BLOCK);
-            // SAFETY: the resident state holds N·`OBS_DIM` values, the params
-            // N·`CART_POLE_PARAM_COUNT` values, and `out` was just allocated above for the `elems`
-            // values the launch writes.
-            unsafe {
-                render_pixels::launch::<R>(
-                    &client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(self.core.state.clone(), n * Self::OBS_DIM),
-                    ArrayArg::from_raw_parts(self.core.params.clone(), n * CART_POLE_PARAM_COUNT),
-                    ArrayArg::from_raw_parts(out.clone(), elems),
-                    row_per_unit,
-                );
-            }
-            Ok(out)
-        })
-    }
-
-    /// Launch one on-device step (physics + termination + reward + autoreset), advance the
-    /// resident state + `done` in place, and return this step's transition signals. The fresh
-    /// packed `[N, OBS_DIM]` state is committed into `self.core.state` (read it back there when the
-    /// host needs the observation, e.g. [`Self::reset`] / [`Self::step_k`]).
+    /// Launch one on-device step (physics + termination + reward + autoreset) from a host action
+    /// row, advance the resident state + `done` in place, and return this step's transition
+    /// signals. The fresh packed `[N, OBS_DIM]` state is committed into `self.core.state` (read it
+    /// back there when the host needs the observation, e.g. [`Self::reset`] / [`Self::step_k`]).
     fn launch_step(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep<R>> {
-        validate_host_discrete_action_row(
+        family::launch_host_step(
+            self,
             actions,
-            self.core.num_envs,
             Self::N_ACTIONS,
             "CartPole",
-        )?;
-        let result = catch_provider_panic("CartPole host action upload and step launch", || {
-            let client = self.core.client();
-            let action_h = client.create_from_slice(u32::as_bytes(actions));
-            self.launch_step_handle(action_h)
-        });
-        self.core
-            .provider_result(EnvironmentOperation::Step, result)
-    }
-
-    /// [`Self::launch_step`] driven by an already-on-device action handle (`[N]` u32 bytes;
-    /// the caller guarantees length N). The seam the fully-on-device wedge uses — the action
-    /// handle comes straight from an on-device policy, never via the host. The shared plumbing
-    /// (output-buffer alloc, grid dimensioning, state+done commit, `DeviceStep` assembly) lives in
-    /// [`ResidentCore::step`]; only this kernel call stays here. The ONE packed `[N, OBS_DIM]`
-    /// lane-major output buffer keeps the kernel at 7 arrays (8 storage bindings with CubeCL's
-    /// metadata buffer, WebGPU's default limit; see `StepBuffers`),
-    /// and it is tiled across a `CubeCount` grid within the constructor's checked extent/index
-    /// limits. The kernel guards `ABSOLUTE_POS < in_action.len()`.
-    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        let n = self.core.num_envs;
-        let step = self
-            .core
-            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
-            // the `StepBuffers` for this env's N lanes of `OBS_DIM` state values, `counter_len`
-            // counters and `CART_POLE_PARAM_COUNT` parameters per lane, and both
-            // `launch_step_handle` callers (the all-lanes reset and `step_device_unchecked`) pass
-            // an exact `[N]` action.
-            .step(CARTPOLE_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-                cartpole_autoreset_step::launch::<R>(
-                    client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
-                    ArrayArg::from_raw_parts(action_h, n),
-                    b.seed,
-                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
-                    ArrayArg::from_raw_parts(b.params.clone(), n * CART_POLE_PARAM_COUNT),
-                    ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
-                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                );
-            })?;
-        #[cfg(test)]
-        let step = self
-            .core
-            .finish_family_step(step, "CartPole post-commit output boundary")?;
-        Ok(step)
+            "CartPole host action upload and step launch",
+        )
     }
 
     /// Reset all lanes without a host observation read. Provider failures are returned with the
@@ -657,20 +509,7 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentCartPole<R> {
     }
 
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY: `render_packed_handle` allocates its output from THIS env's
-        // own `self.core.client()`, whose selector is `self.device()` — the device recorded.
-        unsafe {
-            family::fresh_output_lease(
-                &self.core,
-                vec![
-                    self.core.num_envs,
-                    <Self as ResidentPixelEnv<R>>::RENDER_C,
-                    <Self as ResidentPixelEnv<R>>::RENDER_H,
-                    <Self as ResidentPixelEnv<R>>::RENDER_W,
-                ],
-                || self.render_packed_handle(),
-            )
-        }
+        family::observation_lease(self)
     }
 
     /// One checked resident step driven by a DEVICE action lease (`[N]` `u32`). The action payload
@@ -731,17 +570,77 @@ impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentCartPole<R> {
     }
 }
 
+impl<R: CubeClBackend> ResidentCartPole<R> {
+    /// The state-vector observation behind [`Self::obs_packed_buffer`]: the packed `[N, OBS_DIM]`
+    /// state copied element by element (one element per unit) into a fresh buffer, which can
+    /// never alias the resident state a later step replaces.
+    const STATE_OBSERVATION: OutputPass<R> = OutputPass {
+        label: "CartPole observation allocation and pack",
+        row: &[Self::OBS_DIM],
+        launch: OutputLaunch::Pack {
+            kernel: pack_obs::launch::<R>,
+            units_per_lane: Self::OBS_DIM,
+        },
+    };
+}
+
+/// Draw `render_pixels`. CubeCL CPU pays a per-unit cost, so it draws one image row per unit
+/// (`N·C·H` units); a GPU keeps one pixel per unit for coalesced stores. Both shapes are bit
+/// identical (see `render_pixels`). The constructor checked that the pixel count fits the u32
+/// index limit, so the smaller row count does too.
+fn launch_render<R: CubeClBackend>(
+    client: &ComputeClient<R>,
+    num_envs: usize,
+    state: ArrayArg<R>,
+    params: ArrayArg<R>,
+    out: ArrayArg<R>,
+) {
+    let rows = num_envs * ResidentCartPole::<R>::RENDER_C * ResidentCartPole::<R>::RENDER_H;
+    let row_per_unit = client.properties().hardware.num_cpu_cores.is_some();
+    let units = if row_per_unit {
+        rows
+    } else {
+        rows * ResidentCartPole::<R>::RENDER_W
+    };
+    let (cubes, dim) = launch_dims(client, units as u32, RESIDENT_CUBE_BLOCK);
+    render_pixels::launch::<R>(client, cubes, dim, state, params, out, row_per_unit);
+}
+
+/// The resident CartPole's kernels and layout: a packed `[N, OBS_DIM]` state, one of two actions
+/// per lane, a terminal `done`, and the `[N, 2, 16, 16]` render as the step observation. The step
+/// kernel needs only the episode counter, so it declares one counter slot and spends its free
+/// storage-buffer slot on the per-lane parameter buffer instead of a counter merge.
 impl<R: CubeClBackend> ResidentFamily for ResidentCartPole<R> {
     type Runtime = R;
     type Params = CartPoleParams;
-    const ACTION: ResidentAction = ResidentAction::Discrete;
-    const OBSERVATION_ROW: &'static [usize] = &[
-        <Self as ResidentPixelEnv<R>>::RENDER_C,
-        <Self as ResidentPixelEnv<R>>::RENDER_H,
-        <Self as ResidentPixelEnv<R>>::RENDER_W,
-    ];
+    const STATE_DIM: usize = Self::OBS_DIM;
+    const COUNTER_SLOTS: usize = 1;
+    const ACTION: ActionValidationSpec = ActionValidationSpec::Discrete {
+        n_actions: Self::N_ACTIONS,
+    };
+    const OUTPUT_EXTENTS: &'static [(usize, &'static str)] = &[(
+        Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
+        "CartPole render",
+    )];
+    const STEP: StepKernel<R> = cartpole_autoreset_step::launch::<R>;
+    const BOUNDARY: Boundary<R> = Boundary::Terminal;
+    const OBSERVATION: OutputPass<R> = OutputPass {
+        label: "CartPole render allocation and launch",
+        row: &[
+            <Self as ResidentPixelEnv<R>>::RENDER_C,
+            <Self as ResidentPixelEnv<R>>::RENDER_H,
+            <Self as ResidentPixelEnv<R>>::RENDER_W,
+        ],
+        launch: OutputLaunch::WithParams(launch_render::<R>),
+    };
     const RESET_LABEL: &'static str = "CartPole reset action upload and launch";
     const UNCHECKED_STEP_LABEL: &'static str = "CartPole unchecked resident step launch";
+    #[cfg(test)]
+    const POST_COMMIT_LABEL: &'static str = "CartPole post-commit output boundary";
+
+    fn from_core(core: ResidentCore<R>) -> Self {
+        Self { core }
+    }
 
     fn core(&self) -> &ResidentCore<R> {
         &self.core
@@ -749,14 +648,6 @@ impl<R: CubeClBackend> ResidentFamily for ResidentCartPole<R> {
 
     fn core_mut(&mut self) -> &mut ResidentCore<R> {
         &mut self.core
-    }
-
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        Self::launch_step_handle(self, action)
-    }
-
-    fn observation_handle(&self) -> GymnasiumResult<Handle> {
-        self.render_packed_handle()
     }
 }
 

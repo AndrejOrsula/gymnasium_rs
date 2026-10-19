@@ -1,4 +1,5 @@
 use std::{
+    error::Error,
     ffi::OsString,
     io::{Read, Write},
     process,
@@ -7,12 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gymnasium_tui::{
+    RunnerConfig, run_stdout,
+    runner::{DashboardApp, validate_stdout_terminal},
+};
 use portable_pty::{
     Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
 };
-
-#[path = "../examples/dashboard.rs"]
-mod dashboard_example;
 
 const TEST_NAME: &str = "dashboard_pty_restores_terminal_and_closes_producer";
 const CHILD_ENV: &str = "GYMNASIUM_DASHBOARD_PTY_CHILD";
@@ -622,8 +624,30 @@ fn run_parent(args: &[OsString]) {
     println!("test result: ok. 1 passed; 0 failed; 0 ignored");
 }
 
+/// Runs the dashboard exactly as the `dashboard` example does, with a shorter
+/// input poll, then proves the producer lifecycle finished before printing the
+/// shutdown marker after terminal restoration.
+fn run_pty_fixture() -> Result<(), Box<dyn Error>> {
+    validate_stdout_terminal()?;
+    let mut app = DashboardApp::new()?;
+    run_stdout(
+        &mut app,
+        RunnerConfig {
+            max_poll: Duration::from_millis(50),
+            ..RunnerConfig::default()
+        },
+    )?;
+    app.verify_shutdown()?;
+
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(SHUTDOWN_MARKER)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+    Ok(())
+}
+
 fn run_child() {
-    if let Err(error) = dashboard_example::run_pty_fixture() {
+    if let Err(error) = run_pty_fixture() {
         eprintln!("dashboard PTY fixture failed: {error}");
         process::exit(1);
     }

@@ -17,7 +17,10 @@
 //! Without that, every seeded comparison across a randomization boundary would differ for a
 //! reason unrelated to the parameters.
 
-use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
+use super::{
+    domain_randomization_shared::{Guard, reset_candidate, staged_stream},
+    param_sampler::{ParamSampler, SamplerRng, sampler_rng},
+};
 use crate::{
     EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
@@ -137,44 +140,24 @@ where
     /// Stage one level and prove its reset request before crossing into the
     /// provider. The sampler and candidate remain local until every check has
     /// passed, so sampling and validation failures leave both unchanged.
+    /// Returns the level to install, if the sampler draws one.
     fn prepare_reset(
         &self,
         options: &ResetOptions,
         rng: &mut SamplerRng,
-    ) -> Result<(E::Params, bool)> {
+    ) -> Result<Option<E::Params>> {
         catch_provider_call(EnvironmentOperation::Reset, || {
             self.env.preflight_reset_with(options)
         })?;
-        let request = if options.info().is_empty()
-            || options.info().keys().any(|key| {
-                matches!(
-                    key.as_str(),
-                    crate::PARAMS_KEY | crate::INITIAL_STATE_KEY | crate::TAG_KEY
-                )
-            }) {
-            Some(options.native_scalar_reset_reserved()?)
-        } else {
-            None
-        };
-        let mut params = if self.sampler.is_empty() {
-            self.env.params().clone()
-        } else {
-            catch_provider_call(EnvironmentOperation::SetParams, || {
-                self.sampler.sample_staged(&self.base, rng)
-            })?
-        };
-        if let Some(map) = request.as_ref().and_then(|request| request.params) {
-            params.apply_map(map, true)?;
-        }
-        catch_provider_call(EnvironmentOperation::Reset, || {
-            self.env.validate_reset_candidate(
-                &params,
-                request
-                    .as_ref()
-                    .and_then(|request| request.initial_state.as_deref()),
-            )
-        })?;
-        Ok((params, !self.sampler.is_empty()))
+        let request = options.native_scalar_reset_reserved()?;
+        reset_candidate(
+            &self.env,
+            &self.sampler,
+            &self.base,
+            rng,
+            &request,
+            Guard::PerCall,
+        )
     }
 }
 
@@ -242,13 +225,11 @@ where
         // reset options only after the candidate has passed parameter and
         // initial-state preflight. Explicit params are consumed after the
         // successful install, so replay wins without a second setter call.
-        let mut staged_rng = match options.seed() {
-            Some(seed) => sampler_rng(Some(seed)),
-            None => SamplerRng::deserialize_state(&self.rng.serialize_state()),
-        };
-        let (params, install) = self.prepare_reset(&options, &mut staged_rng)?;
+        let mut staged_rng = staged_stream(&self.rng, options.seed());
+        let params = self.prepare_reset(&options, &mut staged_rng)?;
         self.rng = staged_rng;
-        if install
+        let install = params.is_some();
+        if let Some(params) = params
             && let Err(source) = catch_provider_call(EnvironmentOperation::SetParams, || {
                 self.env.set_params(params)
             })

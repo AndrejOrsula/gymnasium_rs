@@ -26,7 +26,6 @@
 //! `CubeCount` grid and length-guard each lane; provider memory limits still apply.
 
 use cubecl::prelude::*;
-use cubecl::server::Handle;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
 
 use super::point_mass_params as param_layout;
@@ -49,14 +48,13 @@ impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentPointMass<R
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
-use super::resident::family::{self, ResidentAction, ResidentFamily};
+use super::resident::family::{
+    self, Boundary, OutputLaunch, OutputPass, ResidentFamily, StepKernel,
+};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_f32_buffer,
+    hash_draw,
 };
-
-/// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
-const PM_CUBE_BLOCK: u32 = 64;
 
 /// The step cap at which the never-terminating PointMass autoresets — the CPU env's
 /// `POINT_MASS_MAX_EPISODE_STEPS`. Baked into the kernel AND re-exported as
@@ -313,24 +311,7 @@ impl<R: CubeClBackend> ResidentPointMass<R> {
         params: PointMassParams,
         device: R::Device,
     ) -> GymnasiumResult<Self> {
-        check_resident_params(&params)?;
-        let (low, high) = <Self as ResidentContinuousEnv<R>>::action_bounds()?;
-        validate_f32_buffer(num_envs, Self::OBS_DIM, "PointMass observation")?;
-        validate_f32_buffer(
-            num_envs,
-            <Self as ResidentContinuousEnv<R>>::ACT_DIM,
-            "PointMass action",
-        )?;
-        let core = ResidentCore::try_new_on(
-            num_envs,
-            4,
-            2,
-            &params.to_f32_values(),
-            seed,
-            device,
-            ActionValidationSpec::Continuous { low, high },
-        )?;
-        Ok(Self { core })
+        family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
     /// device selector used by this environment.
@@ -436,78 +417,6 @@ impl<R: CubeClBackend> ResidentPointMass<R> {
         self.core.inject_failure(stage);
     }
 
-    /// Launch one on-device autoreset step from an already-on-device `f32` action handle
-    /// (`[N, 2]` = `N·ACT_DIM` f32 values, lane-major), advance the resident state + `done` in
-    /// place, and return this transition's reward/terminated/truncated/first device signals.
-    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
-        // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with
-        // the step-cap counter now shares the core's merged `[N, 2]` counter buffer, freeing a
-        // storage-buffer slot for the per-lane parameter buffer.
-        let n = self.core.num_envs;
-        let step = self
-            .core
-            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
-            // the `StepBuffers` for this env's N lanes of 4 state values, `counter_len` counters
-            // and `POINT_MASS_PARAM_COUNT` parameters per lane, and both `launch_step_handle`
-            // callers (the all-lanes reset and `step_device_unchecked`) pass an exact `[N, 2]`
-            // action.
-            .step(PM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-                point_mass_autoreset_step::launch::<R>(
-                    client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(b.in_state.clone(), n * 4),
-                    // `[N, 2]` action extent: N·ACT_DIM elements, lane-major.
-                    ArrayArg::from_raw_parts(action_h, n * 2),
-                    b.seed,
-                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
-                    ArrayArg::from_raw_parts(b.params.clone(), n * POINT_MASS_PARAM_COUNT),
-                    ArrayArg::from_raw_parts(b.out_state.clone(), n * 4),
-                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                );
-            })?;
-
-        #[cfg(test)]
-        let step = self
-            .core
-            .finish_family_step(step, "PointMass post-commit output boundary")?;
-        // PointMass has no terminal state. The kernel's done signal is solely the 200-step
-        // TimeLimit boundary retained by `ResidentCore` for NextStep autoreset.
-        let truncated = step.terminated.clone();
-        Ok(step.with_end_flags(self.core.zero_flags(), truncated))
-    }
-
-    /// The CURRENT resident state as one row-major `[N, 4]` device obs buffer `[x, y, vx, vy]`,
-    /// packed on-device via `pack_obs_point_mass` — no host read. A fresh buffer independent of
-    /// the resident state, so reading it never blocks a later step.
-    ///
-    /// Private producer detail: consumers take the typed
-    /// [`ResidentContinuousEnv::obs_packed_buffer`] lease, which attaches the shape/dtype/device
-    /// this bare handle cannot carry.
-    fn obs_packed_handle(&self) -> GymnasiumResult<Handle> {
-        catch_provider_panic("PointMass observation allocation and pack", || {
-            let client = self.core.client();
-            let n = self.core.num_envs;
-            let obs_dim = <Self as ResidentContinuousEnv<R>>::OBS_DIM;
-            let out = client.empty(n * obs_dim * size_of::<f32>());
-            let (cubes, dim) = launch_dims(&client, n as u32, PM_CUBE_BLOCK);
-            // SAFETY: the resident state holds N·4 values and `out` was just allocated above for
-            // the N·`OBS_DIM` values the launch writes.
-            unsafe {
-                pack_obs_point_mass::launch::<R>(
-                    &client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(self.core.state.clone(), n * 4),
-                    ArrayArg::from_raw_parts(out.clone(), n * obs_dim),
-                );
-            }
-            Ok(out)
-        })
-    }
-
     /// Reset every lane to a fresh on-device init state WITHOUT any host read — the browser-safe
     /// counterpart of [`ResidentContinuousEnv::reset`] (mirrors the resident Pendulum's
     /// `reset_device`). Nothing crosses to the host; a wasm caller reads the fresh state later
@@ -586,14 +495,7 @@ impl<R: CubeClBackend> ResidentContinuousEnv<R> for ResidentPointMass<R> {
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY: `obs_packed_handle` allocates its output from THIS env's
-        // own `self.core.client()`, whose selector is `self.core.device()` — the device
-        // recorded.
-        unsafe {
-            family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
-                self.obs_packed_handle()
-            })
-        }
+        family::observation_lease(self)
     }
 
     /// One checked resident step driven by a DEVICE `f32` action lease (`[N, 2]` thrust values,
@@ -614,15 +516,48 @@ impl<R: CubeClBackend> ResidentContinuousEnv<R> for ResidentPointMass<R> {
     }
 }
 
+/// The resident PointMass's kernels and layout: a packed `[N, 4]` `(x, y, vx, vy)` state, the
+/// episode counter plus the step counter, a lane-major `[N, 2]` thrust action, and the `[N, 4]`
+/// observation packed after each step. The step cap is the kernel's done signal, published as a
+/// TimeLimit truncation because PointMass has no terminal state.
 impl<R: CubeClBackend> ResidentFamily for ResidentPointMass<R> {
     type Runtime = R;
     type Params = PointMassParams;
-    const ACTION: ResidentAction = ResidentAction::Continuous {
-        act_dim: <Self as ResidentContinuousEnv<R>>::ACT_DIM,
+    const STATE_DIM: usize = 4;
+    const COUNTER_SLOTS: usize = 2;
+    const ACTION: ActionValidationSpec = family::continuous_action(
+        <Self as ResidentContinuousEnv<R>>::ACT_DIM,
+        <Self as ResidentContinuousEnv<R>>::ACTION_LOW_PER_DIM,
+        <Self as ResidentContinuousEnv<R>>::ACTION_HIGH_PER_DIM,
+    );
+    const OUTPUT_EXTENTS: &'static [(usize, &'static str)] = &[
+        (
+            <Self as ResidentContinuousEnv<R>>::OBS_DIM,
+            "PointMass observation",
+        ),
+        (
+            <Self as ResidentContinuousEnv<R>>::ACT_DIM,
+            "PointMass action",
+        ),
+    ];
+    const STEP: StepKernel<R> = point_mass_autoreset_step::launch::<R>;
+    const BOUNDARY: Boundary<R> = Boundary::TimeLimit;
+    const OBSERVATION: OutputPass<R> = OutputPass {
+        label: "PointMass observation allocation and pack",
+        row: &[<Self as ResidentContinuousEnv<R>>::OBS_DIM],
+        launch: OutputLaunch::Pack {
+            kernel: pack_obs_point_mass::launch::<R>,
+            units_per_lane: 1,
+        },
     };
-    const OBSERVATION_ROW: &'static [usize] = &[<Self as ResidentContinuousEnv<R>>::OBS_DIM];
     const RESET_LABEL: &'static str = "PointMass reset allocation and launch";
     const UNCHECKED_STEP_LABEL: &'static str = "PointMass unchecked resident step launch";
+    #[cfg(test)]
+    const POST_COMMIT_LABEL: &'static str = "PointMass post-commit output boundary";
+
+    fn from_core(core: ResidentCore<R>) -> Self {
+        Self { core }
+    }
 
     fn core(&self) -> &ResidentCore<R> {
         &self.core
@@ -630,14 +565,6 @@ impl<R: CubeClBackend> ResidentFamily for ResidentPointMass<R> {
 
     fn core_mut(&mut self) -> &mut ResidentCore<R> {
         &mut self.core
-    }
-
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        Self::launch_step_handle(self, action)
-    }
-
-    fn observation_handle(&self) -> GymnasiumResult<Handle> {
-        self.obs_packed_handle()
     }
 }
 

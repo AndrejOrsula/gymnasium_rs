@@ -1,8 +1,10 @@
 //! PRIVATE rasterization-engine owner: the requested-area marker-grid transform
 //! (`RasterTransform`) that keeps partial-overlap renders identical to full renders, the
-//! painter pseudo-pixel space every draw clips against (`RasterSpace`), and the
-//! line/circle/rect/polygon scan conversion into painted cells.
+//! painter pseudo-pixel space every draw clips against (`RasterSpace`), and the rect/polygon
+//! scan conversion into painted cells. Lines, circles and polygon outlines use the core
+//! [`RasterGrid`] with lattice-point sampling, so they share the RGB rasterizer's coverage rule.
 
+use gymnasium::env::{PixelSampling, RasterGrid};
 use ratatui_core::layout::Rect;
 use ratatui_core::style::Color;
 use ratatui_widgets::canvas::Painter;
@@ -107,88 +109,9 @@ impl RasterSpace {
         self.vertical_scale
     }
 
-    fn clipped_range(self, low: f64, high: f64, x_axis: bool) -> Option<(usize, usize)> {
-        if !low.is_finite() || !high.is_finite() || low > high {
-            return None;
-        }
-        let max = if x_axis { self.max_x } else { self.max_y };
-        let start = low.floor().max(0.0).min(max as f64) as usize;
-        let end = high.ceil().max(0.0).min(max as f64) as usize;
-        (start <= end && high >= 0.0 && low <= max as f64).then_some((start, end))
-    }
-}
-
-pub(super) fn raster_line(
-    painter: &mut Painter<'_, '_>,
-    space: RasterSpace,
-    start: (f64, f64),
-    end: (f64, f64),
-    radius: f64,
-    color: Color,
-) {
-    let Some((x_start, x_end)) = space.clipped_range(
-        start.0.min(end.0) - radius,
-        start.0.max(end.0) + radius,
-        true,
-    ) else {
-        return;
-    };
-    let Some((y_start, y_end)) = space.clipped_range(
-        start.1.min(end.1) - radius,
-        start.1.max(end.1) + radius,
-        false,
-    ) else {
-        return;
-    };
-    let dx = end.0 - start.0;
-    let dy = end.1 - start.1;
-    let length_squared = dx.mul_add(dx, dy * dy);
-    let radius_squared = radius * radius;
-
-    for y in y_start..=y_end {
-        for x in x_start..=x_end {
-            let px = x as f64;
-            let py = y as f64;
-            let t = if length_squared > 0.0 {
-                ((px - start.0).mul_add(dx, (py - start.1) * dy) / length_squared).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let closest_x = start.0 + t * dx;
-            let closest_y = start.1 + t * dy;
-            let distance_x = px - closest_x;
-            let distance_y = py - closest_y;
-            if distance_x.mul_add(distance_x, distance_y * distance_y) <= radius_squared {
-                painter.paint(x, y, color);
-            }
-        }
-    }
-}
-
-pub(super) fn raster_circle(
-    painter: &mut Painter<'_, '_>,
-    space: RasterSpace,
-    center: (f64, f64),
-    radius: f64,
-    color: Color,
-) {
-    let Some((x_start, x_end)) = space.clipped_range(center.0 - radius, center.0 + radius, true)
-    else {
-        return;
-    };
-    let Some((y_start, y_end)) = space.clipped_range(center.1 - radius, center.1 + radius, false)
-    else {
-        return;
-    };
-    let radius_squared = radius * radius;
-    for y in y_start..=y_end {
-        for x in x_start..=x_end {
-            let dx = x as f64 - center.0;
-            let dy = y as f64 - center.1;
-            if dx.mul_add(dx, dy * dy) <= radius_squared {
-                painter.paint(x, y, color);
-            }
-        }
+    /// The painter's pseudo-pixels as a core raster grid sampled at lattice points.
+    pub(super) fn grid(self) -> RasterGrid {
+        RasterGrid::new(self.max_x + 1, self.max_y + 1, PixelSampling::Point)
     }
 }
 
@@ -229,12 +152,13 @@ pub(super) fn raster_polygon(
         }
     }
 
+    let grid = space.grid();
     for (&start, &end) in points
         .iter()
         .zip(points.iter().cycle().skip(1))
         .take(points.len())
     {
-        raster_line(painter, space, start, end, 0.5, color);
+        grid.stroke_segment(start, end, 0.5, |x, y| painter.paint(x, y, color));
     }
 }
 

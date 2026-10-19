@@ -22,6 +22,7 @@
 //! and the u32 index limit; tiled kernels length-guard lanes, and provider memory limits apply.
 
 use cubecl::prelude::*;
+#[cfg(test)]
 use cubecl::server::Handle;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
 
@@ -54,17 +55,13 @@ impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentFlappy<R> {
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
-use super::resident::family::{self, ResidentAction, ResidentFamily};
-#[cfg(test)]
-use super::resident::validate_host_discrete_action_row;
+use super::resident::family::{
+    self, Boundary, OutputLaunch, OutputPass, RESIDENT_CUBE_BLOCK, ResidentFamily, StepKernel,
+};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv, autoreset_flag_index,
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_f32_buffer,
+    hash_draw, launch_dims,
 };
-
-/// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
-/// valid on capped-block GPU backends. Lanes/pixels tile across a `CubeCount` grid.
-const FLAPPY_CUBE_BLOCK: u32 = 64;
 
 // ---- World layout (16×16 frame == coordinate system; y grows downward). -----------------------
 // The frame size is baked; the physics and pipe geometry (gravity, flap velocity, scroll speed,
@@ -344,28 +341,7 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
         params: FlappyParams,
         device: R::Device,
     ) -> GymnasiumResult<Self> {
-        check_resident_params(&params)?;
-        validate_f32_buffer(
-            num_envs,
-            Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
-            "Flappy render",
-        )?;
-        // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared
-        // done/counters/params/seed. Counter slot 1 is the within-episode respawn serial, all-0s
-        // (every lane starts before its first respawn; the kernel's reset branch re-zeroes it on
-        // each episode start).
-        let core = ResidentCore::try_new_on(
-            num_envs,
-            Self::OBS_DIM,
-            2,
-            &params.to_f32_values(),
-            seed,
-            device,
-            ActionValidationSpec::Discrete {
-                n_actions: <Self as ResidentPixelEnv<R>>::N_ACTIONS,
-            },
-        )?;
-        Ok(Self { core })
+        family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
     /// device selector used by this environment.
@@ -468,90 +444,24 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
         self.core.inject_failure(stage);
     }
 
-    /// Launch one on-device autoreset step driven by an already-on-device action handle (`[N]` u32
-    /// bytes; the caller guarantees length N), advance the resident state + `done` in place, and
-    /// return this transition's reward/terminated/truncated/first device signals.
-    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
-        // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
-        // The respawn serial shares the core's merged counter buffer. The ONE packed
-        // `[N, OBS_DIM]` lane-major output buffer keeps the kernel at 7 arrays (8 storage bindings
-        // with CubeCL's metadata buffer; see `StepBuffers`).
-        let n = self.core.num_envs;
-        let step = self
-            .core
-            // SAFETY: each extent is the element count its handle holds. `ResidentCore::step` sizes
-            // the `StepBuffers` for this env's N lanes of `OBS_DIM` state values, `counter_len`
-            // counters and `FLAPPY_PARAM_COUNT` parameters per lane, and both `launch_step_handle`
-            // callers (the all-lanes reset and `step_device_unchecked`) pass an exact `[N]` action.
-            .step(FLAPPY_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-                flappy_autoreset_step::launch::<R>(
-                    client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
-                    ArrayArg::from_raw_parts(action_h, n),
-                    b.seed,
-                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
-                    ArrayArg::from_raw_parts(b.params.clone(), n * FLAPPY_PARAM_COUNT),
-                    ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
-                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                );
-            })?;
-        #[cfg(test)]
-        let step = self
-            .core
-            .finish_family_step(step, "Flappy post-commit output boundary")?;
-        Ok(step)
-    }
-
-    /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
+    /// One on-device step driven by a host action row (uploads it first); the transition carries
+    /// no observation.
     #[cfg(test)]
     fn launch_step(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep<R>> {
-        validate_host_discrete_action_row(
+        family::launch_host_step(
+            self,
             actions,
-            self.core.num_envs,
             <Self as ResidentPixelEnv<R>>::N_ACTIONS,
             "Flappy",
-        )?;
-        catch_provider_panic("Flappy host action upload and step launch", || {
-            let client = self.core.client();
-            let action_h = client.create_from_slice(u32::as_bytes(actions));
-            self.launch_step_handle(action_h)
-        })
+            "Flappy host action upload and step launch",
+        )
     }
 
-    /// The CURRENT resident state RENDERED as pixels — one `[N, C, H, W]` row-major device buffer
-    /// drawn on-device by `render_flappy`, in a fresh buffer independent of the resident state.
-    ///
-    /// Private producer detail: consumers take the typed [`ResidentPixelEnv::render_packed_buffer`]
-    /// lease, which attaches the shape/dtype/device this bare handle cannot carry.
+    /// The CURRENT resident state RENDERED as pixels in a fresh `[N, C, H, W]` buffer: the bare
+    /// handle under [`ResidentPixelEnv::render_packed_buffer`]'s typed lease.
+    #[cfg(test)]
     fn render_packed_handle(&self) -> GymnasiumResult<Handle> {
-        catch_provider_panic("Flappy render allocation and launch", || {
-            let client = self.core.client();
-            let n = self.core.num_envs;
-            let elems = n
-                * <Self as ResidentPixelEnv<R>>::RENDER_C
-                * <Self as ResidentPixelEnv<R>>::RENDER_H
-                * <Self as ResidentPixelEnv<R>>::RENDER_W;
-            let out = client.empty(elems * size_of::<f32>());
-            let (cubes, dim) = launch_dims(&client, elems as u32, FLAPPY_CUBE_BLOCK);
-            // SAFETY: the resident state holds N·`OBS_DIM` values, the params
-            // N·`FLAPPY_PARAM_COUNT` values, and `out` was just allocated above for the `elems`
-            // values the launch writes.
-            unsafe {
-                render_flappy::launch::<R>(
-                    &client,
-                    cubes,
-                    dim,
-                    ArrayArg::from_raw_parts(self.core.state.clone(), n * Self::OBS_DIM),
-                    ArrayArg::from_raw_parts(self.core.params.clone(), n * FLAPPY_PARAM_COUNT),
-                    ArrayArg::from_raw_parts(out.clone(), elems),
-                );
-            }
-            Ok(out)
-        })
+        family::output_handle(self, &Self::OBSERVATION)
     }
 
     /// Reset every lane on-device. A failed provider boundary records the shared resident health
@@ -611,20 +521,7 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentFlappy<R> {
     }
 
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
-        // SAFETY: `render_packed_handle` allocates its output from THIS env's
-        // own `self.core.client()`, whose selector is `self.device()` — the device recorded.
-        unsafe {
-            family::fresh_output_lease(
-                &self.core,
-                vec![
-                    self.core.num_envs,
-                    Self::RENDER_C,
-                    Self::RENDER_H,
-                    Self::RENDER_W,
-                ],
-                || self.render_packed_handle(),
-            )
-        }
+        family::observation_lease(self)
     }
 
     fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>> {
@@ -639,17 +536,59 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentFlappy<R> {
     }
 }
 
+/// Draw `render_flappy` with one output pixel per unit.
+fn launch_render<R: CubeClBackend>(
+    client: &ComputeClient<R>,
+    num_envs: usize,
+    state: ArrayArg<R>,
+    params: ArrayArg<R>,
+    out: ArrayArg<R>,
+) {
+    let pixels = num_envs
+        * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_C
+        * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_H
+        * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_W;
+    let (cubes, dim) = launch_dims(client, pixels as u32, RESIDENT_CUBE_BLOCK);
+    render_flappy::launch::<R>(client, cubes, dim, state, params, out);
+}
+
+/// The resident Flappy's kernels and layout: a packed `[N, OBS_DIM]` state, the episode counter
+/// plus the within-episode respawn serial (all-0s at construction; the kernel's reset branch
+/// re-zeroes it on each episode start), one of two actions per lane, a terminal `done`, and the
+/// `[N, 1, 16, 16]` render as the observation.
 impl<R: CubeClBackend> ResidentFamily for ResidentFlappy<R> {
     type Runtime = R;
     type Params = FlappyParams;
-    const ACTION: ResidentAction = ResidentAction::Discrete;
-    const OBSERVATION_ROW: &'static [usize] = &[
-        <Self as ResidentPixelEnv<R>>::RENDER_C,
-        <Self as ResidentPixelEnv<R>>::RENDER_H,
-        <Self as ResidentPixelEnv<R>>::RENDER_W,
-    ];
+    const STATE_DIM: usize = Self::OBS_DIM;
+    const COUNTER_SLOTS: usize = 2;
+    const ACTION: ActionValidationSpec = ActionValidationSpec::Discrete {
+        n_actions: <Self as ResidentPixelEnv<R>>::N_ACTIONS,
+    };
+    const OUTPUT_EXTENTS: &'static [(usize, &'static str)] = &[(
+        <Self as ResidentPixelEnv<R>>::RENDER_C
+            * <Self as ResidentPixelEnv<R>>::RENDER_H
+            * <Self as ResidentPixelEnv<R>>::RENDER_W,
+        "Flappy render",
+    )];
+    const STEP: StepKernel<R> = flappy_autoreset_step::launch::<R>;
+    const BOUNDARY: Boundary<R> = Boundary::Terminal;
+    const OBSERVATION: OutputPass<R> = OutputPass {
+        label: "Flappy render allocation and launch",
+        row: &[
+            <Self as ResidentPixelEnv<R>>::RENDER_C,
+            <Self as ResidentPixelEnv<R>>::RENDER_H,
+            <Self as ResidentPixelEnv<R>>::RENDER_W,
+        ],
+        launch: OutputLaunch::WithParams(launch_render::<R>),
+    };
     const RESET_LABEL: &'static str = "Flappy reset allocation and launch";
     const UNCHECKED_STEP_LABEL: &'static str = "Flappy unchecked resident step launch";
+    #[cfg(test)]
+    const POST_COMMIT_LABEL: &'static str = "Flappy post-commit output boundary";
+
+    fn from_core(core: ResidentCore<R>) -> Self {
+        Self { core }
+    }
 
     fn core(&self) -> &ResidentCore<R> {
         &self.core
@@ -657,14 +596,6 @@ impl<R: CubeClBackend> ResidentFamily for ResidentFlappy<R> {
 
     fn core_mut(&mut self) -> &mut ResidentCore<R> {
         &mut self.core
-    }
-
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
-        Self::launch_step_handle(self, action)
-    }
-
-    fn observation_handle(&self) -> GymnasiumResult<Handle> {
-        self.render_packed_handle()
     }
 }
 

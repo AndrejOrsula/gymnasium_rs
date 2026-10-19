@@ -7,15 +7,13 @@ use crate::{
     GymnasiumError, Result,
     env::{VectorEnv, VectorResetReturn, VectorStepReturn},
     wrappers::{
-        stats::{
-            ReturnScaler, RewardSite, checked_reward_from_f64, checked_reward_to_f64,
-            validate_epsilon, validate_gamma,
-        },
-        vector::VectorWrapper,
+        normalize_reward_shared::RewardNormalizer,
+        stats::RewardSite,
+        vector::{VectorWrapper, check_lane_width, check_restored_lane_width},
     },
 };
 
-const SITE: RewardSite = RewardSite::Lanes("VectorNormalizeReward");
+const WRAPPER: &str = "VectorNormalizeReward";
 
 /// A [`VectorWrapper`] that rescales every worker's reward by the running standard deviation of
 /// the **discounted return**, using statistics shared across all `num_envs` workers.
@@ -76,11 +74,9 @@ const SITE: RewardSite = RewardSite::Lanes("VectorNormalizeReward");
 pub struct VectorNormalizeReward<V: VectorEnv> {
     /// One discounted-return accumulator per lane, lazily sized to `num_envs` on first use.
     discounted_returns: Vec<f64>,
-    /// The single dim-1 running mean/variance estimator shared by every lane.
-    scaler: ReturnScaler,
-    gamma: f64,
-    epsilon: f64,
-    update_running_mean: bool,
+    /// The single dim-1 running mean/variance estimator shared by every lane, and its
+    /// configuration.
+    normalizer: RewardNormalizer,
     marker: PhantomData<fn() -> V>,
 }
 
@@ -113,10 +109,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     pub fn new() -> Self {
         Self {
             discounted_returns: Vec::new(),
-            scaler: ReturnScaler::default(),
-            gamma: 0.99,
-            epsilon: 1e-8,
-            update_running_mean: true,
+            normalizer: RewardNormalizer::new(RewardSite::Lanes(WRAPPER)),
             marker: PhantomData,
         }
     }
@@ -129,7 +122,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// wrapper operation.
     #[must_use]
     pub fn with_gamma(mut self, gamma: f64) -> Self {
-        self.gamma = gamma;
+        self.normalizer.set_gamma(gamma);
         self
     }
 
@@ -140,8 +133,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// Returns [`GymnasiumError::ValueError`] if `gamma` is not finite or lies
     /// outside `[0, 1)`.
     pub fn try_with_gamma(mut self, gamma: f64) -> Result<Self> {
-        validate_gamma(gamma)?;
-        self.gamma = gamma;
+        self.normalizer.try_set_gamma(gamma)?;
         Ok(self)
     }
 
@@ -151,7 +143,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// [`VectorNormalizeReward::try_with_epsilon`] for immediate validation.
     #[must_use]
     pub fn with_epsilon(mut self, epsilon: f64) -> Self {
-        self.epsilon = epsilon;
+        self.normalizer.set_epsilon(epsilon);
         self
     }
 
@@ -162,8 +154,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// Returns [`GymnasiumError::ValueError`] if `epsilon` is not finite or not
     /// greater than zero.
     pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
-        validate_epsilon(epsilon)?;
-        self.epsilon = epsilon;
+        self.normalizer.try_set_epsilon(epsilon)?;
         Ok(self)
     }
 
@@ -172,13 +163,13 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// advances this by `N`.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.scaler.count()
+        self.normalizer.statistics().count()
     }
 
     /// Whether actual transition rewards update shared statistics (`true`, the default).
     #[must_use]
     pub const fn update_running_mean(&self) -> bool {
-        self.update_running_mean
+        self.normalizer.update_running_mean()
     }
 
     /// Freeze (`false`) or resume (`true`) reward-statistic updates.
@@ -196,29 +187,15 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// format. State restoration does not change mode; enable updates before restoring a training
     /// snapshot if its in-flight returns must be retained.
     pub fn set_update_running_mean(&mut self, update_running_mean: bool) {
-        if self.update_running_mean != update_running_mean {
-            self.discounted_returns.fill(0.0);
-            self.update_running_mean = update_running_mean;
-        }
+        self.normalizer
+            .set_update_running_mean(update_running_mean, &mut self.discounted_returns);
     }
 
-    fn validate_configuration(&self) -> Result<()> {
-        validate_gamma(self.gamma)?;
-        validate_epsilon(self.epsilon)
-    }
-
-    /// Reject a provider whose declared worker count drifted after this wrapper established
-    /// per-lane state. This check belongs in the pre-operation hooks so the provider cannot mutate
-    /// before the mismatch is reported.
-    fn validate_num_envs(&self, num_envs: usize) -> Result<()> {
-        if !self.discounted_returns.is_empty() && self.discounted_returns.len() != num_envs {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeReward is established for {} vector worker(s), got {}",
-                self.discounted_returns.len(),
-                num_envs
-            )));
-        }
-        Ok(())
+    /// Configuration, then the established width: the pre-operation checks of every hook, run
+    /// before the provider can mutate.
+    fn validate(&self, num_envs: usize) -> Result<()> {
+        self.normalizer.validate_configuration()?;
+        check_lane_width(WRAPPER, self.discounted_returns.len(), num_envs)
     }
 
     /// Per-lane in-flight discounted-return accumulators. Empty until the first step/reset
@@ -232,11 +209,12 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// accumulator) for checkpointing.
     #[must_use]
     pub fn state(&self) -> VectorNormalizeRewardState {
+        let statistics = self.normalizer.statistics();
         VectorNormalizeRewardState {
             discounted_returns: self.discounted_returns.clone(),
-            mean: self.scaler.mean(),
-            m2: self.scaler.m2(),
-            count: self.scaler.count(),
+            mean: statistics.mean(),
+            m2: statistics.m2(),
+            count: statistics.count(),
         }
     }
 
@@ -253,23 +231,14 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// non-finite, `m2` is negative, or `count` is zero while any discounted return, `mean`, or
     /// `m2` is non-zero. No field is installed on error.
     pub fn set_state(&mut self, state: VectorNormalizeRewardState) -> Result<()> {
-        if !self.discounted_returns.is_empty()
-            && self.discounted_returns.len() != state.discounted_returns.len()
-        {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeReward state has {} discounted return(s) but this wrapper is \
-                 established for {} vector worker(s)",
-                state.discounted_returns.len(),
-                self.discounted_returns.len()
-            )));
-        }
-        self.scaler = ReturnScaler::validate_state(
-            &state.discounted_returns,
-            state.mean,
-            state.m2,
-            state.count,
-            SITE,
+        check_restored_lane_width(
+            WRAPPER,
+            self.discounted_returns.len(),
+            state.discounted_returns.len(),
+            "discounted return(s)",
         )?;
+        self.normalizer
+            .restore(&state.discounted_returns, state.mean, state.m2, state.count)?;
         self.discounted_returns = state.discounted_returns;
         Ok(())
     }
@@ -322,8 +291,7 @@ impl<V: VectorEnv> Default for VectorNormalizeReward<V> {
 
 impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
     fn pre_step(&mut self, env: &V) -> Result<()> {
-        self.validate_configuration()?;
-        self.validate_num_envs(env.num_envs())
+        self.validate(env.num_envs())
     }
 
     /// Hooks the whole step return rather than
@@ -331,12 +299,11 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
     /// rewards: the reward vector alone cannot tell a real transition from a `NextStep` synthetic
     /// reset entry, nor say when a lane's accumulator must restart.
     fn wrap_step_return(&mut self, env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
-        self.validate_configuration()?;
         let num_envs = env.num_envs();
-        self.validate_num_envs(num_envs)?;
+        self.validate(num_envs)?;
 
         let needs_returns = self.discounted_returns.is_empty() && num_envs > 0;
-        let mut scaler = self.scaler;
+        let mut scaler = self.normalizer.statistics();
 
         // First pass proves every conversion, discounted-return update, variance scale, and
         // reward cast before either the step return or wrapper state is touched. The scalar
@@ -354,22 +321,18 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
                     // even a non-finite placeholder is skipped rather than rejected.
                     return Ok(());
                 }
-                let reward = checked_reward_to_f64(step_return.rewards[index], index, SITE)?;
-
                 let previous_return = if needs_returns {
                     0.0
                 } else {
                     self.discounted_returns[index]
                 };
-                let step = scaler.step(
+                let (step, _) = self.normalizer.prove(
+                    scaler,
                     previous_return,
-                    reward,
-                    self.gamma,
-                    self.epsilon,
-                    self.update_running_mean,
+                    step_return.rewards[index],
+                    index,
                 )?;
                 scaler = step.scaler;
-                checked_reward_from_f64::<V::RewardType>(step.normalized, index, SITE)?;
                 Ok(())
             },
         )?;
@@ -379,39 +342,25 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
         }
 
         // The same pure operations are now infallible by construction. Recompute them directly in
-        // the owned reward/accumulator storage, then install the already-proven scalar statistics.
-        let mut scaler = self.scaler;
+        // the owned reward/accumulator storage, committing the already-proven statistics lane by
+        // lane; a frozen step carries them through unchanged.
         step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
+            let discounted_return = &mut self.discounted_returns[index];
             if !worker.records_transition() {
                 // An observed reset also clears an explicitly restored in-flight accumulator.
                 // No reward or shared-statistic update belongs to this synthetic row.
-                self.discounted_returns[index] = 0.0;
+                *discounted_return = 0.0;
                 return Ok(());
             }
-            let reward = checked_reward_to_f64(step_return.rewards[index], index, SITE)
-                .expect("reward conversion was validated in the preceding pass");
-            let step = scaler
-                .step(
-                    self.discounted_returns[index],
-                    reward,
-                    self.gamma,
-                    self.epsilon,
-                    self.update_running_mean,
-                )
+            self.normalizer
+                .normalize(discounted_return, &mut step_return.rewards[index], index)
                 .expect("reward step was validated in the preceding pass");
-            scaler = step.scaler;
-            step_return.rewards[index] = checked_reward_from_f64(step.normalized, index, SITE)
-                .expect("reward cast was validated in the preceding pass");
-            self.discounted_returns[index] = if worker.done() {
+            if worker.done() {
                 // Restart this lane's episode accumulator *after* the ending reward was scaled.
-                0.0
-            } else {
-                step.discounted_return
-            };
+                *discounted_return = 0.0;
+            }
             Ok(())
         })?;
-        // A frozen step carries the statistics through unchanged.
-        self.scaler = scaler;
         Ok(())
     }
 
@@ -423,9 +372,8 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
         env: &V,
         reset_return: &mut VectorResetReturn<V>,
     ) -> Result<()> {
-        self.validate_configuration()?;
         let num_envs = env.num_envs();
-        self.validate_num_envs(num_envs)?;
+        self.validate(num_envs)?;
         reset_return.validate_structure(num_envs)?;
         if self.discounted_returns.is_empty() && num_envs > 0 {
             self.discounted_returns = vec![0.0; num_envs];
@@ -446,8 +394,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
     }
 
     fn pre_reset(&mut self, env: &V) -> Result<()> {
-        self.validate_configuration()?;
-        self.validate_num_envs(env.num_envs())
+        self.validate(env.num_envs())
     }
 }
 

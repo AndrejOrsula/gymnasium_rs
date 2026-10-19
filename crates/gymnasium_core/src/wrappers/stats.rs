@@ -5,8 +5,11 @@
 //! bit-identical arithmetic, validation order and error text, so every piece they share lives
 //! here: the per-dimension Welford estimator [`RunningMeanStd`] with its staging double buffer
 //! [`StagedEstimator`], the dtype widening/narrowing and frozen transform of the observation
-//! normalizers, and the discounted-return scaler [`ReturnScaler`] of the reward normalizers. The
-//! wrappers keep only their own row selection, backend round-trips and state contracts.
+//! normalizers, and the discounted-return scaler [`ReturnScaler`] of the reward normalizers. Each
+//! scalar/vector pair drives this arithmetic through one shared normalizer
+//! ([`super::normalize_shared`], [`super::normalize_reward_shared`]) that owns its configuration,
+//! update mode, state validation and per-row transform, so the wrappers keep only their public
+//! API, state types and lane selection.
 
 use num_traits::Float;
 

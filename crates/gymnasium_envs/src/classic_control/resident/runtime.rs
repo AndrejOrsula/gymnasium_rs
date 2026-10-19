@@ -69,6 +69,40 @@ pub(crate) fn catch_provider_panic<T>(
     }
 }
 
+/// Bind the first `elements` values of type `E` in `handle` as one kernel array argument — the ONE
+/// place the resident area turns a raw provider handle into a kernel argument. The resident
+/// family launches (through `family::bind`), the device-action validation kernels and
+/// `cart_pole_cubecl`'s host-state physics all route here.
+///
+/// CubeCL's `ArrayArg::from_raw_parts` trusts the length it is given; this checks it against the
+/// byte extent the handle itself records, so a wrong extent fails as a Rust panic, which callers
+/// inside [`catch_provider_panic`] report as a provider failure, rather than as an out-of-bounds
+/// kernel access.
+///
+/// # Panics
+///
+/// Panics if `elements` values of `E` do not fit in `handle`'s in-use bytes.
+pub(crate) fn kernel_array<E: CubePrimitive, R: Runtime>(
+    handle: Handle,
+    elements: usize,
+) -> ArrayArg<R> {
+    let available = handle.size_in_used();
+    let fits = elements
+        .checked_mul(size_of::<E>())
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .is_some_and(|bytes| bytes <= available);
+    assert!(
+        fits,
+        "kernel binding of {elements} {}-byte elements exceeds its {available}-byte buffer",
+        size_of::<E>()
+    );
+    // SAFETY: `from_raw_parts` requires `elements` to stay within the memory `handle` owns. The
+    // assertion above proved `elements · size_of::<E>()` bytes fit in `Handle::size_in_used`, the
+    // handle's own extent after any sub-allocation offsets, and the kernel reads the array as `E`
+    // values, so every index below `elements` is in bounds.
+    unsafe { ArrayArg::from_raw_parts(handle, elements) }
+}
+
 /// Check an allocation's byte extent before the provider runtime is acquired.
 pub(crate) fn validate_buffer_bytes(
     elements: usize,
@@ -233,8 +267,42 @@ pub(crate) fn fresh_u32_flag_buffer<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::{cpu_launch_dims, cube_grid, fold_seed};
-    use cubecl::prelude::CubeCount;
+    use super::{
+        catch_provider_panic, cpu_launch_dims, cube_grid, fold_seed, kernel_array, runtime_client,
+    };
+    use cubecl::prelude::*;
+
+    // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
+    // runs both.
+    #[cfg(feature = "cubecl-wgpu")]
+    type Rt = cubecl::wgpu::WgpuRuntime;
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    type Rt = cubecl::cpu::CpuRuntime;
+
+    #[test]
+    fn kernel_array_binds_up_to_the_handle_extent_and_refuses_past_it() {
+        let client = runtime_client::<Rt>(&<Rt as Runtime>::Device::default());
+        let handle = client.create_from_slice(u32::as_bytes(&[1, 2, 3]));
+        let refused = |elements: usize, wide: bool| {
+            catch_provider_panic("kernel_array test", || {
+                if wide {
+                    let _ = kernel_array::<f64, Rt>(handle.clone(), elements);
+                } else {
+                    let _ = kernel_array::<u32, Rt>(handle.clone(), elements);
+                }
+                Ok(())
+            })
+            .is_err()
+        };
+        // The exact extent and any prefix bind; one value more, a wider element that no longer
+        // fits, and a byte count that overflows `usize` are all refused before `from_raw_parts`.
+        assert!(!refused(0, false));
+        assert!(!refused(3, false));
+        assert!(refused(4, false));
+        assert!(!refused(1, true));
+        assert!(refused(2, true));
+        assert!(refused(usize::MAX, false));
+    }
 
     #[test]
     fn resident_seed_fold_preserves_legacy_range_and_mixes_high_bits() {

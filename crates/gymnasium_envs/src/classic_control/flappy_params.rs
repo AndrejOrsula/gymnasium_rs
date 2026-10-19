@@ -23,12 +23,10 @@
 //! the level distribution to the collision geometry, so that widening the gap a bird must fly
 //! through would silently move where pipes spawn.
 
-use gymnasium_core::{
-    EnvParams, GymnasiumError, GymnasiumResult, ParamField, ParamKind, ParamSchema, Scale,
-};
+use gymnasium_core::{GymnasiumError, GymnasiumResult, Scale};
 
 use super::contract::MAGNITUDE_MAX;
-use super::f64_param_values;
+use super::params_spec::params_spec;
 
 /// Defaults, kept as named constants so the schema, the struct, and the kernels cannot drift.
 pub(crate) const DEFAULT_GRAVITY: f64 = 0.5;
@@ -58,133 +56,60 @@ pub const SPAWN_Y: f64 = 8.0;
 /// Dense per-step survival reward; fixes the published reward range.
 pub const STEP_REWARD: f64 = 1.0;
 
-/// Index of each field in the flat vector and in the per-lane device parameter buffer.
-///
-/// The kernels read `params[lane * FLAPPY_PARAM_COUNT + k]`, so these indices are a device-side
-/// contract, not an implementation detail. `flappy_params_index_table_matches_the_schema` pins
-/// them against the schema's declaration order.
-pub const IDX_GRAVITY: usize = 0;
-/// See [`IDX_GRAVITY`].
-pub const IDX_FLAP_VELOCITY: usize = 1;
-/// See [`IDX_GRAVITY`].
-pub const IDX_SCROLL_SPEED: usize = 2;
-/// See [`IDX_GRAVITY`].
-pub const IDX_GAP_HALF_HEIGHT: usize = 3;
-/// See [`IDX_GRAVITY`].
-pub const IDX_GAP_DRAW_LOW: usize = 4;
-/// See [`IDX_GRAVITY`].
-pub const IDX_GAP_DRAW_SPAN: usize = 5;
+params_spec! {
+    /// Flappy's parameters, shared by the host and resident twins.
+    pub struct FlappyParams {
+        /// Downward acceleration added to the bird's velocity each step (`y` grows downward).
+        gravity: f64 [IDX_GRAVITY] = field(DEFAULT_GRAVITY, (0.0, MAGNITUDE_MAX))
+            .with_aliases(&["g"])
+            .with_default_range(0.2, 1.5)
+            .with_doc("downward acceleration added to the bird's velocity each step"),
+        /// Velocity the flap action ASSIGNS, negative because `y` grows downward. It is an absolute
+        /// assignment, not an impulse, so a change takes effect on the next flap rather than
+        /// accumulating.
+        flap_velocity: f64 [IDX_FLAP_VELOCITY] = field(
+            DEFAULT_FLAP_VELOCITY,
+            (-MAGNITUDE_MAX, 0.0),
+        )
+            .with_default_range(-4.0, -1.0)
+            .with_doc("upward velocity the flap action assigns; negative because y grows downward"),
+        /// Columns the pipe travels left per step.
+        scroll_speed: f64 [IDX_SCROLL_SPEED] = field(
+            DEFAULT_SCROLL_SPEED,
+            (1.0e-6, MAGNITUDE_MAX),
+        )
+            .with_default_range(0.5, 2.0)
+            .with_scale(Scale::Log)
+            .with_doc("columns the pipe travels left per step"),
+        /// Half-height of the hole in the pipe, read by both the collision test and the renderer.
+        gap_half_height: f64 [IDX_GAP_HALF_HEIGHT] = field(
+            DEFAULT_GAP_HALF_HEIGHT,
+            (1.0e-6, WORLD_HEIGHT),
+        )
+            .with_default_range(1.5, 5.0)
+            .with_doc("half-height of the hole in the pipe, shared by collision and rendering"),
+        /// Lower bound of the uniform gap-centre draw.
+        gap_draw_low: f64 [IDX_GAP_DRAW_LOW] = field(DEFAULT_GAP_DRAW_LOW, (0.0, WORLD_HEIGHT))
+            .with_default_range(2.0, 4.0)
+            .with_doc("lower bound of the uniform gap-centre draw"),
+        /// Width of the uniform gap-centre draw, which spans `[low, low + span)`.
+        gap_draw_span: f64 [IDX_GAP_DRAW_SPAN] = field(DEFAULT_GAP_DRAW_SPAN, (0.0, WORLD_HEIGHT))
+            .with_default_range(6.0, 10.0)
+            .with_doc("width of the uniform gap-centre draw, which spans [low, low + span)"),
+    }
 
-/// Number of `f32` slots one lane occupies in the device parameter buffer.
-pub const FLAPPY_PARAM_COUNT: usize = 6;
+    /// Number of `f32` slots one lane occupies in the device parameter buffer.
+    count FLAPPY_PARAM_COUNT;
 
-/// Flappy's parameters, shared by the host and resident twins.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FlappyParams {
-    /// Downward acceleration added to the bird's velocity each step (`y` grows downward).
-    pub gravity: f64,
-    /// Velocity the flap action ASSIGNS, negative because `y` grows downward. It is an absolute
-    /// assignment, not an impulse, so a change takes effect on the next flap rather than
-    /// accumulating.
-    pub flap_velocity: f64,
-    /// Columns the pipe travels left per step.
-    pub scroll_speed: f64,
-    /// Half-height of the hole in the pipe, read by both the collision test and the renderer.
-    pub gap_half_height: f64,
-    /// Lower bound of the uniform gap-centre draw.
-    pub gap_draw_low: f64,
-    /// Width of the uniform gap-centre draw, which spans `[low, low + span)`.
-    pub gap_draw_span: f64,
+    /// Flappy's declared schema, in the canonical order of the flat parameter vector.
+    schema FLAPPY_PARAM_SCHEMA;
+
+    validate cross_field_rules;
 }
 
-const FIELDS: &[ParamField] = &[
-    ParamField::new(
-        "gravity",
-        ParamKind::F64,
-        DEFAULT_GRAVITY,
-        (0.0, MAGNITUDE_MAX),
-    )
-    .with_aliases(&["g"])
-    .with_default_range(0.2, 1.5)
-    .with_doc("downward acceleration added to the bird's velocity each step"),
-    ParamField::new(
-        "flap_velocity",
-        ParamKind::F64,
-        DEFAULT_FLAP_VELOCITY,
-        (-MAGNITUDE_MAX, 0.0),
-    )
-    .with_default_range(-4.0, -1.0)
-    .with_doc("upward velocity the flap action assigns; negative because y grows downward"),
-    ParamField::new(
-        "scroll_speed",
-        ParamKind::F64,
-        DEFAULT_SCROLL_SPEED,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_default_range(0.5, 2.0)
-    .with_scale(Scale::Log)
-    .with_doc("columns the pipe travels left per step"),
-    ParamField::new(
-        "gap_half_height",
-        ParamKind::F64,
-        DEFAULT_GAP_HALF_HEIGHT,
-        (1.0e-6, WORLD_HEIGHT),
-    )
-    .with_default_range(1.5, 5.0)
-    .with_doc("half-height of the hole in the pipe, shared by collision and rendering"),
-    ParamField::new(
-        "gap_draw_low",
-        ParamKind::F64,
-        DEFAULT_GAP_DRAW_LOW,
-        (0.0, WORLD_HEIGHT),
-    )
-    .with_default_range(2.0, 4.0)
-    .with_doc("lower bound of the uniform gap-centre draw"),
-    ParamField::new(
-        "gap_draw_span",
-        ParamKind::F64,
-        DEFAULT_GAP_DRAW_SPAN,
-        (0.0, WORLD_HEIGHT),
-    )
-    .with_default_range(6.0, 10.0)
-    .with_doc("width of the uniform gap-centre draw, which spans [low, low + span)"),
-];
-
-/// Flappy's declared schema, in the canonical order of the flat parameter vector.
-pub const FLAPPY_PARAM_SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
-
-impl Default for FlappyParams {
-    fn default() -> Self {
-        Self {
-            gravity: DEFAULT_GRAVITY,
-            flap_velocity: DEFAULT_FLAP_VELOCITY,
-            scroll_speed: DEFAULT_SCROLL_SPEED,
-            gap_half_height: DEFAULT_GAP_HALF_HEIGHT,
-            gap_draw_low: DEFAULT_GAP_DRAW_LOW,
-            gap_draw_span: DEFAULT_GAP_DRAW_SPAN,
-        }
-    }
-}
-
-impl EnvParams for FlappyParams {
-    fn schema() -> ParamSchema {
-        FLAPPY_PARAM_SCHEMA
-    }
-
-    fn defaults() -> Self {
-        Self::default()
-    }
-
-    f64_param_values! {
-        gravity => IDX_GRAVITY,
-        flap_velocity => IDX_FLAP_VELOCITY,
-        scroll_speed => IDX_SCROLL_SPEED,
-        gap_half_height => IDX_GAP_HALF_HEIGHT,
-        gap_draw_low => IDX_GAP_DRAW_LOW,
-        gap_draw_span => IDX_GAP_DRAW_SPAN,
-    }
-
-    fn validate(&self) -> GymnasiumResult<()> {
+impl FlappyParams {
+    /// The cross-field rule `validate` runs.
+    fn cross_field_rules(&self) -> GymnasiumResult<()> {
         // The draw spans `[low, low + span)` and the centre must land inside the frame, or every
         // pipe would present a hole the bird cannot reach and the level would be unsolvable
         // without ever saying so. No per-field domain can express this: it relates two fields.
@@ -202,21 +127,9 @@ impl EnvParams for FlappyParams {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use gymnasium_core::EnvParams;
 
-    super::super::contract::params_contract_tests!(
-        FlappyParams,
-        "Flappy",
-        index_table: [
-            (IDX_GRAVITY, "gravity"),
-            (IDX_FLAP_VELOCITY, "flap_velocity"),
-            (IDX_SCROLL_SPEED, "scroll_speed"),
-            (IDX_GAP_HALF_HEIGHT, "gap_half_height"),
-            (IDX_GAP_DRAW_LOW, "gap_draw_low"),
-            (IDX_GAP_DRAW_SPAN, "gap_draw_span"),
-        ],
-        count: FLAPPY_PARAM_COUNT,
-    );
+    use super::*;
 
     /// The geometry constants this module owns equal the literals the kernels bake.
     ///

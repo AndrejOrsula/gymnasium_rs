@@ -28,6 +28,7 @@ pub use params::{
     ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, Scale, SplitLevel,
     TAG_KEY,
 };
+pub use raster::{PixelSampling, RasterGrid};
 pub use render::{OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput, Scene};
 pub use return_types::{ResetReturn, StepReturn};
 pub use vector::{

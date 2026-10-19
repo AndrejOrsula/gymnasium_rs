@@ -27,10 +27,17 @@
 //!   service, deadline pacing) plus the run entries and finishers that order
 //!   setup → loop → restore → app close so the primary error always outranks
 //!   cleanup errors.
+//! - `dashboard` (`envs`) — the CartPole telemetry dashboard, the reference
+//!   [`TerminalApp`] behind the `dashboard` example and its PTY test: a
+//!   producer thread with panic containment, a bounded stop-and-join policy,
+//!   and environment-close verification, feeding latest-wins slots and lossy
+//!   telemetry that the app drains within a fixed budget.
 //! - `test_support` (`cfg(test)`) — shared deterministic doubles (manual
 //!   clock, scripted events, fake apps and terminal ops) for the submodules'
 //!   unit tests.
 
+#[cfg(feature = "envs")]
+mod dashboard;
 mod drive;
 mod input;
 mod render;
@@ -38,6 +45,8 @@ mod session;
 #[cfg(test)]
 mod test_support;
 
+#[cfg(feature = "envs")]
+pub use dashboard::{DashboardApp, DashboardError};
 pub use drive::{run_stderr, run_stdout};
 pub use input::{action_for_event, action_for_key, apply_action};
 pub use render::render_app;

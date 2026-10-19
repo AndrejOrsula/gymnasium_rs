@@ -17,8 +17,10 @@
 // - `driven_termination` — scripted-policy solve smokes driving real resets to native
 //                          terminal boundaries
 // - `parameters`         — parameter ownership, reset-time and between-step doors, stickiness
+// - `params_golden`      — byte golden of the classic-control parameter schemas and messages
 
 mod parameters;
+mod params_golden;
 mod randomization;
 mod support;
 mod visual;

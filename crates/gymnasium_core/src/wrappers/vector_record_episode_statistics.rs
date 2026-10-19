@@ -7,10 +7,12 @@ use crate::{
     GymnasiumError, Result,
     env::{Info, VectorEnv, VectorResetReturn, VectorStepReturn, VectorWorkerStepKind},
     wrappers::{
-        record_episode_statistics_shared::{add_reward, checked_next_length, episode_info},
-        vector::VectorWrapper,
+        record_episode_statistics_shared::{Recorder, accumulated, episode_info},
+        vector::{VectorWrapper, check_lane_width, check_restored_lane_width},
     },
 };
+
+const WRAPPER: &str = "VectorRecordEpisodeStatistics";
 
 /// A [`VectorWrapper`] that accumulates each lane's episode return and length, injecting them into
 /// [`VectorStepReturn::infos`] as a nested `"episode"` entry with `"r"`/`"l"` for the worker whose
@@ -169,29 +171,13 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
                 state.episode_lengths.len()
             )));
         }
-        if !self.episode_returns.is_empty()
-            && self.episode_returns.len() != state.episode_returns.len()
-        {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorRecordEpisodeStatistics state has {} lane(s) but this wrapper is \
-                 established for {} vector worker(s)",
-                state.episode_returns.len(),
-                self.episode_returns.len()
-            )));
-        }
-        for (index, (episode_return, episode_length)) in state
-            .episode_returns
-            .iter()
-            .zip(state.episode_lengths.iter())
-            .enumerate()
-        {
-            if *episode_length == 0 && *episode_return != 0.0 {
-                return Err(GymnasiumError::ValueError(format!(
-                    "VectorRecordEpisodeStatistics lane {index} episode length is zero but its \
-                     episode return is non-zero"
-                )));
-            }
-        }
+        check_restored_lane_width(
+            WRAPPER,
+            self.episode_returns.len(),
+            state.episode_returns.len(),
+            "lane(s)",
+        )?;
+        Recorder::Lanes.validate_counters(&state.episode_returns, &state.episode_lengths)?;
         self.episode_returns = state.episode_returns;
         self.episode_lengths = state.episode_lengths;
         Ok(())
@@ -200,14 +186,7 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
     /// Reject a provider whose declared worker count drifted after this wrapper established
     /// per-lane counters. Pre-operation hooks call this before the provider can mutate.
     fn validate_num_envs(&self, num_envs: usize) -> Result<()> {
-        if !self.episode_returns.is_empty() && self.episode_returns.len() != num_envs {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorRecordEpisodeStatistics is established for {} vector worker(s), got {}",
-                self.episode_returns.len(),
-                num_envs
-            )));
-        }
-        Ok(())
+        check_lane_width(WRAPPER, self.episode_returns.len(), num_envs)
     }
 
     /// Lazily size the per-lane counters to `num_envs` on first use, rejecting a later width change
@@ -259,22 +238,14 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
                 any_episode_ends |= worker.records_transition() && worker.done();
                 if worker.records_transition() {
                     let length = self.episode_lengths.get(index).copied().unwrap_or(0);
-                    checked_next_length(length, || {
-                        GymnasiumError::ValueError(format!(
-                            "VectorRecordEpisodeStatistics episode length exhausted at lane {index}"
-                        ))
-                    })?;
+                    Recorder::Lanes.next_length(length, index)?;
                 }
                 Ok(())
             },
         )?;
-        // Gymnasium refuses rather than replace a provider's own `episode` entry.
-        if any_episode_ends && step_return.infos.get("episode").is_some() {
-            return Err(GymnasiumError::ValueError(
-                "VectorRecordEpisodeStatistics cannot add `episode`: the step infos already have it"
-                    .to_string(),
-            ));
-        }
+        Recorder::Lanes.refuse_existing_episode(
+            any_episode_ends && step_return.infos.get("episode").is_some(),
+        )?;
         self.ensure_sized(num_envs)?;
         step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
             // The whole return is validated once before this loop, so no lane can index a short
@@ -291,15 +262,10 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
             // Mirrors the scalar wrapper's `to_f64().unwrap_or(0.0)`, including its treatment of a
             // NaN reward: it is folded in as-is rather than skipped, so a NaN reward surfaces in
             // the reported return instead of being silently dropped.
-            add_reward(
-                &mut self.episode_returns[index],
-                &step_return.rewards[index],
-            );
-            self.episode_lengths[index] = checked_next_length(self.episode_lengths[index], || {
-                GymnasiumError::ValueError(format!(
-                    "VectorRecordEpisodeStatistics episode length exhausted at lane {index}"
-                ))
-            })?;
+            self.episode_returns[index] =
+                accumulated(self.episode_returns[index], &step_return.rewards[index]);
+            self.episode_lengths[index] =
+                Recorder::Lanes.next_length(self.episode_lengths[index], index)?;
 
             if worker.done() {
                 // Exactly the nested-`Info` shape the scalar wrapper builds: `"r"` as `f64`,

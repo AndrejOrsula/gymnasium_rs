@@ -1,0 +1,504 @@
+== AcrobotParams (rs/classic_control/acrobot) ==
+  params: 12 fields
+    [0] ParamField { name: "link_length_1", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "length of the first link" }
+    [1] ParamField { name: "link_mass_1", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "mass of the first link" }
+    [2] ParamField { name: "link_mass_2", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "mass of the second link" }
+    [3] ParamField { name: "link_com_pos_1", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (1e-6, 1000000.0), default: 0.5, default_range: (0.25, 1.0), doc: "centre-of-mass position along the first link" }
+    [4] ParamField { name: "link_com_pos_2", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (1e-6, 1000000.0), default: 0.5, default_range: (0.25, 1.0), doc: "centre-of-mass position along the second link" }
+    [5] ParamField { name: "link_moi", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "moment of inertia shared by both links" }
+    [6] ParamField { name: "gravity", aliases: ["g"], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 9.8, default_range: (5.0, 15.0), doc: "gravitational acceleration" }
+    [7] ParamField { name: "reset_bound", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 3.141592653589793), default: 0.1, default_range: (0.01, 0.5), doc: "half-width of the uniform draw applied to all four state components" }
+    [8] ParamField { name: "dt", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 10.0), default: 0.2, default_range: (0.05, 0.5), doc: "integration step; published as the decision interval" }
+    [9] ParamField { name: "max_vel_1", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1000000.0), default: 12.566370614359172, default_range: (3.141592653589793, 25.132741228718345), doc: "first joint's velocity limit; also an observation-space bound" }
+    [10] ParamField { name: "max_vel_2", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1000000.0), default: 28.274333882308138, default_range: (3.141592653589793, 56.548667764616276), doc: "second joint's velocity limit; also an observation-space bound" }
+    [11] ParamField { name: "torque_magnitude", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "magnitude of the torque the two non-neutral actions apply; dynamic because the action space is the discrete set {0, 1, 2} whatever the torque behind each choice is" }
+  level: 13 fields
+    [0] ParamField { name: "link_length_1", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "length of the first link" }
+    [1] ParamField { name: "link_mass_1", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "mass of the first link" }
+    [2] ParamField { name: "link_mass_2", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "mass of the second link" }
+    [3] ParamField { name: "link_com_pos_1", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (1e-6, 1000000.0), default: 0.5, default_range: (0.25, 1.0), doc: "centre-of-mass position along the first link" }
+    [4] ParamField { name: "link_com_pos_2", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (1e-6, 1000000.0), default: 0.5, default_range: (0.25, 1.0), doc: "centre-of-mass position along the second link" }
+    [5] ParamField { name: "link_moi", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "moment of inertia shared by both links" }
+    [6] ParamField { name: "gravity", aliases: ["g"], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 9.8, default_range: (5.0, 15.0), doc: "gravitational acceleration" }
+    [7] ParamField { name: "reset_bound", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 3.141592653589793), default: 0.1, default_range: (0.01, 0.5), doc: "half-width of the uniform draw applied to all four state components" }
+    [8] ParamField { name: "torque_magnitude", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "magnitude of the torque the two non-neutral actions apply; dynamic because the action space is the discrete set {0, 1, 2} whatever the torque behind each choice is" }
+    [9] ParamField { name: "init_theta1", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-3.141592653589793, 3.141592653589793), default: 0.0, default_range: (-0.1, 0.1), doc: "initial angle of the first link" }
+    [10] ParamField { name: "init_theta2", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-3.141592653589793, 3.141592653589793), default: 0.0, default_range: (-0.1, 0.1), doc: "initial angle of the second link, relative to the first" }
+    [11] ParamField { name: "init_dtheta1", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-12.566370614359172, 12.566370614359172), default: 0.0, default_range: (-0.1, 0.1), doc: "initial angular velocity of the first joint" }
+    [12] ParamField { name: "init_dtheta2", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-28.274333882308138, 28.274333882308138), default: 0.0, default_range: (-0.1, 0.1), doc: "initial angular velocity of the second joint" }
+  count: 12
+  index IDX_LINK_LENGTH_1 = 0
+  index IDX_LINK_MASS_1 = 1
+  index IDX_LINK_MASS_2 = 2
+  index IDX_LINK_COM_POS_1 = 3
+  index IDX_LINK_COM_POS_2 = 4
+  index IDX_LINK_MOI = 5
+  index IDX_GRAVITY = 6
+  index IDX_RESET_BOUND = 7
+  index IDX_DT = 8
+  index IDX_MAX_VEL_1 = 9
+  index IDX_MAX_VEL_2 = 10
+  index IDX_TORQUE_MAGNITUDE = 11
+  lookup link_length_1 -> Some(0)
+  lookup link_mass_1 -> Some(1)
+  lookup link_mass_2 -> Some(2)
+  lookup link_com_pos_1 -> Some(3)
+  lookup link_com_pos_2 -> Some(4)
+  lookup link_moi -> Some(5)
+  lookup gravity -> Some(6)
+  lookup g -> Some(6)
+  lookup reset_bound -> Some(7)
+  lookup dt -> Some(8)
+  lookup max_vel_1 -> Some(9)
+  lookup max_vel_2 -> Some(10)
+  lookup torque_magnitude -> Some(11)
+  defaults: AcrobotParams { link_length_1: 1.0, link_mass_1: 1.0, link_mass_2: 1.0, link_com_pos_1: 0.5, link_com_pos_2: 0.5, link_moi: 1.0, gravity: 9.8, reset_bound: 0.1, dt: 0.2, max_vel_1: 12.566370614359172, max_vel_2: 28.274333882308138, torque_magnitude: 1.0 }
+  values: [1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 9.8, 0.1, 0.2, 12.566370614359172, 28.274333882308138, 1.0]
+  f32 values: [1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 9.8, 0.1, 0.2, 12.566371, 28.274334, 1.0]
+  is_default: true
+  text: link_length_1=1,link_mass_1=1,link_mass_2=1,link_com_pos_1=0.5,link_com_pos_2=0.5,link_moi=1,gravity=9.8,reset_bound=0.1,dt=0.2,max_vel_1=12.566370614359172,max_vel_2=28.274333882308138,torque_magnitude=1
+  validate: Ok
+  case reset above the tighter limit: [("reset_bound", 3.0), ("max_vel_1", 2.0)]
+    validate: Err(InvalidConfigError("Acrobot reset_bound (3) must fit inside the tighter velocity limit (2), or a reset could start outside the declared observation space"))
+    checked: Err(InvalidConfigError("Acrobot reset_bound (3) must fit inside the tighter velocity limit (2), or a reset could start outside the declared observation space"))
+  case reset above the second limit: [("reset_bound", 3.0), ("max_vel_2", 1.5)]
+    validate: Err(InvalidConfigError("Acrobot reset_bound (3) must fit inside the tighter velocity limit (1.5), or a reset could start outside the declared observation space"))
+    checked: Err(InvalidConfigError("Acrobot reset_bound (3) must fit inside the tighter velocity limit (1.5), or a reset could start outside the declared observation space"))
+  case reset out of domain: [("reset_bound", 4.0)]
+    validate: Ok
+    checked: Err(ValueError("parameter `reset_bound` is outside its domain [0, 3.141592653589793]: 4"))
+  case short vector: checked: Err(ValueError("parameter vector has 11 values but schema declares 12 fields [\"link_length_1\", \"link_mass_1\", \"link_mass_2\", \"link_com_pos_1\", \"link_com_pos_2\", \"link_moi\", \"gravity\", \"reset_bound\", \"dt\", \"max_vel_1\", \"max_vel_2\", \"torque_magnitude\"]"))
+  case long vector: checked: Err(ValueError("parameter vector has 13 values but schema declares 12 fields [\"link_length_1\", \"link_mass_1\", \"link_mass_2\", \"link_com_pos_1\", \"link_com_pos_2\", \"link_moi\", \"gravity\", \"reset_bound\", \"dt\", \"max_vel_1\", \"max_vel_2\", \"torque_magnitude\"]"))
+  sweep: cases=2048 validate_errors=479 checked_errors=1308 distinct_validate_errors=7 fnv1a=0xf6d783ae1ef2da34
+== CartPoleParams (rs/classic_control/cart_pole) ==
+  params: 11 fields
+    [0] ParamField { name: "gravity", aliases: ["g"], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 9.8, default_range: (5.0, 15.0), doc: "gravitational acceleration" }
+    [1] ParamField { name: "mass_cart", aliases: ["masscart"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "cart mass" }
+    [2] ParamField { name: "mass_pole", aliases: ["masspole"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 0.1, default_range: (0.05, 0.5), doc: "pole mass" }
+    [3] ParamField { name: "length", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 0.5, default_range: (0.25, 1.0), doc: "half the pole's length, matching the reference attribute" }
+    [4] ParamField { name: "force_mag", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 10.0, default_range: (5.0, 20.0), doc: "magnitude of the force each action applies" }
+    [5] ParamField { name: "reset_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1000000.0, 1000000.0), default: -0.05, default_range: (-0.09, -0.01), doc: "lower end of the uniform draw applied to all four state components" }
+    [6] ParamField { name: "reset_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1000000.0, 1000000.0), default: 0.05, default_range: (0.01, 0.09), doc: "upper end of the uniform reset draw" }
+    [7] ParamField { name: "sutton_barto_reward", aliases: [], kind: Bool, mutability: Dynamic, scale: Linear, domain: (0.0, 1.0), default: 0.0, default_range: (0.0, 1.0), doc: "emit the Sutton and Barto reward convention instead of +1 per step" }
+    [8] ParamField { name: "tau", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1.0), default: 0.02, default_range: (0.01, 0.05), doc: "integration step; published as the decision interval" }
+    [9] ParamField { name: "x_threshold", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1000000.0), default: 2.4, default_range: (1.0, 5.0), doc: "cart-position failure threshold; the observation space declares twice this" }
+    [10] ParamField { name: "theta_threshold_radians", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 3.141592653589793), default: 0.20943951023931953, default_range: (0.1, 0.5), doc: "pole-angle failure threshold; the observation space declares twice this" }
+  level: 11 fields
+    [0] ParamField { name: "gravity", aliases: ["g"], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 9.8, default_range: (5.0, 15.0), doc: "gravitational acceleration" }
+    [1] ParamField { name: "mass_cart", aliases: ["masscart"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "cart mass" }
+    [2] ParamField { name: "mass_pole", aliases: ["masspole"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 0.1, default_range: (0.05, 0.5), doc: "pole mass" }
+    [3] ParamField { name: "length", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 0.5, default_range: (0.25, 1.0), doc: "half the pole's length, matching the reference attribute" }
+    [4] ParamField { name: "force_mag", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 10.0, default_range: (5.0, 20.0), doc: "magnitude of the force each action applies" }
+    [5] ParamField { name: "reset_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1000000.0, 1000000.0), default: -0.05, default_range: (-0.09, -0.01), doc: "lower end of the uniform draw applied to all four state components" }
+    [6] ParamField { name: "reset_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1000000.0, 1000000.0), default: 0.05, default_range: (0.01, 0.09), doc: "upper end of the uniform reset draw" }
+    [7] ParamField { name: "init_x", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-2.4, 2.4), default: 0.0, default_range: (-0.05, 0.05), doc: "initial cart position" }
+    [8] ParamField { name: "init_x_dot", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-10.0, 10.0), default: 0.0, default_range: (-0.05, 0.05), doc: "initial cart velocity" }
+    [9] ParamField { name: "init_theta", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-0.20943951023931953, 0.20943951023931953), default: 0.0, default_range: (-0.05, 0.05), doc: "initial pole angle" }
+    [10] ParamField { name: "init_theta_dot", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-10.0, 10.0), default: 0.0, default_range: (-0.05, 0.05), doc: "initial pole angular velocity" }
+  count: 11
+  index IDX_GRAVITY = 0
+  index IDX_MASS_CART = 1
+  index IDX_MASS_POLE = 2
+  index IDX_LENGTH = 3
+  index IDX_FORCE_MAG = 4
+  index IDX_RESET_LOW = 5
+  index IDX_RESET_HIGH = 6
+  index IDX_SUTTON_BARTO_REWARD = 7
+  index IDX_TAU = 8
+  index IDX_X_THRESHOLD = 9
+  index IDX_THETA_THRESHOLD_RADIANS = 10
+  lookup gravity -> Some(0)
+  lookup g -> Some(0)
+  lookup mass_cart -> Some(1)
+  lookup masscart -> Some(1)
+  lookup mass_pole -> Some(2)
+  lookup masspole -> Some(2)
+  lookup length -> Some(3)
+  lookup force_mag -> Some(4)
+  lookup reset_low -> Some(5)
+  lookup reset_high -> Some(6)
+  lookup sutton_barto_reward -> Some(7)
+  lookup tau -> Some(8)
+  lookup x_threshold -> Some(9)
+  lookup theta_threshold_radians -> Some(10)
+  defaults: CartPoleParams { gravity: 9.8, mass_cart: 1.0, mass_pole: 0.1, length: 0.5, force_mag: 10.0, reset_low: -0.05, reset_high: 0.05, sutton_barto_reward: false, tau: 0.02, x_threshold: 2.4, theta_threshold_radians: 0.20943951023931953 }
+  values: [9.8, 1.0, 0.1, 0.5, 10.0, -0.05, 0.05, 0.0, 0.02, 2.4, 0.20943951023931953]
+  f32 values: [9.8, 1.0, 0.1, 0.5, 10.0, -0.05, 0.05, 0.0, 0.02, 2.4, 0.20943952]
+  is_default: true
+  text: gravity=9.8,mass_cart=1,mass_pole=0.1,length=0.5,force_mag=10,reset_low=-0.05,reset_high=0.05,sutton_barto_reward=false,tau=0.02,x_threshold=2.4,theta_threshold_radians=0.20943951023931953
+  validate: Ok
+  case empty reset range: [("reset_low", 0.05)]
+    validate: Err(InvalidConfigError("CartPole reset_low (0.05) must be strictly below reset_high (0.05)"))
+    checked: Err(InvalidConfigError("CartPole reset_low (0.05) must be strictly below reset_high (0.05)"))
+  case inverted reset range: [("reset_low", 0.5), ("reset_high", 0.1)]
+    validate: Err(InvalidConfigError("CartPole reset_low (0.5) must be strictly below reset_high (0.1)"))
+    checked: Err(InvalidConfigError("CartPole reset_low (0.5) must be strictly below reset_high (0.1)"))
+  case reset beyond theta: [("reset_low", -0.3), ("reset_high", 0.3)]
+    validate: Err(InvalidConfigError("CartPole reset range [-0.3, 0.3) must fit inside both failure thresholds (x 2.4, theta 0.20943951023931953), or a reset could start in a terminal state"))
+    checked: Err(InvalidConfigError("CartPole reset range [-0.3, 0.3) must fit inside both failure thresholds (x 2.4, theta 0.20943951023931953), or a reset could start in a terminal state"))
+  case reset beyond x: [("x_threshold", 0.01)]
+    validate: Err(InvalidConfigError("CartPole reset range [-0.05, 0.05) must fit inside both failure thresholds (x 0.01, theta 0.20943951023931953), or a reset could start in a terminal state"))
+    checked: Err(InvalidConfigError("CartPole reset range [-0.05, 0.05) must fit inside both failure thresholds (x 0.01, theta 0.20943951023931953), or a reset could start in a terminal state"))
+  case reward flag on: [("sutton_barto_reward", 1.0)]
+    validate: Ok
+    checked: Ok(CartPoleParams { gravity: 9.8, mass_cart: 1.0, mass_pole: 0.1, length: 0.5, force_mag: 10.0, reset_low: -0.05, reset_high: 0.05, sutton_barto_reward: true, tau: 0.02, x_threshold: 2.4, theta_threshold_radians: 0.20943951023931953 }) values=[9.8, 1.0, 0.1, 0.5, 10.0, -0.05, 0.05, 1.0, 0.02, 2.4, 0.20943951023931953]
+  case reward flag not boolean: [("sutton_barto_reward", 0.5)]
+    validate: Ok
+    checked: Err(ValueError("parameter `sutton_barto_reward` is a bool field and accepts only 0 or 1, got 0.5"))
+  case gravity out of domain: [("gravity", -1.0)]
+    validate: Ok
+    checked: Err(ValueError("parameter `gravity` is outside its domain [0, 1000000]: -1"))
+  case gravity NaN: [("gravity", NaN)]
+    validate: Ok
+    checked: Err(ValueError("parameter `gravity` must be finite, got NaN"))
+  case short vector: checked: Err(ValueError("parameter vector has 10 values but schema declares 11 fields [\"gravity\", \"mass_cart\", \"mass_pole\", \"length\", \"force_mag\", \"reset_low\", \"reset_high\", \"sutton_barto_reward\", \"tau\", \"x_threshold\", \"theta_threshold_radians\"]"))
+  case long vector: checked: Err(ValueError("parameter vector has 12 values but schema declares 11 fields [\"gravity\", \"mass_cart\", \"mass_pole\", \"length\", \"force_mag\", \"reset_low\", \"reset_high\", \"sutton_barto_reward\", \"tau\", \"x_threshold\", \"theta_threshold_radians\"]"))
+  sweep: cases=2048 validate_errors=1264 checked_errors=1741 distinct_validate_errors=438 fnv1a=0x194f6959ac35668d
+== FlappyParams (rs/classic_control/flappy) ==
+  params: 6 fields
+    [0] ParamField { name: "gravity", aliases: ["g"], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 0.5, default_range: (0.2, 1.5), doc: "downward acceleration added to the bird's velocity each step" }
+    [1] ParamField { name: "flap_velocity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1000000.0, 0.0), default: -2.0, default_range: (-4.0, -1.0), doc: "upward velocity the flap action assigns; negative because y grows downward" }
+    [2] ParamField { name: "scroll_speed", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "columns the pipe travels left per step" }
+    [3] ParamField { name: "gap_half_height", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (1e-6, 16.0), default: 3.0, default_range: (1.5, 5.0), doc: "half-height of the hole in the pipe, shared by collision and rendering" }
+    [4] ParamField { name: "gap_draw_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 16.0), default: 3.0, default_range: (2.0, 4.0), doc: "lower bound of the uniform gap-centre draw" }
+    [5] ParamField { name: "gap_draw_span", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 16.0), default: 10.0, default_range: (6.0, 10.0), doc: "width of the uniform gap-centre draw, which spans [low, low + span)" }
+  level: the parameter schema
+  count: 6
+  index IDX_GRAVITY = 0
+  index IDX_FLAP_VELOCITY = 1
+  index IDX_SCROLL_SPEED = 2
+  index IDX_GAP_HALF_HEIGHT = 3
+  index IDX_GAP_DRAW_LOW = 4
+  index IDX_GAP_DRAW_SPAN = 5
+  lookup gravity -> Some(0)
+  lookup g -> Some(0)
+  lookup flap_velocity -> Some(1)
+  lookup scroll_speed -> Some(2)
+  lookup gap_half_height -> Some(3)
+  lookup gap_draw_low -> Some(4)
+  lookup gap_draw_span -> Some(5)
+  defaults: FlappyParams { gravity: 0.5, flap_velocity: -2.0, scroll_speed: 1.0, gap_half_height: 3.0, gap_draw_low: 3.0, gap_draw_span: 10.0 }
+  values: [0.5, -2.0, 1.0, 3.0, 3.0, 10.0]
+  f32 values: [0.5, -2.0, 1.0, 3.0, 3.0, 10.0]
+  is_default: true
+  text: gravity=0.5,flap_velocity=-2,scroll_speed=1,gap_half_height=3,gap_draw_low=3,gap_draw_span=10
+  validate: Ok
+  case draw leaves the frame: [("gap_draw_span", 14.0)]
+    validate: Err(InvalidConfigError("Flappy gap_draw_low (3) plus gap_draw_span (14) is 17, which puts the gap centre outside the 16-unit frame and makes the level unsolvable"))
+    checked: Err(InvalidConfigError("Flappy gap_draw_low (3) plus gap_draw_span (14) is 17, which puts the gap centre outside the 16-unit frame and makes the level unsolvable"))
+  case draw leaves the frame fractionally: [("gap_draw_low", 6.25), ("gap_draw_span", 9.875)]
+    validate: Err(InvalidConfigError("Flappy gap_draw_low (6.25) plus gap_draw_span (9.875) is 16.125, which puts the gap centre outside the 16-unit frame and makes the level unsolvable"))
+    checked: Err(InvalidConfigError("Flappy gap_draw_low (6.25) plus gap_draw_span (9.875) is 16.125, which puts the gap centre outside the 16-unit frame and makes the level unsolvable"))
+  case draw touches the frame edge: [("gap_draw_low", 6.0)]
+    validate: Ok
+    checked: Ok(FlappyParams { gravity: 0.5, flap_velocity: -2.0, scroll_speed: 1.0, gap_half_height: 3.0, gap_draw_low: 6.0, gap_draw_span: 10.0 }) values=[0.5, -2.0, 1.0, 3.0, 6.0, 10.0]
+  case short vector: checked: Err(ValueError("parameter vector has 5 values but schema declares 6 fields [\"gravity\", \"flap_velocity\", \"scroll_speed\", \"gap_half_height\", \"gap_draw_low\", \"gap_draw_span\"]"))
+  case long vector: checked: Err(ValueError("parameter vector has 7 values but schema declares 6 fields [\"gravity\", \"flap_velocity\", \"scroll_speed\", \"gap_half_height\", \"gap_draw_low\", \"gap_draw_span\"]"))
+  sweep: cases=2048 validate_errors=607 checked_errors=937 distinct_validate_errors=18 fnv1a=0xeb5073f83a99fc37
+== MountainCarParams (rs/classic_control/mountain_car) ==
+  params: 9 fields
+    [0] ParamField { name: "force", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-9, 1.0), default: 0.001, default_range: (0.0005, 0.005), doc: "impulse each non-neutral action applies" }
+    [1] ParamField { name: "gravity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1.0), default: 0.0025, default_range: (0.001, 0.005), doc: "hill gravity coefficient" }
+    [2] ParamField { name: "goal_position", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: 0.5, default_range: (0.3, 0.55), doc: "position at or beyond which the episode can terminate" }
+    [3] ParamField { name: "goal_velocity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-0.07, 0.07), default: 0.0, default_range: (0.0, 0.03), doc: "minimum velocity required, alongside the goal position, to terminate" }
+    [4] ParamField { name: "reset_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.6, default_range: (-0.7, -0.55), doc: "lower end of the uniform initial-position draw" }
+    [5] ParamField { name: "reset_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.4, default_range: (-0.5, -0.3), doc: "upper end of the uniform initial-position draw" }
+    [6] ParamField { name: "min_position", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (-1000.0, 0.0), default: -1.2, default_range: (-2.0, -1.0), doc: "track's left wall; also the observation-space lower bound" }
+    [7] ParamField { name: "max_position", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (0.0, 1000.0), default: 0.6, default_range: (0.5, 1.0), doc: "track's right wall; also the observation-space upper bound" }
+    [8] ParamField { name: "max_speed", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1000.0), default: 0.07, default_range: (0.05, 0.1), doc: "velocity clamp; also the observation-space bound" }
+  level: 8 fields
+    [0] ParamField { name: "force", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-9, 1.0), default: 0.001, default_range: (0.0005, 0.005), doc: "impulse each non-neutral action applies" }
+    [1] ParamField { name: "gravity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1.0), default: 0.0025, default_range: (0.001, 0.005), doc: "hill gravity coefficient" }
+    [2] ParamField { name: "goal_position", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: 0.5, default_range: (0.3, 0.55), doc: "position at or beyond which the episode can terminate" }
+    [3] ParamField { name: "goal_velocity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-0.07, 0.07), default: 0.0, default_range: (0.0, 0.03), doc: "minimum velocity required, alongside the goal position, to terminate" }
+    [4] ParamField { name: "reset_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.6, default_range: (-0.7, -0.55), doc: "lower end of the uniform initial-position draw" }
+    [5] ParamField { name: "reset_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.4, default_range: (-0.5, -0.3), doc: "upper end of the uniform initial-position draw" }
+    [6] ParamField { name: "init_position", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.6, default_range: (-0.6, -0.4), doc: "initial position along the valley" }
+    [7] ParamField { name: "init_velocity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-0.07, 0.07), default: 0.0, default_range: (-0.07, 0.07), doc: "initial velocity" }
+  count: 9
+  index IDX_FORCE = 0
+  index IDX_GRAVITY = 1
+  index IDX_GOAL_POSITION = 2
+  index IDX_GOAL_VELOCITY = 3
+  index IDX_RESET_LOW = 4
+  index IDX_RESET_HIGH = 5
+  index IDX_MIN_POSITION = 6
+  index IDX_MAX_POSITION = 7
+  index IDX_MAX_SPEED = 8
+  lookup force -> Some(0)
+  lookup gravity -> Some(1)
+  lookup goal_position -> Some(2)
+  lookup goal_velocity -> Some(3)
+  lookup reset_low -> Some(4)
+  lookup reset_high -> Some(5)
+  lookup min_position -> Some(6)
+  lookup max_position -> Some(7)
+  lookup max_speed -> Some(8)
+  defaults: MountainCarParams { force: 0.001, gravity: 0.0025, goal_position: 0.5, goal_velocity: 0.0, reset_low: -0.6, reset_high: -0.4, min_position: -1.2, max_position: 0.6, max_speed: 0.07 }
+  values: [0.001, 0.0025, 0.5, 0.0, -0.6, -0.4, -1.2, 0.6, 0.07]
+  f32 values: [0.001, 0.0025, 0.5, 0.0, -0.6, -0.4, -1.2, 0.6, 0.07]
+  is_default: true
+  text: force=0.001,gravity=0.0025,goal_position=0.5,goal_velocity=0,reset_low=-0.6,reset_high=-0.4,min_position=-1.2,max_position=0.6,max_speed=0.07
+  validate: Ok
+  case empty reset range: [("reset_low", -0.4)]
+    validate: Err(InvalidConfigError("MountainCar reset_low (-0.4) must be strictly below reset_high (-0.4)"))
+    checked: Err(InvalidConfigError("MountainCar reset_low (-0.4) must be strictly below reset_high (-0.4)"))
+  case collapsed track: [("min_position", 0.0), ("max_position", 0.0)]
+    validate: Err(InvalidConfigError("MountainCar min_position (0) must be strictly below max_position (0)"))
+    checked: Err(InvalidConfigError("MountainCar min_position (0) must be strictly below max_position (0)"))
+  case reset below the track: [("reset_low", -1.2), ("min_position", -1.0)]
+    validate: Err(InvalidConfigError("MountainCar reset range [-1.2, -0.4) must stay inside the track [-1, 0.6]"))
+    checked: Err(InvalidConfigError("MountainCar reset range [-1.2, -0.4) must stay inside the track [-1, 0.6]"))
+  case reset above the track: [("reset_high", 0.55), ("max_position", 0.5), ("goal_position", 0.5)]
+    validate: Err(InvalidConfigError("MountainCar reset range [-0.6, 0.55) must stay inside the track [-1.2, 0.5]"))
+    checked: Err(InvalidConfigError("MountainCar reset range [-0.6, 0.55) must stay inside the track [-1.2, 0.5]"))
+  case goal above the track: [("goal_position", 0.55), ("max_position", 0.5)]
+    validate: Err(InvalidConfigError("MountainCar goal_position (0.55) is unreachable above the track maximum (0.5)"))
+    checked: Err(InvalidConfigError("MountainCar goal_position (0.55) is unreachable above the track maximum (0.5)"))
+  case goal velocity above the clamp: [("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCar goal_velocity (0.07) is unreachable: it exceeds max_speed (0.05)"))
+    checked: Err(InvalidConfigError("MountainCar goal_velocity (0.07) is unreachable: it exceeds max_speed (0.05)"))
+  case negative goal velocity above the clamp: [("goal_velocity", -0.06), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCar goal_velocity (-0.06) is unreachable: it exceeds max_speed (0.05)"))
+    checked: Err(InvalidConfigError("MountainCar goal_velocity (-0.06) is unreachable: it exceeds max_speed (0.05)"))
+  case every track rule at once: [("reset_low", 0.0), ("reset_high", -0.1), ("min_position", 0.0), ("max_position", 0.0), ("goal_position", 0.5), ("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCar reset_low (0) must be strictly below reset_high (-0.1)"))
+    checked: Err(InvalidConfigError("MountainCar reset_low (0) must be strictly below reset_high (-0.1)"))
+  case track rules after the reset range: [("min_position", 0.0), ("max_position", 0.0), ("goal_position", 0.5), ("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCar min_position (0) must be strictly below max_position (0)"))
+    checked: Err(InvalidConfigError("MountainCar min_position (0) must be strictly below max_position (0)"))
+  case goal rules after the track: [("goal_position", 0.55), ("max_position", 0.5), ("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCar goal_position (0.55) is unreachable above the track maximum (0.5)"))
+    checked: Err(InvalidConfigError("MountainCar goal_position (0.55) is unreachable above the track maximum (0.5)"))
+  case force out of domain: [("force", 0.0)]
+    validate: Ok
+    checked: Err(ValueError("parameter `force` is outside its domain [0.000000001, 1]: 0"))
+  case short vector: checked: Err(ValueError("parameter vector has 8 values but schema declares 9 fields [\"force\", \"gravity\", \"goal_position\", \"goal_velocity\", \"reset_low\", \"reset_high\", \"min_position\", \"max_position\", \"max_speed\"]"))
+  case long vector: checked: Err(ValueError("parameter vector has 10 values but schema declares 9 fields [\"force\", \"gravity\", \"goal_position\", \"goal_velocity\", \"reset_low\", \"reset_high\", \"min_position\", \"max_position\", \"max_speed\"]"))
+  sweep: cases=2048 validate_errors=1341 checked_errors=1544 distinct_validate_errors=246 fnv1a=0x36ef23a081582176
+== MountainCarContinuousParams (rs/classic_control/mountain_car_continuous) ==
+  params: 11 fields
+    [0] ParamField { name: "power", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-9, 1.0), default: 0.0015, default_range: (0.0005, 0.005), doc: "engine power per unit of applied force" }
+    [1] ParamField { name: "gravity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1.0), default: 0.0025, default_range: (0.001, 0.005), doc: "hill gravity coefficient" }
+    [2] ParamField { name: "goal_position", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: 0.45, default_range: (0.3, 0.55), doc: "position at or beyond which the episode can terminate" }
+    [3] ParamField { name: "goal_velocity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-0.07, 0.07), default: 0.0, default_range: (0.0, 0.03), doc: "minimum velocity required, alongside the goal position, to terminate" }
+    [4] ParamField { name: "reset_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.6, default_range: (-0.7, -0.55), doc: "lower end of the uniform initial-position draw" }
+    [5] ParamField { name: "reset_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.4, default_range: (-0.5, -0.3), doc: "upper end of the uniform initial-position draw" }
+    [6] ParamField { name: "min_position", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (-1000.0, 0.0), default: -1.2, default_range: (-2.0, -1.0), doc: "track's left wall; also the observation-space lower bound" }
+    [7] ParamField { name: "max_position", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (0.0, 1000.0), default: 0.6, default_range: (0.5, 1.0), doc: "track's right wall; also the observation-space upper bound" }
+    [8] ParamField { name: "max_speed", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1000.0), default: 0.07, default_range: (0.05, 0.1), doc: "velocity clamp; also the observation-space bound" }
+    [9] ParamField { name: "min_action", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (-1000.0, 0.0), default: -1.0, default_range: (-2.0, -1.0), doc: "action-space lower bound" }
+    [10] ParamField { name: "max_action", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (0.0, 1000.0), default: 1.0, default_range: (1.0, 2.0), doc: "action-space upper bound" }
+  level: 8 fields
+    [0] ParamField { name: "power", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-9, 1.0), default: 0.0015, default_range: (0.0005, 0.005), doc: "engine power per unit of applied force" }
+    [1] ParamField { name: "gravity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1.0), default: 0.0025, default_range: (0.001, 0.005), doc: "hill gravity coefficient" }
+    [2] ParamField { name: "goal_position", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: 0.45, default_range: (0.3, 0.55), doc: "position at or beyond which the episode can terminate" }
+    [3] ParamField { name: "goal_velocity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-0.07, 0.07), default: 0.0, default_range: (0.0, 0.03), doc: "minimum velocity required, alongside the goal position, to terminate" }
+    [4] ParamField { name: "reset_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.6, default_range: (-0.7, -0.55), doc: "lower end of the uniform initial-position draw" }
+    [5] ParamField { name: "reset_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.4, default_range: (-0.5, -0.3), doc: "upper end of the uniform initial-position draw" }
+    [6] ParamField { name: "init_position", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-1.2, 0.6), default: -0.6, default_range: (-0.6, -0.4), doc: "initial position along the valley" }
+    [7] ParamField { name: "init_velocity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-0.07, 0.07), default: 0.0, default_range: (-0.07, 0.07), doc: "initial velocity" }
+  count: 11
+  index IDX_POWER = 0
+  index IDX_GRAVITY = 1
+  index IDX_GOAL_POSITION = 2
+  index IDX_GOAL_VELOCITY = 3
+  index IDX_RESET_LOW = 4
+  index IDX_RESET_HIGH = 5
+  index IDX_MIN_POSITION = 6
+  index IDX_MAX_POSITION = 7
+  index IDX_MAX_SPEED = 8
+  index IDX_MIN_ACTION = 9
+  index IDX_MAX_ACTION = 10
+  lookup power -> Some(0)
+  lookup gravity -> Some(1)
+  lookup goal_position -> Some(2)
+  lookup goal_velocity -> Some(3)
+  lookup reset_low -> Some(4)
+  lookup reset_high -> Some(5)
+  lookup min_position -> Some(6)
+  lookup max_position -> Some(7)
+  lookup max_speed -> Some(8)
+  lookup min_action -> Some(9)
+  lookup max_action -> Some(10)
+  defaults: MountainCarContinuousParams { power: 0.0015, gravity: 0.0025, goal_position: 0.45, goal_velocity: 0.0, reset_low: -0.6, reset_high: -0.4, min_position: -1.2, max_position: 0.6, max_speed: 0.07, min_action: -1.0, max_action: 1.0 }
+  values: [0.0015, 0.0025, 0.45, 0.0, -0.6, -0.4, -1.2, 0.6, 0.07, -1.0, 1.0]
+  f32 values: [0.0015, 0.0025, 0.45, 0.0, -0.6, -0.4, -1.2, 0.6, 0.07, -1.0, 1.0]
+  is_default: true
+  text: power=0.0015,gravity=0.0025,goal_position=0.45,goal_velocity=0,reset_low=-0.6,reset_high=-0.4,min_position=-1.2,max_position=0.6,max_speed=0.07,min_action=-1,max_action=1
+  validate: Ok
+  case empty reset range: [("reset_low", -0.4)]
+    validate: Err(InvalidConfigError("MountainCarContinuous reset_low (-0.4) must be strictly below reset_high (-0.4)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous reset_low (-0.4) must be strictly below reset_high (-0.4)"))
+  case collapsed track: [("min_position", 0.0), ("max_position", 0.0)]
+    validate: Err(InvalidConfigError("MountainCarContinuous min_position (0) must be strictly below max_position (0)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous min_position (0) must be strictly below max_position (0)"))
+  case reset below the track: [("reset_low", -1.2), ("min_position", -1.0)]
+    validate: Err(InvalidConfigError("MountainCarContinuous reset range [-1.2, -0.4) must stay inside the track [-1, 0.6]"))
+    checked: Err(InvalidConfigError("MountainCarContinuous reset range [-1.2, -0.4) must stay inside the track [-1, 0.6]"))
+  case reset above the track: [("reset_high", 0.55), ("max_position", 0.5), ("goal_position", 0.5)]
+    validate: Err(InvalidConfigError("MountainCarContinuous reset range [-0.6, 0.55) must stay inside the track [-1.2, 0.5]"))
+    checked: Err(InvalidConfigError("MountainCarContinuous reset range [-0.6, 0.55) must stay inside the track [-1.2, 0.5]"))
+  case goal above the track: [("goal_position", 0.55), ("max_position", 0.5)]
+    validate: Err(InvalidConfigError("MountainCarContinuous goal_position (0.55) is unreachable above the track maximum (0.5)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous goal_position (0.55) is unreachable above the track maximum (0.5)"))
+  case goal velocity above the clamp: [("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCarContinuous goal_velocity (0.07) is unreachable: it exceeds max_speed (0.05)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous goal_velocity (0.07) is unreachable: it exceeds max_speed (0.05)"))
+  case negative goal velocity above the clamp: [("goal_velocity", -0.06), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCarContinuous goal_velocity (-0.06) is unreachable: it exceeds max_speed (0.05)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous goal_velocity (-0.06) is unreachable: it exceeds max_speed (0.05)"))
+  case every track rule at once: [("reset_low", 0.0), ("reset_high", -0.1), ("min_position", 0.0), ("max_position", 0.0), ("goal_position", 0.5), ("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCarContinuous reset_low (0) must be strictly below reset_high (-0.1)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous reset_low (0) must be strictly below reset_high (-0.1)"))
+  case track rules after the reset range: [("min_position", 0.0), ("max_position", 0.0), ("goal_position", 0.5), ("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCarContinuous min_position (0) must be strictly below max_position (0)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous min_position (0) must be strictly below max_position (0)"))
+  case goal rules after the track: [("goal_position", 0.55), ("max_position", 0.5), ("goal_velocity", 0.07), ("max_speed", 0.05)]
+    validate: Err(InvalidConfigError("MountainCarContinuous goal_position (0.55) is unreachable above the track maximum (0.5)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous goal_position (0.55) is unreachable above the track maximum (0.5)"))
+  case collapsed action bounds: [("min_action", 0.0), ("max_action", 0.0)]
+    validate: Err(InvalidConfigError("MountainCarContinuous min_action (0) must be strictly below max_action (0)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous min_action (0) must be strictly below max_action (0)"))
+  case action bounds after every track rule: [("reset_low", 0.0), ("reset_high", -0.1), ("min_position", 0.0), ("max_position", 0.0), ("goal_velocity", 0.07), ("max_speed", 0.05), ("min_action", 0.0), ("max_action", 0.0)]
+    validate: Err(InvalidConfigError("MountainCarContinuous reset_low (0) must be strictly below reset_high (-0.1)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous reset_low (0) must be strictly below reset_high (-0.1)"))
+  case action bounds after the goal velocity: [("goal_velocity", 0.07), ("max_speed", 0.05), ("min_action", 0.0), ("max_action", 0.0)]
+    validate: Err(InvalidConfigError("MountainCarContinuous goal_velocity (0.07) is unreachable: it exceeds max_speed (0.05)"))
+    checked: Err(InvalidConfigError("MountainCarContinuous goal_velocity (0.07) is unreachable: it exceeds max_speed (0.05)"))
+  case power out of domain: [("power", 0.0)]
+    validate: Ok
+    checked: Err(ValueError("parameter `power` is outside its domain [0.000000001, 1]: 0"))
+  case short vector: checked: Err(ValueError("parameter vector has 10 values but schema declares 11 fields [\"power\", \"gravity\", \"goal_position\", \"goal_velocity\", \"reset_low\", \"reset_high\", \"min_position\", \"max_position\", \"max_speed\", \"min_action\", \"max_action\"]"))
+  case long vector: checked: Err(ValueError("parameter vector has 12 values but schema declares 11 fields [\"power\", \"gravity\", \"goal_position\", \"goal_velocity\", \"reset_low\", \"reset_high\", \"min_position\", \"max_position\", \"max_speed\", \"min_action\", \"max_action\"]"))
+  sweep: cases=2048 validate_errors=1340 checked_errors=1576 distinct_validate_errors=220 fnv1a=0x08c763c9deabcdae
+== PendulumParams (rs/classic_control/pendulum) ==
+  params: 8 fields
+    [0] ParamField { name: "gravity", aliases: ["g"], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 10.0, default_range: (5.0, 15.0), doc: "gravitational acceleration" }
+    [1] ParamField { name: "mass", aliases: ["m"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "bob mass" }
+    [2] ParamField { name: "length", aliases: ["l"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "rod length" }
+    [3] ParamField { name: "reset_theta_bound", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 3.141592653589793, default_range: (0.1, 3.141592653589793), doc: "half-width of the uniform initial-angle draw" }
+    [4] ParamField { name: "reset_thetadot_bound", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 8.0), default: 1.0, default_range: (0.1, 2.0), doc: "half-width of the uniform initial-angular-velocity draw" }
+    [5] ParamField { name: "dt", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1.0), default: 0.05, default_range: (0.01, 0.1), doc: "integration step; published as the decision interval" }
+    [6] ParamField { name: "max_speed", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1000000.0), default: 8.0, default_range: (4.0, 16.0), doc: "angular-velocity clamp; also the observation-space bound" }
+    [7] ParamField { name: "max_torque", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1000000.0), default: 2.0, default_range: (1.0, 4.0), doc: "torque clamp; also the action-space bound" }
+  level: 7 fields
+    [0] ParamField { name: "gravity", aliases: ["g"], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 10.0, default_range: (5.0, 15.0), doc: "gravitational acceleration" }
+    [1] ParamField { name: "mass", aliases: ["m"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "bob mass" }
+    [2] ParamField { name: "length", aliases: ["l"], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-6, 1000000.0), default: 1.0, default_range: (0.5, 2.0), doc: "rod length" }
+    [3] ParamField { name: "reset_theta_bound", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1000000.0), default: 3.141592653589793, default_range: (0.1, 3.141592653589793), doc: "half-width of the uniform initial-angle draw" }
+    [4] ParamField { name: "reset_thetadot_bound", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 8.0), default: 1.0, default_range: (0.1, 2.0), doc: "half-width of the uniform initial-angular-velocity draw" }
+    [5] ParamField { name: "init_theta", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-3.141592653589793, 3.141592653589793), default: 0.0, default_range: (-3.141592653589793, 3.141592653589793), doc: "initial angle, measured from upright" }
+    [6] ParamField { name: "init_thetadot", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-8.0, 8.0), default: 0.0, default_range: (-1.0, 1.0), doc: "initial angular velocity" }
+  count: 8
+  index IDX_GRAVITY = 0
+  index IDX_MASS = 1
+  index IDX_LENGTH = 2
+  index IDX_RESET_THETA_BOUND = 3
+  index IDX_RESET_THETADOT_BOUND = 4
+  index IDX_DT = 5
+  index IDX_MAX_SPEED = 6
+  index IDX_MAX_TORQUE = 7
+  lookup gravity -> Some(0)
+  lookup g -> Some(0)
+  lookup mass -> Some(1)
+  lookup m -> Some(1)
+  lookup length -> Some(2)
+  lookup l -> Some(2)
+  lookup reset_theta_bound -> Some(3)
+  lookup reset_thetadot_bound -> Some(4)
+  lookup dt -> Some(5)
+  lookup max_speed -> Some(6)
+  lookup max_torque -> Some(7)
+  defaults: PendulumParams { gravity: 10.0, mass: 1.0, length: 1.0, reset_theta_bound: 3.141592653589793, reset_thetadot_bound: 1.0, dt: 0.05, max_speed: 8.0, max_torque: 2.0 }
+  values: [10.0, 1.0, 1.0, 3.141592653589793, 1.0, 0.05, 8.0, 2.0]
+  f32 values: [10.0, 1.0, 1.0, 3.1415927, 1.0, 0.05, 8.0, 2.0]
+  is_default: true
+  text: gravity=10,mass=1,length=1,reset_theta_bound=3.141592653589793,reset_thetadot_bound=1,dt=0.05,max_speed=8,max_torque=2
+  validate: Ok
+  case reset velocity above the clamp: [("max_speed", 0.5)]
+    validate: Err(InvalidConfigError("Pendulum reset_thetadot_bound (1) must not exceed max_speed (0.5), or the first observation would fall outside the declared observation space"))
+    checked: Err(InvalidConfigError("Pendulum reset_thetadot_bound (1) must not exceed max_speed (0.5), or the first observation would fall outside the declared observation space"))
+  case widened reset velocity above the clamp: [("reset_thetadot_bound", 7.5), ("max_speed", 7.25)]
+    validate: Err(InvalidConfigError("Pendulum reset_thetadot_bound (7.5) must not exceed max_speed (7.25), or the first observation would fall outside the declared observation space"))
+    checked: Err(InvalidConfigError("Pendulum reset_thetadot_bound (7.5) must not exceed max_speed (7.25), or the first observation would fall outside the declared observation space"))
+  case reset velocity out of domain: [("reset_thetadot_bound", 9.0)]
+    validate: Err(InvalidConfigError("Pendulum reset_thetadot_bound (9) must not exceed max_speed (8), or the first observation would fall outside the declared observation space"))
+    checked: Err(ValueError("parameter `reset_thetadot_bound` is outside its domain [0, 8]: 9"))
+  case alias name resolves: [("g", 3.5)]
+    validate: Ok
+    checked: Ok(PendulumParams { gravity: 3.5, mass: 1.0, length: 1.0, reset_theta_bound: 3.141592653589793, reset_thetadot_bound: 1.0, dt: 0.05, max_speed: 8.0, max_torque: 2.0 }) values=[3.5, 1.0, 1.0, 3.141592653589793, 1.0, 0.05, 8.0, 2.0]
+  case short vector: checked: Err(ValueError("parameter vector has 7 values but schema declares 8 fields [\"gravity\", \"mass\", \"length\", \"reset_theta_bound\", \"reset_thetadot_bound\", \"dt\", \"max_speed\", \"max_torque\"]"))
+  case long vector: checked: Err(ValueError("parameter vector has 9 values but schema declares 8 fields [\"gravity\", \"mass\", \"length\", \"reset_theta_bound\", \"reset_thetadot_bound\", \"dt\", \"max_speed\", \"max_torque\"]"))
+  sweep: cases=2048 validate_errors=334 checked_errors=1022 distinct_validate_errors=9 fnv1a=0xc4f0c9a1d058426f
+== PointMassParams (rs/classic_control/point_mass) ==
+  params: 11 fields
+    [0] ParamField { name: "drag", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 100.0), default: 0.1, default_range: (0.01, 0.5), doc: "linear drag coefficient" }
+    [1] ParamField { name: "action_cost", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (0.0, 100.0), default: 0.05, default_range: (0.01, 0.2), doc: "weight of the squared-thrust penalty in the reward; static because the published reward range is derived from it" }
+    [2] ParamField { name: "reset_radius_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 3.0), default: 1.5, default_range: (0.5, 1.5), doc: "inner radius of the ring the initial position is drawn from" }
+    [3] ParamField { name: "reset_radius_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 3.0), default: 2.5, default_range: (2.0, 3.0), doc: "outer radius of that ring" }
+    [4] ParamField { name: "arena_bound", aliases: [], kind: F64, mutability: Static, scale: Log, domain: (1e-6, 1000000.0), default: 3.0, default_range: (3.0, 10.0), doc: "half-width of the square arena; also the observation-space position bound" }
+    [5] ParamField { name: "max_speed", aliases: [], kind: F64, mutability: Static, scale: Log, domain: (1e-6, 1000000.0), default: 5.0, default_range: (1.0, 10.0), doc: "per-component velocity clamp; also the observation-space velocity bound" }
+    [6] ParamField { name: "dt", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (1e-6, 1.0), default: 0.05, default_range: (0.01, 0.1), doc: "integration step; published as the decision interval" }
+    [7] ParamField { name: "action_low_x", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (-1000000.0, 0.0), default: -1.0, default_range: (-2.0, -1.0), doc: "action-space lower bound for the x thrust" }
+    [8] ParamField { name: "action_low_y", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (-1000000.0, 0.0), default: -2.0, default_range: (-3.0, -2.0), doc: "action-space lower bound for the y thrust" }
+    [9] ParamField { name: "action_high_x", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (0.0, 1000000.0), default: 1.0, default_range: (1.0, 2.0), doc: "action-space upper bound for the x thrust" }
+    [10] ParamField { name: "action_high_y", aliases: [], kind: F64, mutability: Static, scale: Linear, domain: (0.0, 1000000.0), default: 2.0, default_range: (2.0, 3.0), doc: "action-space upper bound for the y thrust" }
+  level: 7 fields
+    [0] ParamField { name: "drag", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 100.0), default: 0.1, default_range: (0.01, 0.5), doc: "linear drag coefficient" }
+    [1] ParamField { name: "reset_radius_low", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 3.0), default: 1.5, default_range: (0.5, 1.5), doc: "inner radius of the ring the initial position is drawn from" }
+    [2] ParamField { name: "reset_radius_high", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 3.0), default: 2.5, default_range: (2.0, 3.0), doc: "outer radius of that ring" }
+    [3] ParamField { name: "init_x", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-3.0, 3.0), default: 0.0, default_range: (-2.5, 2.5), doc: "initial x position" }
+    [4] ParamField { name: "init_y", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-3.0, 3.0), default: 0.0, default_range: (-2.5, 2.5), doc: "initial y position" }
+    [5] ParamField { name: "init_vx", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-5.0, 5.0), default: 0.0, default_range: (-5.0, 5.0), doc: "initial x velocity" }
+    [6] ParamField { name: "init_vy", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (-5.0, 5.0), default: 0.0, default_range: (-5.0, 5.0), doc: "initial y velocity" }
+  count: 11
+  index IDX_DRAG = 0
+  index IDX_ACTION_COST = 1
+  index IDX_RESET_RADIUS_LOW = 2
+  index IDX_RESET_RADIUS_HIGH = 3
+  index IDX_ARENA_BOUND = 4
+  index IDX_MAX_SPEED = 5
+  index IDX_DT = 6
+  index IDX_ACTION_LOW_X = 7
+  index IDX_ACTION_LOW_Y = 8
+  index IDX_ACTION_HIGH_X = 9
+  index IDX_ACTION_HIGH_Y = 10
+  lookup drag -> Some(0)
+  lookup action_cost -> Some(1)
+  lookup reset_radius_low -> Some(2)
+  lookup reset_radius_high -> Some(3)
+  lookup arena_bound -> Some(4)
+  lookup max_speed -> Some(5)
+  lookup dt -> Some(6)
+  lookup action_low_x -> Some(7)
+  lookup action_low_y -> Some(8)
+  lookup action_high_x -> Some(9)
+  lookup action_high_y -> Some(10)
+  defaults: PointMassParams { drag: 0.1, action_cost: 0.05, reset_radius_low: 1.5, reset_radius_high: 2.5, arena_bound: 3.0, max_speed: 5.0, dt: 0.05, action_low_x: -1.0, action_low_y: -2.0, action_high_x: 1.0, action_high_y: 2.0 }
+  values: [0.1, 0.05, 1.5, 2.5, 3.0, 5.0, 0.05, -1.0, -2.0, 1.0, 2.0]
+  f32 values: [0.1, 0.05, 1.5, 2.5, 3.0, 5.0, 0.05, -1.0, -2.0, 1.0, 2.0]
+  is_default: true
+  text: drag=0.1,action_cost=0.05,reset_radius_low=1.5,reset_radius_high=2.5,arena_bound=3,max_speed=5,dt=0.05,action_low_x=-1,action_low_y=-2,action_high_x=1,action_high_y=2
+  validate: Ok
+  case empty reset ring: [("reset_radius_low", 2.5)]
+    validate: Err(InvalidConfigError("PointMass reset_radius_low (2.5) must be strictly below reset_radius_high (2.5)"))
+    checked: Err(InvalidConfigError("PointMass reset_radius_low (2.5) must be strictly below reset_radius_high (2.5)"))
+  case ring outside the arena: [("arena_bound", 2.0)]
+    validate: Err(InvalidConfigError("PointMass reset_radius_high (2.5) must stay inside the arena (2)"))
+    checked: Err(InvalidConfigError("PointMass reset_radius_high (2.5) must stay inside the arena (2)"))
+  case collapsed x action: [("action_low_x", 0.0), ("action_high_x", 0.0)]
+    validate: Err(InvalidConfigError("PointMass action bounds must be ordered per dimension"))
+    checked: Err(InvalidConfigError("PointMass action bounds must be ordered per dimension"))
+  case collapsed y action: [("action_low_y", 0.0), ("action_high_y", 0.0)]
+    validate: Err(InvalidConfigError("PointMass action bounds must be ordered per dimension"))
+    checked: Err(InvalidConfigError("PointMass action bounds must be ordered per dimension"))
+  case every ring and action rule at once: [("reset_radius_low", 2.5), ("reset_radius_high", 2.5), ("arena_bound", 2.0), ("action_low_x", 0.0), ("action_high_x", 0.0)]
+    validate: Err(InvalidConfigError("PointMass reset_radius_low (2.5) must be strictly below reset_radius_high (2.5)"))
+    checked: Err(InvalidConfigError("PointMass reset_radius_low (2.5) must be strictly below reset_radius_high (2.5)"))
+  case action rule after the arena: [("arena_bound", 2.0), ("action_low_y", 0.0), ("action_high_y", 0.0)]
+    validate: Err(InvalidConfigError("PointMass reset_radius_high (2.5) must stay inside the arena (2)"))
+    checked: Err(InvalidConfigError("PointMass reset_radius_high (2.5) must stay inside the arena (2)"))
+  case short vector: checked: Err(ValueError("parameter vector has 10 values but schema declares 11 fields [\"drag\", \"action_cost\", \"reset_radius_low\", \"reset_radius_high\", \"arena_bound\", \"max_speed\", \"dt\", \"action_low_x\", \"action_low_y\", \"action_high_x\", \"action_high_y\"]"))
+  case long vector: checked: Err(ValueError("parameter vector has 12 values but schema declares 11 fields [\"drag\", \"action_cost\", \"reset_radius_low\", \"reset_radius_high\", \"arena_bound\", \"max_speed\", \"dt\", \"action_low_x\", \"action_low_y\", \"action_high_x\", \"action_high_y\"]"))
+  sweep: cases=2048 validate_errors=926 checked_errors=1421 distinct_validate_errors=19 fnv1a=0x61b95818a3ab8b96

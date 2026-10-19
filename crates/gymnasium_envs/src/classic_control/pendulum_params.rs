@@ -18,13 +18,10 @@
 
 use std::f64::consts::PI;
 
-use gymnasium_core::{
-    EnvParams, GymnasiumError, GymnasiumResult, ParamField, ParamKind, ParamMutability,
-    ParamSchema, Scale,
-};
+use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
 use super::contract::MAGNITUDE_MAX;
-use super::f64_param_values;
+use super::params_spec::params_spec;
 
 /// Gymnasium-parity defaults, kept as named constants so the schema and the struct cannot drift.
 pub(crate) const DEFAULT_DT: f64 = 0.05;
@@ -36,196 +33,89 @@ pub(crate) const DEFAULT_MAX_TORQUE: f32 = 2.0;
 pub(crate) const DEFAULT_RESET_THETA_BOUND: f64 = PI;
 pub(crate) const DEFAULT_RESET_THETADOT_BOUND: f64 = 1.0;
 
-/// Pendulum's parameters.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PendulumParams {
-    /// Gravitational acceleration; Gymnasium's `g` make-argument.
-    pub gravity: f64,
-    /// Bob mass; Gymnasium's `m`.
-    pub mass: f64,
-    /// Rod length; Gymnasium's `l`.
-    pub length: f64,
-    /// Half-width of the uniform initial-angle draw.
-    pub reset_theta_bound: f64,
-    /// Half-width of the uniform initial-angular-velocity draw.
-    pub reset_thetadot_bound: f64,
-    /// Integration step; also the published decision interval, so it is fixed at construction.
-    pub dt: f64,
-    /// Angular-velocity clamp; also the observation-space bound, so it is fixed at construction.
-    pub max_speed: f64,
-    /// Torque clamp; also the action-space bound, so it is fixed at construction.
-    pub max_torque: f64,
+params_spec! {
+    /// Pendulum's parameters.
+    pub struct PendulumParams {
+        /// Gravitational acceleration; Gymnasium's `g` make-argument.
+        gravity: f64 [IDX_GRAVITY] = field(DEFAULT_GRAVITY, (0.0, MAGNITUDE_MAX))
+            .with_aliases(&["g"])
+            .with_default_range(5.0, 15.0)
+            .with_doc("gravitational acceleration"),
+        /// Bob mass; Gymnasium's `m`.
+        mass: f64 [IDX_MASS] = field(DEFAULT_MASS, (1.0e-6, MAGNITUDE_MAX))
+            .with_aliases(&["m"])
+            .with_default_range(0.5, 2.0)
+            .with_scale(Scale::Log)
+            .with_doc("bob mass"),
+        /// Rod length; Gymnasium's `l`.
+        length: f64 [IDX_LENGTH] = field(DEFAULT_LENGTH, (1.0e-6, MAGNITUDE_MAX))
+            .with_aliases(&["l"])
+            .with_default_range(0.5, 2.0)
+            .with_scale(Scale::Log)
+            .with_doc("rod length"),
+        /// Half-width of the uniform initial-angle draw.
+        reset_theta_bound: f64 [IDX_RESET_THETA_BOUND] = field(
+            DEFAULT_RESET_THETA_BOUND,
+            (0.0, MAGNITUDE_MAX),
+        )
+            .with_default_range(0.1, PI)
+            .with_doc("half-width of the uniform initial-angle draw"),
+        /// Half-width of the uniform initial-angular-velocity draw.
+        reset_thetadot_bound: f64 [IDX_RESET_THETADOT_BOUND] = field(
+            DEFAULT_RESET_THETADOT_BOUND,
+            (0.0, DEFAULT_MAX_SPEED),
+        )
+            .with_default_range(0.1, 2.0)
+            .with_doc("half-width of the uniform initial-angular-velocity draw"),
+        /// Integration step; also the published decision interval, so it is fixed at construction.
+        dt: f64 [IDX_DT] = field(DEFAULT_DT, (1.0e-6, 1.0))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(0.01, 0.1)
+            .with_doc("integration step; published as the decision interval"),
+        /// Angular-velocity clamp; also the observation-space bound, so it is fixed at
+        /// construction.
+        max_speed: f64 [IDX_MAX_SPEED] = field(DEFAULT_MAX_SPEED, (1.0e-6, MAGNITUDE_MAX))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(4.0, 16.0)
+            .with_doc("angular-velocity clamp; also the observation-space bound"),
+        /// Torque clamp; also the action-space bound, so it is fixed at construction.
+        max_torque: f64 [IDX_MAX_TORQUE] = field(DEFAULT_MAX_TORQUE as f64, (1.0e-6, MAGNITUDE_MAX))
+            .with_mutability(ParamMutability::Static)
+            .with_default_range(1.0, 4.0)
+            .with_doc("torque clamp; also the action-space bound"),
+    }
+
+    /// Number of `f32` slots one lane occupies in the device parameter buffer.
+    count PENDULUM_PARAM_COUNT;
+
+    /// Pendulum's declared schema, in the canonical order of the flat parameter vector.
+    schema PENDULUM_PARAM_SCHEMA;
+
+    /// Pendulum's declared level schema: what an environment designer proposes, the
+    /// searchable parameters followed by one field per initial-state component.
+    level PENDULUM_LEVEL_SCHEMA = [
+        gravity, mass, length, reset_theta_bound, reset_thetadot_bound;
+        // The angle is unbounded in the environment (it wraps), so the level domain is the one
+        // full turn a designer can meaningfully choose from.
+        init_theta = field(0.0, (-PI, PI))
+            .with_default_range(-PI, PI)
+            .with_doc("initial angle, measured from upright"),
+        init_thetadot = field(0.0, (-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED))
+            .with_default_range(-DEFAULT_RESET_THETADOT_BOUND, DEFAULT_RESET_THETADOT_BOUND)
+            .with_doc("initial angular velocity"),
+    ];
+
+    validate cross_field_rules;
 }
 
-const FIELDS: &[ParamField] = &[
-    ParamField::new(
-        "gravity",
-        ParamKind::F64,
-        DEFAULT_GRAVITY,
-        (0.0, MAGNITUDE_MAX),
-    )
-    .with_aliases(&["g"])
-    .with_default_range(5.0, 15.0)
-    .with_doc("gravitational acceleration"),
-    ParamField::new(
-        "mass",
-        ParamKind::F64,
-        DEFAULT_MASS,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_aliases(&["m"])
-    .with_default_range(0.5, 2.0)
-    .with_scale(Scale::Log)
-    .with_doc("bob mass"),
-    ParamField::new(
-        "length",
-        ParamKind::F64,
-        DEFAULT_LENGTH,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_aliases(&["l"])
-    .with_default_range(0.5, 2.0)
-    .with_scale(Scale::Log)
-    .with_doc("rod length"),
-    ParamField::new(
-        "reset_theta_bound",
-        ParamKind::F64,
-        DEFAULT_RESET_THETA_BOUND,
-        (0.0, MAGNITUDE_MAX),
-    )
-    .with_default_range(0.1, PI)
-    .with_doc("half-width of the uniform initial-angle draw"),
-    ParamField::new(
-        "reset_thetadot_bound",
-        ParamKind::F64,
-        DEFAULT_RESET_THETADOT_BOUND,
-        (0.0, DEFAULT_MAX_SPEED),
-    )
-    .with_default_range(0.1, 2.0)
-    .with_doc("half-width of the uniform initial-angular-velocity draw"),
-    ParamField::new("dt", ParamKind::F64, DEFAULT_DT, (1.0e-6, 1.0))
-        .with_mutability(ParamMutability::Static)
-        .with_default_range(0.01, 0.1)
-        .with_doc("integration step; published as the decision interval"),
-    ParamField::new(
-        "max_speed",
-        ParamKind::F64,
-        DEFAULT_MAX_SPEED,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_mutability(ParamMutability::Static)
-    .with_default_range(4.0, 16.0)
-    .with_doc("angular-velocity clamp; also the observation-space bound"),
-    ParamField::new(
-        "max_torque",
-        ParamKind::F64,
-        DEFAULT_MAX_TORQUE as f64,
-        (1.0e-6, MAGNITUDE_MAX),
-    )
-    .with_mutability(ParamMutability::Static)
-    .with_default_range(1.0, 4.0)
-    .with_doc("torque clamp; also the action-space bound"),
-];
-
-/// Index of each field in the flat vector and in the per-lane device parameter buffer.
-///
-/// The resident kernel reads `params[lane * PENDULUM_PARAM_COUNT + k]`, so these indices are a
-/// device-side contract, not an implementation detail.
-/// `the_index_table_matches_the_schema_declaration_order` pins them against the schema.
-pub const IDX_GRAVITY: usize = 0;
-/// See [`IDX_GRAVITY`].
-pub const IDX_MASS: usize = 1;
-/// See [`IDX_GRAVITY`].
-pub const IDX_LENGTH: usize = 2;
-/// See [`IDX_GRAVITY`].
-pub const IDX_RESET_THETA_BOUND: usize = 3;
-/// See [`IDX_GRAVITY`].
-pub const IDX_RESET_THETADOT_BOUND: usize = 4;
-/// See [`IDX_GRAVITY`].
-pub const IDX_DT: usize = 5;
-/// See [`IDX_GRAVITY`].
-pub const IDX_MAX_SPEED: usize = 6;
-/// See [`IDX_GRAVITY`].
-pub const IDX_MAX_TORQUE: usize = 7;
-
-/// Number of `f32` slots one lane occupies in the device parameter buffer.
-pub const PENDULUM_PARAM_COUNT: usize = 8;
-
-/// Pendulum's declared schema, in the canonical order of the flat parameter vector.
-pub const PENDULUM_PARAM_SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
-
-/// Pendulum's level fields: the searchable parameters, then one field per initial-state component.
-///
-/// The parameter half is written as `FIELDS[..]` rather than redeclared, so the two schemas
-/// cannot drift: there is one declaration of each field and the level schema borrows it.
-const LEVEL_FIELDS: &[ParamField] = &[
-    FIELDS[IDX_GRAVITY],
-    FIELDS[IDX_MASS],
-    FIELDS[IDX_LENGTH],
-    FIELDS[IDX_RESET_THETA_BOUND],
-    FIELDS[IDX_RESET_THETADOT_BOUND],
-    // The angle is unbounded in the environment (it wraps), so the level domain is the one
-    // full turn a designer can meaningfully choose from.
-    ParamField::new("init_theta", ParamKind::F64, 0.0, (-PI, PI))
-        .with_default_range(-PI, PI)
-        .with_doc("initial angle, measured from upright"),
-    ParamField::new(
-        "init_thetadot",
-        ParamKind::F64,
-        0.0,
-        (-DEFAULT_MAX_SPEED, DEFAULT_MAX_SPEED),
-    )
-    .with_default_range(-DEFAULT_RESET_THETADOT_BOUND, DEFAULT_RESET_THETADOT_BOUND)
-    .with_doc("initial angular velocity"),
-];
-
-/// Pendulum's declared level schema: what an environment designer proposes.
-pub const PENDULUM_LEVEL_SCHEMA: ParamSchema = ParamSchema::new(LEVEL_FIELDS);
-
-impl Default for PendulumParams {
-    fn default() -> Self {
-        Self {
-            gravity: DEFAULT_GRAVITY,
-            mass: DEFAULT_MASS,
-            length: DEFAULT_LENGTH,
-            reset_theta_bound: DEFAULT_RESET_THETA_BOUND,
-            reset_thetadot_bound: DEFAULT_RESET_THETADOT_BOUND,
-            dt: DEFAULT_DT,
-            max_speed: DEFAULT_MAX_SPEED,
-            max_torque: DEFAULT_MAX_TORQUE as f64,
-        }
-    }
-}
-
-impl EnvParams for PendulumParams {
-    fn schema() -> ParamSchema {
-        PENDULUM_PARAM_SCHEMA
-    }
-
-    fn level_schema() -> ParamSchema {
-        PENDULUM_LEVEL_SCHEMA
-    }
-
-    fn defaults() -> Self {
-        Self::default()
-    }
-
-    f64_param_values! {
-        gravity => IDX_GRAVITY,
-        mass => IDX_MASS,
-        length => IDX_LENGTH,
-        reset_theta_bound => IDX_RESET_THETA_BOUND,
-        reset_thetadot_bound => IDX_RESET_THETADOT_BOUND,
-        dt => IDX_DT,
-        max_speed => IDX_MAX_SPEED,
-        max_torque => IDX_MAX_TORQUE,
-    }
-
-    fn validate(&self) -> GymnasiumResult<()> {
-        // The initial angular velocity is drawn from `[-reset_thetadot_bound, reset_thetadot_bound]`
-        // and the observation space declares `[-max_speed, max_speed]`, so a reset bound above the
-        // clamp would produce a first observation outside the space the environment publishes.
-        // No per-field domain can express this, because it relates two fields.
+impl PendulumParams {
+    /// The cross-field rule `validate` runs.
+    fn cross_field_rules(&self) -> GymnasiumResult<()> {
+        // The initial angular velocity is drawn from
+        // `[-reset_thetadot_bound, reset_thetadot_bound]` and the observation space declares
+        // `[-max_speed, max_speed]`, so a reset bound above the clamp would produce a first
+        // observation outside the space the environment publishes. No per-field domain can
+        // express this, because it relates two fields.
         if self.reset_thetadot_bound > self.max_speed {
             return Err(GymnasiumError::InvalidConfigError(format!(
                 "Pendulum reset_thetadot_bound ({}) must not exceed max_speed ({}), or the first \
@@ -235,9 +125,7 @@ impl EnvParams for PendulumParams {
         }
         Ok(())
     }
-}
 
-impl PendulumParams {
     /// The torque clamp in the `f32` precision the action space and the reference use.
     #[must_use]
     pub fn max_torque_f32(&self) -> f32 {
@@ -253,23 +141,9 @@ impl PendulumParams {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use gymnasium_core::EnvParams;
 
-    super::super::contract::params_contract_tests!(
-        PendulumParams,
-        "Pendulum",
-        index_table: [
-            (IDX_GRAVITY, "gravity"),
-            (IDX_MASS, "mass"),
-            (IDX_LENGTH, "length"),
-            (IDX_RESET_THETA_BOUND, "reset_theta_bound"),
-            (IDX_RESET_THETADOT_BOUND, "reset_thetadot_bound"),
-            (IDX_DT, "dt"),
-            (IDX_MAX_SPEED, "max_speed"),
-            (IDX_MAX_TORQUE, "max_torque"),
-        ],
-        count: PENDULUM_PARAM_COUNT,
-    );
+    use super::*;
 
     /// The defaults are pinned as literals, not derived from the struct, so a change to either
     /// side of the owner has to be made deliberately in both.

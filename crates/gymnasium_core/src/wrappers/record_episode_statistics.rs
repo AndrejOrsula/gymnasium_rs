@@ -1,15 +1,16 @@
 //! Episode-statistics-recording [`Wrapper`].
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, slice};
 
-use num_traits::ToPrimitive;
-
+// Named by the docs and, through `use super::*`, by the unit tests.
+#[cfg(any(doc, all(test, feature = "ndarray")))]
+use crate::GymnasiumError;
 use crate::{
-    GymnasiumError, Result,
+    Result,
     env::{Env, Info, StepReturn},
     wrappers::{
         Wrapper,
-        record_episode_statistics_shared::{add_reward, checked_next_length, episode_info},
+        record_episode_statistics_shared::{Recorder, accumulated, episode_info},
     },
 };
 
@@ -99,12 +100,10 @@ impl<E: Env> RecordEpisodeStatistics<E> {
     /// `state.episode_return` is non-zero or NaN (such a return can only have been accumulated
     /// across at least one counted step).
     pub fn set_state(&mut self, state: RecordEpisodeStatisticsState) -> Result<()> {
-        if state.episode_length == 0 && state.episode_return != 0.0 {
-            return Err(GymnasiumError::ValueError(
-                "RecordEpisodeStatistics episode length is zero but the episode return is non-zero"
-                    .to_string(),
-            ));
-        }
+        Recorder::Scalar.validate_counters(
+            slice::from_ref(&state.episode_return),
+            slice::from_ref(&state.episode_length),
+        )?;
         self.episode_return = state.episode_return;
         self.episode_length = state.episode_length;
         Ok(())
@@ -119,39 +118,24 @@ impl<E: Env> Default for RecordEpisodeStatistics<E> {
 
 impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
     fn pre_step(&mut self, _env: &E) -> Result<()> {
-        checked_next_length(self.episode_length, || {
-            GymnasiumError::ValueError(
-                "RecordEpisodeStatistics episode length exhausted".to_string(),
-            )
-        })?;
+        Recorder::Scalar.next_length(self.episode_length, 0)?;
         Ok(())
     }
 
     fn post_step(&mut self, _env: &E) -> Result<()> {
-        self.episode_length = checked_next_length(self.episode_length, || {
-            GymnasiumError::ValueError(
-                "RecordEpisodeStatistics episode length exhausted".to_string(),
-            )
-        })?;
+        self.episode_length = Recorder::Scalar.next_length(self.episode_length, 0)?;
         Ok(())
     }
 
     fn wrap_step_return(&self, _env: &E, step_return: &mut StepReturn<E>) -> Result<()> {
         if step_return.terminated || step_return.truncated {
-            // Gymnasium refuses rather than replace a provider's own `episode` entry.
-            if step_return.info.contains_key("episode") {
-                return Err(GymnasiumError::ValueError(
-                    "RecordEpisodeStatistics cannot add `episode`: the step info already has it"
-                        .to_string(),
-                ));
-            }
+            Recorder::Scalar.refuse_existing_episode(step_return.info.contains_key("episode"))?;
             // `wrap_step_return` runs before this wrapper's own `wrap_reward` (see
             // `WrappedEnv::step`), so `self.episode_return` here has not yet folded in this
             // step's reward. Read it straight off `step_return` instead of reporting a total
             // that is one step stale; `wrap_reward` below never mutates the reward value, so
             // this read observes the same value `wrap_reward` will accumulate moments later.
-            // Match `add_reward`: unavailable conversions contribute zero, while NaN is preserved.
-            let episode_return = self.episode_return + step_return.reward.to_f64().unwrap_or(0.0);
+            let episode_return = accumulated(self.episode_return, &step_return.reward);
             let episode = episode_info(episode_return, self.episode_length);
             step_return.info.insert("episode", episode);
         }
@@ -159,7 +143,7 @@ impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
     }
 
     fn wrap_reward(&mut self, _env: &E, reward: &mut E::RewardType) -> Result<()> {
-        add_reward(&mut self.episode_return, reward);
+        self.episode_return = accumulated(self.episode_return, reward);
         Ok(())
     }
 

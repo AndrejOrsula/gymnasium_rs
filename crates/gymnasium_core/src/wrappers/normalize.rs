@@ -5,19 +5,21 @@ use std::borrow::Cow;
 
 use num_traits::Float;
 
+// Named by the docs and, through `use super::*`, by the unit tests.
+#[cfg(any(doc, all(test, feature = "ndarray")))]
+use crate::GymnasiumError;
+#[cfg(any(doc, all(test, any(feature = "burn", feature = "ndarray"))))]
+use crate::backend::TensorLike;
+#[cfg(doc)]
+use crate::space::Space;
 use crate::{
-    GymnasiumError, Result,
-    backend::TensorLike,
+    Result,
     env::Env,
-    space::Space,
-    wrappers::Wrapper,
-    wrappers::stats::{
-        ErrorSite, FrozenDenominators, RunningMeanStd, StagedEstimator, check_narrow,
-        validate_epsilon, widen_finite, write_narrowed,
+    wrappers::{
+        Wrapper,
+        normalize_shared::{Layout, ObservationNormalizer, Pass, unbounded},
     },
 };
-
-const SITE: ErrorSite = ErrorSite::flat("NormalizeObservation");
 
 /// A [`Wrapper`] that rescales each observation to (approximately) zero mean and unit variance
 /// with a per-dimension running mean/variance maintained by Welford's online algorithm:
@@ -50,11 +52,7 @@ const SITE: ErrorSite = ErrorSite::flat("NormalizeObservation");
 /// observation or running statistics are changed.
 #[derive(Debug)]
 pub struct NormalizeObservation<E: Env> {
-    stats: StagedEstimator,
-    epsilon: f64,
-    update_running_mean: bool,
-    /// Reused scratch, never part of the state: the widened sample.
-    sample_buffer: Vec<f64>,
+    normalizer: ObservationNormalizer,
     marker: PhantomData<fn() -> E>,
 }
 
@@ -80,10 +78,7 @@ impl<E: Env> NormalizeObservation<E> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            stats: StagedEstimator::new(),
-            epsilon: 1e-8,
-            update_running_mean: true,
-            sample_buffer: Vec::new(),
+            normalizer: ObservationNormalizer::new(Layout::Scalar),
             marker: PhantomData,
         }
     }
@@ -96,7 +91,7 @@ impl<E: Env> NormalizeObservation<E> {
     /// wrapper operation.
     #[must_use]
     pub fn with_epsilon(mut self, epsilon: f64) -> Self {
-        self.epsilon = epsilon;
+        self.normalizer.set_epsilon(epsilon);
         self
     }
 
@@ -107,15 +102,14 @@ impl<E: Env> NormalizeObservation<E> {
     /// Returns [`GymnasiumError::ValueError`] if `epsilon` is not finite or not
     /// greater than zero.
     pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
-        validate_epsilon(epsilon)?;
-        self.epsilon = epsilon;
+        self.normalizer.try_set_epsilon(epsilon)?;
         Ok(self)
     }
 
     /// Number of observations folded into the running statistics so far.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.stats.live().count()
+        self.normalizer.count()
     }
 
     /// Whether observations currently update the running statistics (`true`, the default) or the
@@ -123,7 +117,7 @@ impl<E: Env> NormalizeObservation<E> {
     /// Python Gymnasium's `NormalizeObservation.update_running_mean` attribute.
     #[must_use]
     pub fn update_running_mean(&self) -> bool {
-        self.update_running_mean
+        self.normalizer.update_running_mean()
     }
 
     /// Freeze (`false`) or resume (`true`) statistic updates, e.g. to evaluate a policy with the
@@ -144,32 +138,13 @@ impl<E: Env> NormalizeObservation<E> {
     ///   non-finite values flow through the arithmetic unvalidated (`±inf` stays `±inf`), whereas
     ///   the updating path rejects every non-finite observation before touching anything.
     pub fn set_update_running_mean(&mut self, update_running_mean: bool) {
-        self.update_running_mean = update_running_mean;
-    }
-
-    fn validate_configuration(&self) -> Result<()> {
-        validate_epsilon(self.epsilon)
-    }
-
-    fn validate_dimensions(&self, dimensions: usize) -> Result<()> {
-        let established = self.stats.live().mean().len();
-        if established != 0 && dimensions != established {
-            return Err(GymnasiumError::ValueError(format!(
-                "NormalizeObservation dimensionality mismatch: wrapper expects {established} element(s), got {dimensions}"
-            )));
-        }
-        Ok(())
+        self.normalizer.set_update_running_mean(update_running_mean);
     }
 
     /// Snapshot the running mean/variance statistics for checkpointing.
     #[must_use]
     pub fn state(&self) -> NormalizeObservationState {
-        let stats = self.stats.live();
-        NormalizeObservationState {
-            mean: stats.mean().to_vec(),
-            m2: stats.m2().to_vec(),
-            count: stats.count(),
-        }
+        self.normalizer.state()
     }
 
     /// Restore previously snapshotted running statistics, e.g. when resuming training from a
@@ -193,20 +168,7 @@ impl<E: Env> NormalizeObservation<E> {
     /// mean or `m2` is non-zero, `count` is non-zero with no dimensions, or the
     /// state's width differs from an already established dimensionality.
     pub fn set_state(&mut self, state: NormalizeObservationState) -> Result<()> {
-        let staged = RunningMeanStd::from_parts(state.mean, state.m2, state.count)?;
-        let established = self.stats.live().mean().len();
-        if established != 0 && established != staged.mean().len() {
-            return Err(GymnasiumError::ValueError(format!(
-                "NormalizeObservationState dimensionality mismatch: wrapper expects {} \
-                 element(s), state has {}",
-                established,
-                staged.mean().len()
-            )));
-        }
-        // The validated estimator owns its buffers, so it is installed by move rather than
-        // copied.
-        self.stats.install(staged);
-        Ok(())
+        self.normalizer.set_state(state)
     }
 
     /// [`NormalizeObservation::set_state`], additionally proving the state against a
@@ -230,71 +192,14 @@ impl<E: Env> NormalizeObservation<E> {
         state: NormalizeObservationState,
         expected_dimensions: usize,
     ) -> Result<()> {
-        if expected_dimensions == 0 {
-            return Err(GymnasiumError::ValueError(
-                "NormalizeObservation set_state_checked expects a non-zero observation width"
-                    .to_string(),
-            ));
-        }
-        if !state.mean.is_empty() && state.mean.len() != expected_dimensions {
-            return Err(GymnasiumError::ValueError(format!(
-                "NormalizeObservationState dimensionality mismatch: caller declared \
-                 {expected_dimensions} element(s), state has {}",
-                state.mean.len()
-            )));
-        }
-        self.set_state(state)
+        self.normalizer
+            .set_state_checked(state, expected_dimensions)
     }
 }
 
 impl<E: Env> Default for NormalizeObservation<E> {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl<E: Env> NormalizeObservation<E>
-where
-    E::DType: Float,
-{
-    /// Stages the Welford update for `values` and rewrites them in place with the normalized
-    /// result, returning the staged statistics.
-    ///
-    /// The staged statistics are deliberately NOT installed here: the caller commits them only
-    /// once the normalized values have actually reached the backend, so an export/import error
-    /// cannot advance wrapper state without changing the observation.
-    fn stage_and_normalize(&mut self, values: &mut [E::DType]) -> Result<RunningMeanStd> {
-        let sample = &mut self.sample_buffer;
-        widen_finite(values, sample, SITE)?;
-
-        let mut staged = self.stats.stage();
-        staged.update(sample)?;
-        staged.normalize_in_place(sample, self.epsilon)?;
-
-        // Every pure f64-to-dtype cast is proven before any borrowed backend storage is touched.
-        check_narrow::<E::DType>(sample, SITE)?;
-        write_narrowed(sample, values);
-
-        Ok(staged)
-    }
-
-    /// The frozen transform (see [`NormalizeObservation::set_update_running_mean`]): the f64
-    /// normalization with the CURRENT statistics, touching neither the statistics nor NaN values.
-    ///
-    /// Every element is proven before the first is rewritten, so an error leaves `values`
-    /// unchanged. Each denominator is checked as its element is visited, so NaN elements never
-    /// check theirs.
-    fn apply_frozen(&self, values: &mut [E::DType]) -> Result<()> {
-        self.validate_dimensions(values.len())?;
-        let stats = self.stats.live();
-        if stats.count() == 0 {
-            // No samples yet: identity, matching `RunningMeanStd::normalize_in_place`.
-            return Ok(());
-        }
-
-        stats.check_frozen(values, self.epsilon, FrozenDenominators::PerElement, SITE)?;
-        stats.write_frozen(values, self.epsilon);
-        Ok(())
     }
 }
 
@@ -312,71 +217,22 @@ where
     where
         E::ObservationSpace: Clone,
     {
-        match space.unbounded_like() {
-            Some(unbounded) => Cow::Owned(unbounded),
-            None => space,
-        }
+        unbounded(space)
     }
 
     fn pre_step(&mut self, _env: &E) -> Result<()> {
-        self.validate_configuration()
+        self.normalizer.validate_configuration()
     }
 
+    /// The observation is the normalizer's single row: it always updates the statistics unless
+    /// frozen (see [`NormalizeObservation::set_update_running_mean`]).
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
-        self.validate_configuration()?;
-        if !self.update_running_mean {
-            // Frozen: transform-only, statistics untouched (see `set_update_running_mean`).
-            // The same borrowed-fast-path/owned-fallback split as below applies.
-            if let Some(applied) =
-                observation.with_host_write(|values| self.apply_frozen(values))?
-            {
-                return applied;
-            }
-            let mut values = observation.to_vec()?;
-            self.apply_frozen(&mut values)?;
-            if values.is_empty() {
-                return Ok(());
-            }
-            return observation.replace_from_vec(values);
-        }
-        // Borrowed-host fast path: normalize in place without an owned round-trip. The write has
-        // already landed by the time the closure returns, so the staged statistics are committed
-        // straight after (an error inside the closure leaves both the values and the statistics
-        // untouched). `Ok(None)` means the backend has no sound borrowed path and the owned
-        // fallback below runs instead; an `Err` is a detected aliasing conflict and propagates
-        // rather than degrading into a silent copy.
-        if let Some(staged) = observation.with_host_write(|values| {
-            if values.is_empty() {
-                self.validate_dimensions(0)?;
-                return Ok(None);
-            }
-            self.stage_and_normalize(values).map(Some)
-        })? {
-            if let Some(staged) = staged? {
-                self.stats.install(staged);
-            }
-            return Ok(());
-        }
-
-        let mut values = observation.to_vec()?;
-        let n = values.len();
-        if n == 0 {
-            self.validate_dimensions(0)?;
-            return Ok(());
-        }
-
-        // Stage the Welford update on a copy of the running statistics until backend
-        // replacement succeeds, so an export/import error cannot advance wrapper state
-        // without changing the observation.
-        let staged = self.stage_and_normalize(&mut values)?;
-
-        observation.replace_from_vec(values)?;
-        self.stats.install(staged);
-        Ok(())
+        self.normalizer
+            .normalize(observation, 1, Pass::Primary(None))
     }
 
     fn pre_reset(&mut self, _env: &E) -> Result<()> {
-        self.validate_configuration()
+        self.normalizer.validate_configuration()
     }
 }
 
