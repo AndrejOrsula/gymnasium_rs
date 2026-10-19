@@ -1,0 +1,147 @@
+#![cfg(feature = "rapier")]
+
+//! Pinned short-run trace digests for the Rapier physics environments.
+//!
+//! Each test makes one catalog row's scalar environment for every seed in [`SEEDS`], resets it,
+//! and plays [`STEPS`] steps of a fixed SplitMix64 action stream keyed by seed and step, resetting
+//! again after an episode ends. Every published f32 observation and reward and both episode-end
+//! flags fold into one FNV-1a 64 digest over little-endian bytes, the rule the
+//! `vector_rollout_scaling` harness uses.
+//!
+//! The pinned digests are cross-architecture contracts: this file also runs on aarch64,
+//! so a digest that holds on one architecture and fails on the other means platform math
+//! reached a trace (see the `physics` module documentation). Reacher seed 2 is included because
+//! x86_64 glibc and `libm` place its reset links differently, which this action stream carries
+//! into the published trace at step 110.
+
+use gymnasium_core::Env;
+use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig, Observation};
+
+const SEEDS: [u64; 3] = [0, 1, 2];
+const STEPS: u64 = 150;
+const LANDER_ACTIONS: u64 = 4;
+
+/// FNV-1a 64 over the little-endian bytes of every published number.
+struct Digest(u64);
+
+impl Digest {
+    fn new() -> Self {
+        Self(0xCBF2_9CE4_8422_2325)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+
+    fn observation(&mut self, observation: &Observation) {
+        for value in observation {
+            self.bytes(&value.to_le_bytes());
+        }
+    }
+
+    fn step(&mut self, observation: &Observation, reward: f32, terminated: bool, truncated: bool) {
+        self.observation(observation);
+        self.bytes(&reward.to_le_bytes());
+        self.bytes(&[u8::from(terminated), u8::from(truncated)]);
+    }
+
+    fn finish(&self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+/// SplitMix64 keyed by seed and step.
+struct Mix(u64);
+
+impl Mix {
+    fn new(seed: u64, step: u64) -> Self {
+        Self(seed ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17))
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Exactly representable in `[-1, 1)`: a 24-bit integer over 2^23, minus one.
+    fn signed_unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1_u64 << 23) as f32 - 1.0
+    }
+}
+
+/// Roll every seed's environment and digest its published rows.
+fn digest_rollouts<E>(
+    mut make: impl FnMut(u64) -> E,
+    mut action: impl FnMut(&E, &mut Mix) -> E::ActionTensorLike,
+) -> String
+where
+    E: Env<TensorLike = Observation, RewardType = f32>,
+{
+    let mut digest = Digest::new();
+    for seed in SEEDS {
+        let mut env = make(seed);
+        digest.observation(&env.reset().unwrap().observation);
+        for step in 0..STEPS {
+            let action = action(&env, &mut Mix::new(seed, step));
+            let result = env.step(action).unwrap();
+            digest.step(
+                &result.observation,
+                result.reward,
+                result.terminated,
+                result.truncated,
+            );
+            if result.terminated || result.truncated {
+                digest.observation(&env.reset().unwrap().observation);
+            }
+        }
+    }
+    digest.finish()
+}
+
+fn continuous_digest(id: &str) -> String {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    digest_rollouts(
+        |seed| {
+            catalog
+                .make_continuous(NativeEnvConfig::new(id).with_seed(seed))
+                .unwrap()
+        },
+        |env, mix| {
+            env.continuous_action_values(vec![mix.signed_unit(), mix.signed_unit()])
+                .unwrap()
+        },
+    )
+}
+
+#[test]
+fn reacher_trace_digest_is_pinned() {
+    assert_eq!(continuous_digest("rs/physics/reacher"), "3d2184eefdd47e6e");
+}
+
+#[test]
+fn lander_trace_digest_is_pinned() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let digest = digest_rollouts(
+        |seed| {
+            catalog
+                .make_discrete(NativeEnvConfig::new("rs/physics/lander").with_seed(seed))
+                .unwrap()
+        },
+        |env, mix| {
+            env.discrete_action((mix.next() % LANDER_ACTIONS) as usize)
+                .unwrap()
+        },
+    );
+    assert_eq!(digest, "8aca01ba20bc5f01");
+}
+
+#[test]
+fn pusher_trace_digest_is_pinned() {
+    assert_eq!(continuous_digest("rs/physics/pusher"), "a788d54874d5864a");
+}

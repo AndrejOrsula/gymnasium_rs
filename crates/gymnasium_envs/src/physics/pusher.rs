@@ -221,7 +221,7 @@ impl PusherState {
                 )));
             }
         }
-        let separation = (self.pusher_x - self.puck_x).hypot(self.pusher_y - self.puck_y);
+        let separation = libm::hypot(self.pusher_x - self.puck_x, self.pusher_y - self.puck_y);
         if separation < 2.0 * BODY_RADIUS + 0.02 {
             return Err(GymnasiumError::InvalidConfigError(format!(
                 "Pusher and puck initial positions must be separated by at least {}, got {separation}",
@@ -583,9 +583,10 @@ impl Env for PusherEnv {
             current.target_x,
             current.target_y,
         ]);
-        let target_distance = (state.puck_x - state.target_x).hypot(state.puck_y - state.target_y);
+        let target_distance =
+            libm::hypot(state.puck_x - state.target_x, state.puck_y - state.target_y);
         let approach_distance =
-            (state.pusher_x - state.puck_x).hypot(state.pusher_y - state.puck_y);
+            libm::hypot(state.pusher_x - state.puck_x, state.pusher_y - state.puck_y);
         let success = target_distance <= self.cfg.params.success_radius;
         let reward =
             (-target_distance - 0.08 * approach_distance - 0.02 * f64::from(ax * ax + ay * ay)
@@ -726,7 +727,7 @@ fn validate_params(params: &PusherParams) -> GymnasiumResult<()> {
 }
 
 fn validate_state_goal(state: PusherState, params: &PusherParams) -> GymnasiumResult<()> {
-    let distance = (state.puck_x - state.target_x).hypot(state.puck_y - state.target_y);
+    let distance = libm::hypot(state.puck_x - state.target_x, state.puck_y - state.target_y);
     if distance <= params.success_radius {
         return Err(GymnasiumError::InvalidConfigError(format!(
             "Pusher initial puck position must be outside success_radius {}, got distance {distance}",

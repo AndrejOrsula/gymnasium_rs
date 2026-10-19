@@ -189,8 +189,8 @@ impl LanderState {
             self.height,
             self.vx,
             self.vy,
-            self.angle.sin(),
-            self.angle.cos(),
+            libm::sin(self.angle),
+            libm::cos(self.angle),
             self.omega,
             if left_contact { 1.0 } else { 0.0 },
             if right_contact { 1.0 } else { 0.0 },
@@ -497,14 +497,14 @@ impl LanderCore {
     }
 
     fn hull_over_floor(state: LanderState) -> bool {
-        let vertical_extent = state.angle.sin().abs() * MAIN_COLLIDER_HALF.0
-            + state.angle.cos().abs() * MAIN_COLLIDER_HALF.1;
+        let vertical_extent = libm::sin(state.angle).abs() * MAIN_COLLIDER_HALF.0
+            + libm::cos(state.angle).abs() * MAIN_COLLIDER_HALF.1;
         state.height + FOOT_BOTTOM - vertical_extent <= 0.0
     }
 
     /// A landing is on the pad only when both complete circular foot colliders fit within it.
     fn feet_fit_pad(state: LanderState) -> bool {
-        let (sin, cos) = state.angle.sin_cos();
+        let (sin, cos) = libm::sincos(state.angle);
         [-FOOT_OFFSET_X, FOOT_OFFSET_X].into_iter().all(|local_x| {
             let foot_x = state.x + cos * local_x - sin * FOOT_OFFSET_Y;
             foot_x - FOOT_RADIUS >= -PAD_HALF_WIDTH && foot_x + FOOT_RADIUS <= PAD_HALF_WIDTH

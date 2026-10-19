@@ -50,6 +50,7 @@ gymnasium_tui = { path = "crates/gymnasium_tui", version = "0.1.0", default-feat
 clap = { version = "4.6", features = ["derive"] }
 image = { version = "0.25", default-features = false }
 libc = { version = "0.2" }
+libm = { version = "0.2.15" }
 num-traits = { version = "0.2" }
 pyo3 = { version = "0.30.1", default-features = false, features = ["macros"] }
 rand = { version = "0.10", features = ["chacha"] }

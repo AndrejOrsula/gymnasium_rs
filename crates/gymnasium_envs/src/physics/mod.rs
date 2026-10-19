@@ -1,4 +1,10 @@
 //! Rapier-backed native 2D physics environments.
+//!
+//! Trace-path math, meaning anything that feeds a published observation, reward, flag, info
+//! value or physics state, calls the `libm` crate instead of std's platform `f64` transcendentals
+//! (`sin`, `cos`, `hypot` and the like), just as Rapier's `enhanced-determinism` feature does for
+//! the solver, so traces match bit for bit across architectures. Renderers that only decode
+//! published observations for drawing may keep std math.
 
 pub mod lander;
 pub mod pusher;

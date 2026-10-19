@@ -407,8 +407,8 @@ impl ReacherEnv {
             angle2,
             0.0,
             0.0,
-            radial * target_angle.cos(),
-            radial * target_angle.sin(),
+            radial * libm::cos(target_angle),
+            radial * libm::sin(target_angle),
         )
     }
 
@@ -418,25 +418,28 @@ impl ReacherEnv {
         let angle1 = state.shoulder_angle;
         let angle2 = angle1 + state.elbow_angle;
         let first_center = Vector::new(
-            0.5 * LINK_LENGTH * angle1.cos(),
-            0.5 * LINK_LENGTH * angle1.sin(),
+            0.5 * LINK_LENGTH * libm::cos(angle1),
+            0.5 * LINK_LENGTH * libm::sin(angle1),
         );
-        let elbow = Vector::new(LINK_LENGTH * angle1.cos(), LINK_LENGTH * angle1.sin());
+        let elbow = Vector::new(
+            LINK_LENGTH * libm::cos(angle1),
+            LINK_LENGTH * libm::sin(angle1),
+        );
         let second_center = elbow
             + Vector::new(
-                0.5 * LINK_LENGTH * angle2.cos(),
-                0.5 * LINK_LENGTH * angle2.sin(),
+                0.5 * LINK_LENGTH * libm::cos(angle2),
+                0.5 * LINK_LENGTH * libm::sin(angle2),
             );
         let elbow_velocity = state.shoulder_velocity + state.elbow_velocity;
         let first_velocity = Vector::new(
-            -0.5 * LINK_LENGTH * state.shoulder_velocity * angle1.sin(),
-            0.5 * LINK_LENGTH * state.shoulder_velocity * angle1.cos(),
+            -0.5 * LINK_LENGTH * state.shoulder_velocity * libm::sin(angle1),
+            0.5 * LINK_LENGTH * state.shoulder_velocity * libm::cos(angle1),
         );
         let second_velocity = Vector::new(
-            -LINK_LENGTH * state.shoulder_velocity * angle1.sin()
-                - 0.5 * LINK_LENGTH * elbow_velocity * angle2.sin(),
-            LINK_LENGTH * state.shoulder_velocity * angle1.cos()
-                + 0.5 * LINK_LENGTH * elbow_velocity * angle2.cos(),
+            -LINK_LENGTH * state.shoulder_velocity * libm::sin(angle1)
+                - 0.5 * LINK_LENGTH * elbow_velocity * libm::sin(angle2),
+            LINK_LENGTH * state.shoulder_velocity * libm::cos(angle1)
+                + 0.5 * LINK_LENGTH * elbow_velocity * libm::cos(angle2),
         );
         let link1 = world.bodies.insert(
             RigidBodyBuilder::dynamic()
@@ -668,10 +671,10 @@ impl Env for ReacherEnv {
         let next_state = Self::state_from_world(state.target_x, state.target_y, bodies);
         let observation = Self::bodies_observation(bodies, next_state)?;
         let tip_x = bodies.world.bodies[bodies.link2].translation().x
-            + 0.5 * LINK_LENGTH * bodies.world.bodies[bodies.link2].rotation().angle().cos();
+            + 0.5 * LINK_LENGTH * libm::cos(bodies.world.bodies[bodies.link2].rotation().angle());
         let tip_y = bodies.world.bodies[bodies.link2].translation().y
-            + 0.5 * LINK_LENGTH * bodies.world.bodies[bodies.link2].rotation().angle().sin();
-        let distance = (tip_x - state.target_x).hypot(tip_y - state.target_y);
+            + 0.5 * LINK_LENGTH * libm::sin(bodies.world.bodies[bodies.link2].rotation().angle());
+        let distance = libm::hypot(tip_x - state.target_x, tip_y - state.target_y);
         let effort = f64::from(applied[0] * applied[0] + applied[1] * applied[1]);
         episode.state = next_state;
         Ok(StepReturn {
@@ -1034,6 +1037,47 @@ mod tests {
         reacher.set_params(params).unwrap();
         assert_eq!(reacher.state(), old_state);
         assert_eq!(reacher.make_observation().unwrap(), next_reacher);
+    }
+
+    /// Seed 2's reset geometry, pinned as `libm` computes it. x86_64 glibc puts both links' `y`
+    /// one or two ulps away, which `tests/physics_trace_digests.rs` sees in the published trace
+    /// from step 110; `libm` gives every architecture these bits.
+    #[test]
+    fn seeded_reset_geometry_matches_portable_libm_bits() {
+        let params = ReacherParams::default();
+        let state = ReacherEnv::sample_state(&params, &mut seeded_rng(Some(2)));
+        let bodies = ReacherEnv::build_bodies(state, &params);
+        let link1 = &bodies.world.bodies[bodies.link1];
+        let link2 = &bodies.world.bodies[bodies.link2];
+        let bits = [
+            link1.translation().x,
+            link1.translation().y,
+            link1.linvel().x,
+            link1.linvel().y,
+            link2.translation().x,
+            link2.translation().y,
+            link2.linvel().x,
+            link2.linvel().y,
+            state.target_x,
+            state.target_y,
+        ]
+        .map(f64::to_bits);
+        assert_eq!(
+            bits,
+            [
+                0x3fb2_c06a_b5a0_b23c,
+                0xbfce_987c_d9d7_a5fc,
+                0,
+                0,
+                0x3fa8_43d7_3ca3_4cc2,
+                0xbfcf_d025_20f7_16d1,
+                0,
+                0,
+                0x3fc5_b5f2_cba9_9d87,
+                0xbf72_6eeb_3fce_32c6,
+            ],
+            "{bits:#018x?}"
+        );
     }
 
     #[test]

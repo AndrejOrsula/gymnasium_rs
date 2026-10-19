@@ -14,6 +14,7 @@ version.workspace = true
 [dependencies]
 cubecl = { workspace = true, optional = true }
 gymnasium_core = { workspace = true, default-features = false }
+libm = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
 rapier2d-f64 = { workspace = true, optional = true }
 rand = { workspace = true }
@@ -29,7 +30,7 @@ wasm-bindgen-test = "=0.3.79"
 [features]
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
-rapier = ["dep:rapier2d-f64", "ndarray"]
+rapier = ["dep:rapier2d-f64", "dep:libm", "ndarray"]
 dataset = ["gymnasium_core/dataset", "ndarray"]
 # CubeCL CPU: the resident kernels JIT-compiled through MLIR/LLVM for host threads, beside the
 # CartPole host-state physics. Native targets only; `tracel-llvm` fetches its LLVM bundle at build
