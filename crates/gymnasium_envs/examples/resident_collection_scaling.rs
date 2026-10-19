@@ -41,8 +41,8 @@
 //! nothing either, which makes the Pendulum sweep the like-for-like stepping comparison.
 //!
 //! Run: `cargo run -p gymnasium_envs --features cubecl-wgpu,cubecl-cpu --example
-//! resident_collection_scaling --release [-- --runtime cpu|wgpu]`. Without `--runtime`, every
-//! enabled runtime is measured in turn.
+//! resident_collection_scaling --release [-- --runtime cpu|wgpu] [--samples N]`. Without
+//! `--runtime`, every enabled runtime is measured in turn.
 
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 mod sweep {
@@ -173,7 +173,50 @@ mod sweep {
         t.elapsed().as_secs_f64()
     }
 
-    pub(crate) fn run<R: CubeClBackend>() {
+    /// The median of timing samples: the mean of the two middle values when the count is even.
+    fn median(samples: &[f64]) -> f64 {
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let middle = sorted.len() / 2;
+        if sorted.len().is_multiple_of(2) {
+            f64::midpoint(sorted[middle - 1], sorted[middle])
+        } else {
+            sorted[middle]
+        }
+    }
+
+    /// One timing cell in ms: the value of a single sample, else `min/median/max`.
+    fn ms_cell(samples: &[f64]) -> String {
+        if let [only] = samples {
+            format!("{:.2}", only * 1e3)
+        } else {
+            let min = samples.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = samples.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            format!(
+                "{:.2}/{:.2}/{:.2}",
+                min * 1e3,
+                median(samples) * 1e3,
+                max * 1e3
+            )
+        }
+    }
+
+    /// Width of a timing column: the single-sample table keeps 11, `min/median/max` needs more.
+    fn ms_width(samples: usize) -> usize {
+        if samples == 1 { 11 } else { 24 }
+    }
+
+    /// The legend of a repeated-sample table; the single-sample table prints none.
+    fn print_samples_note(samples: usize) {
+        if samples > 1 {
+            println!(
+                "(each ms cell is min/median/max over {samples} samples; dev/cpu and Mstep/s use \
+                 the medians.)"
+            );
+        }
+    }
+
+    pub(crate) fn run<R: CubeClBackend>(samples: usize) {
         // Warm up JIT + autotune (env, validation, and pack kernels) and caches before timing.
         {
             let mut warm = ResidentCartPole::<R>::new(1024, 0);
@@ -190,8 +233,9 @@ mod sweep {
             "CartPole collection on {}: {K} steps/rollout — CPU serial N-env vs resident",
             R::LABEL
         );
+        let w = ms_width(samples);
         println!(
-            "{:>9} {:>11} {:>11} {:>11} {:>11} {:>9}  {:>13} {:>13} {:>13}",
+            "{:>9} {:>w$} {:>w$} {:>w$} {:>w$} {:>9}  {:>13} {:>13} {:>13}",
             "N",
             "cpu_ms",
             "dev_ms",
@@ -203,31 +247,41 @@ mod sweep {
             "raw_Mstep/s"
         );
         for n in LANES {
-            let cpu = cpu_collect(n, K);
-            let mut env = ResidentCartPole::<R>::new(n, 0);
-            env.reset();
-            let action = action_lease::<R>(n, 1);
-            let checked = checked_collect(&mut env, &action, K);
-            let raw = unchecked_collect(&mut env, &action, K);
-            // Probe AFTER the timed rollouts on the same env: validation failures leave resident
-            // state unmutated, so ordering does not matter for correctness — only for JIT
-            // warmth, which the warmup above already covers.
-            let invalid = action_lease::<R>(n, 2);
-            let val = validation_probe(&mut env, &invalid, K);
+            // Every sample repeats the whole cell on a fresh env: [cpu, checked, val, raw].
+            let mut cells: [Vec<f64>; 4] = Default::default();
+            for _ in 0..samples {
+                let cpu = cpu_collect(n, K);
+                let mut env = ResidentCartPole::<R>::new(n, 0);
+                env.reset();
+                let action = action_lease::<R>(n, 1);
+                let checked = checked_collect(&mut env, &action, K);
+                let raw = unchecked_collect(&mut env, &action, K);
+                // Probe AFTER the timed rollouts on the same env: validation failures leave
+                // resident state unmutated, so ordering does not matter for correctness — only
+                // for JIT warmth, which the warmup above already covers.
+                let invalid = action_lease::<R>(n, 2);
+                let val = validation_probe(&mut env, &invalid, K);
+                for (cell, value) in cells.iter_mut().zip([cpu, checked, val, raw]) {
+                    cell.push(value);
+                }
+            }
+            let [cpu, checked, val, raw] = &cells;
+            let (cpu_med, checked_med, raw_med) = (median(cpu), median(checked), median(raw));
             let steps = (n * K) as f64;
             println!(
-                "{:>9} {:>11.2} {:>11.2} {:>11.2} {:>11.2} {:>9.2}  {:>13.2} {:>13.2} {:>13.2}",
+                "{:>9} {:>w$} {:>w$} {:>w$} {:>w$} {:>9.2}  {:>13.2} {:>13.2} {:>13.2}",
                 n,
-                cpu * 1e3,
-                checked * 1e3,
-                val * 1e3,
-                raw * 1e3,
-                checked / cpu,
-                steps / cpu / 1e6,
-                steps / checked / 1e6,
-                steps / raw / 1e6,
+                ms_cell(cpu),
+                ms_cell(checked),
+                ms_cell(val),
+                ms_cell(raw),
+                checked_med / cpu_med,
+                steps / cpu_med / 1e6,
+                steps / checked_med / 1e6,
+                steps / raw_med / 1e6,
             );
         }
+        print_samples_note(samples);
         println!(
             "(dev_ms = K validated steps through the checked step_device door — each pays the \
              action-validation kernel + flag readback sync — plus one final obs sync; val_ms \
@@ -236,7 +290,7 @@ mod sweep {
              matching run_vectorized; CartPole physics is trivial, so this is the \
              parallelism-vs-serial crossover.)\n"
         );
-        pendulum::<R>();
+        pendulum::<R>(samples);
     }
 
     /// N scalar Pendulum envs, K constant-torque steps each, stepped serially. Pendulum never
@@ -306,7 +360,7 @@ mod sweep {
     }
 
     /// The state-only sweep: Pendulum's resident step renders nothing, like the scalar baseline.
-    fn pendulum<R: CubeClBackend>() {
+    fn pendulum<R: CubeClBackend>(samples: usize) {
         {
             let mut warm = ResidentPendulum::<R>::new(1024, 0);
             warm.reset();
@@ -321,8 +375,9 @@ mod sweep {
              (state only, no render)",
             R::LABEL
         );
+        let w = ms_width(samples);
         println!(
-            "{:>9} {:>11} {:>11} {:>11} {:>9}  {:>13} {:>13} {:>13}",
+            "{:>9} {:>w$} {:>w$} {:>w$} {:>9}  {:>13} {:>13} {:>13}",
             "N",
             "cpu_ms",
             "dev_ms",
@@ -333,47 +388,72 @@ mod sweep {
             "raw_Mstep/s"
         );
         for n in LANES {
-            let cpu = pendulum_cpu_collect(n, K);
-            let mut env = ResidentPendulum::<R>::new(n, 0);
-            env.reset();
-            let action = torque_lease::<R>(n);
-            let checked = pendulum_collect(&mut env, &action, K, true);
-            let raw = pendulum_collect(&mut env, &action, K, false);
+            // Every sample repeats the whole cell on a fresh env: [cpu, checked, raw].
+            let mut cells: [Vec<f64>; 3] = Default::default();
+            for _ in 0..samples {
+                let cpu = pendulum_cpu_collect(n, K);
+                let mut env = ResidentPendulum::<R>::new(n, 0);
+                env.reset();
+                let action = torque_lease::<R>(n);
+                let checked = pendulum_collect(&mut env, &action, K, true);
+                let raw = pendulum_collect(&mut env, &action, K, false);
+                for (cell, value) in cells.iter_mut().zip([cpu, checked, raw]) {
+                    cell.push(value);
+                }
+            }
+            let [cpu, checked, raw] = &cells;
+            let (cpu_med, checked_med, raw_med) = (median(cpu), median(checked), median(raw));
             let steps = (n * K) as f64;
             println!(
-                "{:>9} {:>11.2} {:>11.2} {:>11.2} {:>9.2}  {:>13.2} {:>13.2} {:>13.2}",
+                "{:>9} {:>w$} {:>w$} {:>w$} {:>9.2}  {:>13.2} {:>13.2} {:>13.2}",
                 n,
-                cpu * 1e3,
-                checked * 1e3,
-                raw * 1e3,
-                checked / cpu,
-                steps / cpu / 1e6,
-                steps / checked / 1e6,
-                steps / raw / 1e6,
+                ms_cell(cpu),
+                ms_cell(checked),
+                ms_cell(raw),
+                checked_med / cpu_med,
+                steps / cpu_med / 1e6,
+                steps / checked_med / 1e6,
+                steps / raw_med / 1e6,
             );
         }
+        print_samples_note(samples);
         println!();
     }
 }
 
+/// Arguments: `[--runtime cpu|wgpu] [--samples N]`, each at most once. `--samples` repeats
+/// every timed cell N times (default 1, the single-sample table) and then reports each ms cell as
+/// min/median/max, with the ratio and throughput columns taken from the medians.
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let selected = match args.as_slice() {
-        [] => None,
-        [flag, runtime] if flag == "--runtime" => Some(runtime.as_str()),
-        _ => panic!("usage: resident_collection_scaling [--runtime cpu|wgpu]"),
-    };
-    let wants = |name: &str| selected.is_none_or(|runtime| runtime == name);
+    const USAGE: &str = "usage: resident_collection_scaling [--runtime cpu|wgpu] [--samples N]";
+    let mut selected: Option<String> = None;
+    let mut samples: Option<usize> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let value = args.next().unwrap_or_else(|| panic!("{USAGE}"));
+        match flag.as_str() {
+            "--runtime" if selected.is_none() => selected = Some(value),
+            "--samples" if samples.is_none() => {
+                let count = value.parse().ok().filter(|&count| count > 0);
+                samples = Some(count.unwrap_or_else(|| {
+                    panic!("--samples must be a positive integer, got {value:?}; {USAGE}")
+                }));
+            }
+            _ => panic!("{USAGE}"),
+        }
+    }
+    let samples = samples.unwrap_or(1);
+    let wants = |name: &str| selected.as_deref().is_none_or(|runtime| runtime == name);
     let mut ran = false;
     #[cfg(feature = "cubecl-wgpu")]
     if wants("wgpu") {
-        sweep::run::<cubecl::wgpu::WgpuRuntime>();
+        sweep::run::<cubecl::wgpu::WgpuRuntime>(samples);
         ran = true;
     }
     #[cfg(feature = "cubecl-cpu")]
     if wants("cpu") {
-        sweep::run::<cubecl::cpu::CpuRuntime>();
+        sweep::run::<cubecl::cpu::CpuRuntime>(samples);
         ran = true;
     }
     assert!(ran, "runtime {selected:?} is not enabled in this build");
