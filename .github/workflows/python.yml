@@ -128,7 +128,7 @@ jobs:
 
       - name: Install Python test dependencies
         run: |
-          "${PYTEST_PYTHON}" -m pip install "gymnasium>=1.3.0,<2.0" "numpy>=2.0" pytest maturin==1.13.1
+          "${PYTEST_PYTHON}" -m pip install "gymnasium>=1.4.0,<2.0" "numpy>=2.0" pytest maturin==1.13.1
       - name: Build locked ${{ matrix.python-tag }}-${{ matrix.abi-tag }} Python wheel
         run: >-
           "${PYTEST_PYTHON}" -m maturin build --release --locked

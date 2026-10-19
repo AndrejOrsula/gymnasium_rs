@@ -851,7 +851,7 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
         "licenses/LICENSE-MIT",
         "sboms/gymnasium_py.cyclonedx.json",
         "Root-Is-Purelib",
-        ">=1.3.0",
+        ">=1.4.0",
         "<2.0",
         "Cargo.lock",
         "validate_manifest",

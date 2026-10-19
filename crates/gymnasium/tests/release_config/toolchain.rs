@@ -321,11 +321,11 @@ fn python_bridge_dependencies_track_current_pair() {
     let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
 
     assert!(
-        cargo_toml.contains("pyo3 = { version = \"0.29.0\""),
+        cargo_toml.contains("pyo3 = { version = \"0.30.1\""),
         "workspace PyO3 dependency should track the current release-gate line"
     );
     assert!(
-        cargo_toml.contains("numpy = { version = \"0.29.0\""),
+        cargo_toml.contains("numpy = { version = \"0.30.0\""),
         "workspace Rust NumPy dependency should track the current PyO3-compatible release line"
     );
 }
@@ -336,7 +336,7 @@ fn arrow_dependencies_track_current_release_line() {
     let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
 
     for package in ["arrow-array", "arrow-ipc", "arrow-schema"] {
-        let expected = format!("{package} = {{ version = \"59.0.0\"");
+        let expected = format!("{package} = {{ version = \"60.0.0\"");
         assert!(
             cargo_toml.contains(&expected),
             "workspace {package} dependency should track the current Arrow release line"

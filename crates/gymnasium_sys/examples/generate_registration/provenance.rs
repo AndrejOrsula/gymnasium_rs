@@ -13,7 +13,7 @@
 //! The committed artifacts are a function of the installed Gymnasium
 //! package, so this check requires the interpreter's installed `gymnasium`
 //! to equal `generated/gymnasium_package_version.txt` exactly. The packaged
-//! runtime range in `pyproject.toml` (`>=1.3.0,<2.0`) is a separate
+//! runtime range in `pyproject.toml` (`>=1.4.0,<2.0`) is a separate
 //! runtime-compatibility claim covered by the runtime smoke test, not by
 //! this generation gate.
 //!
@@ -536,7 +536,7 @@ pub(crate) fn check(inputs: &ProvenanceInputs) -> Result<ProvenanceEvidence, Box
         return Err(format!(
             "the installed Gymnasium package is {installed_gymnasium} but the committed \
              generation pin is {pinned_gymnasium}; generation-time provenance requires the exact \
-             pinned version (the packaged `>=1.3.0,<2.0` range in pyproject.toml is a separate \
+             pinned version (the packaged `>=1.4.0,<2.0` range in pyproject.toml is a separate \
              runtime-compatibility claim, not a generation input)"
         )
         .into());

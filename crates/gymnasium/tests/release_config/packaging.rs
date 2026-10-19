@@ -291,7 +291,7 @@ fn python_project_metadata_matches_release_target() {
         "Python package should keep the documented CPython support floor"
     );
     assert!(
-        pyproject.contains("\"gymnasium>=1.3.0,<2.0\""),
+        pyproject.contains("\"gymnasium>=1.4.0,<2.0\""),
         "Python package should keep the current Gymnasium compatibility bound"
     );
     assert!(

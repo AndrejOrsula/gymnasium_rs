@@ -128,7 +128,7 @@ def _wheel_payloads_for_profile(
             b"Name: gymnasium_rs\n"
             b"Version: 0.1.0\n"
             b"Requires-Python: >=3.10\n"
-            b"Requires-Dist: gymnasium>=1.3.0,<2.0\n"
+            b"Requires-Dist: gymnasium>=1.4.0,<2.0\n"
             b"Description-Content-Type: text/markdown; charset=UTF-8\n"
             b"\n"
             b"# Gymnasium RS\n\nRelease test description.\n"

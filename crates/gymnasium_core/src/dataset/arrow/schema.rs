@@ -8,8 +8,7 @@ use crate::dataset::{
     limits::to_u64_saturating, validate_dataset_metadata_version,
 };
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
-use arrow_schema::{DataType, Field, Schema};
-use std::collections::HashMap;
+use arrow_schema::{DataType, Field, Metadata, Schema};
 
 pub(super) fn arrow_schema<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<Schema> {
     validate_dataset_metadata_version(batch.metadata(), None)?;
@@ -44,7 +43,7 @@ fn arrow_schema_error(
 }
 
 fn validate_arrow_metadata_map(
-    metadata: &HashMap<String, String>,
+    metadata: &Metadata,
     batch_index: Option<usize>,
 ) -> GymnasiumResult<()> {
     for key in metadata.keys() {
@@ -587,12 +586,12 @@ pub(super) const fn column_name(index: usize) -> &'static str {
 
 pub(super) fn arrow_metadata<O, A, R>(
     batch: &TrajectoryBatch<O, A, R>,
-) -> GymnasiumResult<HashMap<String, String>> {
+) -> GymnasiumResult<Metadata> {
     validate_dataset_metadata_version(batch.metadata(), None)?;
     let complete_metadata = serde_json::to_string(batch.metadata()).map_err(|err| {
         GymnasiumError::ValueError(format!("Failed to serialize Arrow metadata: {err}"))
     })?;
-    Ok(HashMap::from([
+    Ok(Metadata::from([
         (
             "gymnasium_rs.schema_version".to_string(),
             batch.metadata().schema_version().to_string(),

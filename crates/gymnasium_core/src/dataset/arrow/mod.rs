@@ -350,7 +350,7 @@ pub fn summarize_arrow_ipc_with_limits(
     validate_arrow_metadata_consistency(schema.as_ref(), &limits, None)?;
 
     let mut summary = ArrowIpcSummary {
-        metadata: schema.metadata().clone(),
+        metadata: HashMap::from(schema.metadata()),
         columns: arrow_columns(schema.as_ref()),
         num_batches: 0,
         num_rows: 0,

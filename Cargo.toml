@@ -51,7 +51,7 @@ clap = { version = "4.6", features = ["derive"] }
 image = { version = "0.25", default-features = false }
 libc = { version = "0.2" }
 num-traits = { version = "0.2" }
-pyo3 = { version = "0.29.0", default-features = false, features = ["macros"] }
+pyo3 = { version = "0.30.1", default-features = false, features = ["macros"] }
 rand = { version = "0.10", features = ["chacha"] }
 rapier2d-f64 = { version = "=0.36.1", default-features = false, features = ["dim2", "f64", "std", "enhanced-determinism"] }
 ratatui = { version = "0.30.0", default-features = false }
@@ -66,9 +66,9 @@ tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 windows-sys = { version = "0.61.2" }
 
-arrow-array = { version = "59.0.0" }
-arrow-ipc = { version = "59.0.0" }
-arrow-schema = { version = "59.0.0" }
+arrow-array = { version = "60.0.0" }
+arrow-ipc = { version = "60.0.0" }
+arrow-schema = { version = "60.0.0" }
 burn = { version = "0.21.0", default-features = false, features = ["std"] }
 burn-ndarray = { version = "0.21.0", default-features = false, features = ["std"] }
 cubecl = { version = "0.10.0" }
@@ -76,7 +76,7 @@ cubecl-common = { version = "0.10.0", default-features = false }
 getrandom = { version = "0.4.2", default-features = false }
 insta = { version = "1.48.0" }
 ndarray = { version = "0.17" }
-numpy = { version = "0.29.0", default-features = false }
+numpy = { version = "0.30.0", default-features = false }
 portable-pty = { version = "0.9.0" }
 sha2 = { version = "0.11.0" }
 

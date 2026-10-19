@@ -315,10 +315,10 @@ def validate_wheel(
         ):
             _fail("wheel METADATA must require Python >=3.10")
         if not any(
-            value.startswith("gymnasium") and ">=1.3.0" in value and "<2.0" in value
+            value.startswith("gymnasium") and ">=1.4.0" in value and "<2.0" in value
             for value in headers.get("Requires-Dist", [])
         ):
-            _fail("wheel METADATA must require gymnasium >=1.3.0,<2.0")
+            _fail("wheel METADATA must require gymnasium >=1.4.0,<2.0")
 
         try:
             sbom = json.loads(
