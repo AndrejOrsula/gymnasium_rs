@@ -407,6 +407,86 @@ fn materialized_vector_rollouts_preserve_constructor_admission_precedence() {
     }
 }
 
+/// Streamed vector doors admit the host/size check before parameter provenance, exactly like
+/// the materialized doors and the constructors: zero lanes with an invalid parameter map or a
+/// mismatched `env_params` tag reports the error the zero-lane constructor reports for the same
+/// ID (a size refusal, or the unsupported-capability refusal of a resident-only ID), before any
+/// ID resolution is recorded and with zero chunk writes.
+#[test]
+fn streamed_vector_rollouts_preserve_constructor_admission_precedence() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let chunking = NativeRolloutChunking::new(1).unwrap();
+    for (continuous, alias, _) in ALIASED_FAMILIES {
+        let wrong_family = if continuous {
+            CART_POLE_ID
+        } else {
+            POINT_MASS_ID
+        };
+        for id in [alias, "rs/unregistered", wrong_family]
+            .into_iter()
+            .chain(catalog.resident_only_ids())
+        {
+            let expected = construct(&catalog, continuous, true, id, 0, RenderMode::None)
+                .unwrap_err()
+                .to_string();
+            for invalid_provenance in [1, 2, 0] {
+                let mut cfg = NativeVectorRolloutConfig::new(id, 0, 2);
+                if invalid_provenance == 1 {
+                    cfg = cfg.with_params_map(BTreeMap::from([(
+                        "not_a_parameter".to_owned(),
+                        InfoValue::F64(1.0),
+                    )]));
+                } else if invalid_provenance == 2 {
+                    cfg = cfg.with_tag("env_params", "not_a_parameter=1");
+                }
+                let run = || {
+                    let mut writer = NullWriter;
+                    if continuous {
+                        recorder
+                            .record_continuous_vector_rollout_to_with_observer(
+                                cfg.clone(),
+                                chunking,
+                                &mut writer,
+                                |_, _| Ok(()),
+                                |_| Ok(()),
+                            )
+                            .map(|_| ())
+                    } else {
+                        recorder
+                            .record_vector_rollout_to(cfg.clone(), chunking, &mut writer)
+                            .map(|_| ())
+                    }
+                };
+                let disabled = tracing::subscriber::with_default(
+                    tracing::subscriber::NoSubscriber::default(),
+                    run,
+                )
+                .unwrap_err();
+                let (captured, result) = Recorder::capture(run);
+                let error = result.unwrap_err();
+                let GymnasiumError::StreamedRolloutError {
+                    chunks_written: 0,
+                    source,
+                } = &error
+                else {
+                    panic!("{id}, provenance={invalid_provenance}: unexpected {error:?}");
+                };
+                assert_eq!(
+                    source.to_string(),
+                    expected,
+                    "{id}, provenance={invalid_provenance}"
+                );
+                assert_eq!(error.to_string(), disabled.to_string());
+                let spans = captured.spans_named("gymnasium.rollout.record_to");
+                assert_eq!(spans.len(), 1);
+                assert_lifecycle_correlation(spans[0]);
+                assert!(!spans[0].fields.contains_key("environment_id"));
+            }
+        }
+    }
+}
+
 impl RecordingRoute {
     const ALL: [Self; 4] = [
         Self::Scalar,

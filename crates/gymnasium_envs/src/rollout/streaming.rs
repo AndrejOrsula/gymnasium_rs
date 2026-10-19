@@ -555,6 +555,11 @@ impl NativeRolloutRecorder<'_> {
             chunking.max_active_episode_transitions(),
             chunking.max_active_episode_bytes(),
         );
+        // Constructor order, as in the materialized door: host/size admission precedes ID
+        // resolution and parameter provenance.
+        self.catalog
+            .validate_host_vector_size(cfg.env_id(), cfg.num_envs())
+            .map_err(|error| progress.abort_error(error))?;
         let descriptor = self
             .catalog
             .descriptor(cfg.env_id())
