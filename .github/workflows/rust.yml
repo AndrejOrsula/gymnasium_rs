@@ -114,6 +114,17 @@ jobs:
       ## Install dependencies
       - run: python -m pip install gymnasium==${{ env.GYMNASIUM_VERSION }}
 
+      ## [stable] Unused dependencies in owned packages. The scan covers this
+      ## repository's crates and the detached site.
+      - name: stable | Install cargo-machete
+        if: ${{ matrix.toolchain == 'stable' }}
+        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        with:
+          tool: cargo-machete@0.9.2
+      - name: stable | cargo machete (owned packages)
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: cargo machete crates web/site
+
       - name: stable | Feature matrix script tests
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/test_feature_matrix.py
@@ -327,11 +338,39 @@ jobs:
         with:
           toolchain: ${{ env.MSRV }}
           targets: wasm32-unknown-unknown
+      # Deny rustc warnings in workspace packages, as RUSTFLAGS: -D warnings does
+      # for the consumer profile below.
       - name: Compile async browser regressions
-        run: >-
-          cargo check --locked -p gymnasium_envs --no-default-features
-          --features cubecl-wgpu --target wasm32-unknown-unknown
-          --test resident_async_wasm
+        run: |
+          set -euo pipefail
+          messages="$RUNNER_TEMP/wasm-regressions-messages.jsonl"
+          metadata="$RUNNER_TEMP/wasm-regressions-metadata.json"
+          trap 'rm -f -- "$messages" "$metadata"' EXIT
+          cargo metadata --locked --no-deps --format-version 1 > "$metadata"
+          status=0
+          cargo check --locked -p gymnasium_envs --no-default-features \
+            --features cubecl-wgpu --target wasm32-unknown-unknown \
+            --test resident_async_wasm \
+            --message-format=json-diagnostic-rendered-ansi > "$messages" || status=$?
+          python3 - "$messages" "$metadata" "$status" <<'PY'
+          import json, sys
+          messages, metadata, status = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          with open(metadata, encoding="utf-8") as stream:
+              members = set(json.load(stream)["workspace_members"])
+          warned = set()
+          with open(messages, encoding="utf-8") as stream:
+              for line in stream:
+                  record = json.loads(line)
+                  if record.get("reason") != "compiler-message":
+                      continue
+                  diagnostic = record["message"]
+                  sys.stdout.write(diagnostic.get("rendered") or "")
+                  if diagnostic["level"] == "warning" and record["package_id"] in members:
+                      warned.add(record["package_id"])
+          if warned:
+              print(f"::error::rustc warnings in workspace packages: {sorted(warned)}")
+          sys.exit(status or (1 if warned else 0))
+          PY
       # Oniro's CPU browser crate builds the facade with dataset and envs; keep that
       # profile warning-free on WASM, where dataset paths fail closed.
       - name: Check the consumer dataset profile on WASM

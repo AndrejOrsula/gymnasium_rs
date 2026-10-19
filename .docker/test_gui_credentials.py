@@ -140,7 +140,9 @@ command_args = sys.argv[2:]
 if command == "info":
     sys.exit(0)
 if command == "images":
-    if "-q" in command_args:
+    # `images -q REPOSITORY[:TAG]` lists matching images: the synthetic image
+    # exists locally under its repository name, with no other tag.
+    if "-q" in command_args and ":" not in command_args[-1].rsplit("/", 1)[-1]:
         print("synthetic-image-id")
     sys.exit(0)
 if command == "container":
@@ -360,6 +362,9 @@ sys.exit(2)
 CURL_STUB = r"""#!/usr/bin/env python3
 import sys
 
+# Docker Hub answers 404 for every repository and tag; the synthetic image is
+# local only, so a first positional argument is the container command.
+sys.stdout.write("404")
 sys.exit(0)
 """
 

@@ -56,19 +56,17 @@ fi
 # Combine the user and repository name to form the image name
 IMAGE_NAME="${IMAGE_NAME:-"${DOCKERHUB_USER}/${REPOSITORY_NAME}"}"
 # Keep the inferred image if it exists either locally or on Docker Hub; use the
-# default image only when it is missing from both (policy and truth-table test:
+# default image only when it is known to be missing from both, and stop when a
+# failed daemon or registry probe leaves that undecided (policy and test:
 # .docker/image_resolution.bash and .docker/test_image_resolution.bash)
 # shellcheck source=image_resolution.bash
 source "${SCRIPT_DIR}/image_resolution.bash"
-LOCAL_IMAGE_EXISTS="false"
-if [[ -n $("${DOCKER_COMMAND[@]}" images -q "${IMAGE_NAME}" 2>/dev/null) ]]; then
-    LOCAL_IMAGE_EXISTS="true"
+LOCAL_IMAGE_EXISTS="$(probe_local_image "${IMAGE_NAME}" "${DOCKER_COMMAND[@]}")"
+REMOTE_IMAGE_EXISTS="$(probe_remote_image "${IMAGE_NAME}")"
+if ! RESOLVED_IMAGE_NAME="$(resolve_image_name "${IMAGE_NAME}" "${DOCKERHUB_USER}/${DEFAULT_REPOSITORY_NAME}" "${LOCAL_IMAGE_EXISTS}" "${REMOTE_IMAGE_EXISTS}")"; then
+    exit 1
 fi
-REMOTE_IMAGE_EXISTS="false"
-if [[ -n "$(curl -fsSL "https://registry.hub.docker.com/v2/repositories/${IMAGE_NAME}" 2>/dev/null)" ]]; then
-    REMOTE_IMAGE_EXISTS="true"
-fi
-IMAGE_NAME="$(resolve_image_name "${IMAGE_NAME}" "${DOCKERHUB_USER}/${DEFAULT_REPOSITORY_NAME}" "${LOCAL_IMAGE_EXISTS}" "${REMOTE_IMAGE_EXISTS}")"
+IMAGE_NAME="${RESOLVED_IMAGE_NAME}"
 
 ## Use the provided container name or generate a unique one
 if [[ -z "${CONTAINER_NAME:-}" ]]; then
@@ -85,29 +83,45 @@ fi
 DOCKER_RUN_OPTIONS=(--name "${CONTAINER_NAME}" "${DOCKER_RUN_OPTIONS[@]}")
 
 ## Parse volumes and environment variables
+OPTIND_AFTER_OPTIONS="${OPTIND}"
 while getopts ":v:e:" opt; do
     case "${opt}" in
         v) CUSTOM_VOLUMES+=("${OPTARG}") ;;
         e) CUSTOM_ENVS+=("${OPTARG}") ;;
         *)
-            echo >&2 "Usage: ${0} [-v HOST_DIR:DOCKER_DIR:OPTIONS] [-e ENV=VALUE] [TAG] [CMD]"
+            echo >&2 "Usage: ${0} [-v HOST_DIR:DOCKER_DIR:OPTIONS] [-e ENV=VALUE] [TAG] [CMD...]"
+            echo >&2 "       ${0} [-v HOST_DIR:DOCKER_DIR:OPTIONS] [-e ENV=VALUE] -- CMD...  (no TAG lookup)"
             exit 2
             ;;
     esac
+    OPTIND_AFTER_OPTIONS="${OPTIND}"
 done
+# getopts consumes an end-of-options `--` silently; it is then the one word
+# between the last option and OPTIND (a `--` given as an option's value is not)
+END_OF_OPTIONS=false
+if (( OPTIND == OPTIND_AFTER_OPTIONS + 1 )) && [[ "${*:OPTIND-1:1}" == "--" ]]; then
+    END_OF_OPTIONS=true
+fi
 shift "$((OPTIND - 1))"
 
 ## Parse TAG and CMD positional arguments
-CMD=()
-if (( $# > 0 )); then
-    if [[ $("${DOCKER_COMMAND[@]}" images --format '{{.Tag}}' "${IMAGE_NAME}") =~ (^|[[:space:]])${1}($|[[:space:]]) || $(curl -fsSL "https://registry.hub.docker.com/v2/repositories/${IMAGE_NAME}/tags" 2>/dev/null | grep -Poe '(?<=(\"name\":\")).*?(?=\")') =~ (^|[[:space:]])${1}($|[[:space:]]) ]]; then
-        # Use the first argument as a tag is such tag exists either locally or on the remote registry
+# After `--` every argument is the command. Otherwise the first argument is a
+# tag when IMAGE:TAG exists locally or on Docker Hub, starts the command when it
+# cannot be a tag or is known to be missing from both, and a failed daemon or
+# registry probe that leaves this undecided stops the launch (policy and test:
+# .docker/image_resolution.bash and .docker/test_image_resolution.bash)
+if (( $# > 0 )) && [[ "${END_OF_OPTIONS}" == false ]] && is_docker_tag "${1}"; then
+    LOCAL_TAG_EXISTS="$(probe_local_image "${IMAGE_NAME}:${1}" "${DOCKER_COMMAND[@]}")"
+    REMOTE_TAG_EXISTS="$(probe_remote_tag "${IMAGE_NAME}" "${1}")"
+    if ! TAG_ARGUMENT="$(resolve_tag_argument "${IMAGE_NAME}" "${1}" "${LOCAL_TAG_EXISTS}" "${REMOTE_TAG_EXISTS}")"; then
+        exit 1
+    fi
+    if [[ "${TAG_ARGUMENT}" == "tag" ]]; then
         IMAGE_NAME="${IMAGE_NAME}:${1}"
-        CMD=("${@:2}")
-    else
-        CMD=("$@")
+        shift
     fi
 fi
+CMD=("$@")
 
 ## GPU
 GPU_ARGS=()

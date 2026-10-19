@@ -24,7 +24,13 @@ def _sha256(path: Path) -> str:
 
 
 def _expected_files(directory: Path) -> dict[str, str]:
-    paths = {path.name: path for path in directory.iterdir() if path.is_file()}
+    # The release directory is flat, as check_release_artifacts.py requires; a
+    # nested entry is unexpected content that PyPI's file list cannot reveal.
+    entries = list(directory.iterdir())
+    non_files = sorted(path.name for path in entries if not path.is_file())
+    if non_files:
+        raise ValueError(f"unexpected non-file entry in {directory}: {non_files}")
+    paths = {path.name: path for path in entries}
     files = set(paths)
     if not files:
         raise ValueError(f"no downloaded artifacts in {directory}")

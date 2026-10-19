@@ -14,3 +14,21 @@ updates:
       arrow:
         patterns:
           - "arrow*"
+
+  # The browser demo is a detached workspace with its own Cargo.lock.
+  - package-ecosystem: "cargo"
+    directory: "/web/site"
+    schedule:
+      interval: "weekly"
+
+  # Python package metadata (pyproject.toml).
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  # Digest-pinned base images in the Dockerfile.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"

@@ -18,6 +18,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import verify_pypi_release
 from cargo_test_hook import isolated_environment
 from check_release_artifacts import (
     EXPECTED_WHEEL_PROFILES,
@@ -194,6 +195,21 @@ def _write_wheel(
         archive.writestr(WHEEL_RECORD_NAME, record_bytes)
 
 
+def _pypi_payload(artifacts: dict[str, bytes]) -> dict[str, object]:
+    return {
+        "info": {"version": VERSION},
+        "releases": {
+            VERSION: [
+                {
+                    "filename": name,
+                    "digests": {"sha256": hashlib.sha256(data).hexdigest()},
+                }
+                for name, data in artifacts.items()
+            ]
+        },
+    }
+
+
 class ReleaseScriptTests(unittest.TestCase):
     def test_wheel_accepts_cp311_stable_abi_profile(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
@@ -353,6 +369,75 @@ class ReleaseScriptTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ValueError, expected_error):
                     validate_manifest(root, VERSION)
+
+    def test_release_manifest_rejects_subdirectory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            root = Path(temp)
+            _write_sdist(root / f"{ROOT_NAME}.tar.gz")
+            (root / "nested").mkdir()
+            (root / "nested" / WHEEL_NAME).write_bytes(b"nested wheel")
+            with self.assertRaisesRegex(ValueError, "contains a subdirectory"):
+                validate_manifest(root, VERSION)
+
+    def test_pypi_verification_matches_flat_release_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            root = Path(temp)
+            artifacts = {
+                WHEEL_NAME: b"wheel bytes",
+                f"{ROOT_NAME}.tar.gz": b"sdist bytes",
+            }
+            for name, data in artifacts.items():
+                (root / name).write_bytes(data)
+            with patch.object(
+                verify_pypi_release,
+                "_fetch",
+                return_value=_pypi_payload(artifacts),
+            ) as fetch:
+                self.assertEqual(
+                    verify_pypi_release.main(
+                        ["--dist", str(root), "--version", VERSION, "--attempts", "1"]
+                    ),
+                    0,
+                )
+            fetch.assert_called_once_with(VERSION)
+
+    def test_pypi_verification_rejects_nested_entries_before_fetching(self) -> None:
+        artifacts = {
+            WHEEL_NAME: b"wheel bytes",
+            f"{ROOT_NAME}.tar.gz": b"sdist bytes",
+        }
+        # PyPI lists exactly the top-level artifacts, so only the nested entry
+        # distinguishes these directories from a verified release.
+        for nested_directory, nested_file in (
+            ("nested", "unexpected.txt"),
+            ("nested", WHEEL_NAME),
+            ("extra.whl", "unexpected.txt"),
+            ("empty", None),
+        ):
+            with (
+                self.subTest(directory=nested_directory, file=nested_file),
+                tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp,
+            ):
+                root = Path(temp)
+                for name, data in artifacts.items():
+                    (root / name).write_bytes(data)
+                (root / nested_directory).mkdir()
+                if nested_file is not None:
+                    (root / nested_directory / nested_file).write_bytes(b"nested")
+                with (
+                    patch.object(
+                        verify_pypi_release,
+                        "_fetch",
+                        return_value=_pypi_payload(artifacts),
+                    ) as fetch,
+                    self.assertRaisesRegex(ValueError, "non-file entry"),
+                ):
+                    verify_pypi_release.main(
+                        ["--dist", str(root), "--version", VERSION, "--attempts", "1"]
+                    )
+                fetch.assert_not_called()
 
     def test_publication_rejects_workspace_patches(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

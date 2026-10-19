@@ -308,8 +308,9 @@ fn docker_ci_runs_the_image_resolution_truth_table() {
     let run_script = std::fs::read_to_string(root.join(".docker/run.bash")).unwrap();
     assert!(
         run_script.contains("source \"${SCRIPT_DIR}/image_resolution.bash\"")
-            && run_script.contains("resolve_image_name"),
-        ".docker/run.bash must resolve images through the tested policy function"
+            && run_script.contains("resolve_image_name")
+            && run_script.contains("resolve_tag_argument"),
+        ".docker/run.bash must resolve images and tags through the tested policy functions"
     );
 }
 
