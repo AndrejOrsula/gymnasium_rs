@@ -17,8 +17,8 @@ where
 {
     shape: Vec<usize>,
     /// Element count of `shape`, computed once at construction. `shape` is
-    /// immutable afterwards, so `check` reads this instead of refolding the
-    /// checked product on every membership test.
+    /// immutable afterwards, so `check` and `sample` read this instead of
+    /// refolding the checked product on every membership test or draw.
     num_elements: usize,
     bounds: BoxBounds<V>,
     dist: BoxDistribution<V>,
@@ -166,7 +166,7 @@ where
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let num_elements = num_elements("Box", &self.shape)?;
+        let num_elements = self.num_elements;
         match &self.dist {
             BoxDistribution::Identical(sampler) => {
                 let data = match sampler {
