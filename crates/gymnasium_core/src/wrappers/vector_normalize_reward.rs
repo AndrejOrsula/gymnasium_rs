@@ -41,8 +41,9 @@ const SITE: RewardSite = RewardSite::Lanes("VectorNormalizeReward");
 /// [`super::normalize_reward::NormalizeReward`] for what that means for the first rewards.
 ///
 /// The `mean`/`m2`/`count` statistics accumulate across episodes and are never reset; only the
-/// per-lane discounted-return accumulators are zeroed. Non-finite rewards are rejected before the
-/// step return or running state is changed.
+/// per-lane discounted-return accumulators are zeroed. Non-finite rewards of recorded transitions
+/// are rejected before the step return or running state is changed; synthetic reset rows are
+/// skipped without reading their reward (see the lane policy below).
 /// [`set_update_running_mean(false)`](VectorNormalizeReward::set_update_running_mean) freezes statistics for evaluation;
 /// changing mode clears all lane accumulators without discarding their established width.
 ///
@@ -53,10 +54,11 @@ const SITE: RewardSite = RewardSite::Lanes("VectorNormalizeReward");
 /// placeholder reward that never existed in the environment. Such lanes
 /// ([`VectorWorkerStepKind::NextStepAutoReset`](crate::env::VectorWorkerStepKind::NextStepAutoReset),
 /// i.e. `!VectorWorkerStep::records_transition()`) are skipped entirely: their reward is left
-/// untouched and folded into neither the accumulator nor the shared estimator. This is exactly the
-/// set of entries a scalar [`Wrapper`](crate::wrappers::Wrapper) would never observe, so scalar
-/// equivalence is preserved. Their reset clears any retained accumulator after the whole batch
-/// has passed validation. Lanes classified as
+/// untouched, is not checked (a non-finite placeholder is accepted), and is folded into neither
+/// the accumulator nor the shared estimator. This is exactly the set of entries a scalar
+/// [`Wrapper`](crate::wrappers::Wrapper) would never observe, so scalar equivalence is preserved.
+/// Their reset clears any retained accumulator after the whole batch has passed validation. Lanes
+/// classified as
 /// [`SameStepAutoReset`](crate::env::VectorWorkerStepKind::SameStepAutoReset) carry a *real*
 /// terminal reward and are processed normally.
 ///
@@ -344,14 +346,15 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
             num_envs,
             env.auto_reset_mode(),
             |index, worker| {
-                let reward = checked_reward_to_f64(step_return.rewards[index], index, SITE)?;
                 if !worker.records_transition() {
                     // `NextStepAutoReset`: a synthetic reset entry for a worker that ended on an
                     // earlier step. A scalar wrapper never sees such a transition, so neither the
                     // accumulator nor the shared estimator may advance, and the placeholder
-                    // reward is left untouched.
+                    // reward is left untouched. It is classified before the reward is read, so
+                    // even a non-finite placeholder is skipped rather than rejected.
                     return Ok(());
                 }
+                let reward = checked_reward_to_f64(step_return.rewards[index], index, SITE)?;
 
                 let previous_return = if needs_returns {
                     0.0

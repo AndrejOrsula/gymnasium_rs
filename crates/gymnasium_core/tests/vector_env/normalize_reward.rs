@@ -315,7 +315,7 @@ fn frozen_vector_reward_late_input_or_cast_failure_preserves_entire_batch() {
 }
 
 #[test]
-fn frozen_vector_reward_validates_synthetic_rows_without_counting_them() {
+fn frozen_vector_reward_skips_synthetic_rows_without_reading_or_counting_them() {
     let mut env = single_worker_env(1, VectorAutoResetMode::NextStep);
     env.reset(VectorResetOptions::new()).unwrap();
     let mut normalizer = VectorNormalizeReward::new();
@@ -335,13 +335,64 @@ fn frozen_vector_reward_validates_synthetic_rows_without_counting_them() {
     let mut synthetic = env.step(actions(&[0])).unwrap();
     assert_eq!(synthetic.auto_reset_mask, vec![true]);
     synthetic.rewards[0] = f32::NAN;
-    assert!(normalizer.wrap_step_return(&env, &mut synthetic).is_err());
+    normalizer
+        .wrap_step_return(&env, &mut synthetic)
+        .expect("a synthetic row's placeholder reward is never read");
     assert!(synthetic.rewards[0].is_nan());
     assert_eq!(normalizer.state(), before);
     synthetic.rewards[0] = 3.0;
     normalizer.wrap_step_return(&env, &mut synthetic).unwrap();
     assert_eq!(synthetic.rewards[0], 3.0, "synthetic rows stay unscaled");
     assert_eq!(normalizer.state(), before);
+}
+
+/// A `NextStepAutoReset` row is classified before its reward is read, so a non-finite
+/// placeholder is skipped entirely, as the lane policy documents: it is neither validated, scaled
+/// nor counted, and the batch normalizes exactly as it does with a finite placeholder.
+#[test]
+fn next_step_autoreset_rows_skip_non_finite_placeholder_rewards() {
+    let synthetic_step = |placeholder: f32| {
+        let mut env = split_env(1, 10, VectorAutoResetMode::NextStep);
+        env.reset(VectorResetOptions::new()).unwrap();
+        env.step(actions(&[0, 0])).unwrap();
+        let mut step = env.step(actions(&[0, 0])).unwrap();
+        assert_eq!(step.auto_reset_mask, vec![true, false]);
+        step.rewards[0] = placeholder;
+        (env, step)
+    };
+    let restored = |update: bool| {
+        let mut wrapper = VectorNormalizeReward::<SyncVectorEnv<CounterEnv>>::new();
+        wrapper.set_update_running_mean(update);
+        wrapper
+            .set_state(VectorNormalizeRewardState {
+                discounted_returns: vec![3.0, 6.0],
+                mean: 0.0,
+                m2: 4.0,
+                count: 2,
+            })
+            .unwrap();
+        wrapper
+    };
+    for update in [false, true] {
+        let (env, mut expected) = synthetic_step(0.0);
+        let mut reference = restored(update);
+        reference.wrap_step_return(&env, &mut expected).unwrap();
+        for placeholder in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (env, mut step) = synthetic_step(placeholder);
+            let mut wrapper = restored(update);
+            wrapper
+                .wrap_step_return(&env, &mut step)
+                .expect("a synthetic row's placeholder reward is never read");
+            assert_eq!(
+                step.rewards[0].to_bits(),
+                placeholder.to_bits(),
+                "the placeholder is left untouched"
+            );
+            assert_eq!(step.rewards[1], expected.rewards[1]);
+            assert_eq!(wrapper.state(), reference.state());
+            assert_eq!(wrapper.discounted_returns()[0], 0.0);
+        }
+    }
 }
 
 #[test]
