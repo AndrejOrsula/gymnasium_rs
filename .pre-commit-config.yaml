@@ -4,7 +4,7 @@
 # Cargo.lock stays visible: a lock-only change must run the cargo hooks.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.6.0
+    rev: v6.0.0
     hooks:
       - id: check-ast
       - id: check-builtin-literals
@@ -31,41 +31,41 @@ repos:
       - id: trailing-whitespace
 
   - repo: https://github.com/lovesegfault/beautysh
-    rev: v6.2.1
+    rev: v6.4.3
     hooks:
       - id: beautysh
         additional_dependencies: ["setuptools<82"]
 
   - repo: https://github.com/psf/black
-    rev: 24.4.2
+    rev: 26.10.1
     hooks:
       - id: black
 
   - repo: https://github.com/codespell-project/codespell
-    rev: v2.2.6
+    rev: v2.4.3
     hooks:
       - id: codespell
-        args: ["--ignore-words-list", "crate,ratatui,ot,ser,bu,ths,implementors,reacher"]
+        args: ["--ignore-words-list", "crate,ratatui,ot,ser,bu,ths,implementors,reacher,disjointness,tru,fals"]
         exclude: (Cargo\.lock|\.snap$)
 
   - repo: https://github.com/hadolint/hadolint
-    rev: v2.13.0-beta
+    rev: v2.15.1
     hooks:
       - id: hadolint-docker
 
   - repo: https://github.com/pycqa/isort
-    rev: 5.13.2
+    rev: 9.0.2
     hooks:
       - id: isort
         args: ["--profile", "black"]
 
   - repo: https://github.com/executablebooks/mdformat
-    rev: 0.7.17
+    rev: 1.0.0
     hooks:
       - id: mdformat
 
   - repo: https://github.com/AndrejOrsula/pre-commit-cargo
-    rev: 0.3.0
+    rev: 0.5.0
     hooks:
       - id: cargo-fmt
       - id: cargo-update

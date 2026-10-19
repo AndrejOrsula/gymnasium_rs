@@ -203,6 +203,10 @@ fn python_project_metadata_matches_release_target() {
         "Python package name should match the import/package release target"
     );
     assert!(
+        pyproject.contains("requires = [\"maturin>=1.13.1,<2.0\"]"),
+        "the build backend floor should include maturin 1.13.1's abi3 wheel-tag fix"
+    );
+    assert!(
         pyproject.contains("dynamic = [\"version\"]"),
         "pyproject.toml should declare that the wheel version is provided by Cargo metadata"
     );

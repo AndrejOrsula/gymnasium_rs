@@ -908,8 +908,7 @@ class GuiCredentialsTest(unittest.TestCase):
         )
 
     def _install_delayed_python_shim(self):
-        content = (
-            """#!%s
+        content = """#!%s
 import os
 import signal
 import sys
@@ -929,9 +928,7 @@ if len(sys.argv) > 1 and sys.argv[1].endswith("gui_supervisor.py"):
     Path(os.environ["PYTHON_SHIM_READY"]).write_text("ready", encoding="utf-8")
     time.sleep(30.0)
 os.execv(real_python, [real_python, *sys.argv[1:]])
-"""
-            % sys.executable
-        )
+""" % sys.executable
         self._write_executable("python3", content)
 
     def test_supervisor_missing_and_denied_commands_clean_credentials(self):

@@ -52,7 +52,7 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
     for required in [
         "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
         "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
-        "      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"22.14.0\"",
+        "      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"22.14.0\"",
         "      - name: stable | Node resident harness regression\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test .github/scripts/test_resident_webgpu.mjs",
     ] {
         assert!(

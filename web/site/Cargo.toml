@@ -20,12 +20,12 @@ wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
 
 [build-dependencies]
-serde_json = "=1.0.151"
-sha2 = "=0.10.9"
+serde_json = "1.0.150"
+sha2 = "0.11.0"
 
 [dev-dependencies]
-serde_json = "=1.0.151"
-sha2 = "=0.10.9"
+serde_json = "1.0.150"
+sha2 = "0.11.0"
 
 # The browser build adds the resident (CubeCL) environments, run through CubeCL's WGPU runtime on
 # the page's WebGPU adapter, and raw wgpu to request that adapter fallibly.

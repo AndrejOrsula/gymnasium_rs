@@ -171,8 +171,9 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         "beautysh should install setuptools so pkg_resources is available"
     );
     assert!(
-        pre_commit.contains("\"crate,ratatui,ot,ser,bu,ths,implementors,reacher\""),
-        "codespell should ignore domain terms plus the code identifiers and rustdoc convention"
+        pre_commit
+            .contains("\"crate,ratatui,ot,ser,bu,ths,implementors,reacher,disjointness,tru,fals\""),
+        "codespell should ignore domain terms, code identifiers, the rustdoc convention and the truncated JSON literals in scan fixtures"
     );
     assert!(
         pre_commit.contains("exclude: (Cargo\\.lock|\\.snap$)"),

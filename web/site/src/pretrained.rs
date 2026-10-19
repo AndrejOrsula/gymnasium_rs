@@ -601,8 +601,6 @@ mod tests {
 
     #[test]
     fn valid_flappy_v1_metadata_loads_with_raw_and_feature_dimensions() {
-        use sha2::{Digest, Sha256};
-
         let scratch = std::env::temp_dir().join(format!(
             "gymnasium-web-preprocessing-valid-{}-{}",
             std::process::id(),
@@ -637,7 +635,7 @@ mod tests {
         });
         manifest["weights"] = serde_json::Value::String("flappy.safetensors".into());
         manifest["weights_sha256"] =
-            serde_json::Value::String(format!("{:x}", Sha256::digest(&weights)));
+            serde_json::Value::String(artifact_validation::sha256_hex(&weights));
         manifest["layers"] = serde_json::json!([{
             "weight": "layer.weight",
             "bias": "layer.bias",

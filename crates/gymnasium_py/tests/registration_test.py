@@ -347,8 +347,7 @@ def test_pre_import_foreign_collision_fails_in_child_process() -> None:
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    script = textwrap.dedent(
-        """
+    script = textwrap.dedent("""
         import gymnasium as gym
 
         public_id = "rs/ClassicControlCartPole-v0"
@@ -361,8 +360,7 @@ def test_pre_import_foreign_collision_fails_in_child_process() -> None:
             assert "RegistrationError" in type(error).__name__
         else:
             raise AssertionError("foreign registration collision was accepted")
-        """
-    )
+        """)
     child_env = os.environ.copy()
     child_env["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
     result = subprocess.run(
@@ -379,8 +377,7 @@ def test_pre_import_forged_marker_collision_fails_in_child_process() -> None:
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    script = textwrap.dedent(
-        """
+    script = textwrap.dedent("""
         import gymnasium as gym
 
         native_id = "rs/classic_control/cart_pole"
@@ -402,8 +399,7 @@ def test_pre_import_forged_marker_collision_fails_in_child_process() -> None:
             assert gym.envs.registry[public_id] is foreign_spec
         else:
             raise AssertionError("forged registration marker was accepted")
-        """
-    )
+        """)
     child_env = os.environ.copy()
     child_env["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
     result = subprocess.run(

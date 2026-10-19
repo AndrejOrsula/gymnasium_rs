@@ -120,7 +120,7 @@ jobs:
           components: clippy, rustfmt
       - &install-trunk
         name: Install pinned Trunk
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
           tool: trunk@${{ env.TRUNK_VERSION }}
       # Trunk downloads these by version alone. Verified copies on PATH match

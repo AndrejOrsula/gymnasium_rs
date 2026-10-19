@@ -63,6 +63,19 @@ pub(crate) struct ArtifactPolicy {
     pub info_json: String,
 }
 
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in &digest {
+        let byte = usize::from(*byte);
+        hex.push(char::from(HEX_DIGITS[byte >> 4]));
+        hex.push(char::from(HEX_DIGITS[byte & 0x0f]));
+    }
+    hex
+}
+
 fn err(path: &Path, message: impl std::fmt::Display) -> String {
     format!("{}: {message}", path.display())
 }
@@ -324,7 +337,7 @@ pub(crate) fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, St
         .unwrap_or(Path::new("."))
         .join(weights_name);
     let weights_bytes = std::fs::read(&weights_path).map_err(|e| err(&weights_path, e))?;
-    let actual_hash = format!("{:x}", Sha256::digest(&weights_bytes));
+    let actual_hash = sha256_hex(&weights_bytes);
     let weights_sha256 = string(&manifest, "weights_sha256", manifest_path)?.to_ascii_lowercase();
     if actual_hash != weights_sha256 {
         return Err(err(
@@ -684,10 +697,17 @@ pub(crate) fn policy_manifests(directory: &Path) -> Result<Vec<PathBuf>, String>
 
 #[cfg(test)]
 mod tests {
-    use super::{ArtifactPreprocessing, validate_policy};
+    use super::{ArtifactPreprocessing, sha256_hex, validate_policy};
     use serde_json::Value;
-    use sha2::{Digest, Sha256};
     use std::path::Path;
+
+    #[test]
+    fn sha256_hex_encodes_digest_as_lowercase_hex() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 
     fn taxi_fixture(directory: &Path) -> std::path::PathBuf {
         let tensors = [
@@ -727,7 +747,7 @@ mod tests {
         let mut safetensors = (header.len() as u64).to_le_bytes().to_vec();
         safetensors.extend_from_slice(&header);
         safetensors.extend_from_slice(&payload);
-        let digest = format!("{:x}", Sha256::digest(&safetensors));
+        let digest = sha256_hex(&safetensors);
         std::fs::write(directory.join("taxi.safetensors"), safetensors).unwrap();
         let manifest = serde_json::json!({
             "schema": "oniro.policy/2-draft",
@@ -930,7 +950,7 @@ mod tests {
         weights[bias_start..bias_start + 4].copy_from_slice(&0.25_f32.to_le_bytes());
         std::fs::write(&weights_path, &weights).unwrap();
         let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        manifest["weights_sha256"] = Value::String(format!("{:x}", Sha256::digest(&weights)));
+        manifest["weights_sha256"] = Value::String(sha256_hex(&weights));
         std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         let error = validate_policy(&path).unwrap_err();
         assert!(error.contains("zero biases"));
@@ -962,7 +982,7 @@ mod tests {
             std::fs::write(&weights_path, &weights).unwrap();
             let mut manifest: Value =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            manifest["weights_sha256"] = Value::String(format!("{:x}", Sha256::digest(&weights)));
+            manifest["weights_sha256"] = Value::String(sha256_hex(&weights));
             std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
             let error = validate_policy(&path).unwrap_err();
             assert!(error.contains("identity layer"));

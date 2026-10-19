@@ -200,7 +200,7 @@ pub const ACROBOT_PARAM_COUNT: usize = 12;
 
 /// Acrobot's level fields: the searchable parameters, then one field per initial-state component.
 ///
-/// The parameter half is written as `FIELDS[..]` rather than re-declared, so the two schemas
+/// The parameter half is written as `FIELDS[..]` rather than redeclared, so the two schemas
 /// cannot drift: there is one declaration of each field and the level schema borrows it.
 const LEVEL_FIELDS: &[ParamField] = &[
     FIELDS[IDX_LINK_LENGTH_1],
