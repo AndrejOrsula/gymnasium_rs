@@ -1,6 +1,6 @@
 //! Tracing/stdout-protocol policy: telemetry is opt-in on stderr and never alters the stdout command protocol or fatal-error visibility.
 
-#[cfg(feature = "envs")]
+#[cfg(any(feature = "envs", feature = "python"))]
 use crate::{gymnasium_command, stderr, stdout};
 #[cfg(feature = "python")]
 use crate::{python_gymnasium_available, unique_python_module_name, write_python_module};
