@@ -19,7 +19,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Debug)]
@@ -300,14 +300,103 @@ impl Args {
             }
         }
 
-        Ok(Self {
+        let args = Self {
             output,
             report,
             package_version,
             generator_commit,
             check,
-        })
+        };
+        args.reject_duplicate_paths()?;
+        Ok(args)
     }
+
+    /// Refuse two flags, or a flag and a default, that name one artifact path: generation
+    /// publishes the artifacts in sequence, so a later one would silently replace an earlier one.
+    /// Paths compare after [`normalized_artifact_path`], before the generator runs or anything is
+    /// written, in both modes.
+    fn reject_duplicate_paths(&self) -> Result<(), Box<dyn Error>> {
+        let paths = [
+            ("--output", &self.output),
+            ("--report", &self.report),
+            ("--package-version", &self.package_version),
+            ("--generator-commit", &self.generator_commit),
+        ];
+        let mut seen: Vec<(&str, PathBuf)> = Vec::with_capacity(paths.len());
+        for (flag, path) in paths {
+            let normalized = normalized_artifact_path(path).map_err(|error| {
+                format!(
+                    "cannot resolve the {flag} path '{}': {error}; nothing was written",
+                    path.display()
+                )
+            })?;
+            if let Some((earlier, _)) = seen.iter().find(|(_, other)| *other == normalized) {
+                return Err(format!(
+                    "{earlier} and {flag} name the same path '{}'; each artifact needs its own \
+                     path, so nothing was written",
+                    normalized.display()
+                )
+                .into());
+            }
+            seen.push((flag, normalized));
+        }
+        Ok(())
+    }
+}
+
+/// `path` made absolute, with its longest existing ancestor canonicalized (resolving symlinks and
+/// `..` against the real tree) and the not-yet-existing remainder resolved lexically, the way
+/// publication's `create_dir_all` will create it. A dangling symlink on the way is followed to
+/// its target, since publication writes through it.
+fn normalized_artifact_path(path: &Path) -> std::io::Result<PathBuf> {
+    normalized_path_following(std::path::absolute(path)?, 0)
+}
+
+/// Symlink hops [`normalized_artifact_path`] follows before refusing, like the kernel's `ELOOP`.
+const MAX_DANGLING_SYMLINK_HOPS: usize = 40;
+
+fn normalized_path_following(absolute: PathBuf, hops: usize) -> std::io::Result<PathBuf> {
+    let components: Vec<Component<'_>> = absolute.components().collect();
+    for existing in (1..=components.len()).rev() {
+        let prefix: PathBuf = components[..existing].iter().collect();
+        if fs::symlink_metadata(&prefix).is_ok_and(|metadata| metadata.file_type().is_symlink())
+            && !fs::exists(&prefix)?
+        {
+            if hops == MAX_DANGLING_SYMLINK_HOPS {
+                return Err(std::io::Error::other(format!(
+                    "too many levels of symbolic links at '{}'",
+                    prefix.display()
+                )));
+            }
+            let mut followed = prefix
+                .parent()
+                .map_or_else(PathBuf::new, Path::to_path_buf)
+                .join(fs::read_link(&prefix)?);
+            followed.extend(&components[existing..]);
+            return normalized_path_following(followed, hops + 1);
+        }
+        match fs::canonicalize(&prefix) {
+            Ok(mut normalized) => {
+                for component in &components[existing..] {
+                    match component {
+                        Component::CurDir => {}
+                        Component::ParentDir => {
+                            normalized.pop();
+                        }
+                        other => normalized.push(other),
+                    }
+                }
+                return Ok(normalized);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(absolute)
 }
 
 fn path_arg(value: Option<OsString>, flag: &str) -> Result<PathBuf, Box<dyn Error>> {
@@ -320,14 +409,16 @@ fn print_help() {
         "Generate packaged Gymnasium registration bindings.\n\n\
 Usage:\n  cargo run -p gymnasium_sys --example generate_registration --features python -- [OPTIONS]\n\n\
 Options:\n  -o, --output <PATH>          Rust binding output path\n      --report <PATH>          JSON generation report output path\n      --package-version <PATH> Pinned Gymnasium package version output path\n      --generator-commit <PATH> Pinned pyo3_bindgen generator revision output path\n      --check                  Verify every provenance input (bytes, warnings, normalized report,\n                               Gymnasium version, generator revision) without writing files;\n                               missing inputs fail, nothing skips\n  -h, --help                   Show this help\n\n\
+The four artifact paths must name distinct files after normalization; a duplicate is refused\n\
+before anything runs or is written.\n\n\
 Environment:\n  PYO3_BINDGEN_MANIFEST_DIR    Path to a pyo3_bindgen checkout's Cargo.toml (default: sibling ../pyo3_bindgen)\n  PYO3_BINDGEN_BIN             Pre-built pyo3_bindgen CLI binary to use instead of the checkout\n  PYO3_BINDGEN_BIN_REVISION    Exact source revision PYO3_BINDGEN_BIN was built from (required with PYO3_BINDGEN_BIN)"
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PreparedArtifacts, ScratchDir, publish_transaction};
-    use std::{fs, path::PathBuf};
+    use super::{Args, PreparedArtifacts, ScratchDir, provenance, publish_transaction};
+    use std::{ffi::OsString, fs, path::PathBuf};
 
     fn test_root(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -441,6 +532,117 @@ mod tests {
         assert_eq!(fs::read(&destinations[2]).unwrap(), b"1.2.3\n");
         assert_eq!(fs::read(&destinations[3]).unwrap(), b"revision\n");
         assert!(!observed_scratch.borrow().as_ref().unwrap().exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn parse(args: &[OsString]) -> Result<Args, String> {
+        Args::parse(args.iter().cloned()).map_err(|error| error.to_string())
+    }
+
+    /// Two flags (or a flag and a default) naming one artifact path would publish the second
+    /// artifact over the first. Every spelling of one path is refused at argument parsing, before
+    /// the generator runs or any scratch or destination byte is written.
+    #[test]
+    fn duplicate_artifact_paths_are_rejected_after_normalization_before_any_write() {
+        let root = test_root("duplicate_destinations");
+        let existing = root.join("report.json");
+        fs::write(&existing, b"existing report").unwrap();
+        let fresh = root.join("fresh").join("bindings.rs");
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let default_output = manifest_dir.join(provenance::DEFAULT_OUTPUT);
+
+        let mut cases: Vec<(Vec<OsString>, [&str; 2])> = vec![
+            (
+                vec![
+                    "--output".into(),
+                    existing.clone().into(),
+                    "--report".into(),
+                    existing.clone().into(),
+                ],
+                ["--output", "--report"],
+            ),
+            (
+                vec![
+                    "--report".into(),
+                    root.join("missing").join("..").join("report.json").into(),
+                    "--package-version".into(),
+                    root.join(".").join("report.json").into(),
+                ],
+                ["--report", "--package-version"],
+            ),
+            (
+                vec![
+                    "--package-version".into(),
+                    fresh.clone().into(),
+                    "--generator-commit".into(),
+                    root.join("fresh").join(".").join("bindings.rs").into(),
+                ],
+                ["--package-version", "--generator-commit"],
+            ),
+            (
+                vec!["--generator-commit".into(), default_output.into()],
+                ["--output", "--generator-commit"],
+            ),
+            // Cargo runs tests from the package root, so this relative spelling is the default
+            // output.
+            (
+                vec!["--report".into(), provenance::DEFAULT_OUTPUT.into()],
+                ["--output", "--report"],
+            ),
+        ];
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            cases.push((
+                vec![
+                    "--output".into(),
+                    existing.clone().into(),
+                    "--generator-commit".into(),
+                    link.join("report.json").into(),
+                ],
+                ["--output", "--generator-commit"],
+            ));
+            // Publication writes through a dangling symlink, so the link and its target are one
+            // destination even though neither exists yet.
+            let dangling = root.join("dangling");
+            std::os::unix::fs::symlink("pending.txt", &dangling).unwrap();
+            cases.push((
+                vec![
+                    "--package-version".into(),
+                    dangling.into(),
+                    "--generator-commit".into(),
+                    root.join("pending.txt").into(),
+                ],
+                ["--package-version", "--generator-commit"],
+            ));
+        }
+
+        for (args, [first, second]) in &cases {
+            let error = parse(args).expect_err("duplicate artifact paths must be rejected");
+            assert!(
+                error.contains(&format!("{first} and {second} name the same path")),
+                "{args:?}: {error}"
+            );
+            assert!(error.contains("nothing was written"), "{args:?}: {error}");
+        }
+        assert_eq!(fs::read(&existing).unwrap(), b"existing report");
+        assert!(
+            !root.join("fresh").exists(),
+            "parsing must not create a destination"
+        );
+
+        let distinct = parse(&[
+            "--output".into(),
+            fresh.into(),
+            "--report".into(),
+            existing.into(),
+            "--package-version".into(),
+            root.join("package.txt").into(),
+            "--generator-commit".into(),
+            root.join("revision.txt").into(),
+        ]);
+        assert!(distinct.is_ok(), "{distinct:?}");
         fs::remove_dir_all(root).unwrap();
     }
 
