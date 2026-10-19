@@ -58,7 +58,9 @@ mod erased;
 mod family;
 
 pub use adapters::NativeEnvKind;
-pub use construction::{NativeEnvConfig, NativeResidentEnvConfig, NativeVectorEnvConfig};
+pub use construction::{
+    NativeEnvConfig, NativeResidentEnvConfig, NativeVectorEnvConfig, VectorizationMode,
+};
 pub use descriptors::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeDiscreteDomain,
     NativeEnvCapabilities, NativeEnvDescriptor, NativeSpaceSchema,

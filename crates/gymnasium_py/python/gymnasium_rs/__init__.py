@@ -218,6 +218,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
             str | gym.vector.AutoresetMode
         ) = gym.vector.AutoresetMode.NEXT_STEP,
         params: dict | None = None,
+        vectorization_mode: str | gym.VectorizeMode = "sync",
         **param_kwargs,
     ) -> None:
         _require_envs()
@@ -230,6 +231,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
             render_mode=render_mode,
             auto_reset_mode=_auto_reset_mode_to_rust(auto_reset_mode),
             params=params,
+            vectorization_mode=_vectorization_mode_to_rust(vectorization_mode),
         )
         self.num_envs = self._inner.num_envs
         self.metadata = self._inner.metadata
@@ -287,6 +289,27 @@ class RustVectorEnv(gym.vector.VectorEnv):
 
     def step(self, actions):
         return self._inner.step(actions)
+
+    def step_async(self, actions) -> None:
+        self._inner.step_async(actions)
+
+    def step_wait(self, timeout: float | None = None):
+        return self._inner.step_wait(timeout)
+
+    def reset_async(self, seed=None, options=None) -> None:
+        reset_mask = params = None
+        if options is not None:
+            reset_mask, params, initial_state, tag = _validate_reset_options(
+                options, allow_reset_mask=True
+            )
+            if initial_state is not None or tag is not None:
+                raise NotImplementedError(
+                    "RustVectorEnv reset options initial_state and tag are not supported yet"
+                )
+        self._inner.reset_async(seed=seed, reset_mask=reset_mask, params=params)
+
+    def reset_wait(self, timeout: float | None = None):
+        return self._inner.reset_wait(timeout)
 
     def render(self):
         frames = self._inner.render()
@@ -439,6 +462,7 @@ def make_vec(
         str | gym.vector.AutoresetMode
     ) = gym.vector.AutoresetMode.NEXT_STEP,
     params: dict | None = None,
+    vectorization_mode: str | gym.VectorizeMode = "sync",
     **param_kwargs,
 ) -> RustVectorEnv:
     return RustVectorEnv(
@@ -448,6 +472,7 @@ def make_vec(
         render_mode=render_mode,
         auto_reset_mode=auto_reset_mode,
         params=params,
+        vectorization_mode=vectorization_mode,
         **param_kwargs,
     )
 
@@ -462,6 +487,12 @@ def has_envs() -> bool:
 
 def _auto_reset_mode_to_rust(mode: str | gym.vector.AutoresetMode) -> str:
     if isinstance(mode, gym.vector.AutoresetMode):
+        return mode.value
+    return str(mode)
+
+
+def _vectorization_mode_to_rust(mode: str | gym.VectorizeMode) -> str:
+    if isinstance(mode, gym.VectorizeMode):
         return mode.value
     return str(mode)
 

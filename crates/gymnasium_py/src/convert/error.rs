@@ -56,6 +56,29 @@ impl PythonExceptionKind {
 /// its full display text. A wrapped Python exception is returned unchanged.
 #[cfg(feature = "envs")]
 pub(crate) fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
+    let special = match &err {
+        GymnasiumError::AlreadyPendingCall(call) => {
+            Some(("gymnasium.error", "AlreadyPendingCallError", Some(*call)))
+        }
+        GymnasiumError::NoAsyncCall(call) => {
+            Some(("gymnasium.error", "NoAsyncCallError", Some(*call)))
+        }
+        GymnasiumError::AsyncTimeout(_) => Some(("multiprocessing", "TimeoutError", None)),
+        _ => None,
+    };
+    if let Some((module, class, call)) = special {
+        return Python::attach(|py| {
+            let result = (|| {
+                let class = py.import(module)?.getattr(class)?;
+                let value = match call {
+                    Some(call) => class.call1((err.to_string(), call))?,
+                    None => class.call1((err.to_string(),))?,
+                };
+                Ok::<_, PyErr>(PyErr::from_value(value))
+            })();
+            result.unwrap_or_else(|error| error)
+        });
+    }
     let kind = python_exception_kind(&err);
     let message = match err {
         GymnasiumError::TypeError(message)

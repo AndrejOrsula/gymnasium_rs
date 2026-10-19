@@ -120,7 +120,16 @@ impl<S, V> HostAdapter<S, V> {
     /// The adapter of the roster row whose environment type is `E`.
     pub(super) const fn of<E>() -> Self
     where
-        E: HostRow<Scalar = S, Vector = V> + 'static,
+        E: HostRow<Scalar = S, Vector = V, InfoType = gymnasium_core::Info>
+            + super::erased::HostInstanceSpec
+            + Send
+            + 'static,
+        E::InfoType: Into<gymnasium_core::Info>,
+        E::TensorLike: Send,
+        E::ActionTensorLike: Send,
+        E::RewardType: Send,
+        E::ActionSpace: Send,
+        E::ObservationSpace: Send,
         E::Config: ClassicConfig,
         E::ActionSpace: Clone,
         E::ObservationSpace: Clone,
@@ -762,7 +771,12 @@ fn make_host_vector<E>(
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<E::Vector>
 where
-    E: HostRow + 'static,
+    E: HostRow<InfoType = gymnasium_core::Info> + super::erased::HostInstanceSpec + Send + 'static,
+    E::TensorLike: Send,
+    E::ActionTensorLike: Send,
+    E::RewardType: Send,
+    E::ActionSpace: Send,
+    E::ObservationSpace: Send,
     E::Config: ClassicConfig,
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
@@ -777,7 +791,13 @@ where
             registry.make::<E>(env_id, env_cfg)
         }
     });
-    SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode()).map(E::wrap_vector)
+    let envs = SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode())?;
+    super::erased::CatalogVector::new(
+        envs,
+        cfg.vectorization_mode(),
+        registry.spec(cfg.env_id())?.clone(),
+    )
+    .map(E::wrap_vector)
 }
 
 /// Batch counterpart of [`make_host_vector`]: the same per-lane seeds and construction-time

@@ -22,7 +22,7 @@ pub use catalog::{
     NativeBoxBounds, NativeCapability, NativeDiscreteDomain, NativeEnvCapabilities,
     NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeFamilyAction,
     NativeFamilyVectorReset, NativeFamilyVectorStep, NativeResidentEnvConfig, NativeSpaceSchema,
-    NativeVectorEnvConfig,
+    NativeVectorEnvConfig, VectorizationMode,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::cart_pole_cubecl::{

@@ -98,3 +98,6 @@ pub use gymnasium_core::{
     PyObject, PyTensor, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig,
     PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use gymnasium_core::AsyncVectorEnv;

@@ -253,3 +253,41 @@ where
         Self::from_construction_guard(guard, auto_reset_mode)
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<E: Env> SyncVectorEnv<E> {
+    pub(in crate::env::vector) fn map_fresh_workers<
+        F: Env<ActionSpace = E::ActionSpace, ObservationSpace = E::ObservationSpace>,
+    >(
+        self,
+        mut map: impl FnMut(E) -> Result<F>,
+    ) -> Result<SyncVectorEnv<F>> {
+        let mut remaining = ConstructionGuard::new(self.envs);
+        let mut acquired = ConstructionGuard::new(Vec::new());
+        // Keep unstarted providers guarded while each worker thread is acquired.
+        while !remaining.envs.is_empty() {
+            let env = remaining.envs.remove(0);
+            remaining.close_attempted.remove(0);
+            match map(env) {
+                Ok(worker) => acquired.push(worker),
+                Err(source) => return Err(remaining.fail(acquired.fail(source))),
+            }
+        }
+        Ok(SyncVectorEnv {
+            envs: acquired.complete(),
+            action_space: self.action_space,
+            observation_space: self.observation_space,
+            batched_action_space: self.batched_action_space,
+            batched_observation_space: self.batched_observation_space,
+            auto_reset_mode: self.auto_reset_mode,
+            states: self.states,
+            last_observations: (0..self.last_observations.len()).map(|_| None).collect(),
+            autoreset_last_step: self.autoreset_last_step,
+            poisoned: false,
+            close_attempted: self.close_attempted,
+            close_started: false,
+            close_failed: false,
+            step_scratch: StepScratch::default(),
+        })
+    }
+}

@@ -203,6 +203,7 @@ mod tests {
                 RenderMode::Other("holographic".to_owned()),
                 VectorAutoResetMode::NextStep,
                 &std::collections::BTreeMap::new(),
+                "sync",
             ) else {
                 panic!("undeclared vector render mode must fail before construction");
             };

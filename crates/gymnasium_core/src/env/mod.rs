@@ -395,3 +395,6 @@ pub trait EnvConfig {
         RenderMode::None
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use vector::AsyncVectorEnv;

@@ -83,20 +83,13 @@ where
         Ok(())
     }
 
-    /// Run a reset after a read-only plan check and an optional staged
-    /// parameter preparation. The ordinary vector path supplies no-op
-    /// callbacks; randomization wrappers use the same seam so all candidates
-    /// are sampled and validated before the first provider reset is attempted.
-    pub(crate) fn reset_with_preparation<P, F, C>(
-        &mut self,
+    /// Resolve and admit the complete reset before dispatching any provider call.
+    pub(in crate::env::vector) fn admit_reset(
+        &self,
         options: VectorResetOptions,
-        prepare: F,
-        mut commit: C,
-    ) -> Result<VectorResetReturn<Self>>
+    ) -> Result<VectorResetPlan>
     where
         E: Env<InfoType = Info>,
-        F: FnOnce(&[E], &VectorResetPlan) -> Result<Vec<Option<P>>>,
-        C: FnMut(usize, &mut E, &P) -> Result<bool>,
     {
         let plan = options
             .resolve(self.num_envs())
@@ -126,6 +119,27 @@ where
             })
             .map_err(|source| refuse(VectorOperation::Reset, Some(worker_index), source))?;
         }
+
+        Ok(plan)
+    }
+
+    /// Run a reset after a read-only plan check and an optional staged
+    /// parameter preparation. The ordinary vector path supplies no-op
+    /// callbacks; randomization wrappers use the same seam so all candidates
+    /// are sampled and validated before the first provider reset is attempted.
+    pub(crate) fn reset_with_preparation<P, F, C>(
+        &mut self,
+        options: VectorResetOptions,
+        prepare: F,
+        mut commit: C,
+    ) -> Result<VectorResetReturn<Self>>
+    where
+        E: Env<InfoType = Info>,
+        F: FnOnce(&[E], &VectorResetPlan) -> Result<Vec<Option<P>>>,
+        C: FnMut(usize, &mut E, &P) -> Result<bool>,
+    {
+        let plan = self.admit_reset(options)?;
+        let reset_mask = plan.reset_mask();
 
         let prepared = catch_provider_call(EnvironmentOperation::SetParams, || {
             prepare(&self.envs, &plan)
@@ -177,7 +191,7 @@ where
         self.reset_after_preparation(plan, committed_workers, params_committed)
     }
 
-    fn reset_after_preparation(
+    pub(in crate::env::vector) fn reset_after_preparation(
         &mut self,
         plan: VectorResetPlan,
         mut committed_workers: Vec<usize>,

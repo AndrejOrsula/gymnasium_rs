@@ -238,3 +238,8 @@ mod feature_python {
     use gymnasium::PythonMultiBinaryActionEnv;
     use gymnasium::PythonMultiDiscreteActionEnv;
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native_threads {
+    use gymnasium::AsyncVectorEnv;
+}

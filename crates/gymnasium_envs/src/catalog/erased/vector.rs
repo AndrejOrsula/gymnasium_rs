@@ -3,15 +3,15 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, RenderOutput,
-    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    EnvSpec, GymnasiumResult, InfoValue, ParamSchema, RenderOutput, VectorAutoResetMode, VectorEnv,
+    VectorResetOptions, VectorResetReturn, VectorStepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 
 use super::convert::{vector_reset_return, vector_step_return};
 use super::text_frame::text_frame;
 use super::{
-    AnyNativeContinuousVectorEnvInner, AnyNativeVectorEnvInner, HostInstanceSpec, RowVectorStep,
+    AnyNativeContinuousVectorEnvInner, AnyNativeVectorEnvInner, RowVectorStep,
     worker_params_schema_of,
 };
 use crate::catalog::NativeEnvKind;
@@ -21,11 +21,7 @@ impl AnyNativeVectorEnvInner {
     /// Catalog vectors are homogeneous, so the first worker derives the instance spec.
     fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         dispatch_discrete!(AnyNativeVectorEnvInner, self, envs => {
-            envs.envs()
-                .first()
-                .ok_or_else(vector_spec_error)?
-                .inner()
-                .host_instance_spec(spec)
+            envs.instance_spec(spec)
         })
     }
 }
@@ -34,20 +30,9 @@ impl AnyNativeContinuousVectorEnvInner {
     /// Catalog vectors are homogeneous, so the first worker derives the instance spec.
     fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, self, envs => {
-            envs.envs()
-                .first()
-                .ok_or_else(vector_spec_error)?
-                .inner()
-                .host_instance_spec(spec)
+            envs.instance_spec(spec)
         })
     }
-}
-
-fn vector_spec_error() -> GymnasiumError {
-    GymnasiumError::InvalidConfigError(
-        "Native vector environment has no workers from which to derive instance metadata"
-            .to_string(),
-    )
 }
 
 /// Type-erased sync vector over Rust-native environments.
@@ -93,13 +78,13 @@ impl AnyNativeVectorEnv {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `worker_index` is not below the worker count.
+    /// Returns [`gymnasium_core::GymnasiumError::ValueError`] if `worker_index` is not below the worker count.
     pub fn worker_params_map(
         &self,
         worker_index: usize,
     ) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
         dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
-            Ok(env.worker_params(worker_index)?.to_map())
+            env.worker_params_map(worker_index)
         })
     }
 
@@ -110,7 +95,7 @@ impl AnyNativeVectorEnv {
     ///
     /// # Errors
     ///
-    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// Returns the [`gymnasium_core::GymnasiumError::VectorOperationError`] of
     /// [`SyncVectorEnv::set_worker_params_map`](gymnasium_core::SyncVectorEnv::set_worker_params_map).
     /// It refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, a
     /// `worker_index` that is not below the worker count, and a `map` with an unknown name, a
@@ -133,7 +118,7 @@ impl AnyNativeVectorEnv {
     ///
     /// # Errors
     ///
-    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// Returns the [`gymnasium_core::GymnasiumError::VectorOperationError`] of
     /// [`SyncVectorEnv::set_all_params_map`](gymnasium_core::SyncVectorEnv::set_all_params_map). It
     /// refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, and a
     /// `map` that any lane rejects (an unknown name, a `Static` field, or an invalid value). A
@@ -154,7 +139,7 @@ impl AnyNativeVectorEnv {
     /// # Errors
     ///
     /// Propagates errors from [`VectorEnv::render`], and returns
-    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if any worker's render output is
+    /// [`gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability`] if any worker's render output is
     /// not text.
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
         let outputs = self.render()?;
@@ -172,7 +157,7 @@ impl AnyNativeVectorEnv {
     #[must_use]
     pub fn render_fps(&self) -> Option<u32> {
         dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
-            env.envs().first().and_then(Env::render_fps)
+            env.render_fps()
         })
     }
 }
@@ -286,13 +271,13 @@ impl AnyNativeContinuousVectorEnv {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `worker_index` is not below the worker count.
+    /// Returns [`gymnasium_core::GymnasiumError::ValueError`] if `worker_index` is not below the worker count.
     pub fn worker_params_map(
         &self,
         worker_index: usize,
     ) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
-            Ok(env.worker_params(worker_index)?.to_map())
+            env.worker_params_map(worker_index)
         })
     }
 
@@ -303,7 +288,7 @@ impl AnyNativeContinuousVectorEnv {
     ///
     /// # Errors
     ///
-    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// Returns the [`gymnasium_core::GymnasiumError::VectorOperationError`] of
     /// [`SyncVectorEnv::set_worker_params_map`](gymnasium_core::SyncVectorEnv::set_worker_params_map).
     /// It refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, a
     /// `worker_index` that is not below the worker count, and a `map` with an unknown name, a
@@ -326,7 +311,7 @@ impl AnyNativeContinuousVectorEnv {
     ///
     /// # Errors
     ///
-    /// Returns the [`GymnasiumError::VectorOperationError`] of
+    /// Returns the [`gymnasium_core::GymnasiumError::VectorOperationError`] of
     /// [`SyncVectorEnv::set_all_params_map`](gymnasium_core::SyncVectorEnv::set_all_params_map). It
     /// refuses, leaving every lane unchanged, a vector that is closing, closed, or poisoned, and a
     /// `map` that any lane rejects (an unknown name, a `Static` field, or an invalid value). A
@@ -347,7 +332,7 @@ impl AnyNativeContinuousVectorEnv {
     /// # Errors
     ///
     /// Propagates errors from [`VectorEnv::render`], and returns
-    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if any worker's render output is
+    /// [`gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability`] if any worker's render output is
     /// not text.
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
         let outputs = self.render()?;
@@ -361,7 +346,7 @@ impl AnyNativeContinuousVectorEnv {
     #[must_use]
     pub fn render_fps(&self) -> Option<u32> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
-            env.envs().first().and_then(Env::render_fps)
+            env.render_fps()
         })
     }
 }
@@ -442,5 +427,85 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
 
     fn close(&mut self) -> GymnasiumResult<()> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.close())
+    }
+}
+
+impl AnyNativeVectorEnv {
+    /// Split-phase step async; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn step_async(
+        &mut self,
+        actions: <Self as VectorEnv>::BatchedActionTensorLike,
+    ) -> GymnasiumResult<()> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.step_async(actions))
+    }
+    /// Split-phase step wait; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn step_wait(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> GymnasiumResult<VectorStepReturn<Self>> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(vector_step_return))
+    }
+    /// Split-phase reset async; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn reset_async(&mut self, options: VectorResetOptions) -> GymnasiumResult<()> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.reset_async(options))
+    }
+    /// Split-phase reset wait; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn reset_wait(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> GymnasiumResult<VectorResetReturn<Self>> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(vector_reset_return))
+    }
+}
+
+impl AnyNativeContinuousVectorEnv {
+    /// Split-phase step async; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn step_async(
+        &mut self,
+        actions: <Self as VectorEnv>::BatchedActionTensorLike,
+    ) -> GymnasiumResult<()> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.step_async(actions))
+    }
+    /// Split-phase step wait; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn step_wait(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> GymnasiumResult<VectorStepReturn<Self>> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(vector_step_return))
+    }
+    /// Split-phase reset async; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn reset_async(&mut self, options: VectorResetOptions) -> GymnasiumResult<()> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.reset_async(options))
+    }
+    /// Split-phase reset wait; requires asynchronous construction.
+    ///
+    /// # Errors
+    /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
+    pub fn reset_wait(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> GymnasiumResult<VectorResetReturn<Self>> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(vector_reset_return))
     }
 }

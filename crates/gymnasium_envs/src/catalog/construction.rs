@@ -132,7 +132,15 @@ impl EnvConfig for NativeEnvConfig {
     }
 }
 
-/// Construction config for a sync vector over Rust-native environments.
+/// Native vector execution strategy. Persistent workers require native threads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum VectorizationMode {
+    #[default]
+    Sync,
+    Async,
+}
+
+/// Construction config for a vector over Rust-native environments.
 #[derive(Clone, Debug)]
 pub struct NativeVectorEnvConfig {
     env_id: String,
@@ -141,10 +149,22 @@ pub struct NativeVectorEnvConfig {
     worker_seeds: Option<Vec<Option<u64>>>,
     render_mode: RenderMode,
     auto_reset_mode: VectorAutoResetMode,
+    vectorization_mode: VectorizationMode,
     params: BTreeMap<String, InfoValue>,
 }
 
 impl NativeVectorEnvConfig {
+    #[must_use]
+    pub const fn with_vectorization_mode(mut self, mode: VectorizationMode) -> Self {
+        self.vectorization_mode = mode;
+        self
+    }
+
+    #[must_use]
+    pub const fn vectorization_mode(&self) -> VectorizationMode {
+        self.vectorization_mode
+    }
+
     #[must_use]
     pub fn new(env_id: impl Into<String>, num_envs: usize) -> Self {
         Self {
@@ -154,6 +174,7 @@ impl NativeVectorEnvConfig {
             worker_seeds: None,
             render_mode: RenderMode::None,
             auto_reset_mode: VectorAutoResetMode::NextStep,
+            vectorization_mode: VectorizationMode::Sync,
             params: BTreeMap::new(),
         }
     }
@@ -493,7 +514,25 @@ impl NativeEnvCatalog {
         validate_vector_count(num_envs)
     }
 
-    /// Construct a sync vector of `cfg.num_envs()` discrete-action environments.
+    pub(super) fn admit_vectorization(&self, cfg: &NativeVectorEnvConfig) -> GymnasiumResult<()> {
+        if cfg.vectorization_mode() == VectorizationMode::Async {
+            #[cfg(target_arch = "wasm32")]
+            return Err(GymnasiumError::UnsupportedEnvironmentCapability {
+                environment_id: cfg.env_id().to_string(),
+                capability: "asynchronous vectors on wasm32",
+            });
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.reject_resident_only(cfg.env_id()).is_err() {
+                return Err(GymnasiumError::UnsupportedEnvironmentCapability {
+                    environment_id: cfg.env_id().to_string(),
+                    capability: "asynchronous vectors for resident-only environments",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Construct a vector of `cfg.num_envs()` discrete-action environments.
     ///
     /// # Errors
     ///
@@ -509,6 +548,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeVectorEnv> {
+        self.admit_vectorization(&cfg)?;
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
@@ -533,7 +573,7 @@ impl NativeEnvCatalog {
         AnyNativeVectorEnv::from_parts(registered_spec, inner)
     }
 
-    /// Construct a sync vector of `cfg.num_envs()` continuous-action environments.
+    /// Construct a vector of `cfg.num_envs()` continuous-action environments.
     ///
     /// # Errors
     ///
@@ -549,6 +589,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeContinuousVectorEnv> {
+        self.admit_vectorization(&cfg)?;
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
@@ -594,6 +635,12 @@ impl NativeEnvCatalog {
     /// remaining errors propagate from
     /// [`HostBatchEnv::new`](crate::classic_control::batch::HostBatchEnv::new).
     pub fn make_batch(&self, cfg: NativeVectorEnvConfig) -> GymnasiumResult<AnyNativeBatchEnv> {
+        if cfg.vectorization_mode() == VectorizationMode::Async {
+            return Err(GymnasiumError::UnsupportedEnvironmentCapability {
+                environment_id: cfg.env_id().to_string(),
+                capability: "asynchronous host/resident batches",
+            });
+        }
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",

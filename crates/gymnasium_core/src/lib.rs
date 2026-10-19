@@ -131,3 +131,6 @@ pub use backend::python::{
 };
 
 pub(crate) use utils::result::Result;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use env::AsyncVectorEnv;

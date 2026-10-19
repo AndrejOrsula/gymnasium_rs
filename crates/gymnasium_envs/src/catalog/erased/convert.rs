@@ -39,8 +39,8 @@ pub(super) fn vector_reset_return<Source, Target>(
     reset: VectorResetReturn<Source>,
 ) -> VectorResetReturn<Target>
 where
-    Source: VectorEnv<BatchedTensorLike = Observation>,
-    Target: VectorEnv<BatchedTensorLike = Observation>,
+    Source: VectorEnv,
+    Target: VectorEnv<BatchedTensorLike = Source::BatchedTensorLike>,
 {
     VectorResetReturn {
         observations: reset.observations,
@@ -53,8 +53,9 @@ pub(super) fn vector_step_return<Source, Target>(
     step: VectorStepReturn<Source>,
 ) -> VectorStepReturn<Target>
 where
-    Source: VectorEnv<BatchedTensorLike = Observation, RewardType = f32>,
-    Target: VectorEnv<BatchedTensorLike = Observation, RewardType = f32>,
+    Source: VectorEnv,
+    Target:
+        VectorEnv<BatchedTensorLike = Source::BatchedTensorLike, RewardType = Source::RewardType>,
 {
     VectorStepReturn {
         observations: step.observations,

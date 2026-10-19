@@ -326,7 +326,7 @@ where
     }
 }
 
-/// Sync vector over Rust-native environments of either action family, driven
+/// Vector over Rust-native environments of either action family, driven
 /// by per-worker sampled actions or, through its typed variants, by batched
 /// actions the caller chose. The vector counterpart of [`AnyNativeFamilyEnv`].
 #[derive(Debug)]
@@ -682,7 +682,7 @@ impl NativeEnvCatalog {
         }
     }
 
-    /// Construct a sync vector of whichever action family the ID registers,
+    /// Construct a vector of whichever action family the ID registers,
     /// for consumers that drive it with sampled actions.
     ///
     /// # Errors
@@ -695,6 +695,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeFamilyVectorEnv> {
+        self.admit_vectorization(&cfg)?;
         match self.host_action_kind(cfg.env_id())? {
             NativeActionKind::Discrete => self
                 .make_discrete_vector(cfg)

@@ -46,12 +46,13 @@ pub(crate) struct PyNativeVectorEnv {
     auto_reset_mode: VectorAutoResetMode,
     spec: EnvSpec,
     inner: NativeVecEnv,
+    closed: bool,
 }
 
 #[pymethods]
 impl PyNativeVectorEnv {
     #[new]
-    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step", params=None))]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step", params=None, vectorization_mode="sync"))]
     #[cfg(feature = "envs")]
     fn new(
         env_id: &str,
@@ -60,6 +61,7 @@ impl PyNativeVectorEnv {
         render_mode: Option<String>,
         auto_reset_mode: &str,
         params: Option<&Bound<'_, PyAny>>,
+        vectorization_mode: &str,
     ) -> PyResult<Self> {
         let render_mode = parse_render_mode(render_mode.as_deref())?;
         let auto_reset_mode = parse_auto_reset_mode(auto_reset_mode)?;
@@ -75,6 +77,7 @@ impl PyNativeVectorEnv {
             render_mode.clone(),
             auto_reset_mode,
             &overrides,
+            vectorization_mode,
         )?;
         Ok(Self {
             env_id: spec.id().to_string(),
@@ -83,11 +86,12 @@ impl PyNativeVectorEnv {
             auto_reset_mode,
             spec,
             inner,
+            closed: false,
         })
     }
 
     #[new]
-    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode=None, params=None))]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode=None, params=None, vectorization_mode=None))]
     #[cfg(not(feature = "envs"))]
     fn new(
         env_id: &Bound<'_, PyAny>,
@@ -96,8 +100,17 @@ impl PyNativeVectorEnv {
         render_mode: Option<&Bound<'_, PyAny>>,
         auto_reset_mode: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
+        vectorization_mode: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let _ = (env_id, num_envs, seed, render_mode, auto_reset_mode, params);
+        let _ = (
+            env_id,
+            num_envs,
+            seed,
+            render_mode,
+            auto_reset_mode,
+            params,
+            vectorization_mode,
+        );
         Err(envs_unavailable_error())
     }
 
@@ -174,20 +187,142 @@ impl PyNativeVectorEnv {
         reset_mask: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
+        self.ensure_open(py)?;
         self.inner.reset_py(py, seed, reset_mask, params)
     }
 
     fn step(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        self.ensure_open(py)?;
         self.inner.step_py(py, actions)
     }
 
     fn render(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.ensure_open(py)?;
         self.inner.render_py(py)
     }
 
-    fn close(&mut self) -> PyResult<()> {
-        self.inner.close_py()
+    #[cfg(feature = "envs")]
+    fn step_async(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.ensure_open(py)?;
+        match &mut self.inner.0 {
+            AnyNativeFamilyVectorEnv::Discrete(env) => {
+                let actions = batched_discrete_actions(
+                    discrete_actions_from_py(actions, env.num_envs())?,
+                    env.num_envs(),
+                )?;
+                py.detach(|| env.step_async(actions))
+                    .map_err(gymnasium_error_to_py)
+            }
+            AnyNativeFamilyVectorEnv::Continuous(env) => {
+                let shape = env.action_space().shape();
+                let actions = batched_continuous_actions(
+                    continuous_actions_from_py(actions, env.num_envs(), shape)?,
+                    env.num_envs(),
+                    shape,
+                )?;
+                py.detach(|| env.step_async(actions))
+                    .map_err(gymnasium_error_to_py)
+            }
+        }
     }
+
+    #[cfg(feature = "envs")]
+    #[pyo3(signature = (timeout=None))]
+    fn step_wait(&mut self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Py<PyAny>> {
+        self.ensure_open(py)?;
+        let timeout = wait_timeout(timeout)?;
+        match &mut self.inner.0 {
+            AnyNativeFamilyVectorEnv::Discrete(env) => {
+                let step = py
+                    .detach(|| env.step_wait(timeout))
+                    .map_err(gymnasium_error_to_py)?;
+                vector_step_to_py(py, step, env.num_envs())
+            }
+            AnyNativeFamilyVectorEnv::Continuous(env) => {
+                let step = py
+                    .detach(|| env.step_wait(timeout))
+                    .map_err(gymnasium_error_to_py)?;
+                vector_step_to_py(py, step, env.num_envs())
+            }
+        }
+    }
+
+    #[cfg(feature = "envs")]
+    #[pyo3(signature = (*, seed=None, reset_mask=None, params=None))]
+    fn reset_async(
+        &mut self,
+        py: Python<'_>,
+        seed: Option<&Bound<'_, PyAny>>,
+        reset_mask: Option<&Bound<'_, PyAny>>,
+        params: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        self.ensure_open(py)?;
+        let options = self.inner.reset_options(seed, reset_mask, params)?;
+        match &mut self.inner.0 {
+            AnyNativeFamilyVectorEnv::Discrete(env) => py.detach(|| env.reset_async(options)),
+            AnyNativeFamilyVectorEnv::Continuous(env) => py.detach(|| env.reset_async(options)),
+        }
+        .map_err(gymnasium_error_to_py)
+    }
+
+    #[cfg(feature = "envs")]
+    #[pyo3(signature = (timeout=None))]
+    fn reset_wait(&mut self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Py<PyAny>> {
+        self.ensure_open(py)?;
+        let timeout = wait_timeout(timeout)?;
+        let (observations, infos, _) = match &mut self.inner.0 {
+            AnyNativeFamilyVectorEnv::Discrete(env) => {
+                let r = py
+                    .detach(|| env.reset_wait(timeout))
+                    .map_err(gymnasium_error_to_py)?;
+                (r.observations, r.infos, r.reset_mask)
+            }
+            AnyNativeFamilyVectorEnv::Continuous(env) => {
+                let r = py
+                    .detach(|| env.reset_wait(timeout))
+                    .map_err(gymnasium_error_to_py)?;
+                (r.observations, r.infos, r.reset_mask)
+            }
+        };
+        vector_reset_to_py(py, observations, infos)
+    }
+
+    fn close(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.closed = true;
+        #[cfg(feature = "envs")]
+        {
+            self.inner.close_py(py)
+        }
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = py;
+            self.inner.close_py()
+        }
+    }
+}
+
+impl PyNativeVectorEnv {
+    fn ensure_open(&self, py: Python<'_>) -> PyResult<()> {
+        if self.closed {
+            let exception = py
+                .import("gymnasium.error")?
+                .getattr("ClosedEnvironmentError")?;
+            return Err(PyErr::from_value(
+                exception.call1(("vector environment is closed",))?,
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "envs")]
+fn wait_timeout(timeout: Option<f64>) -> PyResult<Option<std::time::Duration>> {
+    timeout
+        .map(|seconds| {
+            std::time::Duration::try_from_secs_f64(seconds)
+                .map_err(|_| PyValueError::new_err("timeout must be finite, nonnegative seconds"))
+        })
+        .transpose()
 }
 
 #[cfg(feature = "envs")]
@@ -245,14 +380,12 @@ impl NativeVecEnv {
         .map_err(gymnasium_error_to_py)
     }
 
-    /// Parse the Python reset arguments against this vector's width, then reset.
-    fn reset_py(
-        &mut self,
-        py: Python<'_>,
+    fn reset_options(
+        &self,
         seed: Option<&Bound<'_, PyAny>>,
         reset_mask: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
+    ) -> PyResult<VectorResetOptions> {
         let num_envs = self.0.num_envs();
         let mut seeds = parse_vector_seed(seed, num_envs)?;
         let reset_mask = parse_reset_mask(reset_mask, num_envs)?;
@@ -304,8 +437,17 @@ impl NativeVecEnv {
         if let Some(worker_options) = worker_options {
             options = options.with_worker_options(worker_options);
         }
-        // Every Python argument is parsed into owned options above; only the native reset runs
-        // detached from the interpreter.
+        Ok(options)
+    }
+
+    fn reset_py(
+        &mut self,
+        py: Python<'_>,
+        seed: Option<&Bound<'_, PyAny>>,
+        reset_mask: Option<&Bound<'_, PyAny>>,
+        params: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let options = self.reset_options(seed, reset_mask, params)?;
         let (observations, infos, _) = py
             .detach(|| self.0.reset(options))
             .map_err(gymnasium_error_to_py)?
@@ -347,8 +489,8 @@ impl NativeVecEnv {
         self.0.render_fps()
     }
 
-    fn close_py(&mut self) -> PyResult<()> {
-        self.0.close().map_err(gymnasium_error_to_py)
+    fn close_py(&mut self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.0.close()).map_err(gymnasium_error_to_py)
     }
 }
 
@@ -360,6 +502,7 @@ pub(crate) fn make_native_vector_env(
     render_mode: RenderMode,
     auto_reset_mode: VectorAutoResetMode,
     params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    vectorization_mode: &str,
 ) -> PyResult<(NativeVecEnv, EnvSpec)> {
     if num_envs == 0 {
         return Err(PyValueError::new_err(
@@ -382,7 +525,17 @@ pub(crate) fn make_native_vector_env(
 
     // The family door refuses an unknown or resident-only ID with the same
     // errors as the typed doors it selects.
+    let mode = match vectorization_mode {
+        "sync" => gymnasium::envs::VectorizationMode::Sync,
+        "async" => gymnasium::envs::VectorizationMode::Async,
+        _ => {
+            return Err(PyValueError::new_err(
+                "vectorization_mode must be 'sync' or 'async'",
+            ));
+        }
+    };
     let cfg = gymnasium::envs::NativeVectorEnvConfig::new(env_id, num_envs)
+        .with_vectorization_mode(mode)
         .with_worker_seeds(seeds)
         .with_render_mode(render_mode)
         .with_auto_reset_mode(auto_reset_mode)
@@ -797,6 +950,7 @@ mod tests {
             auto_reset_mode: VectorAutoResetMode::NextStep,
             spec,
             inner: NativeVecEnv::Unavailable,
+            closed: false,
         };
 
         Python::initialize();

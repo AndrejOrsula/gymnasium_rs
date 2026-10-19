@@ -286,6 +286,13 @@ impl std::fmt::Display for DatasetLimit {
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum GymnasiumError {
+    #[error("Already pending vector call: {0}")]
+    AlreadyPendingCall(&'static str),
+    #[error("No pending vector call: {0}")]
+    NoAsyncCall(&'static str),
+    #[error("Vector call timed out: {0}")]
+    AsyncTimeout(&'static str),
+
     #[error(transparent)]
     IoError(#[from] std::io::Error),
 

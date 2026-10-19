@@ -15,9 +15,12 @@
 //!   their returns through this one owner; other implementations, such as the
 //!   native catalog batches, build their returns directly, and
 //!   [`check_vector_env`] checks any implementation.
-//! - `autoreset` — the synchronous autoreset state machine:
+//! - `autoreset` — the shared autoreset state machine:
 //!   [`SyncVectorEnv`]'s per-worker lifecycle states, next-step/same-step
 //!   reset scheduling, poison/close bookkeeping, and in-place recovery rules.
+//!
+//! Native `async_env` transports provider calls to persistent workers and feeds their replies
+//! through that same state machine; admission and publication remain on the caller.
 //!
 //! This module keeps the public contract types. Public helpers live in
 //! sibling files and are re-exported here: `batch_space` holds the
@@ -33,12 +36,16 @@ use crate::{
     backend::{DType, TensorLike},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+mod async_env;
 mod autoreset;
 mod batch_space;
 mod batching;
 mod checker;
 mod validation;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use async_env::AsyncVectorEnv;
 pub use autoreset::SyncVectorEnv;
 pub use batch_space::BatchSpace;
 pub use batching::{batch_tensors, split_batched_tensor};

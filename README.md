@@ -234,7 +234,7 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 `NativeEnvCatalog::make_batch` returns optimized host batches for the original
 seven catalog environments and the six new toy/analytical tasks. They step every
 lane in one call and match their catalog vector workers bit for bit. The four
-optional Rapier physics environments support scalar and synchronous-vector host
+optional Rapier physics environments support scalar and sync/async vector host
 execution, but have no optimized batch or device-resident implementation. The
 original seven environments retain their resident implementations, which keep
 state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only).
@@ -294,8 +294,17 @@ Rust/dataset/PTY evidence is Linux-only.
 - Atari and upstream Box2D/MuJoCo environments are reachable only through the
   Python adapter. Native toy tasks use the Box encodings listed above and do not
   reproduce upstream Gymnasium observation or seeded-trajectory contracts.
-- Vector calls return synchronously; the catalog's Rapier vectors step their
-  worlds on host threads. Direct `gymnasium_rs.make` keeps its
+- Vectors default to synchronous execution; use Rust `AsyncVectorEnv` or
+  `gymnasium_rs.make_vec(..., vectorization_mode="async")` for one persistent
+  OS thread per native worker. Split-phase `step_async`/`step_wait` and
+  `reset_async`/`reset_wait` permit one pending call. Wait timeouts retain it for
+  a later wait; Python raises `multiprocessing.TimeoutError`. Native wait calls
+  release the GIL. `close()` and Drop join every thread; a provider stuck in a
+  call can block destruction indefinitely. Rust `close_timeout` bounds waiting,
+  retains unfinished workers, and leaves the vector closing. Async vectors are
+  unavailable on wasm32 and for resident/GPU batches. Opaque render values
+  cannot cross worker threads; normalized text, scenes and RGB are supported.
+  The catalog's synchronous Rapier vectors step their worlds on host threads. Direct `gymnasium_rs.make` keeps its
   existing unwrapped default; pass `order_enforce=True` to add Gymnasium's
   `OrderEnforcing`, and `disable_env_checker=False` to add its
   `PassiveEnvChecker`. Registered environments used through `gym.make` follow

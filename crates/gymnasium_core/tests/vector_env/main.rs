@@ -19,6 +19,8 @@
 // reached from modules via `use crate::...`.
 
 mod action_repeat;
+#[cfg(not(target_arch = "wasm32"))]
+mod async_env;
 mod autoreset;
 mod backend_failures;
 mod conformance;

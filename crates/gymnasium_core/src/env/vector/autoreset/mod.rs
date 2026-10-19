@@ -26,11 +26,11 @@ mod access;
 mod construction;
 mod params;
 mod reset;
-mod step;
+pub(super) mod step;
 mod threaded;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WorkerState {
+pub(super) enum WorkerState {
     NeedsReset,
     Ready,
     Done,
@@ -56,31 +56,31 @@ pub(crate) enum VectorResetPreparationPhase {
 /// close state is unknown.
 #[derive(Debug)]
 pub struct SyncVectorEnv<E: Env> {
-    envs: Vec<E>,
+    pub(super) envs: Vec<E>,
     action_space: E::ActionSpace,
     observation_space: E::ObservationSpace,
     batched_action_space: BatchSpace<E::ActionSpace>,
     batched_observation_space: BatchSpace<E::ObservationSpace>,
     auto_reset_mode: VectorAutoResetMode,
-    states: Vec<WorkerState>,
+    pub(super) states: Vec<WorkerState>,
     last_observations: Vec<Option<E::TensorLike>>,
     /// Which lanes the most recent successful [`VectorEnv::step`] autoreset (its
     /// `auto_reset_mask`), each cleared again once an explicit reset touches that lane. Backs
     /// [`SyncVectorEnv::autoreset_last_step`]/[`SyncVectorEnv::reset_checked`].
     autoreset_last_step: Vec<bool>,
-    poisoned: bool,
+    pub(super) poisoned: bool,
     close_attempted: Vec<bool>,
     /// Whether any lane has had a close attempted. `close_attempted` entries are
     /// only ever set, never cleared, so this monotone flag answers the
     /// "any close attempted" lifecycle guards without scanning every lane.
-    close_started: bool,
+    pub(super) close_started: bool,
     close_failed: bool,
     /// Step buffers kept between steps (see `step::StepScratch`).
     step_scratch: step::StepScratch<E>,
 }
 
 /// A typed refusal raised before any worker was touched: the aggregate is exactly as it was.
-fn refuse(
+pub(super) fn refuse(
     operation: VectorOperation,
     failed_worker: Option<usize>,
     source: GymnasiumError,
