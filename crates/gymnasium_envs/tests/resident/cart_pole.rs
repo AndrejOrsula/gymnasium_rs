@@ -1,7 +1,7 @@
 //! The `ResidentCartPole` multi-step wedge API end-to-end on every enabled CubeCL runtime:
 //! `reset` + `step_k` run a device-resident rollout (state never leaves the device between steps; physics, termination,
 //! reward and NextStep autoreset all on-device via an in-kernel PRNG) and return the whole
-//! K-step sequence with one batched read of its retained summary buffers.
+//! K-step sequence, with one batched read of its retained summary buffers per chunk of steps.
 
 use super::Rt;
 use cubecl::prelude::Runtime;
@@ -134,8 +134,9 @@ fn resident_step_k_collects_and_autoresets() {
         checked > 0,
         "should have verified at least one reset observation"
     );
+    let chunk = env.rollout_chunk_steps();
     println!(
-        "CartPole step_k: {k} steps x {n} lanes, {checked} on-device autoresets observed (one batched summary-buffer read)"
+        "CartPole step_k: {k} steps x {n} lanes, {checked} on-device autoresets observed (one batched summary-buffer read per {chunk} steps)"
     );
 }
 

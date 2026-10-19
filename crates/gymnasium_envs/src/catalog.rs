@@ -1,4 +1,4 @@
-//! Typed catalog over all Rust-native classic-control environments.
+//! Typed catalog over every Rust-native environment row.
 //!
 //! Discovery spans discrete and continuous action families. Construction stays
 //! statically typed through [`NativeEnvCatalog::make_discrete`] and

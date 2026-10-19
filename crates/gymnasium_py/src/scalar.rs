@@ -10,8 +10,8 @@ use std::marker::PhantomData;
 
 #[cfg(feature = "envs")]
 use gymnasium::{
-    Env, InfoValue,
-    envs::{AnyNativeFamilyEnv, catalog::NativeFamilyAction},
+    DynResetReturn, Env, GymnasiumResult, InfoValue,
+    envs::{AnyNativeFamilyEnv, catalog::NativeFamilyAction, classic_control::Observation},
 };
 use gymnasium::{EnvSpec, RenderMode};
 use pyo3::exceptions::PyRuntimeError;
@@ -338,7 +338,7 @@ impl PyNativeEnv {
             self.env_id = self.spec.id().to_string();
             return Ok(reset);
         }
-        self.inner.reset_py_with(py, &request)
+        self.inner.reset_unseeded_py(py, &request)
     }
 
     fn step(&mut self, py: Python<'_>, action: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -465,17 +465,34 @@ impl NativeEnv {
     }
 
     /// Reset, writing the request's `Dynamic` parameters, initial state and
-    /// tag for this reset onward.
+    /// tag for this reset onward. Touches no Python object.
     ///
     /// An empty request takes the plain reset path, so a caller that passes no
     /// reset arguments exercises exactly the code it did before.
-    fn reset_py_with(&mut self, py: Python<'_>, request: &ResetRequest) -> PyResult<Py<PyAny>> {
-        let reset = if request.is_empty() {
+    fn reset_native(
+        &mut self,
+        request: &ResetRequest,
+    ) -> GymnasiumResult<DynResetReturn<Observation>> {
+        if request.is_empty() {
             self.0.reset()
         } else {
             self.0.reset_with(request.options())
         }
-        .map_err(gymnasium_error_to_py)?;
+    }
+
+    /// [`Self::reset_native`] with the GIL held, as the seeded replacement transaction needs:
+    /// its conversion and cleanup ordering run inside one attached closure.
+    fn reset_py_with(&mut self, py: Python<'_>, request: &ResetRequest) -> PyResult<Py<PyAny>> {
+        let reset = self.reset_native(request).map_err(gymnasium_error_to_py)?;
+        reset_to_py(py, reset.observation, reset.info)
+    }
+
+    /// Unseeded reset: the request was parsed while attached, only the native reset runs
+    /// detached from the interpreter, and the output is converted after reattaching.
+    fn reset_unseeded_py(&mut self, py: Python<'_>, request: &ResetRequest) -> PyResult<Py<PyAny>> {
+        let reset = py
+            .detach(|| self.reset_native(request))
+            .map_err(gymnasium_error_to_py)?;
         reset_to_py(py, reset.observation, reset.info)
     }
 
@@ -488,7 +505,10 @@ impl NativeEnv {
                 continuous_action_from_py(action, env.action_space().shape())?,
             ),
         };
-        let step = self.0.step_action(action).map_err(gymnasium_error_to_py)?;
+        // The action is owned Rust data by now; only the native step runs detached.
+        let step = py
+            .detach(|| self.0.step_action(action))
+            .map_err(gymnasium_error_to_py)?;
         step_to_py(
             py,
             step.observation,

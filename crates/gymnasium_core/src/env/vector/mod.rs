@@ -11,9 +11,10 @@
 //!   worker-option validation, [`VectorResetReturn`]/[`VectorStepReturn`]
 //!   structural and producer validation, per-worker
 //!   [`VectorWorkerStep`] classification, and the vector worker/operation
-//!   error constructors. Every implementation (the sync wrapper here, native
-//!   catalog vectors, resident adapters) proves its returns through this one
-//!   owner.
+//!   error constructors. [`SyncVectorEnv`] and the vector wrappers prove
+//!   their returns through this one owner; other implementations, such as the
+//!   native catalog batches, build their returns directly, and
+//!   [`check_vector_env`] checks any implementation.
 //! - `autoreset` — the synchronous autoreset state machine:
 //!   [`SyncVectorEnv`]'s per-worker lifecycle states, next-step/same-step
 //!   reset scheduling, poison/close bookkeeping, and in-place recovery rules.

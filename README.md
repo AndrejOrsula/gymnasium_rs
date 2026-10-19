@@ -299,9 +299,10 @@ Rust/dataset/PTY evidence is Linux-only.
 - Rust Discrete spaces have shape `[1]`; Text is ASCII alphanumeric with
   `min_len >= 1`.
 - Rewards are f32 (Python vector rewards are float32). `NativeEnv` and
-  `NativeVectorEnv` stay on their creating thread, hold the GIL while stepping and
-  cannot be pickled. Each Python conversion is capped at 1,000,000 elements
-  (rustdoc documents the budgets); the caps bound conversion work, not
+  `NativeVectorEnv` stay on their creating thread and cannot be pickled. Native
+  steps and resets release the GIL, except a seeded scalar reset, which
+  replaces the environment. Each Python conversion is capped at 1,000,000
+  elements (rustdoc documents the budgets); the caps bound conversion work, not
   provider-side peak memory.
 - `rgb_array` frames are rasterized scenes, not Gymnasium's pygame pixels.
 - Native options intentionally differ from references: no CartPole

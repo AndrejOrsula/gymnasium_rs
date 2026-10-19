@@ -4,7 +4,8 @@
 use gymnasium_core::{
     BatchSpace, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, MutationDisposition,
     RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorOperation, VectorResetOptions,
-    VectorResetReturn, VectorStepReturn, batch_tensors,
+    VectorResetReturn, VectorStepReturn,
+    backend::TensorLike,
     space::{BoxSpace, DiscreteSpace, Space},
     split_batched_tensor,
 };
@@ -15,12 +16,15 @@ use super::super::cart_pole::{
     validate_cart_pole_config,
 };
 use super::super::resident::{catch_provider_panic, validate_launch_elements};
-use super::super::{DiscreteAction, Observation, observation, seeded_rng};
+use super::super::{DiscreteAction, Observation, seeded_rng, write_f64_observation};
 #[cfg(feature = "cubecl-cpu")]
 use super::physics::CpuPhysics;
 #[cfg(feature = "cubecl-wgpu")]
 use super::physics::WgpuPhysics;
 use super::physics::{CartPolePhysics, validate_physics_output};
+
+/// CartPole observation width: `[x, x_dot, theta, theta_dot]`.
+const OBS_DIM: usize = 4;
 
 fn host_step_error(source: GymnasiumError) -> GymnasiumError {
     // The provider may have launched, mutated its own state, or queued device work
@@ -236,8 +240,20 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
             .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
-    fn obs_of(state: CartPoleState) -> GymnasiumResult<Observation> {
-        observation([state.x, state.x_dot, state.theta, state.theta_dot])
+    /// `state`'s observation row, narrowed exactly as the scalar environment's observation is.
+    fn obs_row(state: CartPoleState) -> [f32; OBS_DIM] {
+        let mut row = [0.0; OBS_DIM];
+        write_f64_observation(
+            &mut row,
+            [state.x, state.x_dot, state.theta, state.theta_dot],
+        );
+        row
+    }
+
+    /// The `[num_envs, OBS_DIM]` batch over lane-major `rows`: the tensor stacking one
+    /// observation per lane produces, built without a per-lane allocation or a stacking copy.
+    fn obs_batch(num_envs: usize, rows: Vec<f32>) -> GymnasiumResult<Observation> {
+        TensorLike::from_shape_vec(&[num_envs, OBS_DIM], rows)
     }
 
     #[cfg(test)]
@@ -319,7 +335,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
             });
         }
         let mut infos = Vec::with_capacity(self.num_envs());
-        let mut observations = Vec::with_capacity(self.num_envs());
+        let mut observations = Vec::with_capacity(self.num_envs() * OBS_DIM);
 
         for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
             if should_reset {
@@ -328,7 +344,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                 self.done[worker_index] = false;
                 self.steps_beyond_terminated[worker_index] = None;
                 infos.push(Some(Info::new()));
-                observations.push(Self::obs_of(state)?);
+                observations.extend_from_slice(&Self::obs_row(state));
             } else {
                 let state = self.states[worker_index].ok_or_else(|| {
                     GymnasiumError::EnvLifecycleError(format!(
@@ -336,12 +352,12 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                     ))
                 })?;
                 infos.push(None);
-                observations.push(Self::obs_of(state)?);
+                observations.extend_from_slice(&Self::obs_row(state));
             }
         }
 
         Ok(VectorResetReturn {
-            observations: batch_tensors::<f32, Observation>(observations.iter())?,
+            observations: Self::obs_batch(self.num_envs(), observations)?,
             infos: VectorInfo::from_optional_infos(self.num_envs(), infos)?,
             reset_mask,
         })
@@ -429,7 +445,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
         let post_provider_result = catch_provider_panic(
             "CartPole host post-provider orchestration",
             || {
-                let mut observations = Vec::with_capacity(num_envs);
+                let mut observations = Vec::with_capacity(num_envs * OBS_DIM);
                 let mut infos = Vec::with_capacity(num_envs);
                 let mut final_infos = Vec::with_capacity(num_envs);
                 let mut rewards = Vec::with_capacity(num_envs);
@@ -450,8 +466,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                                 self.states[worker_index] = Some(state);
                                 self.done[worker_index] = false;
                                 self.steps_beyond_terminated[worker_index] = None;
-                                let obs = Self::obs_of(state)?;
-                                observations.push(obs);
+                                observations.extend_from_slice(&Self::obs_row(state));
                                 infos.push(Some(Info::new()));
                                 final_infos.push(None);
                                 rewards.push(0.0);
@@ -489,7 +504,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                         &mut self.steps_beyond_terminated[worker_index],
                         terminated,
                     );
-                    let next_obs = Self::obs_of(next)?;
+                    let next_obs = Self::obs_row(next);
                     self.states[worker_index] = Some(next);
 
                     rewards.push(reward);
@@ -501,7 +516,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                         final_infos.push(Some(Info::new()));
                         match self.auto_reset_mode {
                             VectorAutoResetMode::NextStep | VectorAutoResetMode::Disabled => {
-                                observations.push(next_obs);
+                                observations.extend_from_slice(&next_obs);
                                 infos.push(Some(Info::new()));
                                 self.done[worker_index] = true;
                             }
@@ -515,13 +530,13 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                                 self.states[worker_index] = Some(state);
                                 self.done[worker_index] = false;
                                 self.steps_beyond_terminated[worker_index] = None;
-                                observations.push(Self::obs_of(state)?);
+                                observations.extend_from_slice(&Self::obs_row(state));
                                 infos.push(Some(Info::new()));
                                 auto_reset_mask[worker_index] = true;
                             }
                         }
                     } else {
-                        observations.push(next_obs);
+                        observations.extend_from_slice(&next_obs);
                         infos.push(Some(Info::new()));
                         final_infos.push(None);
                     }
@@ -532,19 +547,23 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                 let has_final = final_observation_mask.iter().any(|value| *value);
                 let final_observations = if has_final {
                     let final_observation_values = final_observation_values.as_ref();
-                    Some(batch_tensors::<f32, Observation>((0..num_envs).map(
-                        |worker_index| {
+                    let mut final_rows = Vec::with_capacity(observations.len());
+                    for (worker_index, primary) in
+                        observations.as_chunks::<OBS_DIM>().0.iter().enumerate()
+                    {
+                        final_rows.extend_from_slice(
                             final_observation_values
                                 .and_then(|values| values[worker_index].as_ref())
-                                .unwrap_or(&observations[worker_index])
-                        },
-                    ))?)
+                                .unwrap_or(primary),
+                        );
+                    }
+                    Some(Self::obs_batch(num_envs, final_rows)?)
                 } else {
                     None
                 };
 
                 Ok(VectorStepReturn {
-                    observations: batch_tensors::<f32, Observation>(observations.iter())?,
+                    observations: Self::obs_batch(num_envs, observations)?,
                     rewards,
                     terminations,
                     truncations,

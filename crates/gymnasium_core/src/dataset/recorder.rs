@@ -926,6 +926,18 @@ fn empty_episode_logical_bytes<O, A, R>(reset: &ResetRecord<O>) -> usize {
     size_of::<Episode<O, A, R>>().saturating_add(reset_record_logical_bytes(reset))
 }
 
+/// A batch's deterministic logical bytes: every episode under the accounting the active-episode
+/// byte budget uses (record headers, tensor shapes and values, info payloads; allocator capacity
+/// and the shared metadata excluded). The threaded writer charges its queue with this value.
+pub(super) fn batch_logical_bytes<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> usize {
+    batch.episodes.iter().fold(0, |total, episode| {
+        episode.transitions.iter().fold(
+            total.saturating_add(empty_episode_logical_bytes::<O, A, R>(&episode.reset)),
+            |total, transition| total.saturating_add(transition_logical_bytes(transition)),
+        )
+    })
+}
+
 fn transition_logical_bytes<O, A, R>(transition: &Transition<O, A, R>) -> usize {
     size_of::<Transition<O, A, R>>()
         .saturating_add(tensor_logical_bytes(&transition.action))

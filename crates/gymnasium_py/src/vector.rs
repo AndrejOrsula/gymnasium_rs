@@ -304,9 +304,10 @@ impl NativeVecEnv {
         if let Some(worker_options) = worker_options {
             options = options.with_worker_options(worker_options);
         }
-        let (observations, infos, _) = self
-            .0
-            .reset(options)
+        // Every Python argument is parsed into owned options above; only the native reset runs
+        // detached from the interpreter.
+        let (observations, infos, _) = py
+            .detach(|| self.0.reset(options))
             .map_err(gymnasium_error_to_py)?
             .into_parts();
         vector_reset_to_py(py, observations, infos)
@@ -317,7 +318,10 @@ impl NativeVecEnv {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let actions = discrete_actions_from_py(actions, env.num_envs())?;
                 let actions = batched_discrete_actions(actions, env.num_envs())?;
-                let step = env.step(actions).map_err(gymnasium_error_to_py)?;
+                // The actions are owned Rust data by now; only the native step runs detached.
+                let step = py
+                    .detach(|| env.step(actions))
+                    .map_err(gymnasium_error_to_py)?;
                 vector_step_to_py(py, step, env.num_envs())
             }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
@@ -327,7 +331,9 @@ impl NativeVecEnv {
                 let action_shape = env.action_space().shape();
                 let actions = continuous_actions_from_py(actions, num_envs, action_shape)?;
                 let actions = batched_continuous_actions(actions, num_envs, action_shape)?;
-                let step = env.step(actions).map_err(gymnasium_error_to_py)?;
+                let step = py
+                    .detach(|| env.step(actions))
+                    .map_err(gymnasium_error_to_py)?;
                 vector_step_to_py(py, step, num_envs)
             }
         }

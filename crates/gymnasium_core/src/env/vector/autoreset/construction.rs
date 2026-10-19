@@ -1,6 +1,7 @@
 //! Worker assembly: the construction guard that closes acquired workers when construction fails,
 //! and the shared-space derivation construction and space refresh both prove.
 
+use super::step::StepScratch;
 use super::{BatchSpace, SyncVectorEnv, VectorAutoResetMode, WorkerState, vector_operation_error};
 use crate::env::Env;
 use crate::{
@@ -223,6 +224,7 @@ where
             close_attempted: vec![false; num_envs],
             close_started: false,
             close_failed: false,
+            step_scratch: StepScratch::default(),
         })
     }
 

@@ -29,7 +29,7 @@ cargo run --locked -p gymnasium_sys --example generate_registration --features p
 env GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test --locked -p gymnasium_sys --features python
 ```
 
-Both entries run the same checks:
+Both entries run the same provenance checks:
 
 1. Exact generator revision: the resolved revision must equal the committed pin, and a dirty checkout resolves to its fingerprinted identity.
 1. Exact installed Gymnasium package and report version.

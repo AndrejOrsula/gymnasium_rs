@@ -8,7 +8,7 @@ use super::{
     VectorStepReturn, WorkerState, batch_tensors, refuse, split_batched_tensor,
     vector_operation_error,
 };
-use crate::env::{Env, ResetReturn};
+use crate::env::{Env, ResetReturn, StepReturn};
 use crate::{
     EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, Space,
     VectorOperation,
@@ -27,25 +27,99 @@ struct StepBatch<E: Env> {
     auto_reset_mask: Vec<bool>,
     final_observation_mask: Vec<bool>,
     any_final_observation: bool,
-    final_observation_values: Option<Vec<Option<E::TensorLike>>>,
+    /// Same-step terminal observations by worker: empty until the first worker ends under
+    /// same-step autoreset, then one slot per worker.
+    final_observation_values: Vec<Option<E::TensorLike>>,
     committed_workers: Vec<usize>,
 }
 
+/// One worker's step as the shared step loop receives it, in worker order.
+pub(super) enum WorkerStep<E: Env> {
+    /// Run the worker's step on the calling thread when the loop reaches it. A worker pending
+    /// its next-step reset ignores this action, as the serial loop always has.
+    Pending(E::ActionTensorLike),
+    /// The worker's step already ran ahead of the loop (`SyncVectorEnv::step_threaded`); the loop
+    /// consumes its result exactly where it would have run the step.
+    Ran(Result<StepReturn<E>>),
+    /// The worker's step never ran: an earlier worker's step was refused before any inner step
+    /// ran, and the loop stops at that earlier worker before reaching this one.
+    NotRun,
+}
+
 impl<E: Env> StepBatch<E> {
-    fn new(num_envs: usize) -> Self {
+    /// A batch for `num_envs` workers that reuses `scratch`'s buffers; the buffers handed to the
+    /// caller on publication are allocated afresh.
+    fn new(scratch: StepScratch<E>, num_envs: usize) -> Self {
+        let StepScratch {
+            mut observations,
+            mut infos,
+            mut final_infos,
+            mut final_observation_values,
+            mut committed_workers,
+        } = scratch;
+        observations.clear();
+        observations.reserve(num_envs);
+        infos.clear();
+        infos.resize_with(num_envs, || None);
+        final_infos.clear();
+        final_infos.resize_with(num_envs, || None);
+        final_observation_values.clear();
+        committed_workers.clear();
+        committed_workers.reserve(num_envs);
         Self {
-            observations: Vec::with_capacity(num_envs),
-            infos: (0..num_envs).map(|_| None).collect(),
-            final_infos: (0..num_envs).map(|_| None).collect(),
+            observations,
+            infos,
+            final_infos,
             rewards: Vec::with_capacity(num_envs),
             terminations: Vec::with_capacity(num_envs),
             truncations: Vec::with_capacity(num_envs),
             auto_reset_mask: vec![false; num_envs],
             final_observation_mask: vec![false; num_envs],
             any_final_observation: false,
-            final_observation_values: None,
-            committed_workers: Vec::with_capacity(num_envs),
+            final_observation_values,
+            committed_workers,
         }
+    }
+}
+
+/// The buffers of a [`StepBatch`] that publication does not hand to the caller, kept by the
+/// vector between steps so that a steady-state step does not allocate them again. Every buffer
+/// is empty between steps; a failed step drops them, and the next step allocates them anew.
+pub(super) struct StepScratch<E: Env> {
+    observations: Vec<E::TensorLike>,
+    infos: Vec<Option<E::InfoType>>,
+    final_infos: Vec<Option<E::InfoType>>,
+    final_observation_values: Vec<Option<E::TensorLike>>,
+    committed_workers: Vec<usize>,
+}
+
+impl<E: Env> Default for StepScratch<E> {
+    fn default() -> Self {
+        Self {
+            observations: Vec::new(),
+            infos: Vec::new(),
+            final_infos: Vec::new(),
+            final_observation_values: Vec::new(),
+            committed_workers: Vec::new(),
+        }
+    }
+}
+
+impl<E: Env> std::fmt::Debug for StepScratch<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepScratch")
+            .field("observations_capacity", &self.observations.capacity())
+            .field("infos_capacity", &self.infos.capacity())
+            .field("final_infos_capacity", &self.final_infos.capacity())
+            .field(
+                "final_observation_values_capacity",
+                &self.final_observation_values.capacity(),
+            )
+            .field(
+                "committed_workers_capacity",
+                &self.committed_workers.capacity(),
+            )
+            .finish()
     }
 }
 
@@ -82,7 +156,10 @@ where
 
     /// Refuse a step that cannot run on every worker, then split the batched actions per worker.
     /// Nothing has been touched when this fails.
-    fn admit_step(&self, actions: &E::ActionTensorLike) -> Result<Vec<E::ActionTensorLike>>
+    pub(super) fn admit_step(
+        &self,
+        actions: &E::ActionTensorLike,
+    ) -> Result<Vec<E::ActionTensorLike>>
     where
         E: Env<InfoType = Info>,
     {
@@ -154,7 +231,7 @@ where
 
     /// Prepare one candidate per worker that ended on an earlier step, in worker order, before any
     /// worker is touched. Nothing has been touched when this fails.
-    fn prepare_next_step_resets<P, F>(&self, prepare: &mut F) -> Result<Vec<P>>
+    pub(super) fn prepare_next_step_resets<P, F>(&self, prepare: &mut F) -> Result<Vec<P>>
     where
         E: Env<InfoType = Info>,
         F: FnMut(&[E], &[usize], VectorResetPreparationPhase) -> Result<Vec<P>>,
@@ -303,7 +380,7 @@ where
         &mut self,
         actions: E::ActionTensorLike,
         mut prepare: F,
-        mut commit: C,
+        commit: C,
     ) -> Result<VectorStepReturn<Self>>
     where
         E: Env<InfoType = Info>,
@@ -312,12 +389,35 @@ where
     {
         let actions = self.admit_step(&actions)?;
         let next_prepared = self.prepare_next_step_resets(&mut prepare)?;
+        self.step_workers(
+            actions.into_iter().map(WorkerStep::Pending),
+            &next_prepared,
+            prepare,
+            commit,
+        )
+    }
 
+    /// The step loop shared by the serial and threaded paths: visit every worker in order,
+    /// resetting a worker pending its next-step reset, otherwise taking its step (running it
+    /// now when it is still [`WorkerStep::Pending`]) and, under same-step autoreset, resetting
+    /// it once it ends; then publish. The first failure in worker order stops the loop.
+    pub(super) fn step_workers<P, F, C>(
+        &mut self,
+        steps: impl IntoIterator<Item = WorkerStep<E>>,
+        next_prepared: &[P],
+        mut prepare: F,
+        mut commit: C,
+    ) -> Result<VectorStepReturn<Self>>
+    where
+        E: Env<InfoType = Info>,
+        F: FnMut(&[E], &[usize], VectorResetPreparationPhase) -> Result<Vec<P>>,
+        C: FnMut(usize, &mut E, &P) -> Result<bool>,
+    {
         let num_envs = self.num_envs();
-        let mut batch = StepBatch::<E>::new(num_envs);
+        let mut batch = StepBatch::<E>::new(std::mem::take(&mut self.step_scratch), num_envs);
         let mut next_cursor = 0_usize;
 
-        for (worker_index, action) in actions.into_iter().enumerate() {
+        for (worker_index, worker_step) in steps.into_iter().enumerate() {
             match self.states[worker_index] {
                 WorkerState::NeedsReset => {
                     return Err(GymnasiumError::EnvLifecycleError(format!(
@@ -361,9 +461,18 @@ where
                     }
                 },
                 WorkerState::Ready => {
-                    let step = match catch_provider_call(EnvironmentOperation::Step, || {
-                        self.envs[worker_index].step(action)
-                    }) {
+                    let step = match worker_step {
+                        WorkerStep::Pending(action) => {
+                            catch_provider_call(EnvironmentOperation::Step, || {
+                                self.envs[worker_index].step(action)
+                            })
+                        }
+                        WorkerStep::Ran(result) => result,
+                        WorkerStep::NotRun => Err(GymnasiumError::EnvLifecycleError(format!(
+                            "Vector worker {worker_index} step was not run"
+                        ))),
+                    };
+                    let step = match step {
                         Ok(step) => step,
                         Err(source) => {
                             return Err(self.poison(
@@ -393,11 +502,13 @@ where
                             }
                             VectorAutoResetMode::SameStep => {
                                 batch.final_infos[worker_index] = Some(step.info);
-                                let final_observations =
-                                    batch.final_observation_values.get_or_insert_with(|| {
-                                        (0..num_envs).map(|_| None).collect::<Vec<_>>()
-                                    });
-                                final_observations[worker_index] = Some(step.observation);
+                                if batch.final_observation_values.is_empty() {
+                                    batch
+                                        .final_observation_values
+                                        .resize_with(num_envs, || None);
+                                }
+                                batch.final_observation_values[worker_index] =
+                                    Some(step.observation);
 
                                 let reset = self.same_step_reset(
                                     worker_index,
@@ -430,17 +541,17 @@ where
         E: Env<InfoType = Info>,
     {
         let StepBatch {
-            observations,
-            infos,
-            final_infos,
+            mut observations,
+            mut infos,
+            mut final_infos,
             rewards,
             terminations,
             truncations,
             auto_reset_mask,
             final_observation_mask,
             any_final_observation,
-            final_observation_values,
-            committed_workers,
+            mut final_observation_values,
+            mut committed_workers,
         } = batch;
         let num_envs = self.num_envs();
 
@@ -457,11 +568,11 @@ where
             }
         };
         let final_observations = if any_final_observation {
-            let final_observation_values = final_observation_values.as_ref();
             match catch_provider_call(EnvironmentOperation::Step, || {
                 batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
                     final_observation_values
-                        .and_then(|values| values[worker_index].as_ref())
+                        .get(worker_index)
+                        .and_then(Option::as_ref)
                         .unwrap_or(&observations[worker_index])
                 }))
             }) {
@@ -478,7 +589,7 @@ where
             None
         };
 
-        let infos = match VectorInfo::from_optional_infos(num_envs, infos) {
+        let vector_infos = match VectorInfo::from_optional_infos(num_envs, infos.drain(..)) {
             Ok(infos) => infos,
             Err(source) => {
                 return Err(self.poison_unpublished(
@@ -488,38 +599,48 @@ where
                 ));
             }
         };
-        let final_infos = match VectorInfo::from_optional_infos(num_envs, final_infos) {
-            Ok(infos) => infos,
-            Err(source) => {
-                return Err(self.poison_unpublished(
-                    VectorOperation::Step,
-                    committed_workers,
-                    source,
-                ));
-            }
-        };
+        let vector_final_infos =
+            match VectorInfo::from_optional_infos(num_envs, final_infos.drain(..)) {
+                Ok(infos) => infos,
+                Err(source) => {
+                    return Err(self.poison_unpublished(
+                        VectorOperation::Step,
+                        committed_workers,
+                        source,
+                    ));
+                }
+            };
 
         let step_return = VectorStepReturn {
             observations: batched_observations,
             rewards,
             terminations,
             truncations,
-            infos,
+            infos: vector_infos,
             auto_reset_mask,
             final_observation_mask,
             final_observations,
-            final_infos,
+            final_infos: vector_final_infos,
         };
         if let Err(source) = catch_provider_call(EnvironmentOperation::Step, || {
             step_return.validate_for(self)
         }) {
             return Err(self.poison_unpublished(VectorOperation::Step, committed_workers, source));
         }
-        for (worker_index, observation) in observations.into_iter().enumerate() {
+        for (worker_index, observation) in observations.drain(..).enumerate() {
             self.last_observations[worker_index] = Some(observation);
         }
         self.autoreset_last_step
             .copy_from_slice(&step_return.auto_reset_mask);
+        final_observation_values.clear();
+        committed_workers.clear();
+        self.step_scratch = StepScratch {
+            observations,
+            infos,
+            final_infos,
+            final_observation_values,
+            committed_workers,
+        };
         Ok(step_return)
     }
 }

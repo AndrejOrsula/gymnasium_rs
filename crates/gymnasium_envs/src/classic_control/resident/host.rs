@@ -17,6 +17,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::runtime::catch_provider_panic;
 
+#[cfg(test)]
+thread_local! {
+    static PROVIDER_READS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Count one provider read (one host synchronization) on this thread. Test-only evidence for the
+/// number of synchronizations an operation pays; production builds compile it away.
+fn record_provider_read() {
+    #[cfg(test)]
+    PROVIDER_READS.with(|count| count.set(count.get() + 1));
+}
+
+/// Provider reads requested from this thread through this module's read doors.
+#[cfg(test)]
+pub(crate) fn provider_read_count() -> usize {
+    PROVIDER_READS.with(core::cell::Cell::get)
+}
+
 fn provider_read_error<R: CubeClBackend, E: Display>(label: &str, error: E) -> GymnasiumError {
     GymnasiumError::DependencyError(format!("{} {label} read failed: {error}", R::LABEL))
 }
@@ -56,6 +74,7 @@ pub(crate) fn read_device_values<R: CubeClBackend, T: CubeElement>(
     label: &str,
 ) -> GymnasiumResult<Vec<T>> {
     let expected_bytes = expected_byte_len::<T>(expected_len, label)?;
+    record_provider_read();
     catch_provider_panic(label, || {
         let bytes = client
             .read_one(handle)
@@ -105,6 +124,7 @@ pub(crate) fn read_device_bytes_batch<R: CubeClBackend>(
     if reads.is_empty() {
         return Ok(Vec::new());
     }
+    record_provider_read();
     catch_provider_panic(label, || {
         let (handles, extents): (Vec<_>, Vec<_>) = reads
             .into_iter()
@@ -297,6 +317,7 @@ pub(crate) async fn read_device_values_async<R: CubeClBackend, T: CubeElement>(
     provider_failed: Arc<AtomicBool>,
 ) -> GymnasiumResult<Vec<T>> {
     let expected_bytes = expected_byte_len::<T>(expected_len, label)?;
+    record_provider_read();
 
     let owned_client = client.clone();
     let provider_label = label;

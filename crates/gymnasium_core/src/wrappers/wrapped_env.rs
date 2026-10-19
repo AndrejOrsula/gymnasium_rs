@@ -13,11 +13,13 @@ use crate::{
 };
 
 /// Implementation of a wrapped [`Env`] with ordered sequence of [`Wrapper`] instances.
+///
+/// Stored wrappers must be `Send`; they need not be `Sync`.
 pub struct WrappedEnv<E: Env> {
     /// Inner [`Env`] instance.
     env: E,
     /// Ordered collection of [`Wrapper`] instances that are applied in sequence.
-    wrappers: Vec<Box<dyn Wrapper<E>>>,
+    wrappers: Vec<Box<dyn Wrapper<E> + Send>>,
     action_space: E::ActionSpace,
     observation_space: E::ObservationSpace,
     lifecycle: StackLifecycle,
@@ -84,7 +86,7 @@ impl<E: Env> WrappedEnv<E> {
         self.lifecycle.disposition()
     }
 
-    fn try_add_wrapper_inner(&mut self, wrapper: impl Wrapper<E> + 'static) -> Result<()> {
+    fn try_add_wrapper_inner(&mut self, wrapper: impl Wrapper<E> + Send + 'static) -> Result<()> {
         if self.lifecycle.close_started() {
             return Err(GymnasiumError::EnvLifecycleError(
                 "add_wrapper called after close".to_string(),
@@ -121,7 +123,7 @@ impl<E: Env> WrappedEnv<E> {
     /// Returns [`GymnasiumError::EnvLifecycleError`] if close has started or a
     /// prior lifecycle operation left the provider state unknown (see
     /// [`Self::disposition`]).
-    pub fn try_add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) -> Result<()> {
+    pub fn try_add_wrapper(&mut self, wrapper: impl Wrapper<E> + Send + 'static) -> Result<()> {
         self.try_add_wrapper_inner(wrapper)
     }
 
@@ -135,7 +137,7 @@ impl<E: Env> WrappedEnv<E> {
     ///
     /// Panics if close has started or a prior lifecycle operation left the provider state
     /// unknown. Use [`Self::try_add_wrapper`] when the failure must be handled as a result.
-    pub fn add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) {
+    pub fn add_wrapper(&mut self, wrapper: impl Wrapper<E> + Send + 'static) {
         self.try_add_wrapper(wrapper)
             .expect("WrappedEnv::add_wrapper called on a closed or unknown provider");
     }
@@ -146,7 +148,7 @@ impl<E: Env> WrappedEnv<E> {
     ///
     /// Panics under the same conditions as [`Self::add_wrapper`]; use
     /// [`Self::try_add_wrapper`] when the failure must be handled as a result.
-    pub fn add_wrappers(&mut self, wrappers: Vec<impl Wrapper<E> + 'static>) {
+    pub fn add_wrappers(&mut self, wrappers: Vec<impl Wrapper<E> + Send + 'static>) {
         for wrapper in wrappers {
             self.add_wrapper(wrapper);
         }
@@ -159,7 +161,7 @@ impl<E: Env> WrappedEnv<E> {
     /// Panics under the same conditions as [`Self::add_wrapper`]; use
     /// [`Self::try_add_wrapper`] when the failure must be handled as a result.
     #[must_use]
-    pub fn with_wrapper(mut self, wrapper: impl Wrapper<E> + 'static) -> Self {
+    pub fn with_wrapper(mut self, wrapper: impl Wrapper<E> + Send + 'static) -> Self {
         self.add_wrapper(wrapper);
         self
     }
@@ -171,7 +173,7 @@ impl<E: Env> WrappedEnv<E> {
     /// Panics under the same conditions as [`Self::add_wrapper`]; use
     /// [`Self::try_add_wrapper`] when the failure must be handled as a result.
     #[must_use]
-    pub fn with_wrappers(mut self, wrappers: Vec<impl Wrapper<E> + 'static>) -> Self {
+    pub fn with_wrappers(mut self, wrappers: Vec<impl Wrapper<E> + Send + 'static>) -> Self {
         self.add_wrappers(wrappers);
         self
     }
@@ -201,24 +203,40 @@ impl<E: Env> WrappedEnv<E> {
     /// [`GymnasiumError::ValueError`]), is wrapped with
     /// [`MutationDisposition::ProviderUnknown`] and requires a reset.
     pub fn step(&mut self, action: E::ActionTensorLike) -> Result<StepReturn<E>> {
+        let action = self.begin_step(action)?;
+        let inner = catch_provider_call(EnvironmentOperation::Step, || self.env.step(action));
+        self.finish_step(inner)
+    }
+
+    /// The part of [`Self::step`] before the inner call: the lifecycle check, then every
+    /// wrapper's action and pre-step hooks. Returns the action the inner environment receives.
+    ///
+    /// [`Self::step`] is this, the inner [`Env::step`] under [`catch_provider_call`], then
+    /// [`Self::finish_step`], all on one thread. A vector whose inner environments are `Send`
+    /// may run the inner calls of several stacks on other threads between the two halves, while
+    /// every hook stays on the calling thread (`SyncVectorEnv::step_threaded`).
+    pub(crate) fn begin_step(
+        &mut self,
+        action: E::ActionTensorLike,
+    ) -> Result<E::ActionTensorLike> {
         self.lifecycle.ensure(EnvironmentOperation::Step)?;
-        let mut inner_refused = false;
+        let mut refused = false;
         match catch_provider_call(EnvironmentOperation::Step, || {
-            self.step_inner(action, &mut inner_refused)
+            self.wrap_step_action(action, &mut refused)
         }) {
-            Ok(step_return) => Ok(step_return),
-            // The environment or an action hook refused the step and says nothing changed; the
-            // pre-step hooks only validate, so the stack is as healthy as before.
-            Err(source) if inner_refused => Err(source),
+            Ok(action) => Ok(action),
+            // An action or pre-step hook refused the step and says nothing changed; the hooks
+            // that already ran only validate, so the stack is as healthy as before.
+            Err(source) if refused => Err(source),
             Err(source) => self.lifecycle.fail(EnvironmentOperation::Step, source),
         }
     }
 
-    fn step_inner(
+    fn wrap_step_action(
         &mut self,
         mut action: E::ActionTensorLike,
-        inner_refused: &mut bool,
-    ) -> Result<StepReturn<E>> {
+        refused: &mut bool,
+    ) -> Result<E::ActionTensorLike> {
         // The last-added wrapper faces the caller: its action space is the one published, so the
         // action passes through the wrappers from the outermost inward, as nested Gymnasium
         // wrappers would transform it. Outputs then travel back out from the innermost.
@@ -227,7 +245,7 @@ impl<E: Env> WrappedEnv<E> {
         // the inner step never ran, and the hooks that already ran only validate (see
         // `Wrapper::pre_step`).
         let mut refuse = |error: GymnasiumError| {
-            *inner_refused = reports_unchanged(&error);
+            *refused = reports_unchanged(&error);
             error
         };
         for wrapper in self.wrappers.iter_mut().rev() {
@@ -236,11 +254,33 @@ impl<E: Env> WrappedEnv<E> {
                 .map_err(|error| refuse(action_hook_error(error)))?;
             wrapper.pre_step(&self.env).map_err(&mut refuse)?;
         }
+        Ok(action)
+    }
 
-        let mut step_return = self.env.step(action).inspect_err(|error| {
-            *inner_refused = reports_unchanged(error);
-        })?;
+    /// The inner environment, for a vector that runs the inner call of [`Self::step`] between
+    /// [`Self::begin_step`] and [`Self::finish_step`].
+    pub(crate) const fn inner_mut_for_step(&mut self) -> &mut E {
+        &mut self.env
+    }
 
+    /// The part of [`Self::step`] after the inner call: `inner` is the inner [`Env::step`]'s
+    /// result under [`catch_provider_call`]. An inner refusal reporting
+    /// [`MutationDisposition::Unchanged`] is returned as-is; otherwise every wrapper's post-step
+    /// and output hooks run, innermost first, and any failure requires a reset.
+    pub(crate) fn finish_step(&mut self, inner: Result<StepReturn<E>>) -> Result<StepReturn<E>> {
+        let result = match inner {
+            Ok(step_return) => catch_provider_call(EnvironmentOperation::Step, || {
+                self.wrap_step_outputs(step_return)
+            }),
+            // The environment refused the step and says nothing changed; the pre-step hooks only
+            // validate, so the stack is as healthy as before.
+            Err(source) if reports_unchanged(&source) => return Err(source),
+            Err(source) => Err(source),
+        };
+        result.or_else(|source| self.lifecycle.fail(EnvironmentOperation::Step, source))
+    }
+
+    fn wrap_step_outputs(&mut self, mut step_return: StepReturn<E>) -> Result<StepReturn<E>> {
         for wrapper in &mut self.wrappers {
             wrapper.post_step(&self.env)?;
             wrapper.wrap_step_return(&self.env, &mut step_return)?;
@@ -248,7 +288,6 @@ impl<E: Env> WrappedEnv<E> {
             wrapper.wrap_reward(&self.env, &mut step_return.reward)?;
             wrapper.wrap_info(&self.env, &mut step_return.info)?;
         }
-
         Ok(step_return)
     }
 

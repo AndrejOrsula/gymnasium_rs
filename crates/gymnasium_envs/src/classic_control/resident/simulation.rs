@@ -43,11 +43,12 @@ pub(crate) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
 
 /// The device buffers one on-device autoreset step reads and writes, handed to an env's launch
 /// closure by [`ResidentCore::step`]. The three `in` handles are clones of the resident state the
-/// core holds; the three `out_*` handles are the fresh per-step outputs the core allocates and
-/// then commits (`out_state`→state, `out_terminated`→done). An env's closure passes these to its
-/// own `#[cube(launch)]` kernel alongside the action handle, so ONLY the kernel call stays
-/// per-env; the buffer alloc / grid dimensioning / state commit / [`DeviceStep`] assembly are
-/// shared.
+/// core holds; the three `out_*` handles are the per-step outputs the core provides and then
+/// commits (`out_state`→state, `out_terminated`→done). `out_state` may be the state buffer the
+/// previous step consumed (see [`ResidentCore::step`]); the other two are fresh. An env's
+/// closure passes these to its own `#[cube(launch)]` kernel alongside the action handle, so ONLY
+/// the kernel call stays per-env; the buffer alloc / grid dimensioning / state commit /
+/// [`DeviceStep`] assembly are shared.
 ///
 /// # Binding budget
 ///
@@ -79,7 +80,8 @@ pub(crate) struct StepBuffers {
     pub params: Handle,
     /// Element count of [`Self::params`], `N · param_count`.
     pub params_len: usize,
-    /// `[N·state_dim]` fresh packed state this step writes (becomes the next `state`).
+    /// `[N·state_dim]` packed state this step writes (becomes the next `state`). Never the same
+    /// buffer as [`Self::in_state`], and never a buffer anything outside the core still holds.
     pub out_state: Handle,
     /// `[N]` this step's termination flags (becomes the next `done`).
     pub out_terminated: Handle,
@@ -244,8 +246,13 @@ pub(crate) struct ResidentCore<R: CubeClBackend> {
     /// Per-lane packed-state width (`OBS_DIM` for the pixel envs, `2` for the continuous envs):
     /// the state buffer is `[N·state_dim]` lane-major.
     state_dim: usize,
-    /// Packed `[N·state_dim]` lane-major resident state (reassigned to each step's fresh output).
+    /// Packed `[N·state_dim]` lane-major resident state (reassigned to each step's output).
     pub state: Handle,
+    /// The state buffer the previous step consumed, kept so the next step can write into it
+    /// instead of allocating (see [`Self::step`]). It is reused only while this core is its sole
+    /// owner; any other holder, such as a rollout's retained observation, makes the next step
+    /// allocate a fresh output and leaves this buffer's contents untouched.
+    spare_state: Option<Handle>,
     /// `[N]` autoreset flags: a set lane resets next step. Starts all-1s so the first step inits.
     /// The kernels read the same flags from the block [`Self::counters`] ends with; this buffer
     /// is the next transition's `first` signal and the step's published termination flags.
@@ -295,6 +302,11 @@ pub(crate) struct ResidentCore<R: CubeClBackend> {
     param_upload_bytes: usize,
     #[cfg(test)]
     param_mirror_clones: usize,
+    /// Test-only evidence for the state ping-pong: fresh state allocations and spare reuses.
+    #[cfg(test)]
+    state_allocations: usize,
+    #[cfg(test)]
+    state_reuses: usize,
 }
 
 impl<R: CubeClBackend> ResidentCore<R> {
@@ -377,6 +389,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
                     num_envs,
                     state_dim,
                     state: client.create_from_slice(&zeros_state),
+                    spare_state: None,
                     done: fresh_u32_flag_buffer(&client, num_envs, 1),
                     zero_flags: fresh_u32_flag_buffer(&client, num_envs, 0),
                     counters: fresh_counters(&client, num_envs, counter_slots),
@@ -396,6 +409,10 @@ impl<R: CubeClBackend> ResidentCore<R> {
                     param_upload_bytes: 0,
                     #[cfg(test)]
                     param_mirror_clones: 0,
+                    #[cfg(test)]
+                    state_allocations: 0,
+                    #[cfg(test)]
+                    state_reuses: 0,
                 })
             },
         )
@@ -818,6 +835,25 @@ impl<R: CubeClBackend> ResidentCore<R> {
         self.param_mirror_clones
     }
 
+    /// Test-only `(fresh state allocations, spare state reuses)` across this core's steps.
+    #[cfg(test)]
+    pub(crate) const fn state_buffer_stats(&self) -> (usize, usize) {
+        (self.state_allocations, self.state_reuses)
+    }
+
+    /// Take the spare state buffer when this core is its only owner and it has the step's byte
+    /// extent. `Handle::can_mut` counts handles, not queued kernel bindings: a launch that still
+    /// reads the spare as its input is ordered before the next launch that writes it, because
+    /// every launch of this core queues on its own stream. The extent is the handle's used size:
+    /// the allocator pads the underlying buffer to its alignment and trims the handle back with
+    /// offsets. A spare shared with anyone else, or sized differently (a test may install its own
+    /// state), is dropped and never written.
+    fn take_reusable_state(&mut self, bytes: usize) -> Option<Handle> {
+        let spare = self.spare_state.take()?;
+        (spare.can_mut() && usize::try_from(spare.size_in_used()).is_ok_and(|size| size == bytes))
+            .then_some(spare)
+    }
+
     /// Put every lane mid-episode for an engineered-state test: `lane_counters` (lane-major,
     /// `counter_slots` per lane) replace the counters and every autoreset flag is cleared, so the
     /// next step advances the state the test installed instead of resetting it.
@@ -836,12 +872,18 @@ impl<R: CubeClBackend> ResidentCore<R> {
         self.zero_flags.clone()
     }
 
-    /// Run one on-device autoreset step. Allocates this step's three output buffers (`[N·state_dim]`
+    /// Run one on-device autoreset step. Provides this step's three output buffers (`[N·state_dim]`
     /// state + `[N]` terminated/reward, in that order), computes the tiled launch grid at
     /// `block` units per cube, hands the input+output handles to `launch` (which calls the env's own
-    /// kernel with its action/step_count extras), then commits the fresh state (`out_state`→`state`,
+    /// kernel with its action/step_count extras), then commits the new state (`out_state`→`state`,
     /// `out_terminated`→`done`) and returns this transition's [`DeviceStep`], whose `first` signal
     /// is the `done` buffer the step consumed (see [`StepBuffers`]).
+    ///
+    /// The state output ping-pongs: it is the state buffer the previous step consumed when this
+    /// core is that buffer's only owner, and a fresh allocation otherwise. Every step kernel
+    /// writes every element of `out_state` for every lane, so a reused buffer's old contents are
+    /// never read. The termination and reward outputs stay fresh per step: they leave the core in
+    /// the returned [`DeviceStep`], whose leases must read as unshared once it drops.
     pub(crate) fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep<R>>
     where
         F: FnOnce(&ComputeClient<R>, CubeCount, CubeDim, &StepBuffers),
@@ -857,9 +899,17 @@ impl<R: CubeClBackend> ResidentCore<R> {
             ));
         }
         let n = self.num_envs;
+        let state_bytes = self.state_len() * size_of::<f32>();
+        let reused_state = self.take_reusable_state(state_bytes);
+        #[cfg(test)]
+        if reused_state.is_some() {
+            self.state_reuses += 1;
+        } else {
+            self.state_allocations += 1;
+        }
         let outputs = catch_provider_panic("resident step allocation and provider launch", || {
             let client = self.client();
-            let out_state = client.empty(self.state_len() * size_of::<f32>());
+            let out_state = reused_state.unwrap_or_else(|| client.empty(state_bytes));
             let out_terminated = client.empty(n * size_of::<u32>());
             let out_reward = client.empty(n * size_of::<f32>());
             let (cubes, dim) = launch_dims(&client, n as u32, block);
@@ -893,11 +943,13 @@ impl<R: CubeClBackend> ResidentCore<R> {
             }
         };
         // Resident: the packed output becomes the next step's state; `done` = this step's
-        // terminated. A fresh `out_state` is allocated each launch, so a handle returned to a
-        // consumer (e.g. `obs_packed_buffer`'s copy source) is never mutated in place afterwards.
+        // terminated. The consumed state becomes the spare the next step may write. It is
+        // written only if nothing else holds it then, so a retained handle (e.g. a rollout's
+        // observation clone) is never mutated in place afterwards; consumer observation leases
+        // are packed copies and never alias it.
         // The consumed `done` becomes this transition's `first`: the kernel reset exactly the
         // lanes it flags. No kernel writes a `done` buffer after the step that produced it.
-        self.state = out_state;
+        self.spare_state = Some(std::mem::replace(&mut self.state, out_state));
         let first = std::mem::replace(&mut self.done, out_terminated.clone());
         let step = DeviceStep::from_signals(
             out_reward,
@@ -966,6 +1018,74 @@ mod tests {
         if ABSOLUTE_POS < source.len() {
             destination[ABSOLUTE_POS] = source[ABSOLUTE_POS];
         }
+    }
+
+    /// Stands in for a step kernel whose every output differs from its input: the next state is
+    /// the current one plus one.
+    #[cube(launch)]
+    fn increment_state(source: &Array<f32>, destination: &mut Array<f32>) {
+        if ABSOLUTE_POS < source.len() {
+            destination[ABSOLUTE_POS] = source[ABSOLUTE_POS] + 1.0f32;
+        }
+    }
+
+    fn increment(core: &mut ResidentCore<Rt>) {
+        let elements = core.num_envs * core.state_dim;
+        // SAFETY: the test core's `in_state` and `out_state` each hold `num_envs · state_dim` =
+        // `elements` values.
+        let step = core
+            .step(64, |client, _, _, buffers| unsafe {
+                increment_state::launch::<Rt>(
+                    client,
+                    CubeCount::Static(1, 1, 1),
+                    CubeDim::new_1d(elements as u32),
+                    ArrayArg::from_raw_parts(buffers.in_state.clone(), elements),
+                    ArrayArg::from_raw_parts(buffers.out_state.clone(), elements),
+                );
+            })
+            .expect("a healthy resident step");
+        drop(step);
+    }
+
+    /// With no other holder, the state output alternates between two buffers: one allocation
+    /// for the first step, then every step writes the buffer the previous step consumed.
+    #[test]
+    fn state_output_ping_pongs_while_the_core_owns_the_spare() {
+        let mut core = core();
+        let elements = core.num_envs * core.state_dim;
+        for _ in 0..6 {
+            increment(&mut core);
+        }
+        assert_eq!(
+            core.state_buffer_stats(),
+            (1, 5),
+            "six unshared steps must allocate one state output and reuse the spare five times"
+        );
+        assert_eq!(read_params(core.state.clone()), vec![6.0; elements]);
+    }
+
+    /// A state handle someone else still holds (as `step_k` holds each step's observation) is
+    /// never a later step's output: the step allocates instead, and the held contents survive.
+    #[test]
+    fn a_retained_state_handle_is_never_written_by_a_later_step() {
+        let mut core = core();
+        let elements = core.num_envs * core.state_dim;
+        increment(&mut core);
+        let retained = core.state.clone();
+        for _ in 0..3 {
+            increment(&mut core);
+        }
+        assert_eq!(
+            core.state_buffer_stats(),
+            (2, 2),
+            "the step whose spare is retained must allocate; the others reuse"
+        );
+        assert_eq!(
+            read_params(retained),
+            vec![1.0; elements],
+            "a retained state handle must keep the contents of the step that produced it"
+        );
+        assert_eq!(read_params(core.state.clone()), vec![4.0; elements]);
     }
 
     /// An environment stepped from another thread than the one it was built on frees its old

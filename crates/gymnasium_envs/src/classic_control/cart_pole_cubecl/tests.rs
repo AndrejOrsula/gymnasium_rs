@@ -507,6 +507,45 @@ fn host_cartpole_step_reuses_all_input_scratch_vectors() {
     assert_eq!(after_first, after_second);
 }
 
+/// The lane-major batch the host env writes directly is byte-identical to stacking one scalar
+/// observation per lane, including narrowing that rounds, flushes to a subnormal or overflows.
+#[test]
+fn flat_observation_batch_matches_stacked_scalar_observations() {
+    type HostEnv = CartPoleCubeVectorEnv<EchoPhysics>;
+    let states = [
+        CartPoleState::new(0.1, -0.2, 0.3, -0.4),
+        CartPoleState::new(1e-40, -1e39, f64::MIN_POSITIVE, 2.4),
+        CartPoleState::new(-0.0, 0.0, 0.209_439_510_239_319_5, 1.0 / 3.0),
+    ];
+    let rows = states
+        .iter()
+        .flat_map(|state| HostEnv::obs_row(*state))
+        .collect::<Vec<_>>();
+    let flat = HostEnv::obs_batch(states.len(), rows).expect("flat observation batch");
+    let singles = states
+        .iter()
+        .map(|state| {
+            crate::classic_control::observation([
+                state.x,
+                state.x_dot,
+                state.theta,
+                state.theta_dot,
+            ])
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .expect("scalar observations");
+    let stacked = gymnasium_core::batch_tensors::<f32, Observation>(singles.iter())
+        .expect("stacked scalar observations");
+    let bits = |tensor: &Observation| {
+        tensor
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(flat.shape(), stacked.shape());
+    assert_eq!(bits(&flat), bits(&stacked));
+}
+
 #[test]
 fn same_step_final_observation_keeps_terminal_row_without_nonterminal_clones() {
     let cfg = CartPoleConfig {

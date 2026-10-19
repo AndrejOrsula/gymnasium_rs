@@ -111,6 +111,8 @@ pub(super) use lease::{
     validate_host_discrete_action_rows,
 };
 
+#[cfg(test)]
+pub(super) use host::provider_read_count;
 use host::read_lease_f32;
 pub(super) use host::{DeviceRead, read_device_bytes_batch, read_device_values};
 

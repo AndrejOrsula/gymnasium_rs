@@ -20,16 +20,19 @@ pub struct LaneStep<S> {
 }
 
 /// The dynamics of one classic-control family, evaluated one lane at a time.
+///
+/// The associated types are plain data shared with, or sent to, the scoped threads of a host
+/// batch's dynamics pass, hence their `Send` and `Sync` bounds.
 pub trait LaneDynamics {
     /// The family's parameter set.
-    type Params: EnvParams + Copy + PartialEq + std::fmt::Debug;
+    type Params: EnvParams + Copy + PartialEq + std::fmt::Debug + Sync;
     /// One lane's simulation state.
-    type State: Copy + PartialEq + std::fmt::Debug;
+    type State: Copy + PartialEq + std::fmt::Debug + Send + Sync;
     /// Per-episode bookkeeping beyond the state, cleared by every reset (CartPole's count of
     /// steps taken after termination).
-    type Memory: Copy + Default + std::fmt::Debug;
+    type Memory: Copy + Default + std::fmt::Debug + Send + Sync;
     /// One action element: `usize` for discrete rows, `f32` for continuous rows.
-    type ActionElem: Copy + PartialEq + std::fmt::Debug;
+    type ActionElem: Copy + PartialEq + std::fmt::Debug + Sync;
 
     /// The family name used in error messages.
     const ENV_NAME: &'static str;
@@ -53,7 +56,8 @@ pub trait LaneDynamics {
     /// Advance one lane by an admitted action.
     ///
     /// On error neither `memory` nor anything the caller owns has changed. An implementation
-    /// that draws from `rng` must be infallible, so a failed step never consumes a draw.
+    /// that draws from `rng` must be infallible, so a failed step never consumes a draw. The
+    /// step reads only its arguments: a host batch may run different lanes on different threads.
     fn step_lane(
         params: &Self::Params,
         state: Self::State,

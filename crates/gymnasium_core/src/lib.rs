@@ -55,9 +55,9 @@ pub use dataset::{
     ActiveEpisodeLimit, AutoResetMode, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata,
     Episode, EpisodeView, InfoFilter, InfoValueKind, JsonlRecordLocation, JsonlTrajectoryReader,
     JsonlTrajectoryRecord, JsonlTrajectoryWriter, RecorderOptions, ResetRecord,
-    ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch, TrajectoryWriter,
-    Transition, TransitionView, TransitionViewIter, VectorTrajectoryRecorder, pin_output_paths,
-    preflight_output_paths,
+    ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, ThreadedTrajectoryWriter,
+    TrajectoryBatch, TrajectoryWriter, Transition, TransitionView, TransitionViewIter,
+    VectorTrajectoryRecorder, pin_output_paths, preflight_output_paths,
 };
 #[cfg(all(feature = "dataset", feature = "arrow"))]
 pub use dataset::{

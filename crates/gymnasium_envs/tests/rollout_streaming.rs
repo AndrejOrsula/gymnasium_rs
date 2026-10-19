@@ -2,10 +2,15 @@
 
 #![cfg(all(feature = "ndarray", feature = "dataset"))]
 
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
 use gymnasium_core::{
     Env, EnvironmentOperation, Episode, GymnasiumError, GymnasiumResult, MutationDisposition,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, TrajectoryBatch,
-    TrajectoryWriter, VectorAutoResetMode,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, ThreadedTrajectoryWriter,
+    TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode,
 };
 use gymnasium_envs::rollout::RecordableScalarEnv;
 use gymnasium_envs::{
@@ -458,6 +463,121 @@ fn streamed_rollout_reports_writer_failure_with_publication_state() {
         } if matches!(source.as_ref(), GymnasiumError::ValueError(message) if message == "injected writer failure")
     ));
     assert!(!writer.finished);
+}
+
+/// A `Send` recording writer whose chunks outlive it, for the threaded adapter.
+#[derive(Clone, Default)]
+struct SharedRecordingWriter {
+    batches: Arc<Mutex<Vec<TrajectoryBatch<f32, usize, f32>>>>,
+    finished: Arc<AtomicBool>,
+    fail_on_batch: Option<usize>,
+}
+
+impl TrajectoryWriter<f32, usize, f32> for SharedRecordingWriter {
+    fn write_batch(&mut self, batch: &TrajectoryBatch<f32, usize, f32>) -> GymnasiumResult<()> {
+        let mut batches = self.batches.lock().unwrap();
+        if self.fail_on_batch == Some(batches.len()) {
+            return Err(GymnasiumError::ValueError(
+                "injected writer failure".to_string(),
+            ));
+        }
+        batches.push(batch.clone());
+        Ok(())
+    }
+
+    fn finish(&mut self) -> GymnasiumResult<()> {
+        self.finished.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn chunk_episodes(
+    batches: &[TrajectoryBatch<f32, usize, f32>],
+) -> Vec<Vec<Episode<f32, usize, f32>>> {
+    batches
+        .iter()
+        .map(|batch| batch.episodes().to_vec())
+        .collect()
+}
+
+fn threaded_stream_config() -> NativeVectorRolloutConfig {
+    NativeVectorRolloutConfig::new(CART_POLE_ID, 4, 400)
+        .with_seed(29)
+        .with_auto_reset_mode(VectorAutoResetMode::SameStep)
+}
+
+#[test]
+fn threaded_writer_publishes_the_inline_chunks_in_order() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let chunking = NativeRolloutChunking::new(2).unwrap();
+
+    let mut inline = RecordingWriter::default();
+    let inline_report = recorder
+        .record_vector_rollout_to(threaded_stream_config(), chunking, &mut inline)
+        .unwrap();
+
+    let shared = SharedRecordingWriter::default();
+    // A one-byte budget admits each chunk alone: the tightest queue that still overlaps one
+    // chunk's write with stepping.
+    let mut threaded = ThreadedTrajectoryWriter::new(shared.clone(), 1).unwrap();
+    let report = recorder
+        .record_vector_rollout_to(threaded_stream_config(), chunking, &mut threaded)
+        .unwrap();
+    assert!(
+        !shared.finished.load(Ordering::SeqCst),
+        "record_to must leave finish to the caller"
+    );
+    threaded.finish().unwrap();
+    assert!(shared.finished.load(Ordering::SeqCst));
+
+    let batches = shared.batches.lock().unwrap();
+    assert!(batches.len() > 2, "the rollout must publish several chunks");
+    assert_eq!(report.chunks_written(), batches.len());
+    assert_eq!(threaded.completed_batches(), batches.len());
+    assert_eq!(inline_report.chunks_written(), report.chunks_written());
+    assert_eq!(inline_report.episodes_written(), report.episodes_written());
+    assert_eq!(chunk_episodes(&inline.batches), chunk_episodes(&batches));
+    assert!(threaded.peak_queued_bytes() > 0);
+    assert_eq!(threaded.queued_bytes(), 0);
+}
+
+#[test]
+fn threaded_writer_failure_fails_the_stream_or_its_finish() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let shared = SharedRecordingWriter {
+        fail_on_batch: Some(1),
+        ..SharedRecordingWriter::default()
+    };
+    let mut threaded = ThreadedTrajectoryWriter::new(shared.clone(), usize::MAX).unwrap();
+
+    let result = recorder.record_vector_rollout_to(
+        threaded_stream_config(),
+        NativeRolloutChunking::new(2).unwrap(),
+        &mut threaded,
+    );
+    // The latched error surfaces at the next chunk write or, when none follows, at finish.
+    let error = match result {
+        Err(GymnasiumError::StreamedRolloutError { source, .. }) => {
+            let later = threaded.finish().unwrap_err();
+            assert!(
+                later.to_string().contains("already failed on batch 2"),
+                "{later}"
+            );
+            *source
+        }
+        Err(other) => panic!("unexpected stream error: {other}"),
+        Ok(_) => threaded.finish().unwrap_err(),
+    };
+
+    assert!(
+        matches!(&error, GymnasiumError::ValueError(message) if message == "injected writer failure"),
+        "{error:?}"
+    );
+    assert_eq!(threaded.completed_batches(), 1);
+    assert_eq!(shared.batches.lock().unwrap().len(), 1);
+    assert!(!shared.finished.load(Ordering::SeqCst));
 }
 
 #[test]

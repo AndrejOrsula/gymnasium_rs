@@ -1,6 +1,9 @@
 #![cfg(feature = "ndarray")]
 
-use std::{cell::RefCell, panic::AssertUnwindSafe, rc::Rc};
+use std::{
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex},
+};
 
 use gymnasium_core::{
     Env, EnvConfig, GymnasiumError, GymnasiumResult, MutationDisposition, ResetReturn, StepReturn,
@@ -22,13 +25,13 @@ struct TrackedEnv {
     worker: usize,
     action_space: DiscreteSpace,
     observation_space: BoxSpace<f32>,
-    close_log: Rc<RefCell<Vec<String>>>,
+    close_log: Arc<Mutex<Vec<String>>>,
     fail_close: bool,
     panic_close: bool,
 }
 
 impl TrackedEnv {
-    fn new(worker: usize, action_n: usize, close_log: Rc<RefCell<Vec<String>>>) -> Self {
+    fn new(worker: usize, action_n: usize, close_log: Arc<Mutex<Vec<String>>>) -> Self {
         Self {
             worker,
             action_space: DiscreteSpace::new(action_n).expect("valid action space"),
@@ -43,7 +46,7 @@ impl TrackedEnv {
     fn with_close_failure(
         worker: usize,
         action_n: usize,
-        close_log: Rc<RefCell<Vec<String>>>,
+        close_log: Arc<Mutex<Vec<String>>>,
     ) -> Self {
         Self {
             fail_close: true,
@@ -54,7 +57,7 @@ impl TrackedEnv {
     fn with_close_panic(
         worker: usize,
         action_n: usize,
-        close_log: Rc<RefCell<Vec<String>>>,
+        close_log: Arc<Mutex<Vec<String>>>,
     ) -> Self {
         Self {
             panic_close: true,
@@ -86,7 +89,7 @@ impl Env for TrackedEnv {
     where
         Self: Sized,
     {
-        Ok(Self::new(0, 2, Rc::new(RefCell::new(Vec::new()))))
+        Ok(Self::new(0, 2, Arc::new(Mutex::new(Vec::new()))))
     }
 
     fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>>
@@ -109,7 +112,8 @@ impl Env for TrackedEnv {
 
     fn close(&mut self) -> GymnasiumResult<()> {
         self.close_log
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(format!("inner:{}", self.worker));
         assert!(!self.panic_close, "worker {} close panicked", self.worker);
         if self.fail_close {
@@ -123,16 +127,16 @@ impl Env for TrackedEnv {
     }
 }
 
-fn tracked_env(worker: usize, action_n: usize, close_log: &Rc<RefCell<Vec<String>>>) -> TrackedEnv {
-    TrackedEnv::new(worker, action_n, Rc::clone(close_log))
+fn tracked_env(worker: usize, action_n: usize, close_log: &Arc<Mutex<Vec<String>>>) -> TrackedEnv {
+    TrackedEnv::new(worker, action_n, Arc::clone(close_log))
 }
 
 #[test]
 fn vector_factory_failures_close_every_acquired_worker_in_order() {
     for failed_factory in 0..3 {
-        let close_log = Rc::new(RefCell::new(Vec::new()));
+        let close_log = Arc::new(Mutex::new(Vec::new()));
         let factories = (0..3).map(|worker| {
-            let close_log = Rc::clone(&close_log);
+            let close_log = Arc::clone(&close_log);
             move || {
                 if worker == failed_factory {
                     Err(GymnasiumError::ValueError(format!(
@@ -148,7 +152,7 @@ fn vector_factory_failures_close_every_acquired_worker_in_order() {
             SyncVectorEnv::from_env_fns(factories, VectorAutoResetMode::Disabled);
         assert!(result.is_err());
         assert_eq!(
-            *close_log.borrow(),
+            *close_log.lock().unwrap(),
             (0..failed_factory)
                 .map(|worker| format!("inner:{worker}"))
                 .collect::<Vec<_>>()
@@ -158,16 +162,16 @@ fn vector_factory_failures_close_every_acquired_worker_in_order() {
 
 #[test]
 fn vector_factory_failure_combines_primary_and_cleanup_errors() {
-    let close_log = Rc::new(RefCell::new(Vec::new()));
+    let close_log = Arc::new(Mutex::new(Vec::new()));
     let factories = (0..2).map({
-        let close_log = Rc::clone(&close_log);
+        let close_log = Arc::clone(&close_log);
         move |worker| {
-            let close_log = Rc::clone(&close_log);
+            let close_log = Arc::clone(&close_log);
             move || {
                 if worker == 1 {
                     Err(GymnasiumError::ValueError("factory failed".to_string()))
                 } else {
-                    Ok(TrackedEnv::with_close_failure(0, 2, Rc::clone(&close_log)))
+                    Ok(TrackedEnv::with_close_failure(0, 2, Arc::clone(&close_log)))
                 }
             }
         }
@@ -189,12 +193,12 @@ fn vector_factory_failure_combines_primary_and_cleanup_errors() {
         }
         other => panic!("expected primary-plus-cleanup error, got {other:?}"),
     }
-    assert_eq!(*close_log.borrow(), vec!["inner:0"]);
+    assert_eq!(*close_log.lock().unwrap(), vec!["inner:0"]);
 }
 
 #[test]
 fn supplied_incompatible_vector_workers_are_closed_in_order() {
-    let close_log = Rc::new(RefCell::new(Vec::new()));
+    let close_log = Arc::new(Mutex::new(Vec::new()));
     let envs = vec![
         tracked_env(0, 2, &close_log),
         tracked_env(1, 3, &close_log),
@@ -203,15 +207,18 @@ fn supplied_incompatible_vector_workers_are_closed_in_order() {
 
     let result = SyncVectorEnv::from_envs(envs, VectorAutoResetMode::Disabled);
     assert!(result.is_err());
-    assert_eq!(*close_log.borrow(), vec!["inner:0", "inner:1", "inner:2"]);
+    assert_eq!(
+        *close_log.lock().unwrap(),
+        vec!["inner:0", "inner:1", "inner:2"]
+    );
 }
 
 #[test]
 fn vector_cleanup_catches_a_middle_close_panic_and_continues() {
-    let close_log = Rc::new(RefCell::new(Vec::new()));
+    let close_log = Arc::new(Mutex::new(Vec::new()));
     let envs = vec![
         tracked_env(0, 2, &close_log),
-        TrackedEnv::with_close_panic(1, 2, Rc::clone(&close_log)),
+        TrackedEnv::with_close_panic(1, 2, Arc::clone(&close_log)),
         tracked_env(2, 3, &close_log),
     ];
 
@@ -219,18 +226,21 @@ fn vector_cleanup_catches_a_middle_close_panic_and_continues() {
         panic!("worker 2 incompatibility must fail construction")
     };
     assert!(error.to_string().contains("close provider panicked"));
-    assert_eq!(*close_log.borrow(), vec!["inner:0", "inner:1", "inner:2"]);
+    assert_eq!(
+        *close_log.lock().unwrap(),
+        vec!["inner:0", "inner:1", "inner:2"]
+    );
 }
 
 struct UnbatchableEnv {
     worker: usize,
     action_space: TextSpace<u8>,
     observation_space: TextSpace<u8>,
-    close_log: Rc<RefCell<Vec<String>>>,
+    close_log: Arc<Mutex<Vec<String>>>,
 }
 
 impl UnbatchableEnv {
-    fn new(worker: usize, close_log: Rc<RefCell<Vec<String>>>) -> Self {
+    fn new(worker: usize, close_log: Arc<Mutex<Vec<String>>>) -> Self {
         Self {
             worker,
             action_space: TextSpace::new(4).expect("valid text action space"),
@@ -263,7 +273,7 @@ impl Env for UnbatchableEnv {
     where
         Self: Sized,
     {
-        Ok(Self::new(0, Rc::new(RefCell::new(Vec::new()))))
+        Ok(Self::new(0, Arc::new(Mutex::new(Vec::new()))))
     }
 
     fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>>
@@ -282,7 +292,8 @@ impl Env for UnbatchableEnv {
 
     fn close(&mut self) -> GymnasiumResult<()> {
         self.close_log
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(format!("inner:{}", self.worker));
         Ok(())
     }
@@ -290,19 +301,19 @@ impl Env for UnbatchableEnv {
 
 #[test]
 fn unbatchable_vector_spaces_close_every_supplied_worker() {
-    let close_log = Rc::new(RefCell::new(Vec::new()));
+    let close_log = Arc::new(Mutex::new(Vec::new()));
     let envs = vec![
-        UnbatchableEnv::new(0, Rc::clone(&close_log)),
-        UnbatchableEnv::new(1, Rc::clone(&close_log)),
+        UnbatchableEnv::new(0, Arc::clone(&close_log)),
+        UnbatchableEnv::new(1, Arc::clone(&close_log)),
     ];
     let result = SyncVectorEnv::from_envs(envs, VectorAutoResetMode::Disabled);
     assert!(matches!(result, Err(GymnasiumError::SpaceError(_))));
-    assert_eq!(*close_log.borrow(), vec!["inner:0", "inner:1"]);
+    assert_eq!(*close_log.lock().unwrap(), vec!["inner:0", "inner:1"]);
 }
 
 struct CloseHook {
     id: usize,
-    events: Rc<RefCell<Vec<String>>>,
+    events: Arc<Mutex<Vec<String>>>,
     fail_pre: bool,
     fail_post: bool,
     panic_pre: bool,
@@ -310,7 +321,7 @@ struct CloseHook {
 }
 
 impl CloseHook {
-    fn new(id: usize, events: Rc<RefCell<Vec<String>>>, fail_pre: bool, fail_post: bool) -> Self {
+    fn new(id: usize, events: Arc<Mutex<Vec<String>>>, fail_pre: bool, fail_post: bool) -> Self {
         Self {
             id,
             events,
@@ -324,7 +335,7 @@ impl CloseHook {
 
 impl Wrapper<TrackedEnv> for CloseHook {
     fn pre_close(&mut self, _env: &TrackedEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().push(format!("pre:{}", self.id));
+        self.events.lock().unwrap().push(format!("pre:{}", self.id));
         assert!(!self.panic_pre, "pre hook {} panicked", self.id);
         if self.fail_pre {
             Err(GymnasiumError::ValueError(format!(
@@ -337,7 +348,10 @@ impl Wrapper<TrackedEnv> for CloseHook {
     }
 
     fn post_close(&mut self, _env: &TrackedEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().push(format!("post:{}", self.id));
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("post:{}", self.id));
         assert!(!self.panic_post, "post hook {} panicked", self.id);
         if self.fail_post {
             Err(GymnasiumError::ValueError(format!(
@@ -352,11 +366,11 @@ impl Wrapper<TrackedEnv> for CloseHook {
 
 #[test]
 fn scalar_wrapper_close_attempts_all_stages_and_is_terminal() {
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let inner = TrackedEnv::with_close_failure(0, 2, Rc::clone(&events));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let inner = TrackedEnv::with_close_failure(0, 2, Arc::clone(&events));
     let mut wrapped = WrappedEnv::new(inner).with_wrappers(vec![
-        CloseHook::new(0, Rc::clone(&events), true, true),
-        CloseHook::new(1, Rc::clone(&events), true, true),
+        CloseHook::new(0, Arc::clone(&events), true, true),
+        CloseHook::new(1, Arc::clone(&events), true, true),
     ]);
 
     let error = wrapped.close().expect_err("close must aggregate failures");
@@ -383,7 +397,7 @@ fn scalar_wrapper_close_attempts_all_stages_and_is_terminal() {
     let positions = labels.map(|label| rendered.find(label).expect("stage label present"));
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:0", "pre:1", "inner:0", "post:0", "post:1"]
     );
 
@@ -396,19 +410,19 @@ fn scalar_wrapper_close_attempts_all_stages_and_is_terminal() {
         }
     ));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:0", "pre:1", "inner:0", "post:0", "post:1"]
     );
 }
 
 #[test]
 fn scalar_wrapper_close_catches_stage_panics_and_attempts_later_stages() {
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let inner = TrackedEnv::with_close_panic(0, 2, Rc::clone(&events));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let inner = TrackedEnv::with_close_panic(0, 2, Arc::clone(&events));
     let mut wrapped = WrappedEnv::new(inner).with_wrappers(vec![
         CloseHook {
             id: 0,
-            events: Rc::clone(&events),
+            events: Arc::clone(&events),
             fail_pre: false,
             fail_post: false,
             panic_pre: true,
@@ -416,7 +430,7 @@ fn scalar_wrapper_close_catches_stage_panics_and_attempts_later_stages() {
         },
         CloseHook {
             id: 1,
-            events: Rc::clone(&events),
+            events: Arc::clone(&events),
             fail_pre: false,
             fail_post: false,
             panic_pre: false,
@@ -435,7 +449,7 @@ fn scalar_wrapper_close_catches_stage_panics_and_attempts_later_stages() {
     assert!(rendered.contains("pre hook 0 panicked"));
     assert!(rendered.contains("post hook 1 panicked"));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:0", "pre:1", "inner:0", "post:0", "post:1"]
     );
     assert!(matches!(
@@ -446,21 +460,24 @@ fn scalar_wrapper_close_catches_stage_panics_and_attempts_later_stages() {
         })
     ));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:0", "pre:1", "inner:0", "post:0", "post:1"]
     );
 }
 
 struct NestedScalarCloseHook {
     name: &'static str,
-    events: Rc<RefCell<Vec<String>>>,
+    events: Arc<Mutex<Vec<String>>>,
     fail_pre: bool,
     fail_post: bool,
 }
 
 impl<E: Env> Wrapper<E> for NestedScalarCloseHook {
     fn pre_close(&mut self, _env: &E) -> GymnasiumResult<()> {
-        self.events.borrow_mut().push(format!("pre:{}", self.name));
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("pre:{}", self.name));
         if self.fail_pre {
             Err(GymnasiumError::ValueError(format!(
                 "{} scalar pre hook failed",
@@ -472,7 +489,10 @@ impl<E: Env> Wrapper<E> for NestedScalarCloseHook {
     }
 
     fn post_close(&mut self, _env: &E) -> GymnasiumResult<()> {
-        self.events.borrow_mut().push(format!("post:{}", self.name));
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("post:{}", self.name));
         if self.fail_post {
             Err(GymnasiumError::ValueError(format!(
                 "{} scalar post hook failed",
@@ -486,18 +506,18 @@ impl<E: Env> Wrapper<E> for NestedScalarCloseHook {
 
 #[test]
 fn nested_scalar_wrapper_close_preserves_inner_and_outer_stage_failures() {
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let inner = WrappedEnv::new(TrackedEnv::new(0, 2, Rc::clone(&events))).with_wrapper(
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let inner = WrappedEnv::new(TrackedEnv::new(0, 2, Arc::clone(&events))).with_wrapper(
         NestedScalarCloseHook {
             name: "inner",
-            events: Rc::clone(&events),
+            events: Arc::clone(&events),
             fail_pre: true,
             fail_post: true,
         },
     );
     let mut outer = WrappedEnv::new(inner).with_wrapper(NestedScalarCloseHook {
         name: "outer",
-        events: Rc::clone(&events),
+        events: Arc::clone(&events),
         fail_pre: true,
         fail_post: true,
     });
@@ -511,7 +531,7 @@ fn nested_scalar_wrapper_close_preserves_inner_and_outer_stage_failures() {
     assert!(rendered.contains("inner scalar post hook failed"));
     assert!(rendered.contains("outer scalar post hook failed"));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec![
             "pre:outer",
             "pre:inner",
@@ -529,7 +549,7 @@ fn nested_scalar_wrapper_close_preserves_inner_and_outer_stage_failures() {
         })
     ));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec![
             "pre:outer",
             "pre:inner",
@@ -542,7 +562,7 @@ fn nested_scalar_wrapper_close_preserves_inner_and_outer_stage_failures() {
 
 struct VectorCloseHook {
     name: &'static str,
-    events: Rc<RefCell<Vec<String>>>,
+    events: Arc<Mutex<Vec<String>>>,
     fail_pre: bool,
     fail_post: bool,
     panic_pre: bool,
@@ -551,7 +571,10 @@ struct VectorCloseHook {
 
 impl<V: VectorEnv> VectorWrapper<V> for VectorCloseHook {
     fn pre_close(&mut self, _env: &V) -> GymnasiumResult<()> {
-        self.events.borrow_mut().push(format!("pre:{}", self.name));
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("pre:{}", self.name));
         assert!(!self.panic_pre, "{} vector pre hook panicked", self.name);
         if self.fail_pre {
             Err(GymnasiumError::ValueError(format!(
@@ -564,7 +587,10 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorCloseHook {
     }
 
     fn post_close(&mut self, _env: &V) -> GymnasiumResult<()> {
-        self.events.borrow_mut().push(format!("post:{}", self.name));
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("post:{}", self.name));
         assert!(!self.panic_post, "{} vector post hook panicked", self.name);
         if self.fail_post {
             Err(GymnasiumError::ValueError(format!(
@@ -579,11 +605,11 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorCloseHook {
 
 #[test]
 fn vector_wrapper_close_attempts_inner_and_post_after_pre_failure() {
-    let events = Rc::new(RefCell::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
     let env = SyncVectorEnv::from_envs(
         vec![
-            TrackedEnv::with_close_failure(0, 2, Rc::clone(&events)),
-            TrackedEnv::new(1, 2, Rc::clone(&events)),
+            TrackedEnv::with_close_failure(0, 2, Arc::clone(&events)),
+            TrackedEnv::new(1, 2, Arc::clone(&events)),
         ],
         VectorAutoResetMode::Disabled,
     )
@@ -592,7 +618,7 @@ fn vector_wrapper_close_attempts_inner_and_post_after_pre_failure() {
         env,
         VectorCloseHook {
             name: "vector",
-            events: Rc::clone(&events),
+            events: Arc::clone(&events),
             fail_pre: true,
             fail_post: true,
             panic_pre: false,
@@ -612,7 +638,7 @@ fn vector_wrapper_close_attempts_inner_and_post_after_pre_failure() {
     let positions = labels.map(|label| rendered.find(label).expect("stage label present"));
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:vector", "inner:0", "inner:1", "post:vector"]
     );
     assert!(matches!(
@@ -623,19 +649,19 @@ fn vector_wrapper_close_attempts_inner_and_post_after_pre_failure() {
         })
     ));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:vector", "inner:0", "inner:1", "post:vector"]
     );
 }
 
 #[test]
 fn vector_wrapper_close_catches_stage_and_worker_panics() {
-    let events = Rc::new(RefCell::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
     let env = SyncVectorEnv::from_envs(
         vec![
-            TrackedEnv::new(0, 2, Rc::clone(&events)),
-            TrackedEnv::with_close_panic(1, 2, Rc::clone(&events)),
-            TrackedEnv::new(2, 2, Rc::clone(&events)),
+            TrackedEnv::new(0, 2, Arc::clone(&events)),
+            TrackedEnv::with_close_panic(1, 2, Arc::clone(&events)),
+            TrackedEnv::new(2, 2, Arc::clone(&events)),
         ],
         VectorAutoResetMode::Disabled,
     )
@@ -644,7 +670,7 @@ fn vector_wrapper_close_catches_stage_and_worker_panics() {
         env,
         VectorCloseHook {
             name: "vector",
-            events: Rc::clone(&events),
+            events: Arc::clone(&events),
             fail_pre: false,
             fail_post: false,
             panic_pre: true,
@@ -664,7 +690,7 @@ fn vector_wrapper_close_catches_stage_and_worker_panics() {
     assert!(rendered.contains("worker 1 close panicked"));
     assert!(rendered.contains("vector vector post hook panicked"));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:vector", "inner:0", "inner:1", "inner:2", "post:vector"]
     );
 
@@ -676,18 +702,18 @@ fn vector_wrapper_close_catches_stage_and_worker_panics() {
         })
     ));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec!["pre:vector", "inner:0", "inner:1", "inner:2", "post:vector"]
     );
 }
 
 #[test]
 fn nested_vector_wrapper_close_preserves_inner_and_outer_stage_failures() {
-    let events = Rc::new(RefCell::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
     let env = SyncVectorEnv::from_envs(
         vec![
-            TrackedEnv::new(0, 2, Rc::clone(&events)),
-            TrackedEnv::new(1, 2, Rc::clone(&events)),
+            TrackedEnv::new(0, 2, Arc::clone(&events)),
+            TrackedEnv::new(1, 2, Arc::clone(&events)),
         ],
         VectorAutoResetMode::Disabled,
     )
@@ -696,7 +722,7 @@ fn nested_vector_wrapper_close_preserves_inner_and_outer_stage_failures() {
         env,
         VectorCloseHook {
             name: "inner",
-            events: Rc::clone(&events),
+            events: Arc::clone(&events),
             fail_pre: true,
             fail_post: true,
             panic_pre: false,
@@ -705,7 +731,7 @@ fn nested_vector_wrapper_close_preserves_inner_and_outer_stage_failures() {
     );
     let mut outer = inner.wrap(VectorCloseHook {
         name: "outer",
-        events: Rc::clone(&events),
+        events: Arc::clone(&events),
         fail_pre: true,
         fail_post: true,
         panic_pre: false,
@@ -721,7 +747,7 @@ fn nested_vector_wrapper_close_preserves_inner_and_outer_stage_failures() {
     assert!(rendered.contains("inner vector post hook failed"));
     assert!(rendered.contains("outer vector post hook failed"));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec![
             "pre:outer",
             "pre:inner",
@@ -740,7 +766,7 @@ fn nested_vector_wrapper_close_preserves_inner_and_outer_stage_failures() {
         })
     ));
     assert_eq!(
-        *events.borrow(),
+        *events.lock().unwrap(),
         vec![
             "pre:outer",
             "pre:inner",
@@ -754,12 +780,12 @@ fn nested_vector_wrapper_close_preserves_inner_and_outer_stage_failures() {
 
 #[test]
 fn construction_drop_closes_acquired_workers_after_factory_panic() {
-    let close_log = Rc::new(RefCell::new(Vec::new()));
+    let close_log = Arc::new(Mutex::new(Vec::new()));
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let factories = (0..2).map({
-            let close_log = Rc::clone(&close_log);
+            let close_log = Arc::clone(&close_log);
             move |worker| {
-                let close_log = Rc::clone(&close_log);
+                let close_log = Arc::clone(&close_log);
                 move || {
                     assert!(worker != 1, "factory panic");
                     Ok(tracked_env(0, 2, &close_log))
@@ -770,22 +796,22 @@ fn construction_drop_closes_acquired_workers_after_factory_panic() {
             SyncVectorEnv::from_env_fns(factories, VectorAutoResetMode::Disabled);
     }));
     assert!(result.is_err());
-    assert_eq!(*close_log.borrow(), vec!["inner:0"]);
+    assert_eq!(*close_log.lock().unwrap(), vec!["inner:0"]);
 }
 
 #[test]
 fn construction_drop_catches_a_close_panic_and_continues() {
-    let close_log = Rc::new(RefCell::new(Vec::new()));
+    let close_log = Arc::new(Mutex::new(Vec::new()));
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let factories = (0..3).map({
-            let close_log = Rc::clone(&close_log);
+            let close_log = Arc::clone(&close_log);
             move |worker| {
-                let close_log = Rc::clone(&close_log);
+                let close_log = Arc::clone(&close_log);
                 move || {
                     if worker == 2 {
                         panic!("factory panic")
                     } else if worker == 0 {
-                        Ok(TrackedEnv::with_close_panic(0, 2, Rc::clone(&close_log)))
+                        Ok(TrackedEnv::with_close_panic(0, 2, Arc::clone(&close_log)))
                     } else {
                         Ok(tracked_env(worker, 2, &close_log))
                     }
@@ -796,5 +822,5 @@ fn construction_drop_catches_a_close_panic_and_continues() {
             SyncVectorEnv::from_env_fns(factories, VectorAutoResetMode::Disabled);
     }));
     assert!(result.is_err());
-    assert_eq!(*close_log.borrow(), vec!["inner:0", "inner:1"]);
+    assert_eq!(*close_log.lock().unwrap(), vec!["inner:0", "inner:1"]);
 }

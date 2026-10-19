@@ -1,6 +1,8 @@
 //! The fully device-resident [`ResidentCartPole`]: device-held state, the multi-step
 //! [`ResidentCartPole::step_k`] wedge API, and the [`ResidentPixelEnv`] door.
 
+use core::num::NonZeroUsize;
+
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use gymnasium_core::{
@@ -52,8 +54,8 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
 /// [`Self::step_k`] runs K steps via `cartpole_autoreset_step` with no host read between
 /// launches (physics + termination + reward + on-device NextStep autoreset via an in-kernel
 /// murmur3 PRNG). Host action rows are uploaded one at a time; retained output buffers are read
-/// after the launches complete. This is the shape oniro's driver calls for GPU-resident
-/// collection.
+/// back after each chunk of launches (see [`Self::set_rollout_chunk_steps`]). This is the shape
+/// oniro's driver calls for GPU-resident collection.
 ///
 /// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
 /// and reset parameters come from each lane's parameter buffer.
@@ -63,9 +65,11 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
 /// provider memory limits still apply. Kernels length-guard every lane, like
 /// [`CartPolePhysics::step`](super::CartPolePhysics::step). Large N is exactly where a
 /// device-resident collector can beat scalar collection (which steps N envs serially). `step_k`
-/// retains each step's state and transition buffers until the end-of-rollout readback, so device
-/// memory scales with K (fine for bounded rollouts; chunk very long ones). That phase reads every
-/// retained buffer in one batched provider read, a single host synchronization.
+/// retains each step's state and transition buffers only until its chunk's readback: every
+/// [`Self::rollout_chunk_steps`] steps (default [`Self::DEFAULT_ROLLOUT_CHUNK_STEPS`]) it reads
+/// the chunk's retained buffers in one batched provider read, one host synchronization, and then
+/// releases them. Retained device memory is therefore bounded by the chunk size, not by K, and a
+/// K-step rollout pays `ceil(K / chunk)` synchronizations.
 #[derive(Debug)]
 pub struct ResidentCartPole<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
@@ -74,6 +78,8 @@ pub struct ResidentCartPole<R: CubeClBackend> {
     /// autoreset kernel's storage-buffer count toward the adapter's per-stage limit (see
     /// `ResidentCore::counters`; native Vulkan allowed the 16-buffer per-dim form).
     core: ResidentCore<R>,
+    /// Steps [`Self::step_k`] launches before reading back and releasing their retained buffers.
+    rollout_chunk_steps: NonZeroUsize,
 }
 
 /// [`ResidentCartPole`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
@@ -86,7 +92,7 @@ pub type WgpuResidentCartPole = ResidentCartPole<cubecl::wgpu::WgpuRuntime>;
 pub type CpuResidentCartPole = ResidentCartPole<cubecl::cpu::CpuRuntime>;
 
 /// One K-step device-resident rollout from [`ResidentCartPole::step_k`]: per-step,
-/// per-lane sequences, read during the end-of-rollout phase.
+/// per-lane sequences, read in bounded chunks during the rollout.
 #[derive(Debug, Clone)]
 pub struct ResidentRollout {
     /// `[K][N]` observations, each `[x, x_dot, theta, theta_dot]`.
@@ -113,6 +119,10 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     pub const RENDER_H: usize = 16;
     /// Rendered pixel-obs width. Must match the `render_pixels` kernel's baked size.
     pub const RENDER_W: usize = 16;
+    /// Default [`Self::rollout_chunk_steps`]: 256 steps per readback, which retains at most
+    /// `256 · 28 · N` bytes of rollout buffers (packed state, termination, reward and episode
+    /// start) on the device.
+    pub const DEFAULT_ROLLOUT_CHUNK_STEPS: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
     /// Build a resident CartPole for `num_envs` lanes with RNG `seed`. All lanes start
     /// "done", so the first [`Self::reset`] draws a fresh on-device init state per lane.
@@ -245,6 +255,22 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         self.core.num_envs
     }
 
+    /// Steps [`Self::step_k`] launches between readbacks.
+    pub const fn rollout_chunk_steps(&self) -> NonZeroUsize {
+        self.rollout_chunk_steps
+    }
+
+    /// Set how many steps [`Self::step_k`] launches before it reads their outputs back in one
+    /// batched provider read and releases them.
+    ///
+    /// A smaller chunk bounds retained device memory more tightly at the cost of more host
+    /// synchronizations (`ceil(K / steps)` per K-step rollout); `NonZeroUsize::MAX` keeps every
+    /// step until one end-of-rollout read. The chunk size changes neither the launches nor their
+    /// order, so the returned trajectory is identical for every setting.
+    pub const fn set_rollout_chunk_steps(&mut self, steps: NonZeroUsize) {
+        self.rollout_chunk_steps = steps;
+    }
+
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
@@ -365,7 +391,10 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// Run `actions.len()` device-resident steps (one `[N]` action row each). Every row's shape and
     /// action domain is checked before the first launch, so a rollout rejected by validation leaves
     /// resident state unchanged. Terminations reset on-device mid-rollout (NextStep) with no host read
-    /// between launches; summary buffers remain device-resident until the final readback phase.
+    /// between launches. The steps run in chunks of [`Self::rollout_chunk_steps`]: each chunk's
+    /// summary buffers stay device-resident until one batched readback after its last launch, which
+    /// releases them before the next chunk launches. Each launch consumes the state the previous
+    /// one produced, so the trajectory does not depend on the chunk size.
     ///
     /// # Errors
     ///
@@ -377,9 +406,10 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// unchanged. If a launch fails, returns [`GymnasiumError::EnvironmentOperationError`] for
     /// [`EnvironmentOperation::Step`] with [`MutationDisposition::ProviderUnknown`] (or
     /// [`MutationDisposition::Poisoned`] after a state commit), and the rows launched before it
-    /// have already advanced the state. If the final batched readback fails, returns that error
-    /// with [`MutationDisposition::Poisoned`] after every row has advanced the state. Provider
-    /// failures gate the environment until it is reconstructed.
+    /// have already advanced the state. If a chunk's batched readback fails, returns that error
+    /// with [`MutationDisposition::Poisoned`] after every row of that chunk and of the chunks
+    /// before it has advanced the state; later rows are not launched. Provider failures gate the
+    /// environment until it is reconstructed.
     ///
     /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
@@ -392,88 +422,100 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
             "CartPole",
         )?;
         let k = actions.len();
-        // Each launch keeps its packed-state + reward + term + first buffers device-resident; they
-        // stay alive (the state via the retained clone, the rest via the `DeviceStep`) until the
-        // readback phase below, so device memory scales with K. The phase reads every retained
-        // observation/signal buffer in ONE checked provider read (one host synchronization per
-        // rollout), which stages all 4·K buffers at once.
-        let mut handles: Vec<(Handle, DeviceStep<R>)> = Vec::with_capacity(k);
-        for row in actions {
-            let step = self.launch_step(row)?;
-            // The launch committed this step's fresh packed state into `self.core.state`; retain a
-            // clone so it survives (each launch allocates a NEW output, never mutating this one).
-            handles.push((self.core.state.clone(), step));
+        let mut rollout = ResidentRollout {
+            observations: Vec::with_capacity(k),
+            rewards: Vec::with_capacity(k),
+            terminated: Vec::with_capacity(k),
+            truncated: Vec::with_capacity(k),
+            first: Vec::with_capacity(k),
+        };
+        for chunk in actions.chunks(self.rollout_chunk_steps.get()) {
+            // Each launch keeps its packed-state + reward + term + first buffers device-resident;
+            // they stay alive (the state via the retained clone, the rest via the `DeviceStep`)
+            // until this chunk's readback, so device memory scales with the chunk size. The
+            // readback reads every retained observation/signal buffer of the chunk in ONE checked
+            // provider read (one host synchronization per chunk), which stages all 4 buffers of
+            // every chunk step at once, then drops them.
+            let mut handles: Vec<(Handle, DeviceStep<R>)> = Vec::with_capacity(chunk.len());
+            for row in chunk {
+                let step = self.launch_step(row)?;
+                // The launch committed this step's packed state into `self.core.state`; retain a
+                // clone so it survives. The core writes a state buffer in place only while it
+                // is the sole owner, so this clone makes later launches write another buffer.
+                handles.push((self.core.state.clone(), step));
+            }
+            let result = catch_provider_panic("CartPole rollout readback", || {
+                self.read_rollout_chunk(handles, &mut rollout)
+            });
+            if let Err(source) = result {
+                return Err(self
+                    .core
+                    .poisoned_failure(EnvironmentOperation::Step, source));
+            }
         }
-        let result = catch_provider_panic("CartPole rollout readback", || {
-            // Per step, in this order: packed state, termination, reward, first.
-            const READS_PER_STEP: usize = 4;
+        Ok(rollout)
+    }
 
-            let client = self.core.client();
-            let n = self.core.num_envs;
-            let d = Self::OBS_DIM;
-            let observation_len = n.checked_mul(d).ok_or_else(|| {
-                GymnasiumError::ValueError(
-                    "resident CartPole observation length overflows".to_string(),
-                )
-            })?;
-            let mut reads = Vec::with_capacity(k * READS_PER_STEP);
-            for (out_state, step) in handles {
-                reads.push(DeviceRead::new::<f32>(
-                    out_state,
-                    observation_len,
-                    "CartPole rollout observation",
-                )?);
-                reads.push(DeviceRead::new::<u32>(
-                    step.terminated,
-                    n,
-                    "CartPole rollout termination",
-                )?);
-                reads.push(DeviceRead::new::<f32>(
-                    step.reward,
-                    n,
-                    "CartPole rollout reward",
-                )?);
-                reads.push(DeviceRead::new::<u32>(
-                    step.first,
-                    n,
-                    "CartPole rollout first",
-                )?);
-            }
-            let bytes = read_device_bytes_batch(&client, reads, "CartPole rollout")?;
-            let mut observations = Vec::with_capacity(k);
-            let mut rewards = Vec::with_capacity(k);
-            let mut terminated = Vec::with_capacity(k);
-            let mut truncated = Vec::with_capacity(k);
-            let mut first = Vec::with_capacity(k);
-            for [s, term, rew, fst] in bytes.as_chunks::<READS_PER_STEP>().0 {
-                // `s` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
-                let s = f32::from_bytes(s);
-                observations.push(
-                    (0..n)
-                        .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
-                        .collect(),
-                );
-                rewards.push(f32::from_bytes(rew).to_vec());
-                terminated.push(u32::from_bytes(term).iter().map(|&t| t == 1).collect());
-                // Bare CartPole has no time-limit signal. Synthesize its contractually false
-                // truncation row instead of reading the immutable zero device buffer back.
-                truncated.push(vec![false; n]);
-                first.push(u32::from_bytes(fst).iter().map(|&f| f == 1).collect());
-            }
-            Ok(ResidentRollout {
-                observations,
-                rewards,
-                terminated,
-                truncated,
-                first,
-            })
-        });
-        match result {
-            Ok(rollout) => Ok(rollout),
-            Err(source) => Err(self
-                .core
-                .poisoned_failure(EnvironmentOperation::Step, source)),
+    /// Read one chunk of retained rollout buffers in one batched provider read and append its
+    /// rows to `rollout`, in launch order.
+    fn read_rollout_chunk(
+        &self,
+        handles: Vec<(Handle, DeviceStep<R>)>,
+        rollout: &mut ResidentRollout,
+    ) -> GymnasiumResult<()> {
+        // Per step, in this order: packed state, termination, reward, first.
+        const READS_PER_STEP: usize = 4;
+
+        let client = self.core.client();
+        let n = self.core.num_envs;
+        let d = Self::OBS_DIM;
+        let observation_len = n.checked_mul(d).ok_or_else(|| {
+            GymnasiumError::ValueError("resident CartPole observation length overflows".to_string())
+        })?;
+        let mut reads = Vec::with_capacity(handles.len() * READS_PER_STEP);
+        for (out_state, step) in handles {
+            reads.push(DeviceRead::new::<f32>(
+                out_state,
+                observation_len,
+                "CartPole rollout observation",
+            )?);
+            reads.push(DeviceRead::new::<u32>(
+                step.terminated,
+                n,
+                "CartPole rollout termination",
+            )?);
+            reads.push(DeviceRead::new::<f32>(
+                step.reward,
+                n,
+                "CartPole rollout reward",
+            )?);
+            reads.push(DeviceRead::new::<u32>(
+                step.first,
+                n,
+                "CartPole rollout first",
+            )?);
         }
+        let bytes = read_device_bytes_batch(&client, reads, "CartPole rollout")?;
+        for [s, term, rew, fst] in bytes.as_chunks::<READS_PER_STEP>().0 {
+            // `s` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
+            let s = f32::from_bytes(s);
+            rollout.observations.push(
+                (0..n)
+                    .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
+                    .collect(),
+            );
+            rollout.rewards.push(f32::from_bytes(rew).to_vec());
+            rollout
+                .terminated
+                .push(u32::from_bytes(term).iter().map(|&t| t == 1).collect());
+            // Bare CartPole has no time-limit signal. Synthesize its contractually false
+            // truncation row instead of reading the immutable zero device buffer back.
+            rollout.truncated.push(vec![false; n]);
+            rollout
+                .first
+                .push(u32::from_bytes(fst).iter().map(|&f| f == 1).collect());
+        }
+        Ok(())
     }
 }
 
@@ -639,7 +681,10 @@ impl<R: CubeClBackend> ResidentFamily for ResidentCartPole<R> {
     const POST_COMMIT_LABEL: &'static str = "CartPole post-commit output boundary";
 
     fn from_core(core: ResidentCore<R>) -> Self {
-        Self { core }
+        Self {
+            core,
+            rollout_chunk_steps: Self::DEFAULT_ROLLOUT_CHUNK_STEPS,
+        }
     }
 
     fn core(&self) -> &ResidentCore<R> {
@@ -704,5 +749,109 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ) -> GymnasiumResult<DeviceStep<R>> {
         // SAFETY: forwarded to this method's caller contract above.
         unsafe { family::step_device_unchecked(self, action) }
+    }
+}
+
+#[cfg(test)]
+mod rollout_chunk_tests {
+    use core::num::NonZeroUsize;
+
+    use super::{ResidentCartPole, ResidentRollout};
+    use crate::classic_control::resident::provider_read_count;
+
+    // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
+    // runs both.
+    #[cfg(feature = "cubecl-wgpu")]
+    type Rt = cubecl::wgpu::WgpuRuntime;
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    type Rt = cubecl::cpu::CpuRuntime;
+
+    const LANES: usize = 5;
+    const STEPS: usize = 300;
+
+    /// Per-lane mixed pushes, so lanes terminate and autoreset at different steps, including
+    /// across chunk boundaries.
+    fn actions() -> Vec<Vec<u32>> {
+        (0..STEPS)
+            .map(|step| {
+                (0..LANES)
+                    .map(|lane| u32::from((step * 7 + lane * 3) % 5 < 3))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// One seeded rollout at `chunk` steps per readback, and the provider reads it paid.
+    fn rollout(chunk: NonZeroUsize) -> (ResidentRollout, usize) {
+        let mut env = ResidentCartPole::<Rt>::new(LANES, 11);
+        env.set_rollout_chunk_steps(chunk);
+        env.try_reset().expect("resident reset");
+        let before = provider_read_count();
+        let rollout = env.step_k(&actions()).expect("resident rollout");
+        (rollout, provider_read_count() - before)
+    }
+
+    /// Every rollout value, floats as their bit patterns.
+    fn values(rollout: &ResidentRollout) -> (Vec<u32>, Vec<u32>, Vec<Vec<bool>>) {
+        (
+            rollout
+                .observations
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|value| value.to_bits())
+                .collect(),
+            rollout
+                .rewards
+                .iter()
+                .flatten()
+                .map(|value| value.to_bits())
+                .collect(),
+            [&rollout.terminated, &rollout.truncated, &rollout.first]
+                .into_iter()
+                .map(|rows| rows.iter().flatten().copied().collect())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn chunked_rollouts_match_the_unbounded_rollout_with_one_sync_per_chunk() {
+        let (reference, reference_reads) = rollout(NonZeroUsize::MAX);
+        assert_eq!(
+            reference_reads, 1,
+            "an unbounded chunk reads the whole rollout once"
+        );
+        assert_eq!(reference.observations.len(), STEPS);
+        assert!(
+            reference.first.iter().skip(1).flatten().any(|&first| first),
+            "the rollout must autoreset lanes mid-rollout"
+        );
+        for (chunk, expected_reads) in [(1, STEPS), (7, STEPS.div_ceil(7)), (256, 2)] {
+            let (chunked, reads) = rollout(NonZeroUsize::new(chunk).expect("non-zero test chunk"));
+            assert_eq!(
+                reads, expected_reads,
+                "chunk {chunk}: one provider read per chunk of {STEPS} steps"
+            );
+            assert_eq!(
+                values(&chunked),
+                values(&reference),
+                "chunk {chunk}: the trajectory must not depend on the chunk size"
+            );
+        }
+    }
+
+    #[test]
+    fn default_chunk_is_256_steps_and_an_empty_rollout_reads_nothing() {
+        let mut env = ResidentCartPole::<Rt>::new(2, 3);
+        assert_eq!(
+            env.rollout_chunk_steps(),
+            ResidentCartPole::<Rt>::DEFAULT_ROLLOUT_CHUNK_STEPS
+        );
+        assert_eq!(env.rollout_chunk_steps().get(), 256);
+        env.try_reset().expect("resident reset");
+        let before = provider_read_count();
+        let rollout = env.step_k(&[]).expect("empty resident rollout");
+        assert!(rollout.observations.is_empty() && rollout.first.is_empty());
+        assert_eq!(provider_read_count() - before, 0);
     }
 }

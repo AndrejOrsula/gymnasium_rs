@@ -11,7 +11,7 @@ use gymnasium_core::{
 use super::convert::{vector_reset_return, vector_step_return};
 use super::text_frame::text_frame;
 use super::{
-    AnyNativeContinuousVectorEnvInner, AnyNativeVectorEnvInner, HostInstanceSpec,
+    AnyNativeContinuousVectorEnvInner, AnyNativeVectorEnvInner, HostInstanceSpec, RowVectorStep,
     worker_params_schema_of,
 };
 use crate::catalog::NativeEnvKind;
@@ -235,7 +235,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         Self: Sized,
     {
         dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
-            Ok(vector_step_return(env.step(actions)?))
+            Ok(vector_step_return(env.step_row(actions)?))
         })
     }
 
@@ -430,7 +430,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         Self: Sized,
     {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
-            Ok(vector_step_return(env.step(actions)?))
+            Ok(vector_step_return(env.step_row(actions)?))
         })
     }
 

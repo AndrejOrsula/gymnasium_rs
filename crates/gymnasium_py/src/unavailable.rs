@@ -80,6 +80,14 @@ impl NativeEnv {
         Err(envs_unavailable_error())
     }
 
+    pub(crate) fn reset_unseeded_py(
+        &mut self,
+        _py: Python<'_>,
+        _request: &ResetRequest,
+    ) -> PyResult<Py<PyAny>> {
+        Err(envs_unavailable_error())
+    }
+
     pub(crate) fn step_py(
         &mut self,
         _py: Python<'_>,

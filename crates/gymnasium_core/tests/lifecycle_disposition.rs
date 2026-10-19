@@ -4,6 +4,10 @@ use std::{
     cell::{Cell, RefCell},
     panic::AssertUnwindSafe,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 use gymnasium_core::{
@@ -415,12 +419,12 @@ enum ResetHookStage {
 
 struct UnsupportedResetHook {
     stage: ResetHookStage,
-    enabled: Rc<Cell<bool>>,
+    enabled: Arc<AtomicBool>,
 }
 
 impl UnsupportedResetHook {
     fn reject_at(&self, stage: ResetHookStage) -> GymnasiumResult<()> {
-        if self.stage == stage && self.enabled.get() {
+        if self.stage == stage && self.enabled.load(Ordering::Relaxed) {
             Err(GymnasiumError::UnsupportedResetOptions {
                 seed_requested: false,
                 info_keys: vec!["hook_option".to_string()],
@@ -489,7 +493,7 @@ fn scalar_post_reset_unsupported_hook_poisoning_survives_checked_nesting() {
     ] {
         for with_options in [false, true] {
             let control = Rc::new(RefCell::new(Control::default()));
-            let enabled = Rc::new(Cell::new(false));
+            let enabled = Arc::new(AtomicBool::new(false));
             let mut checked = WrappedEnv::new(env(control.clone()))
                 .with_wrapper(UnsupportedResetHook {
                     stage,
@@ -498,7 +502,7 @@ fn scalar_post_reset_unsupported_hook_poisoning_survives_checked_nesting() {
                 .checked();
             checked.reset().unwrap();
             checked.step(action()).unwrap();
-            enabled.set(true);
+            enabled.store(true, Ordering::Relaxed);
             let result = if with_options {
                 checked.reset_with(ResetOptions::new())
             } else {
@@ -522,7 +526,7 @@ fn scalar_post_reset_unsupported_hook_poisoning_survives_checked_nesting() {
             assert_eq!(checked.state(), EnvLifecycleState::NeedsReset);
             assert!(checked.step(action()).is_err());
             assert_eq!(control.borrow().steps, 0);
-            enabled.set(false);
+            enabled.store(false, Ordering::Relaxed);
             checked.reset().unwrap();
             checked.step(action()).unwrap();
             assert_eq!(checked.disposition(), MutationDisposition::Unchanged);
@@ -543,7 +547,7 @@ fn vector_post_reset_unsupported_hook_requires_full_recovery() {
         ResetHookStage::Info,
     ] {
         let control = Rc::new(RefCell::new(Control::default()));
-        let enabled = Rc::new(Cell::new(false));
+        let enabled = Arc::new(AtomicBool::new(false));
         let inner = SyncVectorEnv::from_envs(
             vec![env(control.clone()), env(control.clone())],
             VectorAutoResetMode::Disabled,
@@ -559,7 +563,7 @@ fn vector_post_reset_unsupported_hook_requires_full_recovery() {
         let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
         wrapped.reset(VectorResetOptions::new()).unwrap();
         wrapped.step(actions()).unwrap();
-        enabled.set(true);
+        enabled.store(true, Ordering::Relaxed);
         assert_environment_error(
             expect_error(wrapped.reset(VectorResetOptions::new())),
             EnvironmentOperation::Reset,
@@ -569,7 +573,7 @@ fn vector_post_reset_unsupported_hook_requires_full_recovery() {
         assert_eq!(control.borrow().steps, 0);
         assert_eq!(wrapped.disposition(), MutationDisposition::ProviderUnknown);
         assert!(wrapped.step(actions()).is_err());
-        enabled.set(false);
+        enabled.store(false, Ordering::Relaxed);
         assert!(
             wrapped
                 .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
@@ -590,7 +594,7 @@ fn vector_post_reset_unsupported_hook_requires_full_recovery() {
 fn unsupported_scalar_provider_and_pre_reset_hooks_still_preserve_admission_state() {
     for hook_rejection in [false, true] {
         let control = Rc::new(RefCell::new(Control::default()));
-        let enabled = Rc::new(Cell::new(false));
+        let enabled = Arc::new(AtomicBool::new(false));
         let mut checked = WrappedEnv::new(env(control.clone()))
             .with_wrapper(UnsupportedResetHook {
                 stage: ResetHookStage::Pre,
@@ -599,7 +603,7 @@ fn unsupported_scalar_provider_and_pre_reset_hooks_still_preserve_admission_stat
             .checked();
         checked.reset().unwrap();
         checked.step(action()).unwrap();
-        enabled.set(hook_rejection);
+        enabled.store(hook_rejection, Ordering::Relaxed);
         let error = expect_error(checked.reset_with(ResetOptions::new().with_seed(7)));
         assert!(matches!(
             error,
@@ -613,7 +617,7 @@ fn unsupported_scalar_provider_and_pre_reset_hooks_still_preserve_admission_stat
             checked.inner().disposition(),
             MutationDisposition::Unchanged
         );
-        enabled.set(false);
+        enabled.store(false, Ordering::Relaxed);
         checked.step(action()).unwrap();
     }
 }
@@ -621,7 +625,7 @@ fn unsupported_scalar_provider_and_pre_reset_hooks_still_preserve_admission_stat
 #[test]
 fn unsupported_vector_pre_reset_hook_still_preserves_admission_state() {
     let control = Rc::new(RefCell::new(Control::default()));
-    let enabled = Rc::new(Cell::new(false));
+    let enabled = Arc::new(AtomicBool::new(false));
     let inner = SyncVectorEnv::from_envs(vec![env(control.clone())], VectorAutoResetMode::Disabled)
         .unwrap();
     let mut wrapped = WrappedVectorEnv::new(
@@ -634,7 +638,7 @@ fn unsupported_vector_pre_reset_hook_still_preserves_admission_state() {
     let actions = || Tensor::zeros(ndarray::IxDyn(&[1, 1]));
     wrapped.reset(VectorResetOptions::new()).unwrap();
     wrapped.step(actions()).unwrap();
-    enabled.set(true);
+    enabled.store(true, Ordering::Relaxed);
     let error = expect_error(wrapped.reset(VectorResetOptions::new()));
     assert!(matches!(
         error,
@@ -643,7 +647,7 @@ fn unsupported_vector_pre_reset_hook_still_preserves_admission_state() {
     assert_eq!(control.borrow().resets, 1);
     assert_eq!(control.borrow().steps, 1);
     assert_eq!(wrapped.disposition(), MutationDisposition::Unchanged);
-    enabled.set(false);
+    enabled.store(false, Ordering::Relaxed);
     wrapped.step(actions()).unwrap();
 }
 
@@ -914,7 +918,7 @@ fn wrappers_pass_an_unchanged_inner_refusal_through_and_stay_usable() {
         inner,
         UnsupportedResetHook {
             stage: ResetHookStage::Pre,
-            enabled: Rc::new(Cell::new(false)),
+            enabled: Arc::new(AtomicBool::new(false)),
         },
     );
     let actions = |first: f32| {
@@ -1120,13 +1124,13 @@ fn an_unchanged_reset_refusal_keeps_checked_and_repeated_envs_usable() {
 /// Action hook whose refusal is switched on from the test; `typed` makes it return an error that
 /// already carries a provider-unknown disposition.
 struct RefusingActionHook {
-    refuse: Rc<Cell<bool>>,
+    refuse: Arc<AtomicBool>,
     typed: bool,
 }
 
 impl RefusingActionHook {
     fn refusal(&self) -> GymnasiumResult<()> {
-        if !self.refuse.get() {
+        if !self.refuse.load(Ordering::Relaxed) {
             return Ok(());
         }
         let source = GymnasiumError::ValueError("action refused by hook".to_string());
@@ -1154,17 +1158,17 @@ impl VectorWrapper<SyncVectorEnv<TestEnv>> for RefusingActionHook {
 /// and the stack stays usable; an error that already carries a disposition keeps it.
 #[test]
 fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
-    struct CountPreStep(Rc<Cell<usize>>);
+    struct CountPreStep(Arc<AtomicUsize>);
     impl Wrapper<TestEnv> for CountPreStep {
         fn pre_step(&mut self, _: &TestEnv) -> GymnasiumResult<()> {
-            self.0.set(self.0.get() + 1);
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
     }
 
     let control = Rc::new(RefCell::new(Control::default()));
-    let refuse = Rc::new(Cell::new(false));
-    let events = Rc::new(Cell::new(0_usize));
+    let refuse = Arc::new(AtomicBool::new(false));
+    let events = Arc::new(AtomicUsize::new(0));
     // The refusing hook is added first, so it runs after the counting wrapper's pre-step.
     let mut scalar = WrappedEnv::new(env(control.clone()))
         .with_wrapper(RefusingActionHook {
@@ -1174,7 +1178,7 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
         .with_wrapper(CountPreStep(events.clone()))
         .checked();
     scalar.reset().unwrap();
-    refuse.set(true);
+    refuse.store(true, Ordering::Relaxed);
     let error = expect_error(scalar.step(action()));
     assert!(
         error.to_string().contains("action refused by hook"),
@@ -1186,28 +1190,28 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
         MutationDisposition::Unchanged,
     );
     assert_eq!(control.borrow().steps, 0);
-    assert_eq!(events.get(), 1);
+    assert_eq!(events.load(Ordering::Relaxed), 1);
     assert_eq!(scalar.disposition(), MutationDisposition::Unchanged);
     assert_eq!(scalar.state(), EnvLifecycleState::Ready);
-    refuse.set(false);
+    refuse.store(false, Ordering::Relaxed);
     scalar.step(action()).expect("no recovery reset is needed");
     assert_eq!(control.borrow().steps, 1);
 
     let control = Rc::new(RefCell::new(Control::default()));
-    let refuse = Rc::new(Cell::new(false));
+    let refuse = Arc::new(AtomicBool::new(false));
     let mut typed = WrappedEnv::new(env(control)).with_wrapper(RefusingActionHook {
         refuse: refuse.clone(),
         typed: true,
     });
     typed.reset().unwrap();
-    refuse.set(true);
+    refuse.store(true, Ordering::Relaxed);
     assert_environment_error(
         expect_error(typed.step(action())),
         EnvironmentOperation::Step,
         MutationDisposition::ProviderUnknown,
     );
     assert_eq!(typed.disposition(), MutationDisposition::ProviderUnknown);
-    refuse.set(false);
+    refuse.store(false, Ordering::Relaxed);
     assert!(
         typed.step(action()).is_err(),
         "a recovery reset is required"
@@ -1216,7 +1220,7 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
     typed.step(action()).unwrap();
 
     let control = Rc::new(RefCell::new(Control::default()));
-    let refuse = Rc::new(Cell::new(false));
+    let refuse = Arc::new(AtomicBool::new(false));
     let inner = SyncVectorEnv::from_envs(
         vec![env(control.clone()), env(control.clone())],
         VectorAutoResetMode::Disabled,
@@ -1231,7 +1235,7 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
     );
     let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
     vector.reset(VectorResetOptions::new()).unwrap();
-    refuse.set(true);
+    refuse.store(true, Ordering::Relaxed);
     assert_environment_error(
         expect_error(vector.step(actions())),
         EnvironmentOperation::Step,
@@ -1239,7 +1243,7 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
     );
     assert_eq!(control.borrow().steps, 0);
     assert_eq!(vector.disposition(), MutationDisposition::Unchanged);
-    refuse.set(false);
+    refuse.store(false, Ordering::Relaxed);
     vector
         .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
         .expect("a masked reset stays available");

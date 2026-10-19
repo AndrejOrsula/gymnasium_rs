@@ -17,6 +17,8 @@
 //!   stage-then-commit episode state machine; staging funds every check
 //!   through `validation` before episode state mutates.
 //! - `writer` — atomic file publication shared by the JSONL and Arrow writers.
+//! - `threaded` — the opt-in writer adapter that moves another writer's
+//!   serialization onto a worker thread behind a byte-budgeted queue.
 //! - `finite_json` — single-pass admission of finite floats for both formats' JSON payloads.
 //! - `jsonl`/`arrow` — the two interchange formats over the same validated
 //!   domain records.
@@ -46,6 +48,7 @@ mod limits;
 #[cfg(feature = "arrow")]
 mod publish;
 mod recorder;
+mod threaded;
 mod validation;
 mod writer;
 
@@ -60,6 +63,7 @@ pub use jsonl::{
 };
 pub use limits::DatasetLimits;
 pub use recorder::{ScalarTrajectoryRecorder, VectorTrajectoryRecorder};
+pub use threaded::ThreadedTrajectoryWriter;
 pub(crate) use validation::validate_tensor_element_count;
 #[cfg(feature = "arrow")]
 pub(crate) use validation::{EpisodeContinuity, validate_final_observation_rule};

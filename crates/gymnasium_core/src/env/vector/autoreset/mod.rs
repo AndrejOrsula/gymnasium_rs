@@ -6,8 +6,10 @@
 //!
 //! The owner is split along its lifecycle: `construction` assembles workers
 //! and derives the shared spaces, `access` holds the observing and mutable
-//! doors, `reset` and `step` own the two scheduling paths, and `params` the
-//! per-lane parameter doors. Render and close stay here with the shared state.
+//! doors, `reset` and `step` own the two scheduling paths, `threaded` runs a
+//! step's inner environment calls on several threads for wrapped `Send`
+//! workers, and `params` the per-lane parameter doors. Render and close stay
+//! here with the shared state.
 
 use super::validation::vector_operation_error;
 use super::{
@@ -25,6 +27,7 @@ mod construction;
 mod params;
 mod reset;
 mod step;
+mod threaded;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WorkerState {
@@ -72,6 +75,8 @@ pub struct SyncVectorEnv<E: Env> {
     /// "any close attempted" lifecycle guards without scanning every lane.
     close_started: bool,
     close_failed: bool,
+    /// Step buffers kept between steps (see `step::StepScratch`).
+    step_scratch: step::StepScratch<E>,
 }
 
 /// A typed refusal raised before any worker was touched: the aggregate is exactly as it was.

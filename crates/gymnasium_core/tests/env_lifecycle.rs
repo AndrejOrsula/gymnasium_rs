@@ -1,6 +1,10 @@
 #![cfg(feature = "ndarray")]
 
-use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use gymnasium_core::{
     ActionClipping, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
@@ -175,53 +179,53 @@ struct Events {
 }
 
 struct RecordingWrapper {
-    events: Rc<RefCell<Events>>,
+    events: Arc<Mutex<Events>>,
 }
 
 impl RecordingWrapper {
-    fn new(events: Rc<RefCell<Events>>) -> Self {
+    fn new(events: Arc<Mutex<Events>>) -> Self {
         Self { events }
     }
 }
 
 impl Wrapper<TestEnv> for RecordingWrapper {
     fn pre_step(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().pre_step += 1;
+        self.events.lock().unwrap().pre_step += 1;
         Ok(())
     }
 
     fn post_step(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().post_step += 1;
+        self.events.lock().unwrap().post_step += 1;
         Ok(())
     }
 
     fn pre_reset(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().pre_reset += 1;
+        self.events.lock().unwrap().pre_reset += 1;
         Ok(())
     }
 
     fn post_reset(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().post_reset += 1;
+        self.events.lock().unwrap().post_reset += 1;
         Ok(())
     }
 
     fn pre_render(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().pre_render += 1;
+        self.events.lock().unwrap().pre_render += 1;
         Ok(())
     }
 
     fn post_render(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().post_render += 1;
+        self.events.lock().unwrap().post_render += 1;
         Ok(())
     }
 
     fn pre_close(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().pre_close += 1;
+        self.events.lock().unwrap().pre_close += 1;
         Ok(())
     }
 
     fn post_close(&mut self, _env: &TestEnv) -> GymnasiumResult<()> {
-        self.events.borrow_mut().post_close += 1;
+        self.events.lock().unwrap().post_close += 1;
         Ok(())
     }
 }
@@ -271,7 +275,7 @@ impl Wrapper<TestEnv> for FailingPreStepWrapper {
 
 #[test]
 fn wrapped_env_lifecycle_returns_successful_results() {
-    let events = Rc::new(RefCell::new(Events::default()));
+    let events = Arc::new(Mutex::new(Events::default()));
     let env = TestEnv::new_with_failures(false, false, false, false);
     let mut wrapped = WrappedEnv::new(env).with_wrapper(RecordingWrapper::new(events.clone()));
 
@@ -284,7 +288,7 @@ fn wrapped_env_lifecycle_returns_successful_results() {
     let _render = wrapped.render().unwrap();
     wrapped.close().unwrap();
 
-    let events = events.borrow();
+    let events = events.lock().unwrap();
     assert_eq!(events.pre_step, 1);
     assert_eq!(events.post_step, 1);
     assert_eq!(events.pre_reset, 1);
@@ -312,7 +316,7 @@ fn wrapped_env_wrapper_errors_propagate_before_env_step() {
 
 #[test]
 fn wrapped_env_step_error_skips_post_step_wrappers() {
-    let events = Rc::new(RefCell::new(Events::default()));
+    let events = Arc::new(Mutex::new(Events::default()));
     let env = TestEnv::new_with_failures(true, false, false, false);
     let mut wrapped = WrappedEnv::new(env).with_wrapper(RecordingWrapper::new(events.clone()));
 
@@ -320,7 +324,7 @@ fn wrapped_env_step_error_skips_post_step_wrappers() {
 
     assert!(result.unwrap_err().to_string().contains("step failed"));
 
-    let events = events.borrow();
+    let events = events.lock().unwrap();
     assert_eq!(events.pre_step, 1);
     assert_eq!(events.post_step, 0);
 }
@@ -590,27 +594,27 @@ fn actions_pass_through_wrappers_from_the_last_added_inward() {
     enum Op {
         Add(f32),
         Scale(f32),
-        Record(Rc<RefCell<Vec<f32>>>),
+        Record(Arc<Mutex<Vec<f32>>>),
     }
     impl Wrapper<TestEnv> for Op {
         fn wrap_action(&self, _env: &TestEnv, action: &mut ArrayF32) -> GymnasiumResult<()> {
             match self {
                 Self::Add(value) => action.mapv_inplace(|x| x + value),
                 Self::Scale(value) => action.mapv_inplace(|x| x * value),
-                Self::Record(seen) => seen.borrow_mut().extend(action.iter().copied()),
+                Self::Record(seen) => seen.lock().unwrap().extend(action.iter().copied()),
             }
             Ok(())
         }
     }
 
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let mut env = WrappedEnv::new(TestEnv::new(TestEnvConfig).unwrap())
-        .with_wrapper(Op::Record(Rc::clone(&seen)))
+        .with_wrapper(Op::Record(Arc::clone(&seen)))
         .with_wrapper(Op::Add(1.0))
         .with_wrapper(Op::Scale(10.0));
     env.reset().unwrap();
     env.step(array(vec![1.0])).unwrap();
 
     // Scale (outermost) then Add: 1 * 10 + 1.
-    assert_eq!(*seen.borrow(), [11.0]);
+    assert_eq!(*seen.lock().unwrap(), [11.0]);
 }
