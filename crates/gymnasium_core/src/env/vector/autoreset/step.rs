@@ -11,7 +11,8 @@ use super::{
 use crate::env::{Env, ResetReturn};
 use crate::{
     EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, Space,
-    VectorOperation, utils::error::catch_provider_call,
+    VectorOperation,
+    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 /// Per-worker results gathered by one step, published together only once every worker has
@@ -196,7 +197,9 @@ where
     ///
     /// The worker joins the committed prefix as soon as it has changed: after a parameter write
     /// that reports a commit, otherwise after the reset. `already_recorded` marks a worker that
-    /// joined earlier in this step (a same-step reset follows the worker's own real step).
+    /// joined earlier in this step (a same-step reset follows the worker's own real step). A reset
+    /// the worker reports as unchanged while the prefix is still empty is a refusal, exactly as in
+    /// an explicit reset; any other reset failure poisons.
     fn commit_and_reset_worker<P, C>(
         &mut self,
         worker_index: usize,
@@ -228,6 +231,11 @@ where
             self.envs[worker_index].reset()
         }) {
             Ok(reset) => reset,
+            // Nothing has been committed and the worker says it changed nothing: the vector is
+            // as it was, and the worker stays pending its autoreset.
+            Err(source) if committed_workers.is_empty() && reports_unchanged(&source) => {
+                return Err(refuse(VectorOperation::Step, Some(worker_index), source));
+            }
             Err(source) => {
                 return Err(self.poison(
                     VectorOperation::Step,

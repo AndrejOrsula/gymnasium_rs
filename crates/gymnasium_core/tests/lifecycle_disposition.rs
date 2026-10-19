@@ -9,7 +9,7 @@ use std::{
 use gymnasium_core::{
     ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState, EnvironmentOperation, GymnasiumError,
     GymnasiumResult, Info, MutationDisposition, RenderOutput, ResetOptions, ResetReturn,
-    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorOperation, VectorResetOptions,
     VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper, backend::TensorLike,
     space::BoxSpace,
 };
@@ -241,6 +241,7 @@ struct Control {
     fail_close: bool,
     preflight_refuses_seed: bool,
     refuse_reset_unchanged: bool,
+    terminal_step: Option<usize>,
     steps: usize,
     resets: usize,
     close_attempts: usize,
@@ -317,7 +318,7 @@ impl Env for TestEnv {
         Ok(StepReturn {
             observation: tensor(step as f32),
             reward: 1.0,
-            terminated: false,
+            terminated: control.terminal_step == Some(step),
             truncated: false,
             info,
         })
@@ -1002,6 +1003,90 @@ fn a_refused_worker_reset_option_changes_no_worker_and_keeps_the_vector_usable()
         assert_eq!(control.borrow().resets, resets, "no worker reset");
         assert_eq!(control.borrow().steps, steps);
         envs.step(actions()).expect("the vector is not poisoned");
+    }
+}
+
+/// A `NextStep` autoreset the worker refuses without change, before anything in the step has
+/// committed, leaves the vector as it was, like the explicit-reset refusal above. Once an earlier
+/// worker has stepped, the same refusal still poisons with that worker in the committed prefix.
+#[test]
+fn an_unchanged_next_step_autoreset_refusal_poisons_only_after_a_commit() {
+    for (done_worker, refused) in [(0, true), (1, false)] {
+        let controls = [
+            Rc::new(RefCell::new(Control::default())),
+            Rc::new(RefCell::new(Control::default())),
+        ];
+        controls[done_worker].borrow_mut().terminal_step = Some(1);
+        let mut envs = SyncVectorEnv::from_envs(
+            controls
+                .iter()
+                .map(|control| env(control.clone()))
+                .collect(),
+            VectorAutoResetMode::NextStep,
+        )
+        .unwrap();
+        let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+        envs.reset(VectorResetOptions::new()).unwrap();
+        let ended = envs.step(actions()).unwrap();
+        assert!(ended.terminations[done_worker]);
+        controls[done_worker].borrow_mut().refuse_reset_unchanged = true;
+        let counts = || {
+            controls
+                .iter()
+                .map(|control| (control.borrow().resets, control.borrow().steps))
+                .collect::<Vec<_>>()
+        };
+        let before = counts();
+
+        match expect_error(envs.step(actions())) {
+            GymnasiumError::VectorOperationError {
+                operation,
+                failed_worker,
+                committed_workers,
+                disposition,
+                source,
+            } => {
+                assert_eq!(operation, VectorOperation::Step);
+                assert_eq!(failed_worker, Some(done_worker));
+                assert_environment_error(
+                    *source,
+                    EnvironmentOperation::Reset,
+                    MutationDisposition::Unchanged,
+                );
+                if refused {
+                    assert_eq!(committed_workers, [] as [usize; 0]);
+                    assert_eq!(disposition, MutationDisposition::Unchanged);
+                } else {
+                    assert_eq!(committed_workers, [0]);
+                    assert_eq!(disposition, MutationDisposition::ProviderUnknown);
+                }
+            }
+            other => panic!("expected a vector step error, got {other:?}"),
+        }
+        controls[done_worker].borrow_mut().refuse_reset_unchanged = false;
+        if refused {
+            assert_eq!(counts(), before, "no worker reset or stepped");
+            assert_eq!(envs.disposition(), MutationDisposition::Unchanged);
+            let step = envs.step(actions()).expect("the vector is not poisoned");
+            assert_eq!(step.auto_reset_mask, [true, false]);
+            assert_eq!(
+                controls[done_worker].borrow().resets,
+                before[done_worker].0 + 1
+            );
+        } else {
+            assert_eq!(envs.disposition(), MutationDisposition::Poisoned);
+            let error = expect_error(envs.step(actions()));
+            assert!(
+                matches!(
+                    error,
+                    GymnasiumError::VectorOperationError {
+                        disposition: MutationDisposition::Poisoned,
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+        }
     }
 }
 
