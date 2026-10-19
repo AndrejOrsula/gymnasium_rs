@@ -2004,3 +2004,94 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
         );
     });
 }
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_multidiscrete_nvec_preflights_zero_product_shape_before_tolist() {
+    use gymnasium_core::{PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+class Box:
+    shape = (2,)
+    low = [-10.0, -10.0]
+    high = [10.0, 10.0]
+
+class ZeroProductArray:
+    # Product 0 passes the rank, per-dimension and product checks, yet the
+    # nested-list form of this shape is one million empty lists.
+    shape = (1_000_000, 0)
+
+    def __init__(self):
+        self.calls = 0
+
+    def tolist(self):
+        self.calls += 1
+        return []
+
+class MultiDiscrete:
+    pass
+
+nvec = ZeroProductArray()
+
+class MultiDiscreteEnv:
+    action_space = MultiDiscrete()
+    action_space.nvec = nvec
+    observation_space = Box()
+
+multidiscrete_env = MultiDiscreteEnv()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-multidiscrete-nvec-zero-product-shape".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env,
+        ) else {
+            panic!("a MultiDiscrete.nvec shape over the structural budget should be rejected")
+        };
+        let calls = locals
+            .get_item("nvec")
+            .unwrap()
+            .unwrap()
+            .getattr("calls")
+            .unwrap()
+            .extract::<usize>()
+            .unwrap();
+        assert_eq!(
+            calls, 0,
+            "MultiDiscrete.nvec tolist() must not run for a shape the structural budget refuses: \
+             {err}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("Python MultiDiscrete.nvec structural element budget exceeded"),
+            "unexpected error: {message}"
+        );
+    });
+}

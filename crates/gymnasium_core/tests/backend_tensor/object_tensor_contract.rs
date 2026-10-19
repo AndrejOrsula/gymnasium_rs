@@ -260,6 +260,46 @@ fn python_object_tensor_rejects_large_zero_product_shape_before_building_lists()
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
+fn python_object_tensor_preflights_zero_product_declared_shape_before_tolist() {
+    use gymnasium_core::{GymnasiumError, PyTensor};
+    use pyo3::types::PyAnyMethods;
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+        // `(1_000_000, 0)` passes the rank, per-dimension and product checks
+        // (product 0), yet its nested-list form is one million empty lists.
+        // The structural budget must refuse it before provider `tolist()` runs.
+        let object = py
+            .eval(
+                c_str!(
+                    "type('ZeroProductShape', (), {\
+                        'shape': (1_000_000, 0),\
+                        'calls': 0,\
+                        'tolist': lambda self: (setattr(self, 'calls', self.calls + 1), [])[1]\
+                    })()"
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let error = PyTensor::<f32>::from_py_any(&object)
+            .expect_err("a zero-product shape over the structural budget must be rejected");
+        let calls = object.getattr("calls").unwrap().extract::<usize>().unwrap();
+        assert_eq!(
+            calls, 0,
+            "tolist() must not run for a declared shape the structural budget refuses: {error}"
+        );
+        assert!(
+            matches!(&error, GymnasiumError::ValueError(message)
+                if message.contains("structural element budget exceeded")),
+            "{error:?}"
+        );
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
 fn python_object_tensor_charges_each_element_once_against_the_budget() {
     use gymnasium_core::backend::python::PYTHON_CONVERSION_MAX_ELEMENTS;
     use gymnasium_core::{PyTensor, TensorLike};

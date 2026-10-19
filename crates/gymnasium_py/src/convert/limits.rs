@@ -201,6 +201,47 @@ impl PythonConversionBudget {
         Ok(elements)
     }
 
+    /// Validate the object tree `tolist()` builds for `shape`: one list per
+    /// prefix element plus the leaves, the same structural bound as the core
+    /// tensor conversion. A zero-sized shape such as `[1_000_000, 0]` passes
+    /// [`Self::validate_shape`] with product 0, yet its nested-list form is
+    /// one million empty lists.
+    pub(crate) fn validate_nested_shape(&self, shape: &[usize], context: &str) -> PyResult<usize> {
+        let elements = self.validate_shape(shape, context)?;
+        let overflow = || {
+            self.limit_error(
+                context,
+                "structural element",
+                usize::MAX,
+                self.limits.max_elements(),
+            )
+        };
+        let mut containers = 0_usize;
+        let mut prefix = 1_usize;
+        for &dimension in shape {
+            containers = containers.checked_add(prefix).ok_or_else(overflow)?;
+            if containers > self.limits.max_elements() {
+                return Err(self.limit_error(
+                    context,
+                    "structural element",
+                    containers,
+                    self.limits.max_elements(),
+                ));
+            }
+            prefix = prefix.checked_mul(dimension).ok_or_else(overflow)?;
+        }
+        let nodes = containers.checked_add(elements).ok_or_else(overflow)?;
+        if nodes > self.limits.max_elements() {
+            return Err(self.limit_error(
+                context,
+                "structural element",
+                nodes,
+                self.limits.max_elements(),
+            ));
+        }
+        Ok(nodes)
+    }
+
     #[expect(
         clippy::unused_self,
         reason = "the error constructor stays a method beside the limit checks that call it"
@@ -252,9 +293,10 @@ impl<'a, 'py> ListOrTuple<'a, 'py> {
 
 /// Convert an array-like through its `tolist()` result.
 ///
-/// A declared `shape` is read and admitted before `tolist()` runs and checked
-/// again once it returns; the call and `convert` run inside one
-/// [`PythonConversionBudget::with_object`] frame for `object`.
+/// A declared `shape` is read and admitted, including the nested-list tree it
+/// implies, before `tolist()` runs and checked again once it returns; the call
+/// and `convert` run inside one [`PythonConversionBudget::with_object`] frame
+/// for `object`.
 pub(crate) fn convert_tolist<'py, T>(
     object: &Bound<'py, PyAny>,
     context: &str,
@@ -316,6 +358,54 @@ fn extract_shape_sequence<'py>(
         })?;
         shape.push(dimension);
     }
-    budget.validate_shape(&shape, context)?;
+    budget.validate_nested_shape(&shape, context)?;
     Ok(shape)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyo3::ffi::c_str;
+
+    #[test]
+    fn declared_zero_product_shape_is_refused_before_tolist_runs() {
+        Python::initialize();
+        Python::attach(|py| {
+            // `(1_000_000, 0)` passes the rank, per-dimension and product checks
+            // (product 0), yet its nested-list form is one million empty lists.
+            let object = py
+                .eval(
+                    c_str!(
+                        "type('ZeroProductShape', (), {\
+                            'shape': (1_000_000, 0),\
+                            'calls': 0,\
+                            'tolist': lambda self: (setattr(self, 'calls', self.calls + 1), [])[1]\
+                        })()"
+                    ),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let mut budget = PythonConversionBudget::default();
+            let error = convert_tolist(&object, "continuous action", &mut budget, |_, _| Ok(()))
+                .expect_err("a zero-product shape over the structural budget must be refused");
+            let calls = object.getattr("calls").unwrap().extract::<usize>().unwrap();
+            assert_eq!(calls, 0, "tolist() ran before the refusal: {error}");
+            assert!(error.is_instance_of::<PyValueError>(py), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("continuous action structural element budget exceeded"),
+                "{error}"
+            );
+        });
+    }
+
+    #[test]
+    fn nested_shape_counts_every_list_and_leaf() {
+        let budget = PythonConversionBudget::default();
+        assert_eq!(budget.validate_nested_shape(&[], "tensor").unwrap(), 1);
+        assert_eq!(budget.validate_nested_shape(&[2, 3], "tensor").unwrap(), 9);
+        assert_eq!(budget.validate_nested_shape(&[4, 0], "tensor").unwrap(), 5);
+    }
 }

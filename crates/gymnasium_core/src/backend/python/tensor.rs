@@ -63,8 +63,9 @@ impl<T: DType> PyTensor<T> {
         T: for<'a> FromPyObject<'a, 'py>,
     {
         // Inspect caller-provided shape metadata before invoking an arbitrary
-        // `tolist()` implementation. A declared product that is too large
-        // must fail without materializing the provider's object graph.
+        // `tolist()` implementation. A declared product or nested-list tree
+        // that is too large must fail without materializing the provider's
+        // object graph.
         let shape_budget = PythonConversionBudget::default();
         let declared_shape = optional_shape(object, "tensor", &shape_budget)?;
         let converted = if object.hasattr("tolist").map_err(|err| {

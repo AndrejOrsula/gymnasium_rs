@@ -366,6 +366,13 @@ fn extract_shape_sequence<'py>(
     Ok(shape)
 }
 
+/// Read an optional provider-declared `shape` and bound the nested-list object
+/// tree it implies before the caller invokes `tolist()`.
+///
+/// The structural check runs here, not after conversion: a zero-product shape
+/// such as `[1_000_000, 0]` passes [`PythonConversionBudget::validate_shape`],
+/// yet its `tolist()` would build one million empty lists before any later
+/// check could refuse it.
 pub(crate) fn optional_shape(
     object: &Bound<'_, PyAny>,
     context: &str,
@@ -382,5 +389,7 @@ pub(crate) fn optional_shape(
     let shape = object.getattr("shape").map_err(|err| {
         GymnasiumError::TypeError(format!("Python {context} shape access failed: {err}"))
     })?;
-    extract_shape(&shape, context, budget).map(Some)
+    let shape = extract_shape(&shape, context, budget)?;
+    budget.validate_nested_shape(&shape, context)?;
+    Ok(Some(shape))
 }
