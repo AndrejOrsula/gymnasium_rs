@@ -9,7 +9,9 @@
 //! (how a failed close is classified, which error type carries the dual failure and how an
 //! unobservable failure is logged) is the caller's [`CleanupPolicy`].
 
-use crate::{GymnasiumError, GymnasiumResult};
+use crate::{
+    EnvironmentOperation, GymnasiumError, GymnasiumResult, utils::error::catch_provider_call,
+};
 
 /// Caller-owned rules for [`run_with_cleanup`].
 ///
@@ -27,14 +29,19 @@ pub trait CleanupPolicy {
 
     /// Report a classified close failure from the best-effort close in `Drop`.
     ///
-    /// No caller can observe this error, so the policy can only log it.
+    /// No caller can observe this error, so the policy can only log it. When that close runs
+    /// while the primary operation unwinds, a panicking close arrives here, through
+    /// [`Self::close_failure`], as a [`GymnasiumError::ValueError`] naming the panic, and a panic
+    /// from either method is contained so the primary panic still reaches the caller.
     fn report_drop_failure(error: Self::Error);
 }
 
 /// Owns one constructed resource until the primary operation and its one close attempt finish.
 /// A failed close is still an attempt and is never retried. If unwinding or an early return skips
 /// [`CleanupGuard::finish`], `Drop` performs one best-effort close and can only report a failure
-/// through [`CleanupPolicy::report_drop_failure`].
+/// through [`CleanupPolicy::report_drop_failure`]. While unwinding, a panic from that close is
+/// caught and reported as a failure, and a panic from the policy is contained, so the primary
+/// panic reaches the caller instead of aborting the process.
 struct CleanupGuard<P, R, C>
 where
     P: CleanupPolicy,
@@ -101,9 +108,26 @@ where
         }
 
         self.close_attempted = true;
-        match (self.close)(&mut self.resource) {
+        if !std::thread::panicking() {
+            match (self.close)(&mut self.resource) {
+                Ok(()) => self.close_succeeded = true,
+                Err(error) => P::report_drop_failure(P::close_failure(error)),
+            }
+            return;
+        }
+
+        // The primary operation is unwinding: a second panic escaping this destructor would abort
+        // the process. A panicking close is reported like a failed one, and a panic from the
+        // policy's classification or report is dropped because nothing is left to report it to.
+        match catch_provider_call(EnvironmentOperation::Close, || {
+            (self.close)(&mut self.resource)
+        }) {
             Ok(()) => self.close_succeeded = true,
-            Err(error) => P::report_drop_failure(P::close_failure(error)),
+            Err(error) => {
+                let _report_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    P::report_drop_failure(P::close_failure(error));
+                }));
+            }
         }
     }
 }
@@ -111,6 +135,8 @@ where
 /// Run one operation against an owned resource and close that resource at most once afterward.
 ///
 /// `close` runs exactly once: after `operation` returns, or from `Drop` if `operation` unwinds.
+/// A close that panics while `operation` unwinds is caught and reported through the policy, so the
+/// primary panic propagates instead of aborting the process.
 /// A failed close is classified by [`CleanupPolicy::close_failure`] and is never retried. The
 /// result is the primary value when both succeed, whichever error occurred when one fails, and
 /// [`CleanupPolicy::primary_and_cleanup`] when both fail.
@@ -246,5 +272,111 @@ mod tests {
         }));
         assert!(unwound.is_err());
         assert_eq!(attempts.get(), 1);
+    }
+
+    /// Set in the re-executed child so the scenario that used to abort runs out of process.
+    const PANICKING_CLOSE_CHILD: &str = "GYMNASIUM_RS_CLEANUP_PANICKING_CLOSE_CHILD";
+    /// Printed by the child only after the primary panic unwound past a panicking close.
+    const PANICKING_CLOSE_CONTAINED: &str = "gymnasium_rs-cleanup-panicking-close-contained";
+
+    fn panicking_close(resource: &mut Resource) -> GymnasiumResult<()> {
+        resource
+            .close_attempts
+            .set(resource.close_attempts.get() + 1);
+        panic!("injected close panic");
+    }
+
+    /// A policy whose drop-time report itself panics.
+    struct PanickingReportPolicy;
+
+    impl CleanupPolicy for PanickingReportPolicy {
+        type Error = String;
+
+        fn close_failure(error: GymnasiumError) -> String {
+            TestPolicy::close_failure(error)
+        }
+
+        fn primary_and_cleanup(primary: String, cleanup: String) -> String {
+            TestPolicy::primary_and_cleanup(primary, cleanup)
+        }
+
+        fn report_drop_failure(error: String) {
+            panic!("injected report panic after {error}");
+        }
+    }
+
+    /// Unwind a panicking primary operation through `close` under policy `P`, returning the
+    /// primary panic message and the close attempt count.
+    fn unwind_through<P: CleanupPolicy<Error = String>>(
+        fail_close: bool,
+        close: fn(&mut Resource) -> GymnasiumResult<()>,
+    ) -> (String, usize) {
+        let (resource, attempts) = make_resource(fail_close);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with_cleanup::<P, _, (), _, _>(
+                resource,
+                |_| panic!("injected primary panic"),
+                close,
+            )
+        }));
+        let payload = unwound.expect_err("the primary panic must reach its caller");
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        (message, attempts.get())
+    }
+
+    /// A close that panics while the primary operation unwinds is contained and reported, and a
+    /// panicking drop-time report is contained too, so the primary panic reaches its caller
+    /// instead of aborting the process. An abort cannot be caught in-process, so the scenarios
+    /// run in a re-executed child of this test binary.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri cannot re-execute the test binary as a child process"
+    )]
+    fn panicking_close_during_unwinding_is_contained_and_reported() {
+        if std::env::var_os(PANICKING_CLOSE_CHILD).is_some() {
+            assert_eq!(
+                unwind_through::<TestPolicy>(false, panicking_close),
+                ("injected primary panic".to_string(), 1)
+            );
+            DROP_REPORTS.with(|reports| {
+                assert_eq!(
+                    reports.borrow_mut().drain(..).collect::<Vec<_>>(),
+                    ["close: Value error: close provider panicked: injected close panic"]
+                );
+            });
+            assert_eq!(
+                unwind_through::<PanickingReportPolicy>(true, close),
+                ("injected primary panic".to_string(), 1)
+            );
+            assert_eq!(
+                unwind_through::<PanickingReportPolicy>(false, panicking_close),
+                ("injected primary panic".to_string(), 1)
+            );
+            DROP_REPORTS.with(|reports| assert!(reports.borrow().is_empty()));
+            println!("{PANICKING_CLOSE_CONTAINED}");
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(
+                "utils::cleanup::tests::panicking_close_during_unwinding_is_contained_and_reported",
+            )
+            .arg("--nocapture")
+            .arg("--test-threads=1")
+            .env(PANICKING_CLOSE_CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(PANICKING_CLOSE_CONTAINED),
+            "child did not contain the panicking close: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
     }
 }
