@@ -625,7 +625,7 @@ mod jsonl_reader_tests {
         bytes
     }
 
-    /// A batch past the staging budget is serialized again while it is written; the bytes must
+    /// A batch past the in-memory staging budget is spooled before it is written; the bytes must
     /// be the ones a staged write produces, separator and appended batches included.
     #[test]
     fn a_batch_too_large_to_stage_writes_the_same_bytes() {

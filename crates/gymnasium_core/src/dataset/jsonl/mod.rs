@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
 use preflight::{limit_error, preflight_json};
+use spool::Spool;
 use std::{
     fs::{File, OpenOptions},
     io::{BufWriter, Write},
@@ -22,8 +23,8 @@ pub struct JsonlTrajectoryWriter<W: Write> {
     transaction: Transaction<BufWriter<W>>,
     needs_separator: bool,
     limits: DatasetLimits,
-    /// Most serialized bytes of one batch kept from its check for its write; see
-    /// [`STAGED_BATCH_BYTES`].
+    /// Most checked bytes of one batch kept in memory between its check and its write;
+    /// past it they are spooled. See [`STAGED_BATCH_BYTES`].
     staged_batch_bytes: usize,
 }
 
@@ -37,10 +38,11 @@ impl<W: Write> std::fmt::Debug for JsonlTrajectoryWriter<W> {
     }
 }
 
-/// A batch whose serialized records fit in this many bytes is written from the lines its
-/// pre-write check produced, so it is serialized once. A larger batch is serialized again,
-/// record by record, while it is written, so memory stays near one record rather than growing
-/// with the batch.
+/// The checked lines of a batch stay in memory while they fit in this many bytes. Past it, the
+/// lines checked so far and every later one move to a [`Spool`]; on Unix and Windows that is a
+/// temporary file, so memory stays near this budget plus one record rather than growing with the
+/// batch, while other targets keep the spool in memory. Either way each record is serialized
+/// exactly once, and the bytes written are the ones its check accepted.
 const STAGED_BATCH_BYTES: usize = 64 * 1024 * 1024;
 
 impl JsonlTrajectoryWriter<File> {
@@ -126,13 +128,23 @@ where
 
     /// Serializes the batch's metadata record followed by one record per episode.
     ///
+    /// Every record is serialized once and checked before any byte of the batch,
+    /// an append separator included, is written; the checked bytes are the ones
+    /// written. Checked records beyond 64 MiB per batch are staged in an unnamed
+    /// temporary file in [`std::env::temp_dir`] (`TMPDIR` on Unix, owner-only
+    /// there; `TMP` or `TEMP` on Windows, with that directory's access control)
+    /// until the batch is written. Targets other than Unix and Windows,
+    /// such as `wasm32-unknown-unknown`, have no temporary directory and keep
+    /// them in memory.
+    ///
     /// # Errors
     ///
     /// Before any byte is written, returns [`GymnasiumError::ValueError`] if the
     /// writer is finished or closed, the dataset schema version is unsupported, or
-    /// a record cannot be serialized (for example a non-finite float), and
+    /// a record cannot be serialized (for example a non-finite float),
     /// [`GymnasiumError::DatasetLimitExceeded`] if a record exceeds this writer's
-    /// [`DatasetLimits`]. A failed output write or flush returns
+    /// [`DatasetLimits`], and [`GymnasiumError::IoError`] if checked records
+    /// cannot be staged in temporary storage. A failed output write or flush returns
     /// [`GymnasiumError::IoError`]. On a direct stream ([`Self::new`],
     /// [`Self::append`]) a failure after bytes were written also closes the
     /// writer, since the output may end in a partial record. On a transactional
@@ -167,24 +179,21 @@ where
                 )
             };
 
-            // Serialize every record into a bounded buffer and run the
+            // Serialize every record once into a bounded buffer and run the
             // reader's preflight on it. A refused value, such as a non-finite
             // float, or a record the reader's budget would refuse, then fails
             // the batch before any byte reaches the output, so a direct stream
-            // never holds a partial line. The checked lines are kept for the
-            // write while the batch stays within `staged_batch_bytes`.
-            let mut staged = Some(Vec::new());
-            let mut staged_bytes = 0_usize;
+            // never holds a partial line and an append destination is unchanged.
+            // The checked lines are the bytes written: they stay in memory up to
+            // `staged_batch_bytes` and are spooled past it.
+            let mut staging = CheckedStaging::new(self.staged_batch_bytes);
+            let mut line = Vec::new();
             for (record, what) in records() {
-                let line = serialize_checked_record(&record, &self.limits, what)?;
-                staged_bytes = staged_bytes.saturating_add(line.len());
-                if staged_bytes > self.staged_batch_bytes {
-                    staged = None;
-                }
-                if let Some(lines) = staged.as_mut() {
-                    lines.push(line);
-                }
+                serialize_checked_record(&record, &self.limits, what, &mut line)?;
+                staging.push(&line)?;
             }
+            drop(line);
+            staging.prepare()?;
 
             wrote_bytes = true;
             if self.needs_separator {
@@ -194,22 +203,7 @@ where
                 writer.write_all(b"\n")?;
                 self.needs_separator = false;
             }
-            if let Some(lines) = staged {
-                for line in lines {
-                    writer.write_all(&line)?;
-                }
-            } else {
-                // Re-run serialization record by record for batches over the staging budget.
-                let mut line = Vec::new();
-                for (record, what) in records() {
-                    line.clear();
-                    serde_json::to_writer(&mut line, &Finite(&record)).map_err(|err| {
-                        GymnasiumError::ValueError(format!("Failed to serialize {what}: {err}"))
-                    })?;
-                    line.push(b'\n');
-                    writer.write_all(&line)?;
-                }
-            }
+            staging.write_to(writer)?;
 
             writer.flush()?;
             Ok(())
@@ -284,13 +278,13 @@ where
 }
 
 /// A buffer that stops accepting bytes once a record exceeds the byte budget.
-struct BoundedRecord {
-    bytes: Vec<u8>,
+struct BoundedRecord<'a> {
+    bytes: &'a mut Vec<u8>,
     limit: usize,
     exceeded: bool,
 }
 
-impl Write for BoundedRecord {
+impl Write for BoundedRecord<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.bytes.len().saturating_add(buf.len()) > self.limit {
             self.exceeded = true;
@@ -305,15 +299,18 @@ impl Write for BoundedRecord {
     }
 }
 
-/// Serializes one record as a newline-terminated JSONL line and refuses it if
-/// a reader with `limits` would, before any byte reaches the output.
+/// Serializes one record into `line` as a newline-terminated JSONL line and
+/// refuses it if a reader with `limits` would, before any byte reaches the
+/// output. `line` is cleared first, so one buffer serves a whole batch.
 fn serialize_checked_record<T: serde::Serialize>(
     record: &T,
     limits: &DatasetLimits,
     what: &str,
-) -> GymnasiumResult<Vec<u8>> {
+    line: &mut Vec<u8>,
+) -> GymnasiumResult<()> {
+    line.clear();
     let mut buffer = BoundedRecord {
-        bytes: Vec::new(),
+        bytes: line,
         limit: limits.max_record_bytes(),
         exceeded: false,
     };
@@ -330,11 +327,245 @@ fn serialize_checked_record<T: serde::Serialize>(
     }
     serialized
         .map_err(|err| GymnasiumError::ValueError(format!("Failed to serialize {what}: {err}")))?;
-    let line = std::str::from_utf8(&buffer.bytes).map_err(|err| {
+    let line = std::str::from_utf8(buffer.bytes).map_err(|err| {
         GymnasiumError::ValueError(format!("Serialized {what} is not UTF-8: {err}"))
     })?;
     preflight_json(line, limits, None)?;
-    Ok(buffer.bytes)
+    Ok(())
+}
+
+/// The checked lines of one batch, held until every record has passed.
+///
+/// Lines stay in memory while they fit in the in-memory budget; the line that
+/// would exceed it moves the batch to a [`Spool`], which then takes every later
+/// line. Nothing here touches the output.
+struct CheckedStaging {
+    memory: Vec<u8>,
+    memory_budget: usize,
+    spool: Option<Spool>,
+}
+
+impl CheckedStaging {
+    const fn new(memory_budget: usize) -> Self {
+        Self {
+            memory: Vec::new(),
+            memory_budget,
+            spool: None,
+        }
+    }
+
+    fn push(&mut self, line: &[u8]) -> GymnasiumResult<()> {
+        if self.spool.is_none() && self.memory.len().saturating_add(line.len()) > self.memory_budget
+        {
+            let mut spool = Spool::create().map_err(spool_error)?;
+            spool.write_all(&self.memory).map_err(spool_error)?;
+            self.memory = Vec::new();
+            self.spool = Some(spool);
+        }
+        if let Some(spool) = self.spool.as_mut() {
+            return spool.write_all(line).map_err(spool_error);
+        }
+        // Grow geometrically, but never past the budget, where the batch spills.
+        let needed = self.memory.len() + line.len();
+        if needed > self.memory.capacity() {
+            let capacity = needed
+                .max(self.memory.capacity().saturating_mul(2))
+                .min(self.memory_budget);
+            self.memory.reserve_exact(capacity - self.memory.len());
+        }
+        self.memory.extend_from_slice(line);
+        Ok(())
+    }
+
+    /// Makes the staged bytes ready to copy, so that a spool failure still
+    /// refuses the batch before any byte reaches the output.
+    fn prepare(&mut self) -> GymnasiumResult<()> {
+        self.spool
+            .as_mut()
+            .map_or(Ok(()), Spool::rewind)
+            .map_err(spool_error)
+    }
+
+    /// Copies the staged bytes, in order, to `writer`.
+    fn write_to(self, writer: &mut impl Write) -> std::io::Result<()> {
+        match self.spool {
+            Some(spool) => spool.write_to(writer),
+            None => writer.write_all(&self.memory),
+        }
+    }
+}
+
+fn spool_error(error: std::io::Error) -> GymnasiumError {
+    GymnasiumError::IoError(std::io::Error::new(
+        error.kind(),
+        format!("Failed to stage checked dataset records in temporary storage: {error}"),
+    ))
+}
+
+/// Temporary storage for the checked lines of a batch past the in-memory
+/// staging budget.
+///
+/// On Unix and Windows it is a file created exclusively in
+/// [`std::env::temp_dir`] (mode `0600` on Unix; on Windows it inherits the
+/// directory's access control, which for the default per-user `TEMP` is
+/// private to the user) whose name is removed as soon as it is open, so a
+/// process that dies afterwards leaves nothing behind. A name that cannot be
+/// removed then is retried when the spool is dropped; if that also fails, or
+/// the process dies first, the file stays in the temporary directory. Other targets, such as `wasm32-unknown-unknown` and WASI, have
+/// no usable temporary directory (`temp_dir` panics there), so the spool keeps
+/// the bytes in memory.
+#[cfg(any(unix, windows))]
+mod spool {
+    use std::{
+        fs::{self, File, OpenOptions},
+        io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    static SPOOL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// Write buffer of the spool file.
+    const SPOOL_BUFFER_BYTES: usize = 256 * 1024;
+
+    #[cfg(test)]
+    thread_local! {
+        /// Spool directory override for tests on this thread.
+        pub(super) static DIRECTORY_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) struct Spool {
+        // Dropped, and so closed, before `_name` removes a name that outlived creation.
+        file: BufWriter<File>,
+        _name: SpoolName,
+        len: u64,
+    }
+
+    impl Spool {
+        pub(super) fn create() -> io::Result<Self> {
+            let directory = directory();
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_nanos());
+            let process_id = std::process::id();
+            for attempt in 0..128_u64 {
+                let counter = SPOOL_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let path = directory.join(format!(
+                    ".gymnasium-rs-jsonl-spool-{process_id}-{timestamp}-{counter}-{attempt}.tmp"
+                ));
+                let mut options = OpenOptions::new();
+                options.read(true).write(true).create_new(true);
+                #[cfg(unix)]
+                options.mode(0o600);
+                match options.open(&path) {
+                    Ok(file) => {
+                        // The open handle keeps the bytes; the name is not needed.
+                        let name = fs::remove_file(&path).err().map(|_| path);
+                        return Ok(Self {
+                            file: BufWriter::with_capacity(SPOOL_BUFFER_BYTES, file),
+                            _name: SpoolName(name),
+                            len: 0,
+                        });
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "failed to create a unique spool file in `{}`",
+                    directory.display()
+                ),
+            ))
+        }
+
+        pub(super) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.file.write_all(bytes)?;
+            self.len = self.len.saturating_add(bytes.len() as u64);
+            Ok(())
+        }
+
+        pub(super) fn rewind(&mut self) -> io::Result<()> {
+            self.file.flush()?;
+            self.file.get_mut().seek(SeekFrom::Start(0)).map(|_| ())
+        }
+
+        pub(super) fn write_to(mut self, writer: &mut impl Write) -> io::Result<()> {
+            let copied = io::copy(&mut self.file.get_mut().take(self.len), writer)?;
+            if copied == self.len {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "dataset staging spool ended after {copied} of {} bytes",
+                        self.len
+                    ),
+                ))
+            }
+        }
+    }
+
+    fn directory() -> PathBuf {
+        #[cfg(test)]
+        if let Some(directory) = DIRECTORY_OVERRIDE.with(|directory| directory.borrow().clone()) {
+            return directory;
+        }
+        std::env::temp_dir()
+    }
+
+    /// The spool's file name while it still exists.
+    struct SpoolName(Option<PathBuf>);
+
+    impl Drop for SpoolName {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take()
+                && let Err(error) = fs::remove_file(&path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                tracing::debug!(path = ?path, ?error, "failed to clean up dataset staging spool");
+            }
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod spool {
+    use std::io::{self, Write};
+
+    pub(super) struct Spool {
+        bytes: Vec<u8>,
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "the in-memory spool keeps the file-backed spool's fallible interface"
+    )]
+    impl Spool {
+        pub(super) const fn create() -> io::Result<Self> {
+            Ok(Self { bytes: Vec::new() })
+        }
+
+        pub(super) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        pub(super) const fn rewind(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        pub(super) fn write_to(self, writer: &mut impl Write) -> io::Result<()> {
+            writer.write_all(&self.bytes)
+        }
+    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -507,5 +738,377 @@ mod publication_failure_tests {
         assert_eq!(fs::read(&path).unwrap(), b"old destination");
         assert_eq!(temporary_outputs(&path), [] as [PathBuf; 0]);
         fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::{
+        super::{AutoResetMode, Episode, ResetRecord, TensorRecord, TrajectoryBatch},
+        DatasetLimits, DatasetMetadata, JsonlTrajectoryReader, JsonlTrajectoryWriter,
+    };
+    use crate::{DatasetLimit, GymnasiumError};
+    use std::{
+        cell::Cell,
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    /// The per-record budget of these tests.
+    const RECORD_BYTES: usize = 1024;
+
+    /// An observation whose serialized text grows on every pass, as a `Serialize`
+    /// implementation reading shared mutable state would. Only its first pass fits
+    /// [`RECORD_BYTES`].
+    struct Growing {
+        passes: Cell<usize>,
+    }
+
+    impl serde::Serialize for Growing {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let pass = self.passes.get();
+            self.passes.set(pass + 1);
+            let width = if pass == 0 { 8 } else { 4 * RECORD_BYTES };
+            serializer.serialize_str(&"x".repeat(width))
+        }
+    }
+
+    fn limits() -> DatasetLimits {
+        DatasetLimits::new().with_max_record_bytes(RECORD_BYTES)
+    }
+
+    fn batch<O>(name: &str, values: Vec<O>) -> TrajectoryBatch<O, i64, f64> {
+        let episodes = values
+            .into_iter()
+            .map(|value| Episode {
+                worker_index: None,
+                auto_reset_mode: AutoResetMode::None,
+                reset: ResetRecord {
+                    observation: TensorRecord::new(vec![1], vec![value]).unwrap(),
+                    info: crate::Info::new(),
+                },
+                transitions: Vec::new(),
+            })
+            .collect();
+        TrajectoryBatch::new(DatasetMetadata::new(name, "rs/test"), episodes)
+    }
+
+    fn growing_batch(episodes: usize) -> TrajectoryBatch<Growing, i64, f64> {
+        batch(
+            "growing",
+            (0..episodes)
+                .map(|_| Growing {
+                    passes: Cell::new(0),
+                })
+                .collect(),
+        )
+    }
+
+    fn passes(batch: &TrajectoryBatch<Growing, i64, f64>) -> Vec<usize> {
+        batch
+            .episodes()
+            .iter()
+            .map(|episode| episode.reset().observation().values()[0].passes.get())
+            .collect()
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    /// Reads `bytes` back under [`limits`], refusing any record the writer should
+    /// not have written, and returns each batch's observation strings.
+    fn read_back(bytes: &[u8]) -> Vec<Vec<String>> {
+        assert!(
+            bytes
+                .split_inclusive(|byte| *byte == b'\n')
+                .all(|line| line.len() <= RECORD_BYTES),
+            "a written line exceeds the per-record budget"
+        );
+        let mut reader = JsonlTrajectoryReader::new_with_limits(bytes, limits());
+        let mut batches = Vec::new();
+        while let Some(batch) = reader.next_batch::<String, i64, f64>().unwrap() {
+            batches.push(
+                batch
+                    .episodes()
+                    .iter()
+                    .map(|episode| episode.reset().observation().values()[0].clone())
+                    .collect(),
+            );
+        }
+        batches
+    }
+
+    fn destination(name: &str) -> PathBuf {
+        static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "gymnasium-rs-jsonl-staging-{name}-{}-{timestamp}-{sequence}.jsonl",
+            std::process::id()
+        ))
+    }
+
+    fn existing_destination(name: &str) -> (PathBuf, Vec<u8>) {
+        let path = destination(name);
+        let mut writer = JsonlTrajectoryWriter::create(&path).unwrap();
+        writer
+            .write_batch(&batch("existing", strings(&["a"])))
+            .unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        let existing = fs::read(&path).unwrap();
+        (path, existing)
+    }
+
+    fn assert_record_bytes_refusal(error: &GymnasiumError) {
+        assert!(
+            matches!(
+                error,
+                GymnasiumError::DatasetLimitExceeded {
+                    resource: DatasetLimit::RecordBytes,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_spooled_batch_is_serialized_once_and_writes_its_checked_bytes() {
+        let batch = growing_batch(3);
+        let mut output = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut output).with_limits(limits());
+        // Past the in-memory staging budget from the first record on.
+        writer.staged_batch_bytes = 0;
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+
+        assert_eq!(read_back(&output), [strings(&["xxxxxxxx"; 3])]);
+        assert_eq!(passes(&batch), [1, 1, 1]);
+    }
+
+    #[test]
+    fn an_appended_spooled_batch_is_serialized_once_and_writes_its_checked_bytes() {
+        let (path, existing) = existing_destination("append-growing");
+        let batch = growing_batch(2);
+        let mut writer = JsonlTrajectoryWriter::append(&path)
+            .unwrap()
+            .with_limits(limits());
+        writer.staged_batch_bytes = 0;
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+
+        assert_eq!(passes(&batch), [1, 1]);
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(output[..existing.len()], existing);
+        assert_eq!(output[existing.len()], b'\n');
+        assert_eq!(
+            read_back(&output),
+            [strings(&["a"]), strings(&["xxxxxxxx"; 2])]
+        );
+    }
+
+    #[test]
+    fn a_batch_spilled_after_its_first_record_writes_the_staged_bytes() {
+        let values = || vec![1.5, -2.0, 1e-7];
+        let mut staged = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut staged);
+        writer.write_batch(&batch("spill", values())).unwrap();
+        drop(writer);
+        let metadata_line = staged.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+
+        let mut spilled = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut spilled);
+        // The metadata record fits in memory; the first episode moves it to the spool.
+        writer.staged_batch_bytes = metadata_line;
+        writer.write_batch(&batch("spill", values())).unwrap();
+        drop(writer);
+        assert_eq!(spilled, staged);
+    }
+
+    #[test]
+    fn a_refused_spooled_batch_writes_no_byte_to_a_direct_stream() {
+        let mut expected = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut expected);
+        writer.needs_separator = true;
+        writer
+            .write_batch(&batch("after", strings(&["y"])))
+            .unwrap();
+        drop(writer);
+
+        let mut output = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut output).with_limits(limits());
+        writer.staged_batch_bytes = 0;
+        // As on an appended stream, a separator is pending; a refusal must not write it.
+        writer.needs_separator = true;
+        // The last record serializes but exceeds the per-record budget.
+        let oversized = "x".repeat(4 * RECORD_BYTES);
+        let error = writer
+            .write_batch(&batch("refused", strings(&["x", "x", &oversized])))
+            .unwrap_err();
+        assert_record_bytes_refusal(&error);
+        // The last record cannot be serialized at all.
+        let error = writer
+            .write_batch(&batch("unserializable", vec![1.0, f64::NAN]))
+            .unwrap_err();
+        assert!(matches!(error, GymnasiumError::ValueError(_)), "{error:?}");
+        // Neither refusal closed the stream or wrote a byte, separator included.
+        writer
+            .write_batch(&batch("after", strings(&["y"])))
+            .unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn a_refused_spooled_batch_leaves_an_append_destination_unchanged() {
+        let (path, existing) = existing_destination("append-refused");
+        let mut writer = JsonlTrajectoryWriter::append(&path)
+            .unwrap()
+            .with_limits(limits());
+        writer.staged_batch_bytes = 0;
+        let oversized = "x".repeat(4 * RECORD_BYTES);
+        let error = writer
+            .write_batch(&batch("refused", strings(&["x", &oversized])))
+            .unwrap_err();
+        assert_record_bytes_refusal(&error);
+        let error = writer
+            .write_batch(&batch("unserializable", vec![1.0, f64::NAN]))
+            .unwrap_err();
+        assert!(matches!(error, GymnasiumError::ValueError(_)), "{error:?}");
+        writer.finish().unwrap();
+        drop(writer);
+
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(output, existing);
+    }
+
+    /// Points this thread's spools at `directory` until the guard drops.
+    #[cfg(any(unix, windows))]
+    struct SpoolDirectory;
+
+    #[cfg(any(unix, windows))]
+    impl SpoolDirectory {
+        fn set(directory: PathBuf) -> Self {
+            super::spool::DIRECTORY_OVERRIDE
+                .with(|current| *current.borrow_mut() = Some(directory));
+            Self
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    impl Drop for SpoolDirectory {
+        fn drop(&mut self) {
+            super::spool::DIRECTORY_OVERRIDE.with(|current| current.borrow_mut().take());
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_spool_that_cannot_be_created_refuses_before_any_direct_output() {
+        let _spool = SpoolDirectory::set(destination("missing-spool-directory"));
+        let mut expected = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut expected);
+        writer.needs_separator = true;
+        writer
+            .write_batch(&batch("after", strings(&["y"])))
+            .unwrap();
+        drop(writer);
+
+        let mut output = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut output);
+        writer.needs_separator = true;
+        writer.staged_batch_bytes = 0;
+        let error = writer
+            .write_batch(&batch("spooled", strings(&["x"])))
+            .unwrap_err();
+        match &error {
+            GymnasiumError::IoError(io) => {
+                assert_eq!(io.kind(), std::io::ErrorKind::NotFound, "{io}");
+                assert!(io.to_string().contains("temporary storage"), "{io}");
+                assert!(!io.to_string().contains("partial record"), "{io}");
+            }
+            other => panic!("expected a typed I/O error, got {other:?}"),
+        }
+        // The refusal wrote nothing and left the stream open.
+        writer.staged_batch_bytes = super::STAGED_BATCH_BYTES;
+        writer
+            .write_batch(&batch("after", strings(&["y"])))
+            .unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        assert_eq!(output, expected);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_spool_failure_discards_a_transaction_and_keeps_its_destination() {
+        let _spool = SpoolDirectory::set(destination("missing-spool-directory"));
+        let path = destination("transaction");
+        fs::write(&path, b"old destination").unwrap();
+        let mut writer = JsonlTrajectoryWriter::create(&path).unwrap();
+        writer.staged_batch_bytes = 0;
+        let error = writer
+            .write_batch(&batch("spooled", strings(&["x"])))
+            .unwrap_err();
+        assert!(matches!(error, GymnasiumError::ValueError(_)), "{error:?}");
+        assert!(error.to_string().contains("temporary storage"), "{error}");
+        assert!(
+            error.to_string().contains("destination was not published"),
+            "{error}"
+        );
+        assert!(writer.finish().is_err());
+        drop(writer);
+
+        let parent = path.parent().unwrap();
+        let prefix = format!(".{}.gymnasium-rs-", path.file_name().unwrap().display());
+        let leftovers = fs::read_dir(parent)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .count();
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(output, b"old destination");
+        assert_eq!(leftovers, 0);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn spools_leave_no_file_behind() {
+        let directory = destination("spool-directory");
+        fs::create_dir(&directory).unwrap();
+        let spool = SpoolDirectory::set(directory.clone());
+        let entries = || fs::read_dir(&directory).unwrap().count();
+
+        let mut output = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut output).with_limits(limits());
+        writer.staged_batch_bytes = 0;
+        writer
+            .write_batch(&batch("written", strings(&["x"; 3])))
+            .unwrap();
+        assert_eq!(entries(), 0);
+        let oversized = "x".repeat(4 * RECORD_BYTES);
+        let error = writer
+            .write_batch(&batch("refused", strings(&["x", &oversized])))
+            .unwrap_err();
+        assert_record_bytes_refusal(&error);
+        assert_eq!(entries(), 0);
+        writer.finish().unwrap();
+        drop(writer);
+        drop(spool);
+        fs::remove_dir(&directory).unwrap();
+        assert_eq!(read_back(&output), [strings(&["x"; 3])]);
     }
 }
