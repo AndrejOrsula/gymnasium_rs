@@ -340,3 +340,59 @@ fn docs_rs_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
         );
     }
 }
+
+#[test]
+fn docker_image_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
+    let root = workspace_root();
+    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let mut declared = Vec::new();
+    for member in workspace_manifest
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .filter(|member| member.starts_with("crates/"))
+    {
+        let manifest = std::fs::read_to_string(root.join(member).join("Cargo.toml")).unwrap();
+        let package = manifest_section(&manifest, "[package]")
+            .into_iter()
+            .find_map(|line| Some(line.strip_prefix("name = \"")?.trim_end_matches('"')))
+            .unwrap_or_else(|| panic!("{member}: manifest should name its package"));
+        declared.extend(
+            manifest_section(&manifest, "[features]")
+                .into_iter()
+                .filter_map(|line| line.split_once(" = [").map(|(name, _)| name.trim()))
+                .filter(|name| {
+                    !name.starts_with('#') && *name != "default" && *name != "cubecl-cpu"
+                })
+                .map(|name| format!("{package}/{name}")),
+        );
+    }
+    assert!(
+        !declared.is_empty(),
+        "workspace members should declare features"
+    );
+
+    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    let joined = dockerfile.replace("\\\n", " ");
+    let build = joined
+        .lines()
+        .find(|line| line.starts_with("RUN cargo build "))
+        .expect("Dockerfile should build the workspace with cargo");
+    assert!(
+        !build.contains("--all-features") && !build.contains("cubecl-cpu"),
+        "the image build must not fetch the cubecl-cpu LLVM bundle: {build}"
+    );
+    let mut listed = Vec::new();
+    let mut arguments = build.split_whitespace();
+    while let Some(argument) = arguments.next() {
+        if argument == "--features" {
+            let features = arguments.next().expect("--features should take a list");
+            listed.extend(features.split(',').map(str::to_owned));
+        }
+    }
+    declared.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(
+        listed, declared,
+        "the image should build every workspace feature except cubecl-cpu, once each"
+    );
+}

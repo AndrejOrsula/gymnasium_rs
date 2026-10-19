@@ -7,8 +7,14 @@
 	},
 	"workspaceFolder": "/root/ws",
 	"workspaceMount": "type=bind,source=${localWorkspaceFolder},target=/root/ws",
+	// The image matches the Docker CI build: every workspace feature except
+	// `cubecl-cpu`, whose build downloads an LLVM bundle (see Dockerfile);
+	// build it on demand with `--features cubecl-cpu` and network access.
 	// Host network/IPC, GPU/device access, and GUI mounts are opt-in for trusted
-	// local runs; they are intentionally absent from the default container.
+	// local runs; they are intentionally absent from the default container. For
+	// GPU access, copy the arguments `.docker/run.bash` adds under
+	// `ENABLE_GPU=true` (NVIDIA Container Toolkit, else `/dev/dri` with the
+	// `video` group). Bound gate runs with `--memory` and `--cpus` here.
 	"runArgs": [],
 	"mounts": [
 		// Local time

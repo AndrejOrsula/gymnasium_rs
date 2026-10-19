@@ -35,8 +35,18 @@ WORKDIR ${WORKSPACE}
 ### Copy the source
 COPY . "${WORKSPACE}"
 
-### Build every Rust target from the lockfile
-RUN cargo build --release --workspace --all-targets --all-features --locked
+### Build every Rust target from the lockfile with every workspace feature
+### except `cubecl-cpu`, whose build script downloads an LLVM bundle that
+### neither Cargo.lock nor the image digests pin. One `--features` flag per
+### member; the release_config suite keeps this list equal to the manifests.
+RUN cargo build --release --workspace --all-targets --locked \
+    --features gymnasium/arrow,gymnasium/burn,gymnasium/cubecl-wgpu,gymnasium/dataset,gymnasium/envs,gymnasium/ndarray,gymnasium/numpy,gymnasium/python,gymnasium/rapier,gymnasium/serde \
+    --features gymnasium_cli/arrow,gymnasium_cli/cubecl-wgpu,gymnasium_cli/dataset,gymnasium_cli/envs,gymnasium_cli/python,gymnasium_cli/rapier,gymnasium_cli/ratatui \
+    --features gymnasium_core/arrow,gymnasium_core/burn,gymnasium_core/cubecl-wgpu,gymnasium_core/dataset,gymnasium_core/ndarray,gymnasium_core/numpy,gymnasium_core/python,gymnasium_core/serde \
+    --features gymnasium_envs/cubecl-wgpu,gymnasium_envs/dataset,gymnasium_envs/ndarray,gymnasium_envs/rapier \
+    --features gymnasium_py/envs,gymnasium_py/ndarray,gymnasium_py/numpy,gymnasium_py/python,gymnasium_py/rapier \
+    --features gymnasium_sys/python \
+    --features gymnasium_tui/envs,gymnasium_tui/graphics,gymnasium_tui/runner
 
 ### Build and install this checkout's Python wheel
 RUN python3 -m maturin build --release --locked --out /tmp/gymnasium_rs_wheels && \

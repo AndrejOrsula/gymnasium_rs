@@ -328,7 +328,7 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
         "gymnasium==${GYMNASIUM_VERSION}",
         "numpy==${NUMPY_VERSION}",
         "maturin==${MATURIN_VERSION}",
-        "cargo build --release --workspace --all-targets --all-features --locked",
+        "cargo build --release --workspace --all-targets --locked",
         "python3 -m maturin build --release --locked",
         "python3 -m pip install --no-cache-dir --no-deps",
     ] {

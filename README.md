@@ -42,8 +42,10 @@ policy settings and are limited to 24 KiB; export JSON for larger settings.
 
 ## Rust and Python
 
-The workspace uses Rust edition 2024 and requires Rust 1.92 or newer. The release
-dependency spelling is:
+The workspace uses Rust edition 2024 and requires Rust 1.92 or newer. No toolchain
+file pins a version, so local builds use your rustup default; run
+`cargo +1.92.0 check --locked --workspace` as the local MSRV preflight before
+pushing. CI's MSRV job remains the proof. The release dependency spelling is:
 
 ```toml
 [dependencies]
@@ -238,10 +240,8 @@ original seven environments retain their resident implementations, which keep
 state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only).
 CubeCL CPU fetches an LLVM bundle at build time; its MLIR bindings cover Linux
 x86_64/aarch64, macOS arm64 and Windows x86_64, not Intel macOS. Binaries linked
-by mold 1.0.3 crash in its JIT, so set e.g.
-`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang` in a separate target directory;
-if your Cargo config adds `-Clink-arg=-fuse-ld=mold`, also replace it through
-`RUSTFLAGS`, which overrides the config's `rustflags`.
+by mold 1.0.3 crash in its JIT; link those
+builds with another linker.
 `view --resident` displays through host readback; live viewing of opaque render
 output is unsupported. `WgpuHostCartPoleVectorEnv` and `CpuHostCartPoleVectorEnv`
 keep host state and transfer physics columns each step; they are not resident.
@@ -266,9 +266,14 @@ interprocess lock.
 The CLI logs to stderr filtered by RUST_LOG; mandatory errors remain visible with
 telemetry disabled.
 
-The Dockerfile builds the locked checkout and installs its wheel. The
+The Dockerfile builds the locked checkout with every feature except `cubecl-cpu`,
+so `docker build` downloads no LLVM bundle, and installs its wheel. The
 [.docker](.docker/) and [Dev Container](.devcontainer/devcontainer.json) helpers
-are for trusted development, with host/device access opt-in. The
+are for trusted development, with host/device access opt-in. For gate runs,
+bound the container's memory and CPUs, since host swap hides memory pressure.
+`DOCKER_RUN_OPTS` replaces the helper's default flags, so pass them in full, as
+in `DOCKER_RUN_OPTS='--interactive --tty --rm --memory 16g --memory-swap 16g --cpus 8' .docker/run.bash`;
+the Dev Container takes the same flags in `runArgs`. The
 [host installer](.docker/host/install_docker.bash) requires explicit
 `DOCKER_INSTALL_ALLOW_SUDO=true` before making any host change.
 
