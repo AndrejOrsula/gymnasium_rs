@@ -347,8 +347,13 @@ fn act_with_values(
             true
         }
         ("pointmass", &[x, y, vx, vy]) => {
-            action.extend([point_mass(x, vx, values), point_mass(y, vy, values)]);
-            true
+            match (point_mass(x, vx, values), point_mass(y, vy, values)) {
+                (Some(x), Some(y)) => {
+                    action.extend([x, y]);
+                    true
+                }
+                _ => false,
+            }
         }
         ("flappy", frame) if frame.len() == FLAPPY_FRAME * FLAPPY_FRAME => {
             action.push(flappy(frame, memory, FlappyTurn::Plan(scratch), values));
@@ -413,8 +418,9 @@ fn pendulum(cos: f32, sin: f32, theta_dot: f32, values: &[f32]) -> f32 {
 }
 
 /// Underdamped PD pull towards the origin on one axis, clamped to the action bound.
-fn point_mass(position: f32, velocity: f32, values: &[f32]) -> f32 {
-    (-(values[0] * position + values[1] * velocity)).clamp(-1.0, 1.0)
+fn point_mass(position: f32, velocity: f32, values: &[f32]) -> Option<f32> {
+    let action = -(values[0] * position + values[1] * velocity);
+    action.is_finite().then(|| action.clamp(-1.0, 1.0))
 }
 
 fn mountain_car_continuous(position: f32, velocity: f32, values: &[f32]) -> f32 {
@@ -846,7 +852,29 @@ mod tests {
         ));
         assert_eq!(action, [] as [f32; 0]);
 
+        let observation = [f32::MAX, 0.0, 0.0, 0.0];
+        action.push(42.0);
+        assert!(!act(
+            "pointmass",
+            &observation,
+            &mut Memory::default(),
+            &mut Scratch::default(),
+            &mut action,
+        ));
+        assert_eq!(action, [] as [f32; 0]);
+
         let config = Config::new("pointmass").unwrap();
+        action.push(42.0);
+        assert!(!act_configured(
+            "pointmass",
+            &observation,
+            &config,
+            &mut Memory::default(),
+            &mut Scratch::default(),
+            &mut action,
+        ));
+        assert_eq!(action, [] as [f32; 0]);
+
         action.push(42.0);
         assert!(!act_configured(
             "pointmass",

@@ -34,6 +34,11 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_VERSION: "1.92.0"
+  # Oniro's rust-toolchain.toml at the pinned web/oniro.revision selects this
+  # toolchain for the oniro_web bundle. It is installed explicitly and the build
+  # runs with RUSTUP_AUTO_INSTALL=0, so a pin that drifts fails instead of
+  # downloading a toolchain mid-build.
+  ONIRO_RUST_VERSION: "1.95.0"
   TRUNK_VERSION: "0.21.14"
   PLAYWRIGHT_VERSION: "1.63.0"
   # npm's dist.integrity for playwright-core 1.63.0, which has no dependencies.
@@ -41,8 +46,8 @@ env:
   # The wasm-bindgen and wasm-opt every Trunk.toml pins, by release tarball
   # SHA-256 (wasm-bindgen's matches its GitHub release digest; both match the
   # binaries Trunk itself downloaded earlier).
-  WASM_BINDGEN_VERSION: "0.2.126"
-  WASM_BINDGEN_SHA256: 064948d58e2d6c0a745216477a639ba696216d6309aaa902939d1b865b1d869d
+  WASM_BINDGEN_VERSION: "0.2.129"
+  WASM_BINDGEN_SHA256: 82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e
   WASM_OPT_VERSION: version_123
   WASM_OPT_SHA256: e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
   # Playwright 1.63.0, Ubuntu Noble, Linux AMD64; browsers and OS libraries included.
@@ -64,12 +69,14 @@ jobs:
     timeout-minutes: 120
     steps:
       # Oniro's detached web crates resolve gymnasium_rs as ../../../gymnasium_rs,
-      # so both checkouts are siblings under the workspace.
+      # so both checkouts are siblings under the workspace. Full history: build_site.sh
+      # compares the trees Oniro consumes with the earlier commit Oniro pins.
       - &checkout-source
         name: Checkout gymnasium_rs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: gymnasium_rs
+          fetch-depth: 0
           persist-credentials: false
       - &resolve-oniro
         name: Resolve the pinned Oniro revision
@@ -118,6 +125,17 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
+      - &install-oniro-rust
+        name: Install Oniro's pinned Rust for its bundle
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' oniro/rust-toolchain.toml)"
+          if [ "$channel" != "$ONIRO_RUST_VERSION" ]; then
+            echo "::error::oniro/rust-toolchain.toml pins '$channel'; ONIRO_RUST_VERSION is $ONIRO_RUST_VERSION"
+            exit 1
+          fi
+          rustup toolchain install "$ONIRO_RUST_VERSION" --profile minimal \
+            --target wasm32-unknown-unknown --component clippy,rustfmt --no-self-update
       - &install-trunk
         name: Install pinned Trunk
         uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
@@ -174,6 +192,7 @@ jobs:
         # for release wasm32 (run 37160348375) and suggested this size.
         env:
           RUST_MIN_STACK: "16777216"
+          RUSTUP_AUTO_INSTALL: "0"
         run: gymnasium_rs/web/build_site.sh --output "$PAGES_WORK/site"
       # Two containers from one pinned image: the first fetches playwright-core,
       # checks it against its pinned integrity and installs it (host networking,
@@ -302,6 +321,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "$work/rust-home/cargo/bin" >> "$GITHUB_PATH"
       - *install-rust
+      - *install-oniro-rust
       - *install-trunk
       - *install-wasm-tools
       - *lint-bridge

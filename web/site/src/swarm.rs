@@ -104,6 +104,46 @@ impl ActionDomain {
     }
 }
 
+/// Validate and normalize every resident action into a retained buffer before device admission.
+#[cfg(any(target_arch = "wasm32", test))]
+fn fill_resident_actions(
+    domain: &ActionDomain,
+    actions: &[f32],
+    validated: &mut Vec<f32>,
+) -> GymnasiumResult<()> {
+    validated.clear();
+    match domain {
+        ActionDomain::Discrete { n, .. } => {
+            for &value in actions {
+                if value.is_finite() && value >= 0.0 && value.round() < *n as f32 {
+                    validated.push(value.round());
+                } else {
+                    validated.clear();
+                    return Err(GymnasiumError::ValueError(format!(
+                        "discrete action must be an integer in 0..{n}, got {value}"
+                    )));
+                }
+            }
+        }
+        ActionDomain::Box { low, high } => {
+            for ((value, low), high) in actions
+                .chunks_exact(low.len())
+                .flat_map(|row| row.iter().zip(low).zip(high))
+            {
+                if value.is_finite() {
+                    validated.push(value.clamp(*low, *high));
+                } else {
+                    validated.clear();
+                    return Err(GymnasiumError::ValueError(format!(
+                        "box action must be finite, got {value}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One lane's most recent step. It outlives the automatic reset that follows a terminated or
 /// truncated step, so the page can show how the episode ended.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -216,6 +256,9 @@ pub struct Swarm {
     actions: Vec<f32>,
     /// `actions` as indices, for a discrete row.
     indices: Vec<usize>,
+    /// Validated resident actions kept alive across asynchronous device steps.
+    #[cfg(target_arch = "wasm32")]
+    resident_actions: Vec<f32>,
     /// The controllers' working storage, shared by the lanes.
     scratch: controller::Scratch,
     /// The swarm's validated heuristic settings.
@@ -297,10 +340,16 @@ impl Swarm {
             action_schema.is_box(),
         )?;
         let editable_scratch = vec![0.0; editable.scratch_len()];
+        let domain = action_domain(descriptor.action_schema())?;
+        #[cfg(target_arch = "wasm32")]
+        let action_dim = match &domain {
+            ActionDomain::Discrete { .. } => 1,
+            ActionDomain::Box { low, .. } => low.len(),
+        };
         Ok(Self {
             short_name,
             env_id: descriptor.id().to_owned(),
-            domain: action_domain(descriptor.action_schema())?,
+            domain,
             schema: descriptor.params_schema(),
             sim,
             lanes: (0..lanes)
@@ -311,6 +360,8 @@ impl Swarm {
             action: Vec::new(),
             actions: Vec::new(),
             indices: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            resident_actions: Vec::with_capacity(lanes * action_dim),
             scratch: controller::Scratch::default(),
             heuristic,
             editable,
@@ -1342,9 +1393,22 @@ mod resident_path {
     use super::{
         ActionDomain, BTreeMap, GymnasiumError, GymnasiumResult, InfoValue, NativeEnvCatalog,
         ParamSchema, Policy, Resident, ResidentBatchState, Signals, Simulator, Swarm, admit,
-        record,
+        fill_resident_actions, record,
     };
     use crate::device::{Adapter, ResidentBatch, connect};
+
+    struct ResidentActionsLease {
+        swarm: Rc<RefCell<Swarm>>,
+        buffer: Vec<f32>,
+    }
+
+    impl Drop for ResidentActionsLease {
+        fn drop(&mut self) {
+            if let Ok(mut swarm) = self.swarm.try_borrow_mut() {
+                swarm.resident_actions = std::mem::take(&mut self.buffer);
+            }
+        }
+    }
 
     pub(super) fn busy() -> GymnasiumError {
         GymnasiumError::EnvLifecycleError(
@@ -1508,41 +1572,13 @@ mod resident_path {
         /// Choose every lane's action, admissible for the strict resident admission: a manual
         /// action is checked like the host batch's, and a box action is clipped into the bounds
         /// as the host batch clips it.
-        fn resident_actions(&mut self, policy: &Policy) -> GymnasiumResult<Vec<f32>> {
+        fn resident_actions(&mut self, policy: &Policy) -> GymnasiumResult<()> {
             if let Policy::Manual(action) = policy {
                 self.check_manual(action)?;
             }
             self.check_pretrained(policy)?;
             self.fill_actions(policy)?;
-            match &self.domain {
-                ActionDomain::Discrete { n, .. } => self
-                    .actions
-                    .iter()
-                    .map(|&value| {
-                        if value.is_finite() && value >= 0.0 && value.round() < *n as f32 {
-                            Ok(value.round())
-                        } else {
-                            Err(GymnasiumError::ValueError(format!(
-                                "discrete action must be an integer in 0..{n}, got {value}"
-                            )))
-                        }
-                    })
-                    .collect(),
-                ActionDomain::Box { low, high } => self
-                    .actions
-                    .chunks_exact(low.len())
-                    .flat_map(|row| row.iter().zip(low).zip(high))
-                    .map(|((value, low), high)| {
-                        if value.is_finite() {
-                            Ok(value.clamp(*low, *high))
-                        } else {
-                            Err(GymnasiumError::ValueError(format!(
-                                "box action must be finite, got {value}"
-                            )))
-                        }
-                    })
-                    .collect(),
-            }
+            fill_resident_actions(&self.domain, &self.actions, &mut self.resident_actions)
         }
 
         fn finish_step(
@@ -1634,11 +1670,22 @@ mod resident_path {
             // A busy or failed device is refused before the choice, which advances the lanes'
             // random streams and controller memory.
             guard.resident()?.batch()?;
-            let actions = guard.resident_actions(policy)?;
-            (guard.take_batch()?, actions)
+            guard.resident_actions(policy)?;
+            let batch = guard.take_batch()?;
+            let actions = ResidentActionsLease {
+                swarm: Rc::clone(swarm),
+                buffer: std::mem::take(&mut guard.resident_actions),
+            };
+            (batch, actions)
         };
-        let readback = batch.step(&actions).await;
-        swarm.borrow_mut().finish_step(batch, &actions, readback)
+        let readback = batch.step(&actions.buffer).await;
+        let result = {
+            swarm
+                .borrow_mut()
+                .finish_step(batch, &actions.buffer, readback)
+        };
+        drop(actions);
+        result
     }
 }
 
@@ -1948,6 +1995,44 @@ mod tests {
         .map_pretrained(&mut continuous)
         .unwrap();
         assert_eq!(continuous, [-2.0, 2.0, 9.0]);
+    }
+
+    #[test]
+    fn resident_action_validation_reuses_its_output_buffer() {
+        let discrete = ActionDomain::Discrete { start: 0, n: 2 };
+        let mut validated = Vec::with_capacity(4);
+        let allocation = validated.as_ptr();
+        fill_resident_actions(&discrete, &[0.0, 0.5, 1.0, 0.25], &mut validated).unwrap();
+        assert_eq!(validated, [0.0, 1.0, 1.0, 0.0]);
+        assert_eq!(validated.as_ptr(), allocation);
+        assert_eq!(validated.capacity(), 4);
+
+        let error = fill_resident_actions(&discrete, &[0.0, 2.0], &mut validated).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Value error: discrete action must be an integer in 0..2, got 2"
+        );
+        assert_eq!(validated, [] as [f32; 0]);
+        assert_eq!(validated.as_ptr(), allocation);
+        fill_resident_actions(&discrete, &[1.0], &mut validated).unwrap();
+        assert_eq!(validated, [1.0]);
+        assert_eq!(validated.as_ptr(), allocation);
+
+        let continuous = ActionDomain::Box {
+            low: vec![-1.0, 2.0],
+            high: vec![1.0, 4.0],
+        };
+        fill_resident_actions(&continuous, &[-2.0, 3.0, 0.5, 5.0], &mut validated).unwrap();
+        assert_eq!(validated, [-1.0, 3.0, 0.5, 4.0]);
+        assert_eq!(validated.as_ptr(), allocation);
+        let error =
+            fill_resident_actions(&continuous, &[f32::NAN, 3.0], &mut validated).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Value error: box action must be finite, got NaN"
+        );
+        assert_eq!(validated, [] as [f32; 0]);
+        assert_eq!(validated.as_ptr(), allocation);
     }
 
     #[test]

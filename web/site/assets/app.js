@@ -143,8 +143,6 @@ const SIM_HINTS = {
   "cubecl-cpu": "The CubeCL kernels on WebGPU's fallback adapter, a software device on your CPU (CubeCL's own CPU runtime cannot run in a browser).",
   "cubecl-gpu": "The CubeCL kernels on your GPU through WebGPU, with every step read back to draw it.",
 };
-// Adapter names that describe a software device, whatever the browser's fallback flag says.
-const SOFTWARE_ADAPTER = /swiftshader|llvmpipe|lavapipe|softpipe|software|microsoft basic render/i;
 // Resident steps chained into one device operation (a round trip each): per frame at real time,
 // per launch at max.
 const RESIDENT_REPEAT_MAX = 8;
@@ -821,7 +819,8 @@ async function probeAdapters() {
       if (!adapter) return null;
       const info = adapter.info || {};
       const label = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ");
-      return { label, software: Boolean(info.isFallbackAdapter ?? adapter.isFallbackAdapter) || SOFTWARE_ADAPTER.test(label) };
+      // The resident simulator's own test (src/software_adapter.rs): the fallback flag or a software name.
+      return { label, software: wasm.isSoftwareAdapter(label, Boolean(info.isFallbackAdapter ?? adapter.isFallbackAdapter)) };
     } catch {
       return null;
     }
@@ -1309,7 +1308,7 @@ const lab = {
     if (this.sim !== "rust") {
       const probed = this.adapters && this.adapters[this.sim === "cubecl-gpu" ? "gpu" : "cpu"];
       const label = (this.resident && this.swarm.adapterLabel()) || (probed && probed.label) || "";
-      const software = this.sim === "cubecl-cpu" || SOFTWARE_ADAPTER.test(label);
+      const software = this.sim === "cubecl-cpu" || wasm.isSoftwareAdapter(label, false);
       if (label) text += ` Adapter: ${label}${software ? " (software)" : ""}.`;
     }
     setText(document.getElementById("lab-sim-hint"), text);

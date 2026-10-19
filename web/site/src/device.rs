@@ -36,13 +36,14 @@ use wasm_bindgen::prelude::*;
 
 // wgpu's browser backend forwards only the power preference to `navigator.gpu.requestAdapter`
 // (`force_fallback_adapter` is dropped) and maps no fallback flag back. The next request is
-// therefore steered here: forced to the fallback adapter when asked, and inspected so a software
-// answer to a high-performance request is caught. wasm-bindgen calls the method on the `GPU`
+// therefore steered here: forced to the fallback adapter when asked, and its answer's fallback
+// flag and name recorded, so `software_adapter`'s test (the page's too) catches a software answer
+// to a high-performance request. wasm-bindgen calls the method on the `GPU`
 // object itself, so an own property shadows the prototype's for exactly that call.
 #[wasm_bindgen(inline_js = r#"
 export function steer_next_adapter_request(fallback) {
   const gpu = globalThis.navigator && globalThis.navigator.gpu;
-  const seen = { software: false };
+  const seen = { label: "", fallback: false };
   if (!gpu) return seen;
   const request = gpu.requestAdapter;
   gpu.requestAdapter = function (options) {
@@ -50,7 +51,8 @@ export function steer_next_adapter_request(fallback) {
     const steered = Object.assign({}, options, fallback ? { forceFallbackAdapter: true } : {});
     return request.call(gpu, steered).then((adapter) => {
       const info = (adapter && adapter.info) || {};
-      seen.software = Boolean(adapter && (info.isFallbackAdapter ?? adapter.isFallbackAdapter));
+      seen.label = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ");
+      seen.fallback = Boolean(adapter && (info.isFallbackAdapter ?? adapter.isFallbackAdapter));
       return adapter;
     });
   };
@@ -60,14 +62,18 @@ export function release_adapter_request() {
   const gpu = globalThis.navigator && globalThis.navigator.gpu;
   if (gpu && Object.prototype.hasOwnProperty.call(gpu, "requestAdapter")) delete gpu.requestAdapter;
 }
-export function adapter_was_software(seen) {
-  return seen.software;
+export function seen_adapter_label(seen) {
+  return seen.label;
+}
+export function seen_adapter_fallback(seen) {
+  return seen.fallback;
 }
 "#)]
 extern "C" {
     fn steer_next_adapter_request(fallback: bool) -> JsValue;
     fn release_adapter_request();
-    fn adapter_was_software(seen: &JsValue) -> bool;
+    fn seen_adapter_label(seen: &JsValue) -> String;
+    fn seen_adapter_fallback(seen: &JsValue) -> bool;
 }
 
 /// Which WebGPU adapter runs the CubeCL kernels.
@@ -171,7 +177,11 @@ pub(crate) async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> 
             adapter.describe()
         )
     })?;
-    if adapter == Adapter::Gpu && adapter_was_software(&seen) {
+    let software = crate::software_adapter::is_software_adapter(
+        &seen_adapter_label(&seen),
+        seen_adapter_fallback(&seen),
+    );
+    if adapter == Adapter::Gpu && software {
         return Err(
             "the browser's high-performance WebGPU adapter is its software fallback; \
                     choose CubeCL CPU"

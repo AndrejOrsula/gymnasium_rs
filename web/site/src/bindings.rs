@@ -56,6 +56,14 @@ pub fn pretrained_info(env: &str) -> Option<String> {
     crate::pretrained::for_env(env).map(|policy| policy.info_json().to_owned())
 }
 
+/// Whether a WebGPU adapter is a software implementation: `label` joins its vendor,
+/// architecture, device and description, `fallback` is the browser's fallback flag. The resident
+/// simulator applies the same test before it creates a device.
+#[wasm_bindgen(js_name = isSoftwareAdapter)]
+pub fn is_software_adapter(label: &str, fallback: bool) -> bool {
+    crate::software_adapter::is_software_adapter(label, fallback)
+}
+
 /// Whether `env` has a hand-written heuristic.
 #[wasm_bindgen(js_name = hasHeuristic)]
 pub fn has_heuristic(env: &str) -> bool {

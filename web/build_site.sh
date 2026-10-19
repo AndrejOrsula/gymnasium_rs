@@ -12,6 +12,10 @@ set -euo pipefail
 # so the Oniro checkout must sit beside a directory named gymnasium_rs that is
 # this checkout. web/oniro.revision pins the Oniro commit; a different checkout
 # is refused unless --allow-oniro-mismatch is given (local experiments only).
+# The pin cycle's reverse half: Oniro's gymnasium-rs.revision names the
+# gymnasium_rs commit Oniro was verified against, and the trees Oniro consumes
+# from it (Cargo.toml, crates/) must equal this checkout's, clean;
+# the same flag downgrades that check to a warning.
 
 TRUNK_BIN=${TRUNK_BIN:-trunk}
 TRUNK_VERSION=0.21.14
@@ -31,7 +35,7 @@ while [ "$#" -gt 0 ]; do
         --output) OUTPUT_DIR=${2:?--output needs a directory}; shift 2 ;;
         --oniro-dir) ONIRO_DIR=${2:?--oniro-dir needs a directory}; shift 2 ;;
         --allow-oniro-mismatch) ALLOW_MISMATCH=1; shift ;;
-        -h|--help) sed -n '4,15p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '4,19p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) fail "unknown argument: $1" ;;
     esac
 done
@@ -56,6 +60,29 @@ if [ "$oniro_rev" != "$pinned" ] || [ -n "$oniro_status" ]; then
     printf 'build_site: warning: building unpinned Oniro %s\n' "$oniro_rev" >&2
 fi
 gym_rev=$(git -C "$REPO_DIR" rev-parse HEAD)
+# Reverse pin: what Oniro's graph takes from this checkout (path dependencies, workspace
+# inheritance) must be what Oniro verified at its pinned commit. The commits
+# themselves differ: this repository's pin bump always lands after Oniro's.
+gym_pin=$(tr -d '[:space:]' < "$ONIRO_DIR/gymnasium-rs.revision") ||
+fail "Oniro at $ONIRO_DIR has no readable gymnasium-rs.revision"
+[[ "$gym_pin" =~ ^[0-9a-f]{40}$ ]] || fail "Oniro's gymnasium-rs.revision is not a 40-hex commit: $gym_pin"
+git -C "$REPO_DIR" cat-file -e "$gym_pin^{commit}" 2>/dev/null ||
+fail "Oniro pins gymnasium_rs $gym_pin, which this clone lacks; fetch it first"
+consumed_drift=
+for path in Cargo.toml crates; do
+    pinned_tree=$(git -C "$REPO_DIR" rev-parse --verify --quiet "$gym_pin:$path") || pinned_tree=missing
+    [ "$pinned_tree" = "$(git -C "$REPO_DIR" rev-parse --verify "HEAD:$path")" ] ||
+    consumed_drift="$consumed_drift $path"
+done
+# Captured by assignment, so a failing `git status` stops the build instead of reading as clean.
+consumed_status=$(git -C "$REPO_DIR" status --porcelain -- Cargo.toml crates)
+[ -z "$consumed_status" ] || consumed_drift="$consumed_drift (uncommitted changes)"
+if [ -n "$consumed_drift" ]; then
+    [ "$ALLOW_MISMATCH" -eq 1 ] ||
+    fail "Oniro pins gymnasium_rs $gym_pin, whose consumed trees differ from this checkout:$consumed_drift"
+    printf 'build_site: warning: Oniro pins gymnasium_rs %s; consumed trees differ:%s\n' \
+        "$gym_pin" "$consumed_drift" >&2
+fi
 gym_status=$(git -C "$REPO_DIR" status --porcelain -- crates web Cargo.lock Cargo.toml)
 gym_dirty=false
 [ -z "$gym_status" ] || gym_dirty=true

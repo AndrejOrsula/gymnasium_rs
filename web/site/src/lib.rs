@@ -19,7 +19,8 @@
 //! preserving catalog-registered time limits. `device` holds the WebGPU
 //! connection and the resident batch; `lane` one lane's seed, action stream and statistics;
 //! `params` the parameter-value rules and all-or-nothing lane writes; `wire` the packed-scene and
-//! schema-JSON encodings; `rng` the seeded generator; `bindings` the wasm-bindgen surface.
+//! schema-JSON encodings; `rng` the seeded generator; `software_adapter` the one software-adapter
+//! test the page and `device` share; `bindings` the wasm-bindgen surface.
 
 pub mod controller;
 
@@ -36,10 +37,13 @@ mod lane;
 mod params;
 mod pretrained;
 mod rng;
+mod software_adapter;
 mod swarm;
 mod wire;
 
-pub use bindings::{WebSwarm, environment_ids, has_heuristic, pretrained_info, start};
+pub use bindings::{
+    WebSwarm, environment_ids, has_heuristic, is_software_adapter, pretrained_info, start,
+};
 pub use swarm::{ENVIRONMENTS, MAX_LANES, Policy, Swarm, SweepAxis, Transition, max_lanes};
 pub use wire::{TAG_CIRCLE, TAG_LINE, TAG_POLYGON, TAG_RECT, pack_scene, schema_json};
 

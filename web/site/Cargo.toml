@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Host environments and their Scene renderers. Native builds (the bridge's unit tests) stop here.
 gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs", "rapier"] }
-wasm-bindgen = "=0.2.126"
+wasm-bindgen = "=0.2.129"
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
