@@ -215,6 +215,10 @@ fn python_project_metadata_matches_release_target() {
         "Python package should keep the current Gymnasium compatibility bound"
     );
     assert!(
+        pyproject.contains("\"numpy>=2.0\""),
+        "Python package should declare the NumPy 2 floor that CI and Docker exercise"
+    );
+    assert!(
         pyproject.contains("manifest-path = \"crates/gymnasium_py/Cargo.toml\""),
         "maturin should build the gymnasium_py extension crate"
     );

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "envs")]
 use crate::{gymnasium_command, stderr, stdout};
+#[cfg(feature = "python")]
+use crate::{python_gymnasium_available, unique_python_module_name, write_python_module};
 
 #[test]
 #[cfg(feature = "envs")]
@@ -96,6 +98,86 @@ fn fatal_error_remains_visible_when_tracing_is_disabled() {
     assert!(diagnostic.starts_with("error: "), "stderr: {diagnostic}");
     assert!(
         diagnostic.contains("rs/does-not-exist"),
+        "stderr: {diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("command failed"),
+        "stderr: {diagnostic}"
+    );
+}
+
+#[test]
+#[cfg(feature = "python")]
+fn python_close_failure_remains_visible_when_tracing_is_disabled() {
+    if !python_gymnasium_available() {
+        eprintln!(
+            "Skipping Python CLI cleanup regression: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
+        return;
+    }
+
+    let module_name = unique_python_module_name("gymnasium_cli_close_failure");
+    let module_dir = write_python_module(
+        &module_name,
+        r#"
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+class CloseFailureEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, render_mode=None):
+        self.action_space = spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.observation_space = spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        return np.array([0.0], dtype=np.float32), 0.0, False, False, {}
+
+    def close(self):
+        raise RuntimeError("injected close failure")
+
+gym.register(
+    id="CloseFailure-v0",
+    entry_point=CloseFailureEnv,
+    disable_env_checker=True,
+)
+"#,
+    );
+    let env_id = format!("{module_name}:CloseFailure-v0");
+    let python_path = std::env::join_paths(
+        std::iter::once(module_dir.path().to_path_buf()).chain(
+            std::env::var_os("PYTHONPATH")
+                .into_iter()
+                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()),
+        ),
+    )
+    .expect("failed to build PYTHONPATH");
+
+    let output = gymnasium_command()
+        .args(["rollout", &env_id, "--steps", "0", "--seed", "3"])
+        .env("PYTHONPATH", python_path)
+        .env("RUST_LOG", "off")
+        .output()
+        .expect("failed to run gymnasium CLI with tracing disabled");
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    let diagnostic = stderr(&output);
+    assert!(diagnostic.starts_with("error: "), "stderr: {diagnostic}");
+    assert!(
+        diagnostic.contains("injected close failure"),
         "stderr: {diagnostic}"
     );
     assert!(

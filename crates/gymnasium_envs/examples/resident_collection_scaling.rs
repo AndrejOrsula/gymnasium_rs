@@ -6,8 +6,8 @@
 //! steps all N lanes in one launch and keeps state device-resident: on WGPU the lanes run on the
 //! GPU; on CubeCL CPU the same kernel, JIT-compiled through MLIR/LLVM, runs one worker thread
 //! per host core. Small N → launch overhead dominates (scalar wins); large N → the serial tax
-//! should let the resident runtime win. For CartPole the physics is trivially cheap, so this is
-//! the honest test of whether parallelism alone tips it.
+//! should let the resident runtime win. CartPole physics is trivially cheap, but its resident
+//! path also renders pixels, so this is not a parallelism-only comparison.
 //!
 //! # What each timed region contains (measurement contract)
 //!

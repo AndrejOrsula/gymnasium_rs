@@ -3,10 +3,11 @@
 //! `vector` live models.
 //!
 //! A resident environment keeps its whole state in its CubeCL runtime, so this owner never
-//! holds an observation. It holds the environment, and each redraw asks the
-//! environment for one view per lane: a [`Scene`](gymnasium::Scene) for the
-//! state-space rows and an RGB [`RenderFrame`](gymnasium::RenderFrame) for the
-//! pixel row, drawn by the portable image widget in the selected `--pixels`/`--color` mode;
+//! holds an observation. It holds the environment and refreshes one view per
+//! lane after each step: a [`Scene`](gymnasium::Scene) for the state-space
+//! rows and an RGB [`RenderFrame`](gymnasium::RenderFrame) for the pixel row.
+//! Redraws draw these cached views with the portable image widget in the
+//! selected `--pixels`/`--color` mode;
 //! `--render` swaps scenes and rasterized frames. The same views feed the headless grid
 //! (`render_headless_resident_view`). This app does not opt into terminal graphics protocols. Actions come from one seeded host RNG per
 //! lane, uploaded through the environment's own checked host-action door, so

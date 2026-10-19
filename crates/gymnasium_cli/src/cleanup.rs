@@ -2,12 +2,14 @@ use gymnasium::{
     EnvironmentOperation, GymnasiumError, GymnasiumResult,
     utils::cleanup::{self, CleanupPolicy},
 };
+use std::io::Write;
 
 use crate::{CliError, CliResult};
 
 /// The CLI's rules for the shared close-exactly-once state machine: close failures become
 /// [`CliError`]s through [`provider_unknown_close`], dual failures keep both CLI errors, and a
-/// failure during drop can only be logged.
+/// failure during drop, which has no caller left to return it to, is printed to stderr like a
+/// command failure (so it survives `RUST_LOG=off`) and logged.
 struct CliCleanup;
 
 impl CleanupPolicy for CliCleanup {
@@ -25,6 +27,10 @@ impl CleanupPolicy for CliCleanup {
     }
 
     fn report_drop_failure(error: CliError) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "error: best-effort resource cleanup failed during drop: {error}"
+        );
         tracing::error!(
             error = %error,
             "best-effort resource cleanup failed during drop"
@@ -149,5 +155,65 @@ mod tests {
         }));
         assert!(unwound.is_err());
         assert_eq!(attempts.get(), 1);
+    }
+
+    #[test]
+    fn drop_close_failure_remains_visible_when_telemetry_is_disabled() {
+        const CHILD: &str = "GYMNASIUM_RS_CLI_DROP_CLOSE_FAILURE_CHILD";
+        const MESSAGE: &str = "best-effort resource cleanup failed during drop";
+
+        if std::env::var_os(CHILD).is_some() {
+            crate::telemetry::init().unwrap();
+            let (resource, _) = resource(true);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_with_cleanup::<_, (), _, _>(
+                    resource,
+                    |_| panic!("injected primary panic"),
+                    close,
+                )
+            }));
+            return;
+        }
+
+        let run_child = |filter| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(
+                    "cleanup::tests::drop_close_failure_remains_visible_when_telemetry_is_disabled",
+                )
+                .arg("--nocapture")
+                .env(CHILD, "1")
+                .env("RUST_LOG", filter)
+                .output()
+                .unwrap()
+        };
+        let disabled = run_child("off");
+        let disabled_stderr = String::from_utf8_lossy(&disabled.stderr);
+        assert!(disabled.status.success(), "child failed: {disabled_stderr}");
+        assert!(
+            disabled_stderr.contains("error: "),
+            "stderr: {disabled_stderr}"
+        );
+        assert!(
+            disabled_stderr.contains(MESSAGE),
+            "stderr: {disabled_stderr}"
+        );
+        assert!(
+            disabled_stderr.contains("injected cleanup failure"),
+            "stderr: {disabled_stderr}"
+        );
+        assert!(
+            !disabled_stderr.contains(" ERROR "),
+            "stderr: {disabled_stderr}"
+        );
+
+        let enabled = run_child("error");
+        let enabled_stderr = String::from_utf8_lossy(&enabled.stderr);
+        assert!(enabled.status.success(), "child failed: {enabled_stderr}");
+        assert!(enabled_stderr.contains(MESSAGE), "stderr: {enabled_stderr}");
+        assert!(
+            enabled_stderr.contains(" ERROR gymnasium::cleanup"),
+            "stderr: {enabled_stderr}"
+        );
     }
 }

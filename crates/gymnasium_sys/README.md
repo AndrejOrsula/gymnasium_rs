@@ -10,9 +10,17 @@ pyproject.toml's wider runtime compatibility range is a separate contract.
 
 ## Verification and generator selection
 
-Point PYO3_BINDGEN_MANIFEST_DIR at the Cargo.toml of a clean checkout of the
-committed generator revision (a dirty or mismatched sibling is never evidence); a prebuilt
-PYO3_BINDGEN_BIN must declare PYO3_BINDGEN_BIN_REVISION.
+For PYO3_BINDGEN_MANIFEST_DIR, use a clean checkout at the committed generator
+revision for qualification. The check resolves a clean checkout to its HEAD
+commit; for a dirty checkout, it appends a fingerprint of the tracked diff,
+status, and non-ignored untracked entries. Revision verification passes only
+when that resolved value exactly matches generated/pyo3_bindgen_commit.txt;
+cleanliness itself is not checked. A dirty checkout is therefore identified by
+its fingerprint and can match only if that value is pinned.
+
+A prebuilt PYO3_BINDGEN_BIN must declare PYO3_BINDGEN_BIN_REVISION. The check
+compares that declared revision with the committed pin; it does not inspect the
+binary to independently establish which source revision built it.
 
 Run both verification entries from the repository root:
 
@@ -23,7 +31,7 @@ env GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test --locked -p gymnasium_sys --fe
 
 Both entries run the same checks:
 
-1. Exact generator revision, including dirty-checkout fingerprinting.
+1. Exact generator revision: the resolved revision must equal the committed pin, and a dirty checkout resolves to its fingerprinted identity.
 1. Exact installed Gymnasium package and report version.
 1. Byte-identical generated Rust.
 1. No errors and precisely the reviewed warning set.

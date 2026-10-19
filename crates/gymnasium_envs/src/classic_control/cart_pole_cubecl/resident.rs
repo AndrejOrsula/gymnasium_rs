@@ -59,8 +59,8 @@ impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
 /// [`CartPolePhysics::step`](super::CartPolePhysics::step). Large N is exactly where a
 /// device-resident collector can beat scalar collection (which steps N envs serially). `step_k`
 /// retains each step's state and transition buffers until the end-of-rollout readback, so device
-/// memory scales with K (fine for bounded rollouts; chunk very long ones). Each retained buffer is
-/// read separately during that phase; this is not one packed provider synchronization.
+/// memory scales with K (fine for bounded rollouts; chunk very long ones). That phase reads every
+/// retained buffer in one batched provider read, a single host synchronization.
 #[derive(Debug)]
 pub struct ResidentCartPole<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at

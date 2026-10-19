@@ -482,16 +482,29 @@ mod tests {
                     panic!("{poison}: expected an f64 episode return");
                 };
                 assert_eq!(episode.get("l"), Some(&InfoValue::U64(3)));
-                returns.push(episode_return.to_bits());
+                returns.push(*episode_return);
             }
-            assert_eq!(
-                returns[0], returns[1],
-                "{poison}: reported returns diverged"
-            );
-            assert_eq!(
+            // Arithmetic on a NaN yields some NaN whose sign and payload IEEE 754 leaves open
+            // (Miri randomizes them), so NaNs compare by class and everything else by bits.
+            let same = |left: f64, right: f64| {
+                if left.is_nan() {
+                    right.is_nan()
+                } else {
+                    left.to_bits() == right.to_bits()
+                }
+            };
+            assert!(
+                same(returns[0], returns[1]),
+                "{poison}: reported returns diverged: {} and {}",
                 returns[0],
-                (snapshot.episode_return + 1.0).to_bits(),
-                "{poison}: the terminal return is the restored return plus this step's reward"
+                returns[1]
+            );
+            let expected = snapshot.episode_return + 1.0;
+            assert!(
+                same(returns[0], expected),
+                "{poison}: the terminal return {} is not the restored return plus this step's \
+                 reward, {expected}",
+                returns[0]
             );
         }
     }

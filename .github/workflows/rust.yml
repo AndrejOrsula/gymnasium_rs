@@ -444,7 +444,7 @@ jobs:
       ## `tests/pytest.rs` builds its own extension into a fresh target directory and puts
       ## it first on PYTHONPATH; the locked wheel itself is built and tested by python.yml.
       - name: Install Python test dependencies
-        run: python -m pip install "gymnasium==${{ env.GYMNASIUM_VERSION }}" "numpy>=1.21.0" pytest
+        run: python -m pip install "gymnasium==${{ env.GYMNASIUM_VERSION }}" "numpy>=2.0" pytest
 
       ## cargo clippy
       # The workspace Clippy job excludes this crate. Keep every named feature profile

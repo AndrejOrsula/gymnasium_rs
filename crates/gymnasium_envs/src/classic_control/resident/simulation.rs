@@ -51,8 +51,9 @@ pub(crate) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
 ///
 /// # Binding budget
 ///
-/// A step kernel binds the action, these six arrays, and CubeCL's read-only metadata buffer: 8
-/// storage buffers per shader stage, WebGPU's default limit. Three choices keep it there. The
+/// A step kernel binds the action and these six arrays as 7 storage buffers, plus CubeCL's
+/// read-only metadata buffer as 1 uniform buffer per shader stage, within WebGPU's default limits.
+/// Three choices keep the storage-buffer count to seven. The
 /// seed is a kernel scalar, which CubeCL carries in the metadata buffer. The autoreset flag a
 /// step reads lives in [`Self::counters`] (see [`autoreset_flag_index()`]) rather than in its own
 /// binding; the kernel writes it in place with the same value it writes to `out_terminated`.

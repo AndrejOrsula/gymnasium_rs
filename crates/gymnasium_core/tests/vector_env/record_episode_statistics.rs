@@ -594,17 +594,28 @@ fn vector_record_episode_statistics_state_round_trip_after_non_finite_rewards() 
                     panic!("lane {lane}: expected an f64 episode return");
                 };
                 assert_eq!(episode.get("l"), Some(&InfoValue::U64(3)), "lane {lane}");
-                episode_return.to_bits()
+                *episode_return
             })
             .collect::<Vec<_>>();
         reports.push(lanes);
     }
-    assert_eq!(
-        reports[0], reports[1],
-        "reported returns diverged after the restore"
-    );
-    assert!(f64::from_bits(reports[0][0]).is_nan());
-    assert_eq!(f64::from_bits(reports[0][1]), f64::INFINITY);
+    // Arithmetic on a NaN yields some NaN whose sign and payload IEEE 754 leaves open (Miri
+    // randomizes them), so NaNs compare by class and everything else by bits.
+    let same = |left: f64, right: f64| {
+        if left.is_nan() {
+            right.is_nan()
+        } else {
+            left.to_bits() == right.to_bits()
+        }
+    };
+    for (lane, (&original, &restored)) in reports[0].iter().zip(&reports[1]).enumerate() {
+        assert!(
+            same(original, restored),
+            "lane {lane}: reported returns diverged after the restore: {original} and {restored}"
+        );
+    }
+    assert!(reports[0][0].is_nan());
+    assert_eq!(reports[0][1], f64::INFINITY);
 }
 
 /// Every invalid [`VectorRecordEpisodeStatisticsState`] is rejected without mutating the wrapper:
