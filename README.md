@@ -235,12 +235,14 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 seven catalog environments and the six new toy/analytical tasks. They step every
 lane in one call and match their catalog vector workers bit for bit. The four
 optional Rapier physics environments support scalar and sync/async vector host
-execution, but have no optimized batch or device-resident implementation. The
-original seven environments retain their resident implementations, which keep
-state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only).
-CubeCL CPU fetches an LLVM bundle at build time; its MLIR bindings cover Linux
-x86_64/aarch64, macOS arm64 and Windows x86_64, not Intel macOS. Binaries linked
-by mold 1.0.3 crash in its JIT; link those
+execution, but have no optimized batch or device-resident implementation. Their
+trace-path math uses `libm`, as Rapier's `enhanced-determinism` does, so their
+traces match bit for bit on x86_64 and aarch64; pinned digests check this on
+both. The original seven environments retain their resident implementations,
+which keep state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native
+only). CubeCL CPU fetches an LLVM bundle at build time; its MLIR bindings cover
+Linux x86_64/aarch64, macOS arm64 and Windows x86_64, not Intel macOS. Binaries
+linked by mold 1.0.3 crash in its JIT; link those
 builds with another linker.
 `view --resident` displays through host readback; live viewing of opaque render
 output is unsupported. `WgpuHostCartPoleVectorEnv` and `CpuHostCartPoleVectorEnv`
