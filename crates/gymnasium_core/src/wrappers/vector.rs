@@ -583,7 +583,8 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// Recompute cached observation spaces after legacy direct field mutation.
     ///
     /// The provider remains pessimistically unknown because direct replacement can also alter its
-    /// lifecycle state. A successful full reset is required before stepping.
+    /// lifecycle state. A successful full reset is required before stepping. Both space hooks run
+    /// before either cached space changes, so a hook that panics leaves the previous pair in place.
     ///
     /// # Errors
     ///
@@ -594,18 +595,22 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         V::BatchedObservationSpace: Clone,
     {
         self.ensure_mutable_access_allowed()?;
-        self.observation_space = self
+        // The caller has already mutated the wrapper, so the stack is unknown even if a hook
+        // below panics; compute both spaces before committing either.
+        self.lifecycle.invalidate();
+        let observation_space = self
             .wrapper
             .observation_space(&self.env, Cow::Borrowed(self.env.observation_space()))
             .into_owned();
-        self.batched_observation_space = self
+        let batched_observation_space = self
             .wrapper
             .batched_observation_space(
                 &self.env,
                 Cow::Borrowed(self.env.batched_observation_space()),
             )
             .into_owned();
-        self.lifecycle.invalidate();
+        self.observation_space = observation_space;
+        self.batched_observation_space = batched_observation_space;
         Ok(())
     }
 
@@ -1187,5 +1192,69 @@ mod tests {
 
         let step = VectorEnv::step(&mut wrapped, actions(&[0, 1])).unwrap();
         assert_eq!(step.rewards, vec![2.0, 2.0]);
+    }
+
+    /// Rescales the observation bounds and can be told to panic in the batched space hook, so a
+    /// refresh that dies between the two space hooks is observable.
+    struct ScaledSpaces {
+        high: f32,
+        panic_in_batched_hook: bool,
+    }
+
+    impl VectorWrapper<SyncVectorEnv<TestEnv>> for ScaledSpaces {
+        fn observation_space<'a>(
+            &self,
+            _env: &'a SyncVectorEnv<TestEnv>,
+            _space: Cow<'a, BoxSpace<f32>>,
+        ) -> Cow<'a, BoxSpace<f32>> {
+            Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -self.high, self.high).unwrap())
+        }
+
+        fn batched_observation_space<'a>(
+            &self,
+            _env: &'a SyncVectorEnv<TestEnv>,
+            space: Cow<'a, <SyncVectorEnv<TestEnv> as VectorEnv>::BatchedObservationSpace>,
+        ) -> Cow<'a, <SyncVectorEnv<TestEnv> as VectorEnv>::BatchedObservationSpace> {
+            assert!(!self.panic_in_batched_hook, "batched space hook failed");
+            space
+        }
+    }
+
+    #[test]
+    fn refresh_spaces_commits_both_spaces_or_neither() {
+        let mut wrapped = WrappedVectorEnv::new(
+            sync_env(10),
+            ScaledSpaces {
+                high: 1.0,
+                panic_in_batched_hook: false,
+            },
+        );
+        let bounds = wrapped.observation_space().bounds().clone();
+        let batched_bounds = wrapped
+            .batched_observation_space()
+            .single_space()
+            .bounds()
+            .clone();
+
+        let refresh = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wrapped.with_wrapper_mut(|wrapper| {
+                wrapper.high = 2.0;
+                wrapper.panic_in_batched_hook = true;
+            })
+        }));
+        assert!(refresh.is_err(), "the batched space hook should panic");
+        assert_eq!(
+            wrapped.observation_space().bounds(),
+            &bounds,
+            "a refresh that panicked must not commit the observation space alone"
+        );
+        assert_eq!(
+            wrapped.batched_observation_space().single_space().bounds(),
+            &batched_bounds
+        );
+
+        wrapped.wrapper.panic_in_batched_hook = false;
+        wrapped.refresh_spaces().unwrap();
+        assert_ne!(wrapped.observation_space().bounds(), &bounds);
     }
 }

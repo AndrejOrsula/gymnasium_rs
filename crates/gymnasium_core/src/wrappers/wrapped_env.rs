@@ -96,18 +96,25 @@ impl<E: Env> WrappedEnv<E> {
                     .to_string(),
             ));
         }
-        self.action_space = wrapper
+        // Compute both spaces before committing either, so a hook that panics (and is caught by
+        // the caller) leaves no half-installed wrapper behind.
+        let action_space = wrapper
             .action_space(&self.env, Cow::Borrowed(&self.action_space))
             .into_owned();
-        self.observation_space = wrapper
+        let observation_space = wrapper
             .observation_space(&self.env, Cow::Borrowed(&self.observation_space))
             .into_owned();
+        self.action_space = action_space;
+        self.observation_space = observation_space;
         self.lifecycle.add_wrapper();
         self.wrappers.push(Box::new(wrapper));
         Ok(())
     }
 
     /// Fallibly add one wrapper, refusing mutation after close or an unknown provider failure.
+    ///
+    /// Both space hooks run before anything is committed, so a hook that panics leaves the stack
+    /// exactly as it was.
     ///
     /// # Errors
     ///
@@ -547,5 +554,141 @@ impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for WrappedEnv<E>
             params.apply_text(text, true)?;
             Ok(params)
         })
+    }
+}
+
+#[cfg(all(test, feature = "ndarray"))]
+mod tests {
+    use super::*;
+    use crate::{
+        EnvConfig, Space,
+        space::{BoxBounds, BoxSpace},
+    };
+
+    type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+
+    #[derive(Clone)]
+    struct Config;
+    impl EnvConfig for Config {}
+
+    struct TestEnv {
+        action_space: BoxSpace<f32>,
+        observation_space: BoxSpace<f32>,
+    }
+
+    impl Env for TestEnv {
+        type DType = f32;
+        type TensorLike = Tensor;
+        type ActionDType = f32;
+        type ActionTensorLike = Tensor;
+        type Config = Config;
+        type ActionSpace = BoxSpace<f32>;
+        type ObservationSpace = BoxSpace<f32>;
+        type RewardType = f32;
+        type InfoType = ();
+
+        fn action_space(&self) -> &Self::ActionSpace {
+            &self.action_space
+        }
+        fn observation_space(&self) -> &Self::ObservationSpace {
+            &self.observation_space
+        }
+        fn new(_: Config) -> Result<Self> {
+            Ok(Self {
+                action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)?,
+            })
+        }
+        fn step(&mut self, action: Tensor) -> Result<StepReturn<Self>> {
+            Ok(StepReturn {
+                observation: action,
+                reward: 0.0,
+                terminated: false,
+                truncated: false,
+                info: (),
+            })
+        }
+        fn reset(&mut self) -> Result<ResetReturn<Self>> {
+            Ok(ResetReturn {
+                observation: Tensor::zeros(ndarray::IxDyn(&[1])),
+                info: (),
+            })
+        }
+    }
+
+    /// Shrinks the action space, then panics while publishing its observation space.
+    struct PanickingObservationSpaceWrapper;
+
+    impl Wrapper<TestEnv> for PanickingObservationSpaceWrapper {
+        fn action_space<'a>(
+            &self,
+            _env: &'a TestEnv,
+            _space: Cow<'a, BoxSpace<f32>>,
+        ) -> Cow<'a, BoxSpace<f32>> {
+            Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -0.5, 0.5).unwrap())
+        }
+
+        fn observation_space<'a>(
+            &self,
+            _env: &'a TestEnv,
+            _space: Cow<'a, BoxSpace<f32>>,
+        ) -> Cow<'a, BoxSpace<f32>> {
+            panic!("injected observation-space panic");
+        }
+    }
+
+    /// Shrinks both spaces without failing.
+    struct ShrinkingWrapper;
+
+    impl Wrapper<TestEnv> for ShrinkingWrapper {
+        fn action_space<'a>(
+            &self,
+            _env: &'a TestEnv,
+            _space: Cow<'a, BoxSpace<f32>>,
+        ) -> Cow<'a, BoxSpace<f32>> {
+            Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -0.25, 0.25).unwrap())
+        }
+
+        fn observation_space<'a>(
+            &self,
+            _env: &'a TestEnv,
+            _space: Cow<'a, BoxSpace<f32>>,
+        ) -> Cow<'a, BoxSpace<f32>> {
+            Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -2.0, 2.0).unwrap())
+        }
+    }
+
+    fn bounds(space: &BoxSpace<f32>) -> (f32, f32) {
+        match space.bounds() {
+            BoxBounds::Identical(bounds) => *bounds,
+            BoxBounds::Independent(_) => panic!("expected identical bounds"),
+        }
+    }
+
+    #[test]
+    fn panicking_observation_space_hook_installs_nothing() {
+        let mut env = WrappedEnv::new(TestEnv::new(Config).unwrap());
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.try_add_wrapper(PanickingObservationSpaceWrapper)
+        }));
+        assert!(caught.is_err(), "the observation-space hook must panic");
+
+        // Neither space, the wrapper list, nor the registered close stages moved.
+        assert_eq!(bounds(env.action_space()), (-1.0, 1.0));
+        assert_eq!(bounds(env.observation_space()), (-10.0, 10.0));
+        assert_eq!(env.wrappers.len(), 0);
+        assert_eq!(env.lifecycle.wrapper_count(), 0);
+        assert_eq!(env.disposition(), MutationDisposition::Unchanged);
+
+        // The stack stays usable: a later wrapper installs both of its spaces and runs.
+        env.try_add_wrapper(ShrinkingWrapper).unwrap();
+        assert_eq!(bounds(env.action_space()), (-0.25, 0.25));
+        assert_eq!(bounds(env.observation_space()), (-2.0, 2.0));
+        assert_eq!(env.wrappers.len(), 1);
+        assert_eq!(env.lifecycle.wrapper_count(), 1);
+        let reset = env.reset().unwrap().observation;
+        assert!(env.observation_space().contains(&reset));
+        env.step(Tensor::zeros(ndarray::IxDyn(&[1]))).unwrap();
+        env.close().unwrap();
     }
 }
