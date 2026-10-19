@@ -1442,6 +1442,7 @@ version = "0.1.0"
 dependencies = [
  "cubecl",
  "gymnasium_core",
+ "libm",
  "ndarray",
  "rand",
  "rapier2d-f64",

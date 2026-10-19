@@ -100,3 +100,15 @@ repos:
       - id: cargo-miri-run
         args: ["--locked", "-p", "gymnasium_cli", "--", "list"]
       - id: cargo-deny-check
+
+  # `web/site` is its own lock domain over this workspace's path crates, so a
+  # crate dependency change must refresh both locks; the workspace hooks above
+  # only resolve the root one.
+  - repo: local
+    hooks:
+      - id: site-cargo-metadata-locked
+        name: web/site locked Cargo metadata
+        entry: cargo metadata --locked --format-version 1 --manifest-path web/site/Cargo.toml
+        language: system
+        files: Cargo\.(toml|lock)$
+        pass_filenames: false
