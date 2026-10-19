@@ -214,6 +214,7 @@ pub(super) struct RestoreSession {
     owner_thread: ThreadId,
     stages: AtomicU8,
     ops: Arc<dyn TerminalOps>,
+    terminal_operations: Mutex<()>,
     cleanup_errors: Mutex<Vec<String>>,
 }
 
@@ -224,6 +225,7 @@ impl RestoreSession {
             owner_thread: thread::current().id(),
             stages: AtomicU8::new(0),
             ops,
+            terminal_operations: Mutex::new(()),
             cleanup_errors: Mutex::new(Vec::new()),
         }
     }
@@ -260,6 +262,14 @@ impl RestoreSession {
     }
 
     pub(super) fn restore(&self) -> Vec<String> {
+        // Keep signal-driven cleanup from racing setup or normal restoration.
+        // The panic hook runs on the owner thread while setup may already hold
+        // this lock, so that path must restore directly during unwinding.
+        let _operations = if self.owns_current_thread() && thread::panicking() {
+            None
+        } else {
+            Some(lock_recover(&self.terminal_operations))
+        };
         let mut errors = Vec::new();
         self.restore_stage(
             CURSOR_RESTORE_NEEDED,
@@ -314,6 +324,8 @@ type ActiveRegistry = Mutex<Option<Arc<RestoreSession>>>;
 pub(super) static SESSION_LOCK: Mutex<()> = Mutex::new(());
 static ACTIVE_SESSION: ActiveRegistry = Mutex::new(None);
 static HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
+#[cfg(unix)]
+static TERMINATION_SIGNALS_INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 
 pub(super) struct TerminalSession {
     pub(super) state: Arc<RestoreSession>,
@@ -363,6 +375,45 @@ fn install_once(cell: &OnceLock<()>, install: impl FnOnce()) {
     cell.get_or_init(install);
 }
 
+#[cfg(unix)]
+pub(super) fn install_termination_signal_handler() -> Result<(), String> {
+    TERMINATION_SIGNALS_INSTALLED
+        .get_or_init(|| {
+            use signal_hook::{
+                consts::signal::{SIGHUP, SIGTERM},
+                iterator::Signals,
+                low_level::emulate_default_handler,
+            };
+
+            let mut signals = Signals::new([SIGHUP, SIGTERM])
+                .map_err(|error| format!("register terminal termination signals: {error}"))?;
+            thread::Builder::new()
+                .name("gymnasium-tui-signals".to_string())
+                .spawn(move || {
+                    for signal in signals.forever() {
+                        restore_registered_then(&ACTIVE_SESSION, || {
+                            if let Err(error) = emulate_default_handler(signal) {
+                                tracing::error!(
+                                    signal,
+                                    error = %error,
+                                    "failed to restore default termination signal behavior"
+                                );
+                                std::process::exit(128 + signal);
+                            }
+                        });
+                    }
+                })
+                .map_err(|error| format!("start terminal termination signal listener: {error}"))?;
+            Ok(())
+        })
+        .clone()
+}
+
+#[cfg(not(unix))]
+pub(super) fn install_termination_signal_handler() -> Result<(), String> {
+    Ok(())
+}
+
 pub(super) fn install_panic_hook() {
     install_once(&HOOK_INSTALLED, || {
         let previous = panic::take_hook();
@@ -380,7 +431,9 @@ fn restore_registered_on_owner_thread_then(registry: &ActiveRegistry, continuati
     continuation();
 }
 
-#[cfg(test)]
+/// Restore the registered session from any thread, then continue. The Unix termination-signal
+/// listener uses it; elsewhere only the tests do.
+#[cfg(any(test, unix))]
 fn restore_registered_then(registry: &ActiveRegistry, continuation: impl FnOnce()) {
     let active = lock_recover(registry).clone();
     if let Some(active) = active {
@@ -393,6 +446,7 @@ pub(super) fn perform_setup(
     state: &RestoreSession,
     failure: FailureInjection,
 ) -> Result<(), String> {
+    let _operations = lock_recover(&state.terminal_operations);
     let raw_was_enabled = state
         .ops
         .raw_enabled()

@@ -405,15 +405,28 @@ def make(
     seed: int | None = None,
     render_mode: str | None = None,
     params: dict | None = None,
+    order_enforce: bool = False,
+    disable_env_checker: bool = True,
     **param_kwargs,
-) -> RustEnv:
-    return RustEnv(
+) -> gym.Env:
+    """Create a native environment with optional Gymnasium API wrappers.
+
+    The direct-construction defaults preserve the unwrapped ``RustEnv``. Set
+    ``order_enforce=True`` to reject stepping or rendering before reset, and
+    ``disable_env_checker=False`` to check the first reset, step and render.
+    """
+    env = RustEnv(
         env_id,
         seed=seed,
         render_mode=render_mode,
         params=params,
         **param_kwargs,
     )
+    if not disable_env_checker:
+        env = gym.wrappers.PassiveEnvChecker(env)
+    if order_enforce:
+        env = gym.wrappers.OrderEnforcing(env)
+    return env
 
 
 def make_vec(
@@ -587,6 +600,8 @@ def _register_public_env_ids() -> None:
                         entry_point=entry_point,
                         max_episode_steps=max_steps[public_id],
                         reward_threshold=reward_thresholds[public_id],
+                        order_enforce=True,
+                        disable_env_checker=False,
                     )
                 except BaseException:
                     # A custom/monkeypatched register may insert a spec and

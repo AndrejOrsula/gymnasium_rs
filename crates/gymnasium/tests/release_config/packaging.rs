@@ -198,7 +198,7 @@ fn gymnasium_tui_manifest_matches_supported_feature_policy() {
         "rand = { workspace = true, optional = true }",
         "envs = [\"gymnasium/envs\", \"dep:rand\"]",
         "graphics = [\"runner\", \"dep:ratatui-image\"]",
-        "runner = [\"dep:ratatui\"]",
+        "runner = [\"dep:ratatui\", \"dep:signal-hook\"]",
         "[package.metadata.docs.rs]",
         "all-features = true",
     ] {

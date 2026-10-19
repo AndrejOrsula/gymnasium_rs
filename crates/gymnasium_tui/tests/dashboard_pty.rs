@@ -351,6 +351,20 @@ impl PtyHarness {
         writer.flush().expect("failed to flush PTY input");
     }
 
+    #[cfg(unix)]
+    fn signal_child(&mut self, signal: libc::c_int) {
+        let pid = self
+            .child
+            .as_ref()
+            .expect("PTY child is available")
+            .process_id()
+            .expect("PTY child exposes its process ID");
+        let pid = libc::pid_t::try_from(pid).expect("PTY child process ID fits pid_t");
+        // SAFETY: pid is the live child process owned by this PTY harness.
+        let result = unsafe { libc::kill(pid, signal) };
+        assert_eq!(result, 0, "failed to send signal {signal} to PTY child");
+    }
+
     fn wait_for_child_exit(&mut self, timeout: Duration) -> Result<PtyExitStatus, String> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -540,6 +554,60 @@ fn run_parent_test() {
         "dashboard must visibly report an actual episode outcome; output={}",
         escape_bytes(&output)
     );
+
+    #[cfg(unix)]
+    {
+        run_termination_signal_test(libc::SIGTERM, "SIGTERM");
+        run_termination_signal_test(libc::SIGHUP, "SIGHUP");
+    }
+}
+
+#[cfg(unix)]
+fn run_termination_signal_test(signal: libc::c_int, name: &str) {
+    let mut harness = PtyHarness::spawn();
+    harness.capture.wait_for_readiness(WAIT_TIMEOUT);
+    harness.signal_child(signal);
+    let status = harness.finish();
+    let output = harness.capture.snapshot();
+    let expected = signal_description(signal);
+    assert_eq!(
+        status.signal(),
+        Some(expected.as_str()),
+        "{name} should retain its default signal termination; status={status:?}"
+    );
+    assert_eq!(
+        count_bytes(&output, ALT_ENTER),
+        1,
+        "{name} child should enter alternate screen once; output={}",
+        escape_bytes(&output)
+    );
+    assert_eq!(
+        count_bytes(&output, ALT_LEAVE),
+        1,
+        "{name} child should leave alternate screen once; output={}",
+        escape_bytes(&output)
+    );
+    assert!(
+        contains_bytes(&output, CURSOR_SHOW),
+        "{name} child should restore cursor; output={}",
+        escape_bytes(&output)
+    );
+}
+
+/// The description `portable-pty` reports for a child ended by `signal` (its `strsignal` text).
+#[cfg(unix)]
+fn signal_description(signal: libc::c_int) -> String {
+    // SAFETY: `strsignal` accepts any signal number and returns null or a pointer to a
+    // NUL-terminated description, which is copied out below before any other `strsignal` call.
+    let description = unsafe { libc::strsignal(signal) };
+    assert!(
+        !description.is_null(),
+        "strsignal has no description for {signal}"
+    );
+    // SAFETY: a non-null `strsignal` result points to a valid NUL-terminated string.
+    unsafe { std::ffi::CStr::from_ptr(description) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[derive(Default)]

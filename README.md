@@ -294,8 +294,13 @@ Rust/dataset/PTY evidence is Linux-only.
 - Atari and upstream Box2D/MuJoCo environments are reachable only through the
   Python adapter. Native toy tasks use the Box encodings listed above and do not
   reproduce upstream Gymnasium observation or seeded-trajectory contracts.
-- Vector environments are synchronous; `make` applies only TimeLimit (no
-  OrderEnforcing or PassiveEnvChecker).
+- Vector calls return synchronously; the catalog's Rapier vectors step their
+  worlds on host threads. Direct `gymnasium_rs.make` keeps its
+  existing unwrapped default; pass `order_enforce=True` to add Gymnasium's
+  `OrderEnforcing`, and `disable_env_checker=False` to add its
+  `PassiveEnvChecker`. Registered environments used through `gym.make` follow
+  Gymnasium's default spec settings for both wrappers. The Rust registry's
+  `make` applies only TimeLimit.
 - Rust Discrete spaces have shape `[1]`; Text is ASCII alphanumeric with
   `min_len >= 1`.
 - Rewards are f32 (Python vector rewards are float32). `NativeEnv` and
@@ -318,8 +323,10 @@ Rust/dataset/PTY evidence is Linux-only.
   `fuel_used` info field accumulates main-engine impulse only.
 - Ragged Text batches and heterogeneous Tuple/Dict tensors are unsupported;
   `record --num-envs` has no upper cap.
-- The TUI runner does not restore raw mode after SIGTERM/SIGHUP; debug stderr
-  tracing can draw over it.
+- On Unix the TUI runner restores the terminal before SIGTERM or SIGHUP ends
+  the process. Its first session claims both signals for the rest of the
+  process, so a SIGHUP ignored under `nohup` then ends it too; other signals
+  and Windows consoles get no restore. Debug stderr tracing can draw over it.
 
 ## License
 

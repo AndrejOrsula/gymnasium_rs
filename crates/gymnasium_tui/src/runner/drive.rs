@@ -26,7 +26,8 @@ use super::{
     render::draw_terminal,
     session::{
         FailureInjection, FailureStage, OutputTarget, RealTerminalOps, SESSION_LOCK, TerminalOps,
-        TerminalSession, install_panic_hook, setup_terminal, validate_terminal_matrix,
+        TerminalSession, install_panic_hook, install_termination_signal_handler, setup_terminal,
+        validate_terminal_matrix,
     },
 };
 
@@ -366,6 +367,10 @@ where
 
     let _session_guard = lock_recover(&SESSION_LOCK);
     install_panic_hook();
+    if let Err(primary) = install_termination_signal_handler() {
+        tracing::warn!(error = %primary, "terminal termination signal handling setup failed");
+        return finish_before_session(app, primary);
+    }
     let ops: Arc<dyn TerminalOps> = Arc::new(RealTerminalOps);
     let session = match TerminalSession::activate(target, ops) {
         Ok(session) => session,

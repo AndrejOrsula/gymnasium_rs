@@ -24,9 +24,17 @@ ratatui-widgets = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+# The runner restores the terminal when SIGTERM or SIGHUP ends the process.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true, optional = true }
+
 [dev-dependencies]
 insta = { workspace = true }
 portable-pty = { workspace = true }
+
+# The PTY regression signals its dashboard child.
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
 
 [features]
 # Widgets and headless rendering are backend-independent. Native environment
@@ -37,7 +45,7 @@ portable-pty = { workspace = true }
 default = []
 envs = ["gymnasium/envs", "dep:rand"]
 graphics = ["runner", "dep:ratatui-image"]
-runner = ["dep:ratatui"]
+runner = ["dep:ratatui", "dep:signal-hook"]
 
 [package.metadata.docs.rs]
 all-features = true

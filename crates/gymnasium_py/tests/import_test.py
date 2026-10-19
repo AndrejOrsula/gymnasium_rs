@@ -553,9 +553,27 @@ def test_gym_make_constructs_a_registered_native_env_and_round_trips_a_step():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gym.make("rs/ClassicControlCartPole-v0", seed=7)
+    public_id = "rs/ClassicControlCartPole-v0"
+    spec = gym.spec(public_id)
+    assert spec.order_enforce is True
+    assert spec.disable_env_checker is False
+
+    env = gym.make(public_id, seed=7)
     try:
         assert isinstance(env, gym.Env)
+        wrappers = []
+        current = env
+        while isinstance(current, gym.Wrapper):
+            wrappers.append(type(current))
+            current = current.env
+        assert gym.wrappers.OrderEnforcing in wrappers
+        assert gym.wrappers.PassiveEnvChecker in wrappers
+        with pytest.raises(
+            gym.error.ResetNeeded,
+            match=re.escape("Cannot call env.step() before calling env.reset()"),
+        ):
+            env.step(0)
+
         assert env.action_space.n == 2
         assert env.observation_space.shape == (4,)
 
@@ -570,6 +588,122 @@ def test_gym_make_constructs_a_registered_native_env_and_round_trips_a_step():
         assert isinstance(float(reward), float)
         assert isinstance(terminated, bool)
         assert isinstance(truncated, bool)
+    finally:
+        env.close()
+
+
+def test_make_opt_in_order_enforcing_and_checker(monkeypatch):
+    class ProbeEnv(gym.Env):
+        def __init__(self, env_id, *, invalid_step=False, **kwargs):
+            super().__init__()
+            self.env_id = env_id
+            self.action_space = gym.spaces.Discrete(2)
+            self.observation_space = gym.spaces.Discrete(2)
+            self.invalid_step = invalid_step
+
+        def reset(self, *, seed=None, options=None):
+            super().reset(seed=seed)
+            return 0, {}
+
+        def step(self, action):
+            if self.invalid_step:
+                return 0, 0.0, 1, False, {}
+            return 0, 0.0, False, False, {}
+
+    monkeypatch.setattr(gymnasium_rs, "RustEnv", ProbeEnv)
+
+    # The existing direct make default remains the unwrapped native env.
+    plain = gymnasium_rs.make("rs/test")
+    assert type(plain) is ProbeEnv
+    assert plain.env_id == "rs/test"
+
+    env = gymnasium_rs.make(
+        "rs/test", order_enforce=True, disable_env_checker=False, invalid_step=True
+    )
+    assert isinstance(env, gym.wrappers.OrderEnforcing)
+    assert isinstance(env.env, gym.wrappers.PassiveEnvChecker)
+    with pytest.raises(
+        gym.error.ResetNeeded,
+        match=re.escape("Cannot call env.step() before calling env.reset()"),
+    ):
+        env.step(0)
+
+    env.reset()
+    with pytest.warns(
+        UserWarning,
+        match=re.escape(
+            "Expects `terminated` signal to be a boolean, actual type: <class 'int'>"
+        ),
+    ):
+        env.step(0)
+
+
+def test_make_checker_raises_gymnasium_error_on_invalid_first_step(monkeypatch):
+    class InvalidStepEnv(gym.Env):
+        def __init__(self, env_id, **kwargs):
+            super().__init__()
+            self.action_space = gym.spaces.Discrete(2)
+            self.observation_space = gym.spaces.Discrete(2)
+            self.reset_calls = 0
+
+        def reset(self, *, seed=None, options=None):
+            super().reset(seed=seed)
+            self.reset_calls += 1
+            if self.reset_calls == 1:
+                return 0
+            return 0, {}
+
+        def step(self, action):
+            return 0, 0.0, False
+
+    monkeypatch.setattr(gymnasium_rs, "RustEnv", InvalidStepEnv)
+    env = gymnasium_rs.make("rs/test", disable_env_checker=False)
+    assert isinstance(env, gym.wrappers.PassiveEnvChecker)
+    with pytest.warns(
+        UserWarning,
+        match=re.escape(
+            "The result returned by `env.reset()` was not a tuple of the form"
+        ),
+    ):
+        env.reset()
+    env.reset()
+    with pytest.raises(
+        gym.error.Error,
+        match=re.escape(
+            "Expected `Env.step` to return a four or five element tuple, "
+            "actual number of elements returned: 3."
+        ),
+    ):
+        env.step(0)
+
+
+def test_make_opt_in_wrappers_run_cleanly_around_a_native_env():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make(
+        "rs/classic_control/cart_pole",
+        seed=7,
+        order_enforce=True,
+        disable_env_checker=False,
+    )
+    try:
+        assert isinstance(env, gym.wrappers.OrderEnforcing)
+        assert isinstance(env.env, gym.wrappers.PassiveEnvChecker)
+        assert type(env.unwrapped) is gymnasium_rs.RustEnv
+        with pytest.raises(
+            gym.error.ResetNeeded,
+            match=re.escape("Cannot call env.step() before calling env.reset()"),
+        ):
+            env.step(0)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            observation, _ = env.reset(seed=11)
+            assert observation.shape == (4,)
+            env.step(0)
+        checker_warnings = [str(w.message) for w in caught if "WARN:" in str(w.message)]
+        assert checker_warnings == []
     finally:
         env.close()
 

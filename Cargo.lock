@@ -2806,6 +2806,7 @@ dependencies = [
  "gymnasium",
  "image",
  "insta",
+ "libc",
  "num-traits",
  "portable-pty",
  "rand 0.10.3",
@@ -2813,6 +2814,7 @@ dependencies = [
  "ratatui-core",
  "ratatui-image",
  "ratatui-widgets",
+ "signal-hook",
  "thiserror 2.0.21",
  "tracing",
 ]

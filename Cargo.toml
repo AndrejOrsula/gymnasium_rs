@@ -49,6 +49,7 @@ gymnasium_tui = { path = "crates/gymnasium_tui", version = "0.1.0", default-feat
 
 clap = { version = "4.6", features = ["derive"] }
 image = { version = "0.25", default-features = false }
+libc = { version = "0.2" }
 num-traits = { version = "0.2" }
 pyo3 = { version = "0.29.0", default-features = false, features = ["macros"] }
 rand = { version = "0.10", features = ["chacha"] }
@@ -59,6 +60,7 @@ ratatui-image = { version = "11", default-features = false }
 ratatui-widgets = { version = "0.3" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
+signal-hook = { version = "0.3.18" }
 thiserror = { version = "2.0" }
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
