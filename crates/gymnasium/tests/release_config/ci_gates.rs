@@ -70,6 +70,64 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
 }
 
 #[test]
+fn rust_ci_owns_every_cargo_pre_commit_hook() {
+    let root = workspace_root();
+    let config = std::fs::read_to_string(root.join(".pre-commit-config.yaml")).unwrap();
+    let pre_commit =
+        std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml")).unwrap();
+    let rust = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+
+    // The pre-commit workflow is the non-Rust lint job: it provisions no Rust
+    // toolchain, so a hook that runs Cargo there depends on whatever the
+    // self-hosted runner happens to carry on PATH.
+    assert!(
+        !pre_commit.contains("rust-toolchain"),
+        "the pre-commit workflow should stay the non-Rust lint job"
+    );
+    let skipped: Vec<&str> = pre_commit
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("SKIP: "))
+        .expect("the pre-commit workflow should skip the Cargo hooks")
+        .split(',')
+        .collect();
+
+    let mut cargo_hooks = Vec::new();
+    let mut current = None;
+    for line in config.lines() {
+        let line = line.trim();
+        if let Some(id) = line.strip_prefix("- id: ") {
+            current = Some(id);
+            if id.starts_with("cargo-") {
+                cargo_hooks.push(id);
+            }
+        } else if let (Some(id), Some(entry)) = (current, line.strip_prefix("entry: "))
+            && entry.starts_with("cargo ")
+            && !cargo_hooks.contains(&id)
+        {
+            cargo_hooks.push(id);
+        }
+    }
+    assert!(
+        cargo_hooks.contains(&"site-cargo-metadata-locked"),
+        "the detached site's lock hook runs Cargo: {cargo_hooks:?}"
+    );
+    for hook in &cargo_hooks {
+        assert!(
+            skipped.contains(hook),
+            "the pre-commit workflow should skip the Cargo hook {hook}; Rust CI owns it"
+        );
+    }
+
+    let cargo = job_block(&rust, "cargo");
+    assert!(
+        cargo.contains(
+            "run: cargo metadata --locked --format-version 1 --manifest-path web/site/Cargo.toml > /dev/null"
+        ),
+        "Rust CI should run the detached site's locked-metadata check the skipped hook runs locally"
+    );
+}
+
+#[test]
 fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();

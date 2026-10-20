@@ -125,6 +125,12 @@ jobs:
         if: ${{ matrix.toolchain == 'stable' }}
         run: cargo machete crates web/site
 
+      ## [stable] The detached site is its own lock domain over this workspace's
+      ## path crates; the pre-commit hook of the same name runs this locally.
+      - name: stable | Detached site lock resolves
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: cargo metadata --locked --format-version 1 --manifest-path web/site/Cargo.toml > /dev/null
+
       - name: stable | Feature matrix script tests
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/test_feature_matrix.py

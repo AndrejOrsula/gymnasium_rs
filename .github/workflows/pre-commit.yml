@@ -14,7 +14,9 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.10"
-  SKIP: cargo-fmt,cargo-update,cargo-clippy,cargo-check,cargo-test,cargo-test-doc,cargo-doc,cargo-miri-test,cargo-miri-run,cargo-deny-check
+  # This job provisions no Rust toolchain, so every hook that runs Cargo is
+  # skipped here and rust.yml runs its equivalent.
+  SKIP: cargo-fmt,cargo-update,cargo-clippy,cargo-check,cargo-test,cargo-test-doc,cargo-doc,cargo-miri-test,cargo-miri-run,cargo-deny-check,site-cargo-metadata-locked
 
 jobs:
   pre-commit:
