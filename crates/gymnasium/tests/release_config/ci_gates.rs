@@ -70,6 +70,62 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
 }
 
 #[test]
+fn stable_linux_ci_runs_the_web_gate_unit_tests_once() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let cargo = job_block(&workflow, "cargo");
+
+    // A bare `node --test web/` resolves the directory as one module path and
+    // fails; the quoted glob lets Node expand it and find every test file.
+    let step = "      - name: stable | Node web gate unit tests\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test 'web/**/*.test.mjs'";
+    assert!(
+        cargo.contains(step),
+        "stable Linux CI must run the web gate's node:test files under the Node 22 setup: {step}"
+    );
+    assert_eq!(
+        cargo.matches("node --test 'web/**/*.test.mjs'").count(),
+        1,
+        "the web gate unit tests should run exactly once in the stable matrix lane"
+    );
+    assert!(
+        root.join("web/check_resident_failure.test.mjs").is_file(),
+        "the web gate glob must match at least one node:test file"
+    );
+}
+
+#[test]
+fn wasm_ci_lints_the_wasm_only_targets_with_stable_clippy() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let wasm = job_block(&workflow, "wasm");
+
+    let msrv = wasm
+        .find("toolchain: ${{ env.MSRV }}")
+        .expect("the wasm job should check its targets on the MSRV toolchain");
+    let stable = wasm
+        .find("      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable\n        with:\n          targets: wasm32-unknown-unknown\n          components: clippy\n")
+        .expect("the wasm job should install stable Clippy with the wasm32 target");
+    let consumer = wasm
+        .find("--features dataset,envs --target wasm32-unknown-unknown\n")
+        .expect("the wasm job should keep its MSRV consumer-profile check");
+    assert!(
+        msrv < consumer && consumer < stable,
+        "stable Clippy must be installed after the MSRV checks so they keep their toolchain"
+    );
+    let lint = wasm[stable..].to_owned();
+    for required in [
+        "cargo clippy --locked --no-deps -p gymnasium_envs --no-default-features --features cubecl-wgpu --target wasm32-unknown-unknown --test resident_async_wasm -- --deny warnings",
+        "cargo clippy --locked --no-deps -p gymnasium_envs --no-default-features --features ndarray,rapier --target wasm32-unknown-unknown --test native_cpu_wasm -- --deny warnings",
+        "cargo clippy --locked --no-deps -p gymnasium --no-default-features --features dataset,envs --target wasm32-unknown-unknown -- --deny warnings",
+    ] {
+        assert!(
+            lint.contains(required),
+            "the wasm job should lint each WASM-only target set after installing stable Clippy: {required}"
+        );
+    }
+}
+
+#[test]
 fn rust_ci_owns_every_cargo_pre_commit_hook() {
     let root = workspace_root();
     let config = std::fs::read_to_string(root.join(".pre-commit-config.yaml")).unwrap();
@@ -748,7 +804,9 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "test \"$(uname -m)\" = \"${{ matrix.runner_arch }}\"",
         "self-hosted macos/x64 label must be registered on a native Intel runner",
         "self-hosted macos/arm64 label must be registered on a native arm64 runner",
-        "maturin-version: v1.13.1",
+        "maturin-version: v1.15.0",
+        "run: test \"$(\"${PYTEST_PYTHON}\" -m maturin --version)\" = \"maturin 1.15.0\"",
+        "run: test \"$(python -m maturin --version)\" = \"maturin 1.15.0\"",
         "maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311",
         "--release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}",
         "--python-tag \"${{ matrix.python-tag }}\" --abi-tag \"${{ matrix.abi-tag }}\"",

@@ -4,13 +4,13 @@
 //! evidence. Reproduce with Node 24 and `wasm-bindgen-test-runner 0.2.129`:
 //! `env CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=/path/to/wasm-bindgen-test-runner-0.2.129 cargo test --locked --offline -p gymnasium_envs --no-default-features --features ndarray,rapier --target wasm32-unknown-unknown --test native_cpu_wasm`.
 
-use gymnasium_core::{Env, InfoValue, ResetOptions, Space};
+use gymnasium_core::{Env, GymnasiumError, InfoValue, ResetOptions, Space};
 use gymnasium_envs::{
     CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpState, ContinuousAction,
     FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState, LanderConfig,
     LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderState, NativeEnvCatalog,
-    NativeEnvConfig, NativeSpaceSchema, PusherConfig, PusherEnv, PusherParams, PusherState,
-    TaxiConfig, TaxiEnv, TaxiState,
+    NativeEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig, PusherConfig, PusherEnv,
+    PusherParams, PusherState, TaxiConfig, TaxiEnv, TaxiState, VectorizationMode,
 };
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -153,6 +153,28 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
         "nonzero total environment transitions"
     );
     println!("WASM_CPU_TOTAL cases={case_count} steps={total_steps}");
+}
+
+#[wasm_bindgen_test]
+fn asynchronous_vectors_are_refused_on_wasm32() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for id in ["rs/toy_text/frozen_lake", "rs/physics/lander_continuous"] {
+        let cfg =
+            NativeVectorEnvConfig::new(id, 2).with_vectorization_mode(VectorizationMode::Async);
+        let Err(error) = catalog.make_family_vector(cfg) else {
+            panic!("{id}: wasm32 has no worker threads for an asynchronous vector");
+        };
+        assert!(
+            matches!(
+                &error,
+                GymnasiumError::UnsupportedEnvironmentCapability {
+                    environment_id,
+                    capability: "asynchronous vectors on wasm32",
+                } if environment_id == id
+            ),
+            "{id}: {error}"
+        );
+    }
 }
 
 #[wasm_bindgen_test]

@@ -110,6 +110,9 @@ jobs:
       - name: stable | Node resident harness regression
         if: ${{ matrix.toolchain == 'stable' }}
         run: node --test .github/scripts/test_resident_webgpu.mjs
+      - name: stable | Node web gate unit tests
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: node --test 'web/**/*.test.mjs'
 
       ## Install dependencies
       - run: python -m pip install gymnasium==${{ env.GYMNASIUM_VERSION }}
@@ -385,6 +388,18 @@ jobs:
         run: >-
           cargo check --locked -p gymnasium --no-default-features
           --features dataset,envs --target wasm32-unknown-unknown
+      # Host Clippy never compiles the WASM-only test targets or wasm32 cfg
+      # branches. Lint them with the stable Clippy the cargo job uses, installed
+      # last so the MSRV checks above keep their toolchain.
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - name: stable | Clippy the WASM targets
+        run: |
+          cargo clippy --locked --no-deps -p gymnasium_envs --no-default-features --features cubecl-wgpu --target wasm32-unknown-unknown --test resident_async_wasm -- --deny warnings
+          cargo clippy --locked --no-deps -p gymnasium_envs --no-default-features --features ndarray,rapier --target wasm32-unknown-unknown --test native_cpu_wasm -- --deny warnings
+          cargo clippy --locked --no-deps -p gymnasium --no-default-features --features dataset,envs --target wasm32-unknown-unknown -- --deny warnings
 
   ## Generated gymnasium_sys provenance gate (see crates/gymnasium_sys/README.md).
   ## CI provisions a checkout of the exact pinned pyo3_bindgen revision; a missing pin,

@@ -515,21 +515,20 @@ impl NativeEnvCatalog {
     }
 
     pub(super) fn admit_vectorization(&self, cfg: &NativeVectorEnvConfig) -> GymnasiumResult<()> {
-        if cfg.vectorization_mode() == VectorizationMode::Async {
-            #[cfg(target_arch = "wasm32")]
-            return Err(GymnasiumError::UnsupportedEnvironmentCapability {
-                environment_id: cfg.env_id().to_string(),
-                capability: "asynchronous vectors on wasm32",
-            });
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.reject_resident_only(cfg.env_id()).is_err() {
-                return Err(GymnasiumError::UnsupportedEnvironmentCapability {
-                    environment_id: cfg.env_id().to_string(),
-                    capability: "asynchronous vectors for resident-only environments",
-                });
-            }
+        if cfg.vectorization_mode() != VectorizationMode::Async {
+            return Ok(());
         }
-        Ok(())
+        let capability = if cfg!(target_arch = "wasm32") {
+            "asynchronous vectors on wasm32"
+        } else if self.reject_resident_only(cfg.env_id()).is_err() {
+            "asynchronous vectors for resident-only environments"
+        } else {
+            return Ok(());
+        };
+        Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id: cfg.env_id().to_string(),
+            capability,
+        })
     }
 
     /// Construct a vector of `cfg.num_envs()` discrete-action environments.

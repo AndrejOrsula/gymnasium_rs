@@ -75,6 +75,39 @@ def test_cart_pole_passes_the_gymnasium_env_checker():
     assert native == reference
 
 
+def _wrapper_types(env):
+    types = []
+    while isinstance(env, gym.Wrapper):
+        types.append(type(env))
+        env = env.env
+    return types
+
+
+def _made_checker_warnings(env_id):
+    """Checker warnings for a ``gymnasium.make`` result, with its reprs named."""
+
+    env = gym.make(env_id)
+    wrappers = _wrapper_types(env)
+    names = {str(env): "{env}", str(env.unwrapped): "{unwrapped}"}
+    caught = []
+    for category, message in _checker_warnings(env):
+        for text, name in names.items():
+            message = message.replace(text, name)
+        caught.append((category, message))
+    return wrappers, caught
+
+
+def test_registered_make_route_passes_the_gymnasium_env_checker():
+    _require_envs()
+
+    # ``gymnasium.make`` must wrap the native port exactly as it wraps
+    # Gymnasium's own CartPole, and the checker must then see the same
+    # warnings, including its notice that the environment is wrapped.
+    native = _made_checker_warnings("rs/ClassicControlCartPole-v0")
+    reference = _made_checker_warnings("CartPole-v1")
+    assert native == reference
+
+
 def test_scalar_reset_and_step_return_fresh_observation_and_info_objects():
     _require_envs()
 
