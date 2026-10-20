@@ -388,6 +388,7 @@ impl LaneDynamics for MountainCarEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[2];
     const OBSERVATION_LEN: usize = 2;
+    const LANE_STEP_NS: u64 = 10;
 
     fn validate_construction(params: &MountainCarParams) -> GymnasiumResult<()> {
         validate_mountain_car_params(params, None)

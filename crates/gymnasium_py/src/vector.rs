@@ -23,6 +23,8 @@ use crate::convert::{
     discrete_space_to_py, gymnasium_error_to_py, multi_discrete_space_to_py, vector_render_to_py,
     vector_reset_to_py, vector_step_to_py,
 };
+#[cfg(feature = "envs")]
+use crate::gil::GilRelease;
 use crate::modes::{metadata_to_py, render_mode_to_python};
 #[cfg(feature = "envs")]
 use crate::modes::{parse_auto_reset_mode, parse_render_mode};
@@ -35,8 +37,16 @@ use crate::unavailable::{NativeVecEnv, envs_unavailable_error};
 /// conversion, the places the families genuinely differ. Stepping matches the
 /// typed family once, because the batched action tensor and the typed step
 /// return it converts both depend on it.
+///
+/// Synchronous steps and resets release the GIL by [`GilRelease`]'s rule, each
+/// kind on its own record; asynchronous dispatch stays attached and the
+/// blocking waits and close always release.
 #[cfg(feature = "envs")]
-pub(crate) struct NativeVecEnv(AnyNativeFamilyVectorEnv);
+pub(crate) struct NativeVecEnv {
+    env: AnyNativeFamilyVectorEnv,
+    step_gil: GilRelease,
+    reset_gil: GilRelease,
+}
 
 #[pyclass(name = "NativeVectorEnv", unsendable)]
 pub(crate) struct PyNativeVectorEnv {
@@ -204,14 +214,13 @@ impl PyNativeVectorEnv {
     #[cfg(feature = "envs")]
     fn step_async(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<()> {
         self.ensure_open(py)?;
-        match &mut self.inner.0 {
+        match &mut self.inner.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let actions = batched_discrete_actions(
                     discrete_actions_from_py(actions, env.num_envs())?,
                     env.num_envs(),
                 )?;
-                py.detach(|| env.step_async(actions))
-                    .map_err(gymnasium_error_to_py)
+                env.step_async(actions).map_err(gymnasium_error_to_py)
             }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
                 let shape = env.action_space().shape();
@@ -220,8 +229,7 @@ impl PyNativeVectorEnv {
                     env.num_envs(),
                     shape,
                 )?;
-                py.detach(|| env.step_async(actions))
-                    .map_err(gymnasium_error_to_py)
+                env.step_async(actions).map_err(gymnasium_error_to_py)
             }
         }
     }
@@ -231,7 +239,7 @@ impl PyNativeVectorEnv {
     fn step_wait(&mut self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Py<PyAny>> {
         self.ensure_open(py)?;
         let timeout = wait_timeout(timeout)?;
-        match &mut self.inner.0 {
+        match &mut self.inner.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let step = py
                     .detach(|| env.step_wait(timeout))
@@ -258,9 +266,9 @@ impl PyNativeVectorEnv {
     ) -> PyResult<()> {
         self.ensure_open(py)?;
         let options = self.inner.reset_options(seed, reset_mask, params)?;
-        match &mut self.inner.0 {
-            AnyNativeFamilyVectorEnv::Discrete(env) => py.detach(|| env.reset_async(options)),
-            AnyNativeFamilyVectorEnv::Continuous(env) => py.detach(|| env.reset_async(options)),
+        match &mut self.inner.env {
+            AnyNativeFamilyVectorEnv::Discrete(env) => env.reset_async(options),
+            AnyNativeFamilyVectorEnv::Continuous(env) => env.reset_async(options),
         }
         .map_err(gymnasium_error_to_py)
     }
@@ -270,7 +278,7 @@ impl PyNativeVectorEnv {
     fn reset_wait(&mut self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Py<PyAny>> {
         self.ensure_open(py)?;
         let timeout = wait_timeout(timeout)?;
-        let (observations, infos, _) = match &mut self.inner.0 {
+        let (observations, infos, _) = match &mut self.inner.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let r = py
                     .detach(|| env.reset_wait(timeout))
@@ -328,7 +336,7 @@ fn wait_timeout(timeout: Option<f64>) -> PyResult<Option<std::time::Duration>> {
 #[cfg(feature = "envs")]
 impl NativeVecEnv {
     fn single_action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match &self.0 {
+        match &self.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => discrete_space_to_py(py, env.action_space()),
             AnyNativeFamilyVectorEnv::Continuous(env) => {
                 box_space_f32_to_py(py, env.action_space())
@@ -337,11 +345,11 @@ impl NativeVecEnv {
     }
 
     fn single_observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        box_space_f32_to_py(py, self.0.observation_space())
+        box_space_f32_to_py(py, self.env.observation_space())
     }
 
     fn action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match &self.0 {
+        match &self.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 multi_discrete_space_to_py(py, env.action_space(), env.num_envs())
             }
@@ -352,14 +360,14 @@ impl NativeVecEnv {
     }
 
     fn observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        batched_box_space_f32_to_py(py, self.0.observation_space(), self.0.num_envs())
+        batched_box_space_f32_to_py(py, self.env.observation_space(), self.env.num_envs())
     }
 
     fn params_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let lanes = PyList::empty(py);
-        for lane in 0..self.0.num_envs() {
+        for lane in 0..self.env.num_envs() {
             let map = self
-                .0
+                .env
                 .worker_params_map(lane)
                 .map_err(gymnasium_error_to_py)?;
             lanes.append(crate::params::params_to_py(py, &map)?)?;
@@ -368,14 +376,14 @@ impl NativeVecEnv {
     }
 
     fn params_schema_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        crate::params::schema_to_py(py, &self.0.params_schema())
+        crate::params::schema_to_py(py, &self.env.params_schema())
     }
 
     fn set_params_py(&mut self, params: &Bound<'_, PyAny>, index: Option<usize>) -> PyResult<()> {
         let map = crate::params::params_from_py(params)?;
         match index {
-            Some(lane) => self.0.set_worker_params_map(lane, &map),
-            None => self.0.set_all_params_map(&map),
+            Some(lane) => self.env.set_worker_params_map(lane, &map),
+            None => self.env.set_all_params_map(&map),
         }
         .map_err(gymnasium_error_to_py)
     }
@@ -386,7 +394,7 @@ impl NativeVecEnv {
         reset_mask: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<VectorResetOptions> {
-        let num_envs = self.0.num_envs();
+        let num_envs = self.env.num_envs();
         let mut seeds = parse_vector_seed(seed, num_envs)?;
         let reset_mask = parse_reset_mask(reset_mask, num_envs)?;
         // An int seed expands to `seed + lane` for every lane, as in Gymnasium, which then
@@ -448,21 +456,24 @@ impl NativeVecEnv {
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let options = self.reset_options(seed, reset_mask, params)?;
-        let (observations, infos, _) = py
-            .detach(|| self.0.reset(options))
+        let env = &mut self.env;
+        let (observations, infos, _) = self
+            .reset_gil
+            .run(py, || env.reset(options))
             .map_err(gymnasium_error_to_py)?
             .into_parts();
         vector_reset_to_py(py, observations, infos)
     }
 
     fn step_py(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        match &mut self.0 {
+        let gil = &mut self.step_gil;
+        match &mut self.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let actions = discrete_actions_from_py(actions, env.num_envs())?;
                 let actions = batched_discrete_actions(actions, env.num_envs())?;
-                // The actions are owned Rust data by now; only the native step runs detached.
-                let step = py
-                    .detach(|| env.step(actions))
+                // The actions are owned Rust data by now; only the native step may run detached.
+                let step = gil
+                    .run(py, || env.step(actions))
                     .map_err(gymnasium_error_to_py)?;
                 vector_step_to_py(py, step, env.num_envs())
             }
@@ -473,8 +484,8 @@ impl NativeVecEnv {
                 let action_shape = env.action_space().shape();
                 let actions = continuous_actions_from_py(actions, num_envs, action_shape)?;
                 let actions = batched_continuous_actions(actions, num_envs, action_shape)?;
-                let step = py
-                    .detach(|| env.step(actions))
+                let step = gil
+                    .run(py, || env.step(actions))
                     .map_err(gymnasium_error_to_py)?;
                 vector_step_to_py(py, step, num_envs)
             }
@@ -482,15 +493,16 @@ impl NativeVecEnv {
     }
 
     fn render_py(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        vector_render_to_py(py, self.0.render().map_err(gymnasium_error_to_py)?)
+        vector_render_to_py(py, self.env.render().map_err(gymnasium_error_to_py)?)
     }
 
     fn render_fps(&self) -> Option<u32> {
-        self.0.render_fps()
+        self.env.render_fps()
     }
 
     fn close_py(&mut self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.0.close()).map_err(gymnasium_error_to_py)
+        py.detach(|| self.env.close())
+            .map_err(gymnasium_error_to_py)
     }
 }
 
@@ -544,7 +556,16 @@ pub(crate) fn make_native_vector_env(
         .make_family_vector(cfg)
         .map_err(gymnasium_error_to_py)?;
     let spec = env.spec().clone();
-    Ok((NativeVecEnv(env), spec))
+    // Construction is always called from Python, so this attach only reads the GIL token.
+    let gil = Python::attach(GilRelease::new);
+    Ok((
+        NativeVecEnv {
+            env,
+            step_gil: gil,
+            reset_gil: gil,
+        },
+        spec,
+    ))
 }
 
 #[cfg(feature = "envs")]

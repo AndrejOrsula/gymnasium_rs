@@ -333,6 +333,11 @@ pub struct ReacherEnv {
 }
 
 impl ReacherEnv {
+    /// Nominal serial cost of one world-step in nanoseconds, which sizes the catalog vector's
+    /// threaded step (`crate::threading`) and nothing else: the reference host's release build on
+    /// one P-core, stepping 1,024 random-action worlds.
+    pub(crate) const LANE_STEP_NS: u64 = 31_500;
+
     #[must_use]
     pub const fn state(&self) -> Option<ReacherState> {
         match &self.episode {

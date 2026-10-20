@@ -13,6 +13,8 @@ pub mod preview;
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
 pub mod rollout;
 #[cfg(feature = "ndarray")]
+mod threading;
+#[cfg(feature = "ndarray")]
 pub mod toy_text;
 
 #[cfg(feature = "ndarray")]

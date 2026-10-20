@@ -408,6 +408,7 @@ impl LaneDynamics for GridWorldEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[5, HEIGHT, WIDTH];
     const OBSERVATION_LEN: usize = OBSERVATION_LEN;
+    const LANE_STEP_NS: u64 = 23;
 
     fn validate_construction(params: &Self::Params) -> GymnasiumResult<()> {
         params.validate()

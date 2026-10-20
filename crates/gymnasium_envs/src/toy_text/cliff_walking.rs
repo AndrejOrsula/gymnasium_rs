@@ -429,6 +429,7 @@ impl LaneDynamics for CliffWalkingEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[1];
     const OBSERVATION_LEN: usize = 1;
+    const LANE_STEP_NS: u64 = 5;
 
     fn validate_construction(params: &Self::Params) -> GymnasiumResult<()> {
         validate_config(&CliffWalkingConfig::default().with_params(*params))

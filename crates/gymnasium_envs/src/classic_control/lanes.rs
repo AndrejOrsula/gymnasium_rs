@@ -42,6 +42,10 @@ pub trait LaneDynamics {
     const OBSERVATION_SHAPE: &'static [usize];
     /// One lane's flattened observation length, the product of [`Self::OBSERVATION_SHAPE`].
     const OBSERVATION_LEN: usize;
+    /// Nominal serial cost of one lane-step in nanoseconds, which sizes a host batch's dynamics
+    /// split (`crate::threading`) and nothing else: the reference host's release build on one
+    /// P-core, with two alternating discrete actions or zero continuous actions over 4,096 lanes.
+    const LANE_STEP_NS: u64;
 
     /// Every check the scalar environment's constructor applies to these parameters.
     fn validate_construction(params: &Self::Params) -> GymnasiumResult<()>;

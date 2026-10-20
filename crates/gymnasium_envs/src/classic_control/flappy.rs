@@ -386,6 +386,7 @@ impl LaneDynamics for FlappyEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[1, FRAME, FRAME];
     const OBSERVATION_LEN: usize = FRAME * FRAME;
+    const LANE_STEP_NS: u64 = 57;
 
     fn validate_construction(params: &FlappyParams) -> GymnasiumResult<()> {
         validate_params_and_state::<FlappyState>(params, None)

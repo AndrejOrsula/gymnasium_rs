@@ -306,7 +306,10 @@ Rust/dataset/PTY evidence is Linux-only.
   retains unfinished workers, and leaves the vector closing. Async vectors are
   unavailable on wasm32 and for resident/GPU batches. Opaque render values
   cannot cross worker threads; normalized text, scenes and RGB are supported.
-  The catalog's synchronous Rapier vectors step their worlds on host threads. Direct `gymnasium_rs.make` keeps its
+  Synchronous Rapier vectors and classic-control host batches split a step
+  over host threads once its lanes' work outweighs the cost of starting them
+  (for CartPole from 8,422 lanes); outputs are identical for every thread
+  count. Direct `gymnasium_rs.make` keeps its
   existing unwrapped default; pass `order_enforce=True` to add Gymnasium's
   `OrderEnforcing`, and `disable_env_checker=False` to add its
   `PassiveEnvChecker`. Registered environments used through `gym.make` follow
@@ -315,11 +318,14 @@ Rust/dataset/PTY evidence is Linux-only.
 - Rust Discrete spaces have shape `[1]`; Text is ASCII alphanumeric with
   `min_len >= 1`.
 - Rewards are f32 (Python vector rewards are float32). `NativeEnv` and
-  `NativeVectorEnv` stay on their creating thread and cannot be pickled. Native
-  steps and resets release the GIL, except a seeded scalar reset, which
-  replaces the environment. Each Python conversion is capped at 1,000,000
-  elements (rustdoc documents the budgets); the caps bound conversion work, not
-  provider-side peak memory.
+  `NativeVectorEnv` stay on their creating thread and cannot be pickled. A
+  synchronous vector step or reset releases the GIL once the previous one of
+  its kind ran natively for at least the interpreter's switch interval
+  (`sys.getswitchinterval()` when the vector was built). Shorter calls, scalar
+  calls and asynchronous dispatch keep it: reattaching after a short call can
+  wait a whole interval behind a busy Python thread. Each Python conversion is
+  capped at 1,000,000 elements (rustdoc documents the budgets); the caps bound
+  conversion work, not provider-side peak memory.
 - `rgb_array` frames are rasterized scenes, not Gymnasium's pygame pixels.
 - Native options intentionally differ from references: no CartPole
   semi-implicit Euler, Acrobot torque noise or `nips` mode; PointMass has no

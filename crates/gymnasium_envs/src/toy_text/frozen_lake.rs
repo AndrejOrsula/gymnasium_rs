@@ -380,6 +380,7 @@ impl LaneDynamics for FrozenLakeEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[16];
     const OBSERVATION_LEN: usize = 16;
+    const LANE_STEP_NS: u64 = 15;
 
     fn validate_construction(params: &Self::Params) -> GymnasiumResult<()> {
         params.validate()

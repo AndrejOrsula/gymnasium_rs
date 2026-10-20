@@ -428,6 +428,7 @@ impl LaneDynamics for PointMassEnv {
     const ACTION_DIM: usize = 2;
     const OBSERVATION_SHAPE: &'static [usize] = &[4];
     const OBSERVATION_LEN: usize = 4;
+    const LANE_STEP_NS: u64 = 9;
 
     fn validate_construction(params: &PointMassParams) -> GymnasiumResult<()> {
         validate_point_mass_params(params, None)

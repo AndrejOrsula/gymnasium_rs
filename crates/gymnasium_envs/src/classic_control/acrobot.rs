@@ -369,6 +369,7 @@ impl LaneDynamics for AcrobotEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[6];
     const OBSERVATION_LEN: usize = 6;
+    const LANE_STEP_NS: u64 = 280;
 
     fn validate_construction(params: &AcrobotParams) -> GymnasiumResult<()> {
         validate_params_and_state::<AcrobotState>(params, None)

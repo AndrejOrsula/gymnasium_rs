@@ -22,6 +22,9 @@
 //! - `modes` — the Python-facing mode/metadata presentation policy:
 //!   render-mode and vector auto-reset-mode string parsing/formatting plus
 //!   spec-metadata dict assembly, compiled with and without `envs`.
+//! - `gil` (`envs`-only) — when a native call releases the GIL: synchronous
+//!   steps and resets release only after a call of the same kind on the same
+//!   owner ran natively for at least the interpreter's switch interval.
 //! - `convert` (`envs`-only) — the Rust-to-Python conversion owners; see its
 //!   own seam map for `transition`, `info`, `space`, `render`, `action`,
 //!   `numpy`, and `error`.
@@ -40,6 +43,8 @@ use gymnasium::backend::python::{
 
 #[cfg(feature = "envs")]
 mod convert;
+#[cfg(feature = "envs")]
+mod gil;
 mod modes;
 #[cfg(feature = "envs")]
 mod params;

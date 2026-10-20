@@ -378,6 +378,7 @@ impl LaneDynamics for PendulumEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[3];
     const OBSERVATION_LEN: usize = 3;
+    const LANE_STEP_NS: u64 = 56;
 
     fn validate_construction(params: &PendulumParams) -> GymnasiumResult<()> {
         validate_finite_config("Pendulum", "gravity", params.gravity)?;

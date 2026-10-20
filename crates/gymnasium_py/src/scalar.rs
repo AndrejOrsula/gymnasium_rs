@@ -338,7 +338,7 @@ impl PyNativeEnv {
             self.env_id = self.spec.id().to_string();
             return Ok(reset);
         }
-        self.inner.reset_unseeded_py(py, &request)
+        self.inner.reset_py_with(py, &request)
     }
 
     fn step(&mut self, py: Python<'_>, action: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -480,19 +480,13 @@ impl NativeEnv {
         }
     }
 
-    /// [`Self::reset_native`] with the GIL held, as the seeded replacement transaction needs:
-    /// its conversion and cleanup ordering run inside one attached closure.
+    /// [`Self::reset_native`] with the GIL held. A scalar reset is far shorter than the
+    /// interpreter's switch interval, so releasing the GIL for it would gain other threads
+    /// little and could cost this one a whole interval to reattach (see `crate::gil`); the
+    /// seeded replacement transaction also needs its conversion and cleanup ordering inside one
+    /// attached closure.
     fn reset_py_with(&mut self, py: Python<'_>, request: &ResetRequest) -> PyResult<Py<PyAny>> {
         let reset = self.reset_native(request).map_err(gymnasium_error_to_py)?;
-        reset_to_py(py, reset.observation, reset.info)
-    }
-
-    /// Unseeded reset: the request was parsed while attached, only the native reset runs
-    /// detached from the interpreter, and the output is converted after reattaching.
-    fn reset_unseeded_py(&mut self, py: Python<'_>, request: &ResetRequest) -> PyResult<Py<PyAny>> {
-        let reset = py
-            .detach(|| self.reset_native(request))
-            .map_err(gymnasium_error_to_py)?;
         reset_to_py(py, reset.observation, reset.info)
     }
 
@@ -505,10 +499,8 @@ impl NativeEnv {
                 continuous_action_from_py(action, env.action_space().shape())?,
             ),
         };
-        // The action is owned Rust data by now; only the native step runs detached.
-        let step = py
-            .detach(|| self.0.step_action(action))
-            .map_err(gymnasium_error_to_py)?;
+        // A scalar step stays attached for the reason `reset_py_with` gives.
+        let step = self.0.step_action(action).map_err(gymnasium_error_to_py)?;
         step_to_py(
             py,
             step.observation,

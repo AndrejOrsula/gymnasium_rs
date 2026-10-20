@@ -32,9 +32,11 @@
 //!
 //! A step runs in three passes: admission of every lane's action, the lanes' dynamics, and
 //! publication (outputs, episode counters and autoresets). Admission and publication run on the
-//! calling thread in lane order. The dynamics pass of a batch with at least
-//! `2 * MIN_LANES_PER_WORKER` (1,024) lanes is split into contiguous lane ranges, one per
-//! worker, run on up to [`std::thread::available_parallelism`] threads: the calling thread
+//! calling thread in lane order. The dynamics pass is split into contiguous lane ranges, one per
+//! worker, when the batch's nominal serial work (its lanes times the family's private
+//! `LaneDynamics::LANE_STEP_NS`) earns enough workers from `crate::threading::split_workers` to
+//! repay a split (for CartPole, from 8,422 lanes), on up to
+//! [`std::thread::available_parallelism`] threads: the calling thread
 //! computes the first range while scoped threads compute the others, each writing only its own
 //! lanes' scratch slots and drawing only from its own lanes' generators. Each lane therefore
 //! makes the same draws in the same order as on one thread, and an error names the lowest
@@ -55,7 +57,6 @@
 //! [`VectorAutoResetMode::SameStep`]: gymnasium_core::VectorAutoResetMode::SameStep
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 
 use gymnasium_core::{
     EnvParams, GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, Scene, VectorAutoResetMode,
@@ -65,6 +66,7 @@ use rand::rngs::StdRng;
 use super::contract::validate_write;
 use super::lanes::{LaneDynamics, LaneStep};
 use super::seeded_rng;
+use crate::threading::split_workers;
 
 /// `N` lanes of the classic-control environment `E`, stepped together.
 ///
@@ -94,10 +96,6 @@ pub struct HostBatchEnv<E: LaneDynamics> {
     /// construction (see the module's [Threads](self#threads) section).
     dynamics_workers: usize,
 }
-
-/// The fewest lanes one dynamics worker computes: smaller batches stay on the calling thread,
-/// where spawning a scoped thread would cost more than the lanes it takes over.
-const MIN_LANES_PER_WORKER: usize = 512;
 
 /// One lane's computed but unpublished step: the dynamics' result and the lane's next memory.
 type ComputedLane<E> = (
@@ -170,7 +168,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
             truncations: vec![false; num_envs],
             reset_mask: vec![false; num_envs],
             scratch: vec![None; num_envs],
-            dynamics_workers: dynamics_workers(num_envs),
+            dynamics_workers: split_workers(num_envs, E::LANE_STEP_NS),
         })
     }
 
@@ -582,19 +580,6 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     }
 }
 
-/// The threads a batch of `num_envs` lanes gives its dynamics pass: one per
-/// [`MIN_LANES_PER_WORKER`] lanes, at most [`std::thread::available_parallelism`], and one on
-/// targets without threads.
-fn dynamics_workers(num_envs: usize) -> usize {
-    let wanted = num_envs / MIN_LANES_PER_WORKER;
-    if wanted < 2 || cfg!(target_family = "wasm") {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map_or(1, NonZeroUsize::get)
-        .min(wanted)
-}
-
 /// The read-only inputs of one step's dynamics pass, shared by every worker. Lane `i` reads
 /// element `i` of each slice (`ACTION_DIM` elements of `actions`).
 struct DynamicsPass<'a, E: LaneDynamics> {
@@ -705,7 +690,7 @@ mod tests {
 
     use gymnasium_core::{GymnasiumError, VectorAutoResetMode};
 
-    use super::{HostBatchEnv, LaneDynamics, MIN_LANES_PER_WORKER, dynamics_workers};
+    use super::{HostBatchEnv, LaneDynamics};
     use crate::classic_control::acrobot_params::AcrobotParams;
     use crate::classic_control::cart_pole_params::CartPoleParams;
     use crate::classic_control::flappy_params::FlappyParams;
@@ -713,6 +698,7 @@ mod tests {
     use crate::classic_control::{
         AcrobotEnv, AcrobotState, CartPoleEnv, CartPoleState, FlappyEnv, PendulumEnv,
     };
+    use crate::threading::{available_threads, split_workers};
     use crate::toy_text::{BlackjackEnv, BlackjackParams, FrozenLakeEnv, FrozenLakeParams};
 
     thread_local! {
@@ -996,13 +982,22 @@ mod tests {
     }
 
     #[test]
-    fn worker_count_follows_lanes_and_available_parallelism() {
-        let available = std::thread::available_parallelism().map_or(1, usize::from);
-        assert_eq!(dynamics_workers(1), 1);
-        assert_eq!(dynamics_workers(1_024 - 1), 1);
-        assert_eq!(dynamics_workers(2 * MIN_LANES_PER_WORKER), available.min(2));
-        assert_eq!(dynamics_workers(1 << 20), available);
+    fn worker_count_follows_the_family_cost_and_lane_count() {
+        let available = available_threads();
+        // CartPole's cheap lanes stay on one thread where Acrobot's already split.
+        let small = batch::<CartPoleEnv>(CartPoleParams::default(), 1_024, 10, MODES[0]);
+        assert_eq!(small.dynamics_workers, 1);
+        let acrobot = batch::<AcrobotEnv>(AcrobotParams::default(), 1_024, 10, MODES[0]);
+        assert_eq!(
+            acrobot.dynamics_workers,
+            split_workers(1_024, AcrobotEnv::LANE_STEP_NS)
+        );
+        assert_eq!(acrobot.dynamics_workers, available.min(5));
         let large = batch::<CartPoleEnv>(CartPoleParams::default(), 1 << 14, 10, MODES[0]);
-        assert_eq!(large.dynamics_workers, available.min(32));
+        assert_eq!(
+            large.dynamics_workers,
+            split_workers(1 << 14, CartPoleEnv::LANE_STEP_NS)
+        );
+        assert_eq!(large.dynamics_workers, available.min(5));
     }
 }

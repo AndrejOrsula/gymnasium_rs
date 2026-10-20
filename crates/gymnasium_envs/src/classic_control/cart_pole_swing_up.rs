@@ -514,6 +514,7 @@ impl LaneDynamics for CartPoleSwingUpEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[5];
     const OBSERVATION_LEN: usize = 5;
+    const LANE_STEP_NS: u64 = 380;
 
     fn validate_construction(params: &CartPoleSwingUpParams) -> GymnasiumResult<()> {
         validate_params_and_state::<CartPoleSwingUpState>(params, None)

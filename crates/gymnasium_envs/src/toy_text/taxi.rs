@@ -403,6 +403,7 @@ impl LaneDynamics for TaxiEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[4];
     const OBSERVATION_LEN: usize = 4;
+    const LANE_STEP_NS: u64 = 11;
 
     fn validate_construction(params: &TaxiParams) -> GymnasiumResult<()> {
         params.validate()?;

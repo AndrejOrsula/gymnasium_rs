@@ -439,6 +439,7 @@ impl LaneDynamics for CartPoleEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[4];
     const OBSERVATION_LEN: usize = 4;
+    const LANE_STEP_NS: u64 = 19;
 
     fn validate_construction(params: &CartPoleParams) -> GymnasiumResult<()> {
         validate_cart_pole_config(&CartPoleConfig::default().with_params(*params))
