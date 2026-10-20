@@ -158,7 +158,13 @@ def test_timeout_retains_the_same_pending_result():
         env.close()
 
 
-def test_native_step_and_reset_wait_release_the_gil():
+@pytest.mark.parametrize("wait", ["reset_wait", "step_wait"])
+def test_native_step_and_reset_wait_release_the_gil(wait):
+    # Under a 100 s switch interval the GIL changes hands only where a thread
+    # releases it, and each loop below releases it only in the wait under test,
+    # so an observer that wakes needing the GIL can take it only there. With
+    # both waits in one loop the observer's sleep could lock onto one of them
+    # and miss the other for hundreds of rounds.
     env = gymnasium_rs.make_vec(
         "rs/classic_control/pendulum", num_envs=128, vectorization_mode="async"
     )
@@ -176,24 +182,26 @@ def test_native_step_and_reset_wait_release_the_gil():
     observer = Thread(target=observe)
     previous = sys.getswitchinterval()
     try:
+        env.reset(seed=7)
         sys.setswitchinterval(100.0)
         observer.start()
         assert ready.wait(timeout=30)
         for _ in range(500):
-            env.reset_async(seed=7)
-            phase[0] = "reset_wait"
-            env.reset_wait()
+            if wait == "reset_wait":
+                env.reset_async(seed=7)
+                phase[0] = wait
+                env.reset_wait()
+            else:
+                env.step_async(actions)
+                phase[0] = wait
+                env.step_wait()
             phase[0] = "idle"
-            env.step_async(actions)
-            phase[0] = "step_wait"
-            env.step_wait()
-            phase[0] = "idle"
-            if {"reset_wait", "step_wait"} <= seen:
+            if wait in seen:
                 break
     finally:
         stop.set()
         sys.setswitchinterval(previous)
         observer.join(timeout=30)
         env.close()
-    assert {"reset_wait", "step_wait"} <= seen
+    assert wait in seen
     assert not observer.is_alive()
