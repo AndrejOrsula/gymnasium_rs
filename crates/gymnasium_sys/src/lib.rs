@@ -8,10 +8,6 @@
 use pyo3::prelude::*;
 
 #[cfg(feature = "python")]
-#[expect(
-    clippy::allow_attributes_without_reason,
-    reason = "pyo3_bindgen output is regenerated, never hand-edited"
-)]
 mod generated;
 
 #[cfg(feature = "python")]

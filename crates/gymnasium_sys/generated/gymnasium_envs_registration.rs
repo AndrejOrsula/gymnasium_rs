@@ -2,9 +2,12 @@
     clippy::all,
     clippy::nursery,
     clippy::pedantic,
+    clippy::restriction,
+    missing_docs,
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
+    rustdoc::all,
     unused
 )]
 /// Root `__init__` of the gymnasium module setting the `__all__` of gymnasium modules.
@@ -48,16 +51,17 @@ pub mod gymnasium {
                 #[doc(alias = "VECTOR_ENTRY_POINT")]
                 VectorEntryPoint,
             }
-            #[automatically_derived]
             impl VectorizeMode {
-                pub fn as_py_name(self) -> &'static str {
+                pub fn as_py_name(self) -> &'static ::core::primitive::str {
                     match self {
                         Self::Async => "ASYNC",
                         Self::Sync => "SYNC",
                         Self::VectorEntryPoint => "VECTOR_ENTRY_POINT",
                     }
                 }
-                pub fn from_py_name(name: &str) -> ::pyo3::PyResult<Self> {
+                pub fn from_py_name(
+                    name: &::core::primitive::str,
+                ) -> ::pyo3::PyResult<Self> {
                     match name {
                         "ASYNC" => ::std::result::Result::Ok(Self::Async),
                         "SYNC" => ::std::result::Result::Ok(Self::Sync),
@@ -160,8 +164,9 @@ pub mod gymnasium {
             }
             /** A specification for creating environments with :meth:`gymnasium.make`.
 
+```text
 * **id**: The string used to create the environment with :meth:`gymnasium.make`
-* **entry_point**: A string for the environment location, `(import path):(environment name)` or a function that creates the environment.
+* **entry_point**: A string for the environment location, ``(import path):(environment name)`` or a function that creates the environment.
 * **reward_threshold**: The reward threshold for completing the environment.
 * **nondeterministic**: If the observation of an environment cannot be repeated with the same initial state, random number generator state and actions.
 * **max_episode_steps**: The max number of steps that the environment can take before truncation
@@ -172,16 +177,16 @@ pub mod gymnasium {
 * **vector_entry_point**: The location of the vectorized environment to create from
 
 Changelogs:
-v1.0.0 - Autoreset attribute removed
+    v1.0.0 - Autoreset attribute removed
+```
 */
             #[derive(Debug)]
             pub struct EnvSpec {
                 obj: ::pyo3::Py<::pyo3::types::PyAny>,
             }
-            #[automatically_derived]
             impl EnvSpec {
-                pub fn from_py_any<'py>(
-                    obj: ::pyo3::Bound<'py, ::pyo3::types::PyAny>,
+                pub fn from_py_any(
+                    obj: ::pyo3::Bound<'_, ::pyo3::types::PyAny>,
                 ) -> ::pyo3::PyResult<Self> {
                     let py = obj.py();
                     let expected_type = ::pyo3::types::PyAnyMethods::getattr(
@@ -263,17 +268,16 @@ v1.0.0 - Autoreset attribute removed
                     ::std::result::Result::Ok(self.obj.bind_borrowed(py))
                 }
             }
-            #[automatically_derived]
             impl EnvSpec {
                 pub fn new<'py>(
                     py: ::pyo3::marker::Python<'py>,
-                    p_id: &str,
+                    p_id: &::core::primitive::str,
                     p_entry_point: impl ::pyo3::IntoPyObject<'py>,
-                    p_reward_threshold: ::std::option::Option<f64>,
-                    p_nondeterministic: bool,
-                    p_max_episode_steps: ::std::option::Option<i64>,
-                    p_order_enforce: bool,
-                    p_disable_env_checker: bool,
+                    p_reward_threshold: ::std::option::Option<::core::primitive::f64>,
+                    p_nondeterministic: ::core::primitive::bool,
+                    p_max_episode_steps: ::std::option::Option<::core::primitive::i64>,
+                    p_order_enforce: ::core::primitive::bool,
+                    p_disable_env_checker: ::core::primitive::bool,
                     p_kwargs: impl ::pyo3::types::IntoPyDict<'py>,
                     p_additional_wrappers: &::pyo3::Bound<'py, ::pyo3::types::PyTuple>,
                     p_vector_entry_point: impl ::pyo3::IntoPyObject<'py>,
@@ -337,15 +341,17 @@ v1.0.0 - Autoreset attribute removed
                 }
                 /** Converts a JSON string into a specification stack.
 
+```text
 Args:
-json_env_spec: A JSON string representing the env specification.
+    json_env_spec: A JSON string representing the env specification.
 
 Returns:
-An environment spec
+    An environment spec
+```
 */
-                pub fn from_json<'py>(
-                    py: ::pyo3::marker::Python<'py>,
-                    p_json_env_spec: &str,
+                pub fn from_json(
+                    py: ::pyo3::marker::Python<'_>,
+                    p_json_env_spec: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<EnvSpec> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -374,7 +380,6 @@ An environment spec
             }
             /// These methods are defined on the owning Python object wrapper.
             #[doc(alias = "EnvSpec")]
-            #[automatically_derived]
             pub trait EnvSpecMethods {
                 fn make<'py>(
                     &self,
@@ -383,25 +388,25 @@ An environment spec
                         ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                     >,
                 ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>>;
-                fn pprint<'py>(
+                fn pprint(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_disable_print: bool,
-                    p_include_entry_points: bool,
-                    p_print_all: bool,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_disable_print: ::core::primitive::bool,
+                    p_include_entry_points: ::core::primitive::bool,
+                    p_print_all: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<::std::option::Option<::std::string::String>>;
-                fn to_json<'py>(
+                fn to_json(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String>;
-                fn disable_env_checker<'py>(
+                fn disable_env_checker(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<bool>;
-                fn set_disable_env_checker<'py>(
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::core::primitive::bool>;
+                fn set_disable_env_checker(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: bool,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<()>;
                 fn entry_point<'py>(
                     &self,
@@ -411,42 +416,44 @@ An environment spec
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                     p_value: impl ::pyo3::IntoPyObject<'py>,
+                ) -> ::pyo3::PyResult<()>
+                where
+                    Self: ::core::marker::Sized;
+                fn max_episode_steps(
+                    &self,
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::core::primitive::i64>>;
+                fn set_max_episode_steps(
+                    &self,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::std::option::Option<::core::primitive::i64>,
                 ) -> ::pyo3::PyResult<()>;
-                fn max_episode_steps<'py>(
+                fn nondeterministic(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::std::option::Option<i64>>;
-                fn set_max_episode_steps<'py>(
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::core::primitive::bool>;
+                fn set_nondeterministic(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: ::std::option::Option<i64>,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<()>;
-                fn nondeterministic<'py>(
+                fn order_enforce(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<bool>;
-                fn set_nondeterministic<'py>(
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::core::primitive::bool>;
+                fn set_order_enforce(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: bool,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<()>;
-                fn order_enforce<'py>(
+                fn reward_threshold(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<bool>;
-                fn set_order_enforce<'py>(
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::core::primitive::f64>>;
+                fn set_reward_threshold(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: bool,
-                ) -> ::pyo3::PyResult<()>;
-                fn reward_threshold<'py>(
-                    &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::std::option::Option<f64>>;
-                fn set_reward_threshold<'py>(
-                    &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: ::std::option::Option<f64>,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::std::option::Option<::core::primitive::f64>,
                 ) -> ::pyo3::PyResult<()>;
                 fn vector_entry_point<'py>(
                     &self,
@@ -456,15 +463,17 @@ An environment spec
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                     p_value: impl ::pyo3::IntoPyObject<'py>,
-                ) -> ::pyo3::PyResult<()>;
-                fn id<'py>(
+                ) -> ::pyo3::PyResult<()>
+                where
+                    Self: ::core::marker::Sized;
+                fn id(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String>;
-                fn set_id<'py>(
+                fn set_id(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()>;
                 fn kwargs<'py>(
                     &self,
@@ -474,33 +483,35 @@ An environment spec
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                     p_value: impl ::pyo3::types::IntoPyDict<'py>,
-                ) -> ::pyo3::PyResult<()>;
-                fn namespace<'py>(
+                ) -> ::pyo3::PyResult<()>
+                where
+                    Self: ::core::marker::Sized;
+                fn namespace(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::option::Option<::std::string::String>>;
-                fn set_namespace<'py>(
+                fn set_namespace(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                     p_value: ::std::option::Option<::std::string::String>,
                 ) -> ::pyo3::PyResult<()>;
-                fn name<'py>(
+                fn name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String>;
-                fn set_name<'py>(
+                fn set_name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()>;
-                fn version<'py>(
+                fn version(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::std::option::Option<i64>>;
-                fn set_version<'py>(
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::core::primitive::i64>>;
+                fn set_version(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: ::std::option::Option<i64>,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::std::option::Option<::core::primitive::i64>,
                 ) -> ::pyo3::PyResult<()>;
                 fn additional_wrappers<'py>(
                     &self,
@@ -522,7 +533,7 @@ An environment spec
                         ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                     >,
                 ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                    let p_kwargs = if let Some(p_kwargs) = p_kwargs {
+                    let p_kwargs = if let ::core::option::Option::Some(p_kwargs) = p_kwargs {
                         ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
                     } else {
                         ::pyo3::types::PyDict::new(py)
@@ -533,27 +544,29 @@ An environment spec
                                 self.bind(py),
                                 ::pyo3::intern!(py, "make"),
                                 (),
-                                Some(&p_kwargs),
+                                ::core::option::Option::Some(&p_kwargs),
                             )?,
                         )?,
                     )
                 }
                 /** Pretty prints the environment spec.
 
+```text
 Args:
-disable_print: If to disable print and return the output
-include_entry_points: If to include the entry_points in the output
-print_all: If to print all information, including variables with default values
+    disable_print: If to disable print and return the output
+    include_entry_points: If to include the entry_points in the output
+    print_all: If to print all information, including variables with default values
 
 Returns:
-If `disable_print is True` a string otherwise `None`
+    If ``disable_print is True`` a string otherwise ``None``
+```
 */
-                fn pprint<'py>(
+                fn pprint(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_disable_print: bool,
-                    p_include_entry_points: bool,
-                    p_print_all: bool,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_disable_print: ::core::primitive::bool,
+                    p_include_entry_points: ::core::primitive::bool,
+                    p_print_all: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<::std::option::Option<::std::string::String>> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -580,12 +593,14 @@ If `disable_print is True` a string otherwise `None`
                 }
                 /** Converts the environment spec into a json compatible string.
 
+```text
 Returns:
-A jsonifyied string for the environment spec
+    A jsonifyied string for the environment spec
+```
 */
-                fn to_json<'py>(
+                fn to_json(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -596,10 +611,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn disable_env_checker<'py>(
+                fn disable_env_checker(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<bool> {
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::core::primitive::bool> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -609,10 +624,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_disable_env_checker<'py>(
+                fn set_disable_env_checker(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: bool,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -637,17 +652,20 @@ A jsonifyied string for the environment spec
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                     p_value: impl ::pyo3::IntoPyObject<'py>,
-                ) -> ::pyo3::PyResult<()> {
+                ) -> ::pyo3::PyResult<()>
+                where
+                    Self: ::core::marker::Sized,
+                {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
                         ::pyo3::intern!(py, "entry_point"),
                         p_value,
                     )
                 }
-                fn max_episode_steps<'py>(
+                fn max_episode_steps(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::std::option::Option<i64>> {
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::core::primitive::i64>> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -657,10 +675,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_max_episode_steps<'py>(
+                fn set_max_episode_steps(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: ::std::option::Option<i64>,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::std::option::Option<::core::primitive::i64>,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -668,10 +686,10 @@ A jsonifyied string for the environment spec
                         p_value,
                     )
                 }
-                fn nondeterministic<'py>(
+                fn nondeterministic(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<bool> {
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::core::primitive::bool> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -681,10 +699,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_nondeterministic<'py>(
+                fn set_nondeterministic(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: bool,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -692,10 +710,10 @@ A jsonifyied string for the environment spec
                         p_value,
                     )
                 }
-                fn order_enforce<'py>(
+                fn order_enforce(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<bool> {
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::core::primitive::bool> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -705,10 +723,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_order_enforce<'py>(
+                fn set_order_enforce(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: bool,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::core::primitive::bool,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -716,10 +734,10 @@ A jsonifyied string for the environment spec
                         p_value,
                     )
                 }
-                fn reward_threshold<'py>(
+                fn reward_threshold(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::std::option::Option<f64>> {
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::core::primitive::f64>> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -729,10 +747,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_reward_threshold<'py>(
+                fn set_reward_threshold(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: ::std::option::Option<f64>,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::std::option::Option<::core::primitive::f64>,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -757,16 +775,19 @@ A jsonifyied string for the environment spec
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                     p_value: impl ::pyo3::IntoPyObject<'py>,
-                ) -> ::pyo3::PyResult<()> {
+                ) -> ::pyo3::PyResult<()>
+                where
+                    Self: ::core::marker::Sized,
+                {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
                         ::pyo3::intern!(py, "vector_entry_point"),
                         p_value,
                     )
                 }
-                fn id<'py>(
+                fn id(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -777,10 +798,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_id<'py>(
+                fn set_id(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -805,7 +826,10 @@ A jsonifyied string for the environment spec
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                     p_value: impl ::pyo3::types::IntoPyDict<'py>,
-                ) -> ::pyo3::PyResult<()> {
+                ) -> ::pyo3::PyResult<()>
+                where
+                    Self: ::core::marker::Sized,
+                {
                     let p_value = ::pyo3::types::IntoPyDict::into_py_dict(p_value, py)?;
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -813,9 +837,9 @@ A jsonifyied string for the environment spec
                         p_value,
                     )
                 }
-                fn namespace<'py>(
+                fn namespace(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::option::Option<::std::string::String>> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -826,9 +850,9 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_namespace<'py>(
+                fn set_namespace(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                     p_value: ::std::option::Option<::std::string::String>,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
@@ -837,9 +861,9 @@ A jsonifyied string for the environment spec
                         p_value,
                     )
                 }
-                fn name<'py>(
+                fn name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -850,10 +874,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_name<'py>(
+                fn set_name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -861,10 +885,10 @@ A jsonifyied string for the environment spec
                         p_value,
                     )
                 }
-                fn version<'py>(
+                fn version(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::std::option::Option<i64>> {
+                    py: ::pyo3::marker::Python<'_>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::core::primitive::i64>> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -874,10 +898,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_version<'py>(
+                fn set_version(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: ::std::option::Option<i64>,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: ::std::option::Option<::core::primitive::i64>,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -912,18 +936,19 @@ A jsonifyied string for the environment spec
             }
             /** A specification for recording wrapper configs.
 
+```text
 * name: The name of the wrapper.
 * entry_point: The location of the wrapper to create from.
-* kwargs: Additional keyword arguments passed to the wrapper. If the wrapper doesn't inherit from EzPickle then this is `None`
+* kwargs: Additional keyword arguments passed to the wrapper. If the wrapper doesn't inherit from EzPickle then this is ``None``
+```
 */
             #[derive(Debug)]
             pub struct WrapperSpec {
                 obj: ::pyo3::Py<::pyo3::types::PyAny>,
             }
-            #[automatically_derived]
             impl WrapperSpec {
-                pub fn from_py_any<'py>(
-                    obj: ::pyo3::Bound<'py, ::pyo3::types::PyAny>,
+                pub fn from_py_any(
+                    obj: ::pyo3::Bound<'_, ::pyo3::types::PyAny>,
                 ) -> ::pyo3::PyResult<Self> {
                     let py = obj.py();
                     let expected_type = ::pyo3::types::PyAnyMethods::getattr(
@@ -1005,12 +1030,11 @@ A jsonifyied string for the environment spec
                     ::std::result::Result::Ok(self.obj.bind_borrowed(py))
                 }
             }
-            #[automatically_derived]
             impl WrapperSpec {
                 pub fn new<'py>(
                     py: ::pyo3::marker::Python<'py>,
-                    p_name: &str,
-                    p_entry_point: &str,
+                    p_name: &::core::primitive::str,
+                    p_entry_point: &::core::primitive::str,
                     p_kwargs: ::std::option::Option<
                         ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                     >,
@@ -1049,25 +1073,24 @@ A jsonifyied string for the environment spec
             }
             /// These methods are defined on the owning Python object wrapper.
             #[doc(alias = "WrapperSpec")]
-            #[automatically_derived]
             pub trait WrapperSpecMethods {
-                fn name<'py>(
+                fn name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String>;
-                fn set_name<'py>(
+                fn set_name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()>;
-                fn entry_point<'py>(
+                fn entry_point(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String>;
-                fn set_entry_point<'py>(
+                fn set_entry_point(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()>;
                 fn kwargs<'py>(
                     &self,
@@ -1085,9 +1108,9 @@ A jsonifyied string for the environment spec
             }
             #[automatically_derived]
             impl WrapperSpecMethods for WrapperSpec {
-                fn name<'py>(
+                fn name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -1098,10 +1121,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_name<'py>(
+                fn set_name(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -1109,9 +1132,9 @@ A jsonifyied string for the environment spec
                         p_value,
                     )
                 }
-                fn entry_point<'py>(
+                fn entry_point(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
+                    py: ::pyo3::marker::Python<'_>,
                 ) -> ::pyo3::PyResult<::std::string::String> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -1122,10 +1145,10 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
-                fn set_entry_point<'py>(
+                fn set_entry_point(
                     &self,
-                    py: ::pyo3::marker::Python<'py>,
-                    p_value: &str,
+                    py: ::pyo3::marker::Python<'_>,
+                    p_value: &::core::primitive::str,
                 ) -> ::pyo3::PyResult<()> {
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
@@ -1170,18 +1193,20 @@ A jsonifyied string for the environment spec
             }
             /** Finds the highest registered version of the environment given the namespace and name in the registry.
 
+```text
 Args:
-ns: The environment namespace
-name: The environment name (id)
+    ns: The environment namespace
+    name: The environment name (id)
 
 Returns:
-The highest version of an environment with matching namespace and name, otherwise `None` is returned.
+    The highest version of an environment with matching namespace and name, otherwise ``None`` is returned.
+```
 */
-            pub fn find_highest_version<'py>(
-                py: ::pyo3::marker::Python<'py>,
+            pub fn find_highest_version(
+                py: ::pyo3::marker::Python<'_>,
                 p_ns: ::std::option::Option<::std::string::String>,
-                p_name: &str,
-            ) -> ::pyo3::PyResult<::std::option::Option<i64>> {
+                p_name: &::core::primitive::str,
+            ) -> ::pyo3::PyResult<::std::option::Option<::core::primitive::i64>> {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
                         &::pyo3::types::PyAnyMethods::call_method1(
@@ -1204,19 +1229,21 @@ The highest version of an environment with matching namespace and name, otherwis
             }
             /** Get the full env ID given a name and (optional) version and namespace. Inverse of :meth:`parse_env_id`.
 
+```text
 Args:
-ns: The environment namespace
-name: The environment name
-version: The environment version
+    ns: The environment namespace
+    name: The environment name
+    version: The environment version
 
 Returns:
-The environment id
+    The environment id
+```
 */
-            pub fn get_env_id<'py>(
-                py: ::pyo3::marker::Python<'py>,
+            pub fn get_env_id(
+                py: ::pyo3::marker::Python<'_>,
                 p_ns: ::std::option::Option<::std::string::String>,
-                p_name: &str,
-                p_version: ::std::option::Option<i64>,
+                p_name: &::core::primitive::str,
+                p_version: ::std::option::Option<::core::primitive::i64>,
             ) -> ::pyo3::PyResult<::std::string::String> {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
@@ -1241,15 +1268,17 @@ The environment id
             }
             /** Loads an environment with name of style `"(import path):(environment name)"` and returns the environment creation function, normally the environment class type.
 
+```text
 Args:
-name: The environment name
+    name: The environment name
 
 Returns:
-The environment constructor for the given environment name.
+    The environment constructor for the given environment name.
+```
 */
             pub fn load_env_creator<'py>(
                 py: ::pyo3::marker::Python<'py>,
-                p_name: &str,
+                p_name: &::core::primitive::str,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
@@ -1270,37 +1299,39 @@ The environment constructor for the given environment name.
             }
             /** Creates an environment previously registered with :meth:`gymnasium.register` or a :class:`EnvSpec`.
 
-To find all available environments use `gymnasium.envs.registry.keys()` for all valid ids.
+```text
+To find all available environments use ``gymnasium.envs.registry.keys()`` for all valid ids.
 
 Args:
-id: A string for the environment id or a :class:`EnvSpec`. Optionally if using a string, a module to import can be included, e.g. `'module:Env-v0'`.
-This is equivalent to importing the module first to register the environment followed by making the environment.
-max_episode_steps: Maximum length of an episode, can override the registered :class:`EnvSpec` `max_episode_steps`
-with the value being passed to :class:`gymnasium.wrappers.TimeLimit`.
-Using `max_episode_steps=-1` will not apply the wrapper to the environment.
-disable_env_checker: If to add :class:`gymnasium.wrappers.PassiveEnvChecker`, `None` will default to the
-:class:`EnvSpec` `disable_env_checker` value otherwise use this value will be used.
-kwargs: Additional arguments to pass to the environment constructor.
+    id: A string for the environment id or a :class:`EnvSpec`. Optionally if using a string, a module to import can be included, e.g. ``'module:Env-v0'``.
+        This is equivalent to importing the module first to register the environment followed by making the environment.
+    max_episode_steps: Maximum length of an episode, can override the registered :class:`EnvSpec` ``max_episode_steps``
+        with the value being passed to :class:`gymnasium.wrappers.TimeLimit`.
+        Using ``max_episode_steps=-1`` will not apply the wrapper to the environment.
+    disable_env_checker: If to add :class:`gymnasium.wrappers.PassiveEnvChecker`, ``None`` will default to the
+        :class:`EnvSpec` ``disable_env_checker`` value otherwise use this value will be used.
+    kwargs: Additional arguments to pass to the environment constructor.
 
 Returns:
-An instance of the environment with wrappers applied.
+    An instance of the environment with wrappers applied.
 
 Raises:
-Error: If the `id` doesn't exist in the :attr:`registry`
+    Error: If the ``id`` doesn't exist in the :attr:`registry`
 
 Changelogs:
-v1.0.0 - `autoreset` and `apply_api_compatibility` was removed
+    v1.0.0 - `autoreset` and `apply_api_compatibility` was removed
+```
 */
             pub fn make<'py>(
                 py: ::pyo3::marker::Python<'py>,
                 p_id: impl ::pyo3::IntoPyObject<'py>,
-                p_max_episode_steps: ::std::option::Option<i64>,
-                p_disable_env_checker: ::std::option::Option<bool>,
+                p_max_episode_steps: ::std::option::Option<::core::primitive::i64>,
+                p_disable_env_checker: ::std::option::Option<::core::primitive::bool>,
                 p_kwargs: ::std::option::Option<
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                let p_kwargs = if let Some(p_kwargs) = p_kwargs {
+                let p_kwargs = if let ::core::option::Option::Some(p_kwargs) = p_kwargs {
                     ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
                 } else {
                     ::pyo3::types::PyDict::new(py)
@@ -1328,36 +1359,38 @@ v1.0.0 - `autoreset` and `apply_api_compatibility` was removed
                                     )?,
                                 ],
                             )?,
-                            Some(&p_kwargs),
+                            ::core::option::Option::Some(&p_kwargs),
                         )?,
                     )?,
                 )
             }
             /** Create a vector environment according to the given ID.
 
-To find all available environments use :func:`gymnasium.pprint_registry` or `gymnasium.registry.keys()` for all valid ids.
-We refer to the Vector environment as the vectorizor while the environment being vectorized is the base or vectorized environment (`vectorizor(vectorized env)`).
+```text
+To find all available environments use :func:`gymnasium.pprint_registry` or ``gymnasium.registry.keys()`` for all valid ids.
+We refer to the Vector environment as the vectorizor while the environment being vectorized is the base or vectorized environment (``vectorizor(vectorized env)``).
 
 Args:
-id: Name of the environment. Optionally, a module to import can be included, e.g. 'module:Env-v0'
-num_envs: Number of environments to create
-vectorization_mode: The vectorization method used, defaults to `None` such that if env id' spec has a `vector_entry_point` (not `None`),
-this is first used otherwise defaults to `sync` to use the :class:`gymnasium.vector.SyncVectorEnv`.
-Valid modes are `"async"`, `"sync"` or `"vector_entry_point"`. Recommended to use the :class:`VectorizeMode` enum rather than strings.
-vector_kwargs: Additional arguments to pass to the vectorizor environment constructor, i.e., `SyncVectorEnv(..., **vector_kwargs)`.
-wrappers: A sequence of wrapper functions to apply to the base environment. Can only be used in `"sync"` or `"async"` mode.
-**kwargs: Additional arguments passed to the base environment constructor.
+    id: Name of the environment. Optionally, a module to import can be included, e.g. 'module:Env-v0'
+    num_envs: Number of environments to create
+    vectorization_mode: The vectorization method used, defaults to ``None`` such that if env id' spec has a ``vector_entry_point`` (not ``None``),
+        this is first used otherwise defaults to ``sync`` to use the :class:`gymnasium.vector.SyncVectorEnv`.
+        Valid modes are ``"async"``, ``"sync"`` or ``"vector_entry_point"``. Recommended to use the :class:`VectorizeMode` enum rather than strings.
+    vector_kwargs: Additional arguments to pass to the vectorizor environment constructor, i.e., ``SyncVectorEnv(..., **vector_kwargs)``.
+    wrappers: A sequence of wrapper functions to apply to the base environment. Can only be used in ``"sync"`` or ``"async"`` mode.
+    **kwargs: Additional arguments passed to the base environment constructor.
 
 Returns:
-An instance of the environment.
+    An instance of the environment.
 
 Raises:
-Error: If the `id` doesn't exist then an error is raised
+    Error: If the ``id`` doesn't exist then an error is raised
+```
 */
             pub fn make_vec<'py>(
                 py: ::pyo3::marker::Python<'py>,
                 p_id: impl ::pyo3::IntoPyObject<'py>,
-                p_num_envs: i64,
+                p_num_envs: ::core::primitive::i64,
                 p_vectorization_mode: impl ::pyo3::IntoPyObject<'py>,
                 p_vector_kwargs: ::std::option::Option<
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
@@ -1375,7 +1408,7 @@ Error: If the `id` doesn't exist then an error is raised
                         py,
                     ))
                     .transpose()?;
-                let p_kwargs = if let Some(p_kwargs) = p_kwargs {
+                let p_kwargs = if let ::core::option::Option::Some(p_kwargs) = p_kwargs {
                     ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
                 } else {
                     ::pyo3::types::PyDict::new(py)
@@ -1405,7 +1438,7 @@ Error: If the `id` doesn't exist then an error is raised
                                     ::pyo3::IntoPyObjectExt::into_bound_py_any(p_wrappers, py)?,
                                 ],
                             )?,
-                            Some(&p_kwargs),
+                            ::core::option::Option::Some(&p_kwargs),
                         )?,
                     )?,
                 )
@@ -1413,7 +1446,7 @@ Error: If the `id` doesn't exist then an error is raised
             /// Context manager for modifying the current namespace.
             pub fn namespace<'py>(
                 py: ::pyo3::marker::Python<'py>,
-                p_ns: &str,
+                p_ns: &::core::primitive::str,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
@@ -1434,23 +1467,25 @@ Error: If the `id` doesn't exist then an error is raised
             }
             /** Parse environment ID string format - `[namespace/](env-name)[-v(version)]` where the namespace and version are optional.
 
+```text
 Args:
-env_id: The environment id to parse
+    env_id: The environment id to parse
 
 Returns:
-A tuple of environment namespace, environment name and version number
+    A tuple of environment namespace, environment name and version number
 
 Raises:
-Error: If the environment id is not valid environment regex
+    Error: If the environment id is not valid environment regex
+```
 */
-            pub fn parse_env_id<'py>(
-                py: ::pyo3::marker::Python<'py>,
-                p_env_id: &str,
+            pub fn parse_env_id(
+                py: ::pyo3::marker::Python<'_>,
+                p_env_id: &::core::primitive::str,
             ) -> ::pyo3::PyResult<
                 (
                     ::std::option::Option<::std::string::String>,
                     ::std::string::String,
-                    ::std::option::Option<i64>,
+                    ::std::option::Option<::core::primitive::i64>,
                 ),
             > {
                 ::std::result::Result::Ok(
@@ -1472,25 +1507,29 @@ Error: If the environment id is not valid environment regex
             }
             /** Pretty prints all environments in the :attr:`registry`.
 
+```text
 Note:
-All arguments are keyword only
+    All arguments are keyword only
 
 Args:
-print_registry: Environment registry to be printed. By default, :attr:`registry`
-num_cols: Number of columns to arrange environments in, for display.
-exclude_namespaces: A list of namespaces to be excluded from printing. Helpful if only ALE environments are wanted.
-disable_print: Whether to return a string of all the namespaces and environment IDs
-or to print the string to console.
+    print_registry: Environment registry to be printed. By default, :attr:`registry`
+    num_cols: Number of columns to arrange environments in, for display.
+    exclude_namespaces: A list of namespaces to be excluded from printing. Helpful if only ALE environments are wanted.
+    disable_print: Whether to return a string of all the namespaces and environment IDs
+        or to print the string to console.
+```
 */
-            pub fn pprint_registry<'py>(
-                py: ::pyo3::marker::Python<'py>,
+            pub fn pprint_registry(
+                py: ::pyo3::marker::Python<'_>,
                 p_print_registry: &::std::collections::HashMap<
                     ::std::string::String,
                     EnvSpec,
                 >,
-                p_num_cols: i64,
-                p_exclude_namespaces: ::std::option::Option<Vec<::std::string::String>>,
-                p_disable_print: bool,
+                p_num_cols: ::core::primitive::i64,
+                p_exclude_namespaces: ::std::option::Option<
+                    ::std::vec::Vec<::std::string::String>,
+                >,
+                p_disable_print: ::core::primitive::bool,
             ) -> ::pyo3::PyResult<::std::option::Option<::std::string::String>> {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
@@ -1510,7 +1549,7 @@ or to print the string to console.
                                     )?,
                                 ],
                             )?,
-                            Some(
+                            ::core::option::Option::Some(
                                 &{
                                     let __internal__kwargs = ::pyo3::types::PyDict::new(py);
                                     ::pyo3::types::PyDictMethods::set_item(
@@ -1537,36 +1576,38 @@ or to print the string to console.
             }
             /** Registers an environment in gymnasium with an `id` to use with :meth:`gymnasium.make` with the `entry_point` being a string or callable for creating the environment.
 
-The `id` parameter corresponds to the name of the environment, with the syntax as follows:
-`[namespace/](env_name)[-v(version)]` where `namespace` and `-v(version)` is optional.
+```text
+The ``id`` parameter corresponds to the name of the environment, with the syntax as follows:
+``[namespace/](env_name)[-v(version)]`` where ``namespace`` and ``-v(version)`` is optional.
 
-It takes arbitrary keyword arguments, which are passed to the :class:`EnvSpec` `kwargs` parameter.
+It takes arbitrary keyword arguments, which are passed to the :class:`EnvSpec` ``kwargs`` parameter.
 
 Args:
-id: The environment id
-entry_point: The entry point for creating the environment
-reward_threshold: The reward threshold considered for an agent to have learnt the environment
-nondeterministic: If the environment is nondeterministic (even with knowledge of the initial seed and all actions, the same state cannot be reached)
-max_episode_steps: The maximum number of episodes steps before truncation. Used by the :class:`gymnasium.wrappers.TimeLimit` wrapper if not `None`.
-order_enforce: If to enable the order enforcer wrapper to ensure users run functions in the correct order.
-If `True`, then the :class:`gymnasium.wrappers.OrderEnforcing` is applied to the environment.
-disable_env_checker: If to disable the :class:`gymnasium.wrappers.PassiveEnvChecker` to the environment.
-additional_wrappers: Additional wrappers to apply the environment.
-vector_entry_point: The entry point for creating the vector environment
-kwargs: arbitrary keyword arguments which are passed to the environment constructor on initialisation.
+    id: The environment id
+    entry_point: The entry point for creating the environment
+    reward_threshold: The reward threshold considered for an agent to have learnt the environment
+    nondeterministic: If the environment is nondeterministic (even with knowledge of the initial seed and all actions, the same state cannot be reached)
+    max_episode_steps: The maximum number of episodes steps before truncation. Used by the :class:`gymnasium.wrappers.TimeLimit` wrapper if not ``None``.
+    order_enforce: If to enable the order enforcer wrapper to ensure users run functions in the correct order.
+        If ``True``, then the :class:`gymnasium.wrappers.OrderEnforcing` is applied to the environment.
+    disable_env_checker: If to disable the :class:`gymnasium.wrappers.PassiveEnvChecker` to the environment.
+    additional_wrappers: Additional wrappers to apply the environment.
+    vector_entry_point: The entry point for creating the vector environment
+    kwargs: arbitrary keyword arguments which are passed to the environment constructor on initialisation.
 
 Changelogs:
-v1.0.0 - `autoreset` and `apply_api_compatibility` parameter was removed
+    v1.0.0 - `autoreset` and `apply_api_compatibility` parameter was removed
+```
 */
             pub fn register<'py>(
                 py: ::pyo3::marker::Python<'py>,
-                p_id: &str,
+                p_id: &::core::primitive::str,
                 p_entry_point: impl ::pyo3::IntoPyObject<'py>,
-                p_reward_threshold: ::std::option::Option<f64>,
-                p_nondeterministic: bool,
-                p_max_episode_steps: ::std::option::Option<i64>,
-                p_order_enforce: bool,
-                p_disable_env_checker: bool,
+                p_reward_threshold: ::std::option::Option<::core::primitive::f64>,
+                p_nondeterministic: ::core::primitive::bool,
+                p_max_episode_steps: ::std::option::Option<::core::primitive::i64>,
+                p_order_enforce: ::core::primitive::bool,
+                p_disable_env_checker: ::core::primitive::bool,
                 p_additional_wrappers: &::pyo3::Bound<'py, ::pyo3::types::PyTuple>,
                 p_vector_entry_point: impl ::pyo3::IntoPyObject<'py>,
                 p_kwargs: ::std::option::Option<
@@ -1660,18 +1701,20 @@ v1.0.0 - `autoreset` and `apply_api_compatibility` parameter was removed
             }
             /** Retrieve the :class:`EnvSpec` for the environment id from the :attr:`registry`.
 
+```text
 Args:
-env_id: The environment id with the expected format of `[(namespace)/]id[-v(version)]`
+    env_id: The environment id with the expected format of ``[(namespace)/]id[-v(version)]``
 
 Returns:
-The environment spec if it exists
+    The environment spec if it exists
 
 Raises:
-Error: If the environment id doesn't exist
+    Error: If the environment id doesn't exist
+```
 */
-            pub fn spec<'py>(
-                py: ::pyo3::marker::Python<'py>,
-                p_env_id: &str,
+            pub fn spec(
+                py: ::pyo3::marker::Python<'_>,
+                p_env_id: &::core::primitive::str,
             ) -> ::pyo3::PyResult<EnvSpec> {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
