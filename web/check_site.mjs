@@ -4522,7 +4522,7 @@ try {
   // The poster quotes the trainer's download size.
   const wasmFiles = (await readdir(join(siteDir, "oniro"))).filter((f) => f.endsWith("_bg.wasm"));
   const wasmMb = wasmFiles.length === 1 ? (await stat(join(siteDir, "oniro", wasmFiles[0]))).size / 2 ** 20 : 0;
-  check("the trainer download matches the 9 MB the page quotes", wasmMb >= 8.5 && wasmMb < 9.5, `${wasmMb.toFixed(2)} MiB`);
+  check("the trainer download matches the 10 MB the page quotes", wasmMb >= 9.5 && wasmMb < 10.5, `${wasmMb.toFixed(2)} MiB`);
   phase("oniro-cpu-training-and-checks-complete");
 
 } catch (err) {

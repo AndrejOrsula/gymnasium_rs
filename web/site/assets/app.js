@@ -3039,7 +3039,7 @@ function makeOniro() {
     document.body.classList.toggle("paused", paused);
   };
   let last = null;
-  // The title says the trainer is loading until its document has (a 9 MB download on a slow link).
+  // The title says the trainer is loading until its document has (a 10 MB download on a slow link).
   iframe.addEventListener("load", () => {
     if (last && iframe.getAttribute("src")) document.getElementById("oniro-title").textContent = last.title;
     hold(iframe.contentWindow);

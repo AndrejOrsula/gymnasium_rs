@@ -219,13 +219,25 @@ jobs:
             printf '%s\n' 'Missing provisioned x64 lavapipe ICD' >&2
             exit 1
           fi
+          # CubeCL 0.11's `Auto` graphics API passes over an API whose only
+          # adapter is a software rasterizer for a later one with a GPU, so the
+          # host's NVIDIA EGL would put `Auto` on OpenGL, which has no CPU
+          # adapter. Confine EGL to Mesa (llvmpipe here) so every API is
+          # software and `Auto` keeps lavapipe's Vulkan.
+          egl=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+          if [[ ! -f "$egl" ]]; then
+            printf '%s\n' 'Missing provisioned Mesa EGL vendor' >&2
+            exit 1
+          fi
           export VK_DRIVER_FILES="$icd"
           export VK_ICD_FILENAMES="$icd"
+          export __EGL_VENDOR_LIBRARY_FILENAMES="$egl"
           export CUBECL_WGPU_DEFAULT_DEVICE=Cpu
           export XDG_RUNTIME_DIR
           XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/gymnasium-vulkan.XXXXXX")"
           printf 'runtime=%s\n' "$XDG_RUNTIME_DIR" >> "$GITHUB_OUTPUT"
           printf '%s\n' "VK_DRIVER_FILES=$VK_DRIVER_FILES" "VK_ICD_FILENAMES=$VK_ICD_FILENAMES" \
+            "__EGL_VENDOR_LIBRARY_FILENAMES=$__EGL_VENDOR_LIBRARY_FILENAMES" \
             "CUBECL_WGPU_DEFAULT_DEVICE=$CUBECL_WGPU_DEFAULT_DEVICE" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           vulkaninfo --summary > "$XDG_RUNTIME_DIR/vulkan-summary.txt"
           cat "$XDG_RUNTIME_DIR/vulkan-summary.txt"
