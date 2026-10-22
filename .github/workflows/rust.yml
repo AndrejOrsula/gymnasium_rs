@@ -237,7 +237,11 @@ jobs:
               raise SystemExit("Expected only the selected lavapipe CPU Vulkan adapter")
           PY
       - name: cargo test gymnasium_core (cubecl-wgpu all targets)
-        run: cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features cubecl-wgpu --lib --bins --tests
+        run: |
+          set -e
+          printf '%s\n' "CUBECL_WGPU_DEFAULT_DEVICE=${CUBECL_WGPU_DEFAULT_DEVICE-<unset>}" \
+            "VK_DRIVER_FILES=${VK_DRIVER_FILES-<unset>}" "VK_ICD_FILENAMES=${VK_ICD_FILENAMES-<unset>}"
+          cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features cubecl-wgpu --lib --bins --tests
 
       - name: stable | cargo test gymnasium_envs (cubecl-cpu)
         if: ${{ matrix.toolchain == 'stable' }}

@@ -133,6 +133,10 @@ const TYPES = {
 
 const failures = [];
 const report = { site: siteDir, checks: [], unavailable: [], console: {}, failures };
+function phase(name) {
+  console.log(`[${new Date().toISOString()}] PHASE ${name}`);
+}
+
 const check = (name, ok, detail = "") => {
   report.checks.push({ name, ok, detail });
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
@@ -2035,6 +2039,7 @@ try {
         weightsUnchanged: taxiFullShareOutcome.weightsMatch }));
     check("Taxi actor controls have no browser errors", faults(taxiPolicyLog).length === 0, faults(taxiPolicyLog).join(" | "));
     await taxiPolicyPage.close();
+    phase("desktop-taxi-controls-complete");
   }
 
   const navigationPage = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
@@ -2129,6 +2134,7 @@ try {
   for (const kind of ["layer", "neuron", "next", "previous"]) await navigateNetwork(kind);
   check("network navigation guard page has no browser errors", faults(navigationLog).length === 0, faults(navigationLog).join(" | "));
   await navigationPage.close();
+  phase("desktop-policy-navigation-complete");
 
   for (const env of EXPECTED_ENVS) {
     await page.selectOption("#lab-env", env);
@@ -4365,6 +4371,7 @@ try {
   }
   check("phone toy controls have no errors", faults(mtlog).length === 0, faults(mtlog).join(" | "));
   await mobileToyContext.close();
+  phase("mobile-taxi-controls-error-check-and-context-close-complete");
   await mobile.locator(".lab").screenshot({ path: join(evidence, "08c-mobile-envs.png") });
   await reveal(mobile, "#oniro-frame");
   await mobile.waitForTimeout(500);
@@ -4484,6 +4491,7 @@ try {
   check("a touch pinch tilts the terrain without scrolling", spreadOut.pitch > 0.3 && spreadOut.scroll === 0 && spreadOut.pinned === -1, JSON.stringify(spreadOut));
   check("touch pages have no errors", faults(tlog).length === 0, faults(tlog).join(" | "));
   await touchContext.close();
+  phase("touch-controls-complete");
 
   // ------------------------------------------------------------ Oniro CPU playground
   const oniro = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -4515,6 +4523,7 @@ try {
   const wasmFiles = (await readdir(join(siteDir, "oniro"))).filter((f) => f.endsWith("_bg.wasm"));
   const wasmMb = wasmFiles.length === 1 ? (await stat(join(siteDir, "oniro", wasmFiles[0]))).size / 2 ** 20 : 0;
   check("the trainer download matches the 9 MB the page quotes", wasmMb >= 8.5 && wasmMb < 9.5, `${wasmMb.toFixed(2)} MiB`);
+  phase("oniro-cpu-training-and-checks-complete");
 
 } catch (err) {
   check("check run completed", false, String(err?.stack ?? err));
@@ -4527,6 +4536,7 @@ try {
     await browser.close();
     server.close();
     await writeFile(join(evidence, "report.json"), JSON.stringify(report, null, 2));
+    phase("report-written");
   }
 }
 

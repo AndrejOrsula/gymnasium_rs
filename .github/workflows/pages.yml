@@ -218,10 +218,28 @@ jobs:
               fi
               npm install --silent --no-audit --no-fund --no-update-notifier --offline --prefix /pw "./$tarball"
             '
-          docker run --rm --init --network none --shm-size=1g --user "$(id -u):$(id -g)" --env HOME=/tmp \
+          if docker run --rm --init --network none --shm-size=1g --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --volume "$PAGES_WORK/site:/site:ro" --volume "$PWD/gymnasium_rs/web:/web:ro" \
             --volume "$playwright:/pw:ro" --volume "$evidence:/evidence" "$BROWSER_IMAGE" \
-            node /web/check_site.mjs /site --playwright /pw/node_modules/playwright-core/index.mjs --evidence /evidence
+            node /web/check_site.mjs /site --playwright /pw/node_modules/playwright-core/index.mjs \
+              --evidence /evidence; then
+            browser_status=0
+          else
+            browser_status=$?
+          fi
+          echo "browser check Docker exit code: $browser_status"
+          report="$evidence/report.json"
+          if [ -f "$report" ]; then
+            if cat "$report"; then
+              :
+            else
+              report_status=$?
+              echo "browser report.json read failed (cat exit $report_status)" >&2
+            fi
+          else
+            echo "browser report.json is absent"
+          fi
+          exit "$browser_status"
       # The check report is printed above. Name the evidence files in the log;
       # reproduce locally with the same container to inspect them.
       - &list-evidence

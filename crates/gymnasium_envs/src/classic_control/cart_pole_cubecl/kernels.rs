@@ -132,7 +132,7 @@ pub(super) fn cartpole_step_kernel_f32(
 /// counters in `counters` (see `resident::autoreset_flag_index`) and each step stores the value
 /// it writes to `out_terminated`, so a K-step rollout resets terminated lanes with ZERO host sync.
 /// The step's `first` signal is the flag buffer it consumed (see `resident::StepBuffers`). See
-/// [`super::ResidentCartPole`].
+/// [`crate::classic_control::cart_pole_cubecl::ResidentCartPole`].
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
 #[expect(
