@@ -144,9 +144,9 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
 
     for required in [
         "rust-version = \"1.95\"",
-        "burn = { version = \"0.22.0\"",
-        "burn-ndarray = { version = \"0.22.0\"",
-        "cubecl = { version = \"0.11.0\"",
+        "burn = { version = \"0.22.1\"",
+        "burn-ndarray = { version = \"0.22.1\"",
+        "cubecl = { version = \"0.11.3\"",
     ] {
         assert!(
             cargo_toml.contains(required),
