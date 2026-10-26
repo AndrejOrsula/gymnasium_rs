@@ -6,16 +6,12 @@
 //! owns the join policy: stop plus unpark, then a bounded join that detaches a
 //! producer stalled inside third-party environment work.
 
-use std::{
-    any::Any,
-    panic::{self, AssertUnwindSafe},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
-};
+use std::any::Any;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use gymnasium::Scene;
 

@@ -5,9 +5,7 @@
 //! `--features cubecl-wgpu`.
 #![cfg(feature = "cubecl-wgpu")]
 
-use gymnasium_core::{
-    Env, VectorAutoResetMode, VectorEnv, VectorResetOptions, batch_tensors, split_batched_tensor,
-};
+use gymnasium_core::{Env, VectorAutoResetMode, VectorEnv, VectorResetOptions};
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState, DiscreteAction, Observation,
     WgpuHostCartPoleVectorEnv,
@@ -18,38 +16,51 @@ const INIT: CartPoleState = CartPoleState::new(0.0, 0.0, 0.05, 0.0);
 fn batched_actions(values: &[usize]) -> DiscreteAction {
     let singles: Vec<DiscreteAction> = values
         .iter()
-        .map(|&a| CartPoleEnv::action(a).unwrap())
+        .map(|&a| CartPoleEnv::action(a).expect("CartPole test action is in range"))
         .collect();
-    batch_tensors::<usize, DiscreteAction>(singles.iter()).unwrap()
+    gymnasium_core::batch_tensors::<usize, DiscreteAction>(singles.iter())
+        .expect("single-lane actions form a batched action tensor")
 }
 
 fn lane_obs(batched: &Observation, num_envs: usize) -> Vec<Vec<f32>> {
-    split_batched_tensor::<f32, Observation>(batched, num_envs, &[4])
-        .unwrap()
+    gymnasium_core::split_batched_tensor::<f32, Observation>(batched, num_envs, &[4])
+        .expect("batched observations split into lanes")
         .iter()
-        .map(|o| o.as_slice_memory_order().unwrap().to_vec())
+        .map(|o| {
+            o.as_slice_memory_order()
+                .expect("lane observation is contiguous")
+                .to_vec()
+        })
         .collect()
 }
 
 #[test]
 fn wgpu_cart_pole_matches_scalar_within_f32_tol() {
     let cfg = CartPoleConfig::default().with_initial_state(INIT);
-    let mut env =
-        WgpuHostCartPoleVectorEnv::new(cfg.clone(), 1, VectorAutoResetMode::Disabled).unwrap();
-    let mut scalar = <CartPoleEnv as Env>::new(cfg).unwrap();
-    env.reset(VectorResetOptions::new()).unwrap();
-    scalar.reset().unwrap();
+    let mut env = WgpuHostCartPoleVectorEnv::new(cfg.clone(), 1, VectorAutoResetMode::Disabled)
+        .expect("construct the one-lane wgpu CartPole environment");
+    let mut scalar = <CartPoleEnv as Env>::new(cfg).expect("construct the scalar CartPole oracle");
+    env.reset(VectorResetOptions::new())
+        .expect("reset the wgpu CartPole environment");
+    scalar.reset().expect("reset the scalar CartPole oracle");
 
     // Push right for a bounded pre-termination window (INIT needs ~100+ steps to cross the
     // 2.4 threshold, so 30 stays safely below it). Compare within f32 tolerance — chaotic
     // long-horizon divergence is expected past this window and is not an integrator bug.
     let mut max_err = 0.0f32;
     for i in 0..30usize {
-        let s = scalar.step(CartPoleEnv::action(1).unwrap()).unwrap();
-        let k = env.step(batched_actions(&[1])).unwrap();
+        let s = scalar
+            .step(CartPoleEnv::action(1).expect("right CartPole action is in range"))
+            .expect("step the scalar CartPole oracle");
+        let k = env
+            .step(batched_actions(&[1]))
+            .expect("step the wgpu CartPole environment");
 
         let kobs = lane_obs(&k.observations, 1);
-        let sobs = s.observation.as_slice_memory_order().unwrap();
+        let sobs = s
+            .observation
+            .as_slice_memory_order()
+            .expect("scalar CartPole observation is contiguous");
         for (ka, sa) in kobs[0].iter().zip(sobs) {
             max_err = max_err.max((ka - sa).abs());
         }

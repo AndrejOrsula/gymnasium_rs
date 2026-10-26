@@ -107,7 +107,7 @@ mod sweep {
 
         // Warm up JIT + autotune.
         let mut warm = ResidentCartPole::<R>::new(1024, 0);
-        warm.reset();
+        let _ = warm.reset();
         let _ = client.read_one_unchecked(render_handle(&warm));
 
         println!(

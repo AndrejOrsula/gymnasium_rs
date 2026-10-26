@@ -1,27 +1,23 @@
 //! The host-state [`CartPoleCubeVectorEnv`]: Rust-owned lane state, host-side termination,
 //! reward and autoreset, and one [`CartPolePhysics`] provider call per step.
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace, Space};
 use gymnasium_core::{
     BatchSpace, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, MutationDisposition,
     RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorOperation, VectorResetOptions,
     VectorResetReturn, VectorStepReturn,
-    backend::TensorLike,
-    space::{BoxSpace, DiscreteSpace, Space},
-    split_batched_tensor,
 };
 use rand::rngs::StdRng;
 
-use super::super::cart_pole::{
-    CartPoleConfig, CartPoleState, is_terminated, sample_initial_state, step_reward,
-    validate_cart_pole_config,
-};
-use super::super::resident::{catch_provider_panic, validate_launch_elements};
-use super::super::{DiscreteAction, Observation, seeded_rng, write_f64_observation};
+use super::super::cart_pole::{CartPoleConfig, CartPoleState};
+use super::super::{DiscreteAction, Observation};
+use super::super::{cart_pole, resident};
+use super::cart_pole_physics;
+use super::cart_pole_physics::CartPolePhysics;
 #[cfg(feature = "cubecl-cpu")]
-use super::physics::CpuPhysics;
+use super::cart_pole_physics::CpuPhysics;
 #[cfg(feature = "cubecl-wgpu")]
-use super::physics::WgpuPhysics;
-use super::physics::{CartPolePhysics, validate_physics_output};
+use super::cart_pole_physics::WgpuPhysics;
 
 /// CartPole observation width: `[x, x_dot, theta, theta_dot]`.
 const OBS_DIM: usize = 4;
@@ -135,26 +131,18 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
         // The one launch-size-narrowing owner: rejecting oversized lane counts here, before
         // any state exists, keeps every later `CartPolePhysics::step` u32 narrowing an
         // invariant instead of an inline unchecked conversion.
-        validate_launch_elements(num_envs, 1, "CartPole cube physics lanes")?;
-        validate_cart_pole_config(&cfg)?;
+        resident::validate_launch_elements(num_envs, 1, "CartPole cube physics lanes")?;
+        cart_pole::validate_cart_pole_config(&cfg)?;
 
-        let high = [
-            cfg.params.x_threshold * 2.0,
-            f64::INFINITY,
-            cfg.params.theta_threshold_radians * 2.0,
-            f64::INFINITY,
-        ];
-        let observation_space = BoxSpace::new_independent_bounds(
-            vec![4],
-            high.into_iter()
-                .map(|value| (-(value as f32), value as f32))
-                .collect(),
+        let observation_space = cart_pole::observation_space(
+            cfg.params.x_threshold,
+            cfg.params.theta_threshold_radians,
         )?;
         let action_space = DiscreteSpace::new(2)?;
 
         Ok(Self {
             physics: P::new(),
-            rng: seeded_rng(cfg.seed),
+            rng: super::super::seeded_rng(cfg.seed),
             batched_action_space: BatchSpace::new::<usize, DiscreteAction>(
                 action_space.clone(),
                 num_envs,
@@ -237,13 +225,13 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
     fn reset_state(&mut self) -> CartPoleState {
         self.cfg
             .initial_state
-            .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
+            .unwrap_or_else(|| cart_pole::sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
     /// `state`'s observation row, narrowed exactly as the scalar environment's observation is.
     fn obs_row(state: CartPoleState) -> [f32; OBS_DIM] {
         let mut row = [0.0; OBS_DIM];
-        write_f64_observation(
+        super::super::write_f64_observation(
             &mut row,
             [state.x, state.x_dot, state.theta, state.theta_dot],
         );
@@ -253,6 +241,8 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
     /// The `[num_envs, OBS_DIM]` batch over lane-major `rows`: the tensor stacking one
     /// observation per lane produces, built without a per-lane allocation or a stacking copy.
     fn obs_batch(num_envs: usize, rows: Vec<f32>) -> GymnasiumResult<Observation> {
+        use gymnasium_core::backend::TensorLike;
+
         TensorLike::from_shape_vec(&[num_envs, OBS_DIM], rows)
     }
 
@@ -373,7 +363,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
         self.ensure_open("step")?;
         self.ensure_healthy(EnvironmentOperation::Step)?;
         let num_envs = self.num_envs();
-        let actions = split_batched_tensor::<usize, DiscreteAction>(
+        let actions = gymnasium_core::split_batched_tensor::<usize, DiscreteAction>(
             &actions,
             num_envs,
             self.action_space.shape(),
@@ -420,7 +410,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
             }
         }
 
-        let output = catch_provider_panic("CartPole host physics step", || {
+        let output = resident::catch_provider_panic("CartPole host physics step", || {
             self.physics.try_step_with_params(
                 &self.cfg.params,
                 &self.in_x,
@@ -435,14 +425,14 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
             Err(source) => return Err(self.host_provider_failure(source)),
         };
         let (next_x, next_x_dot, next_theta, next_theta_dot) =
-            match validate_physics_output(output, num_envs) {
+            match cart_pole_physics::validate_physics_output(output, num_envs) {
                 Ok(output) => output,
                 Err(source) => {
                     return Err(self.host_provider_failure(host_step_postcondition_error(source)));
                 }
             };
 
-        let post_provider_result = catch_provider_panic(
+        let post_provider_result = resident::catch_provider_panic(
             "CartPole host post-provider orchestration",
             || {
                 let mut observations = Vec::with_capacity(num_envs * OBS_DIM);
@@ -495,11 +485,11 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                         next_theta[worker_index],
                         next_theta_dot[worker_index],
                     );
-                    let terminated = is_terminated(&self.cfg.params, next);
+                    let terminated = cart_pole::is_terminated(&self.cfg.params, next);
                     // The scalar reward's "0 after the terminal step" arm is never taken here:
                     // under the vector autoreset contract a done worker is reset or errored
                     // before being re-stepped, so a terminating step always sees `None`.
-                    let reward = step_reward(
+                    let reward = cart_pole::step_reward(
                         &self.cfg.params,
                         &mut self.steps_beyond_terminated[worker_index],
                         terminated,
@@ -602,7 +592,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                 Some(state) => super::super::render_frame(
                     &self.cfg.render_mode,
                     "CartPole",
-                    super::super::cart_pole::CART_POLE_RENDER_SIZE,
+                    cart_pole::CART_POLE_RENDER_SIZE,
                     || super::super::visual::cart_pole_strip(*state, &self.cfg.params),
                     || {
                         Ok(super::super::visual::cart_pole_scene(

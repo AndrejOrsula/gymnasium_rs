@@ -1,22 +1,22 @@
 #![cfg(feature = "ndarray")]
 
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
+use ndarray::Array;
+
+use gymnasium_core::space::{BoxBounds, BoxSpace};
 use gymnasium_core::{
     ActionClipping, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
     RenderOutput, ResetOptions, ResetReturn, StepReturn, TensorLike, TimeLimit, WrappedEnv,
     Wrapper,
-    space::{BoxBounds, BoxSpace},
 };
 
-type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, ndarray::IxDyn>;
 
 fn array(data: Vec<f32>) -> ArrayF32 {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+    Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
 }
 
 struct TestEnv {
@@ -42,8 +42,10 @@ impl TestEnv {
         fail_close: bool,
     ) -> Self {
         Self {
-            action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap(),
-            observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0).unwrap(),
+            action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)
+                .expect("valid test action space"),
+            observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)
+                .expect("valid test observation space"),
             fail_step,
             fail_reset,
             fail_render,
@@ -279,7 +281,7 @@ fn wrapped_env_lifecycle_returns_successful_results() {
     let env = TestEnv::new_with_failures(false, false, false, false);
     let mut wrapped = WrappedEnv::new(env).with_wrapper(RecordingWrapper::new(events.clone()));
 
-    let reset = wrapped.reset().unwrap();
+    let reset = wrapped.reset().expect("wrapped environment reset succeeds");
     assert_eq!(reset.observation.as_slice_memory_order(), Some(&[0.0][..]));
 
     let step = wrapped.step(array(vec![0.5])).unwrap();

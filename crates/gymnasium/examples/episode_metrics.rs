@@ -4,16 +4,16 @@
 //! Stdout contains only dataset records. The example deliberately halves the rewards consumed by
 //! the recorder while preserving original rewards in Info; observer placement chooses the source.
 
+use gymnasium::envs::{PointMassConfig, PointMassEnv, PointMassState};
+use gymnasium::metrics::{
+    EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
+    VectorEpisodeMetrics,
+};
+use gymnasium::wrappers::time_limit::TimeLimit;
 use gymnasium::{
-    DatasetMetadata, Env, GymnasiumResult, Info, InfoFilter, JsonlTrajectoryWriter,
+    AutoResetMode, DatasetMetadata, Env, GymnasiumResult, Info, InfoFilter, JsonlTrajectoryWriter,
     RecorderOptions, ScalarTrajectoryRecorder, SyncVectorEnv, TrajectoryBatch, VectorAutoResetMode,
     VectorEnv, VectorResetOptions, VectorStepInfoSource, VectorTrajectoryRecorder, WrappedEnv,
-    envs::{PointMassConfig, PointMassEnv, PointMassState},
-    metrics::{
-        EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
-        VectorEpisodeMetrics,
-    },
-    wrappers::time_limit::TimeLimit,
 };
 
 const HORIZON: u64 = 3;
@@ -92,7 +92,7 @@ fn vector_batch() -> GymnasiumResult<TrajectoryBatch<f32, f32, f32>> {
     let mut metrics = VectorEpisodeMetrics::new(2, definitions()?)?;
     let mut recorder = VectorTrajectoryRecorder::<f32, f32, f32>::new(
         2,
-        options().with_auto_reset_mode(gymnasium::AutoResetMode::SameStep),
+        options().with_auto_reset_mode(AutoResetMode::SameStep),
     );
     let reset = env.reset(VectorResetOptions::new())?;
     metrics.record_reset(&env, &reset)?;

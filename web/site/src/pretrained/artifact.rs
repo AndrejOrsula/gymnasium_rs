@@ -10,6 +10,7 @@
 //! Manifests are public build inputs: keep provenance factual and free of local paths,
 //! credentials and machine data.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -103,13 +104,13 @@ fn count(value: &Value, key: &str, path: &Path) -> Result<usize, String> {
         .ok_or_else(|| err(path, format!("missing/nonnegative integer field {key:?}")))
 }
 
-struct TensorFile<'a> {
-    payload: &'a [u8],
-    tensors: std::collections::BTreeMap<String, (Vec<usize>, usize, usize)>,
+struct TensorFile<'bytes> {
+    payload: &'bytes [u8],
+    tensors: BTreeMap<String, (Vec<usize>, usize, usize)>,
 }
 
-impl<'a> TensorFile<'a> {
-    fn parse(bytes: &'a [u8], path: &Path) -> Result<Self, String> {
+impl<'bytes> TensorFile<'bytes> {
+    fn parse(bytes: &'bytes [u8], path: &Path) -> Result<Self, String> {
         let raw_len = bytes
             .get(..8)
             .ok_or_else(|| err(path, "truncated safetensors header length"))?;
@@ -131,7 +132,7 @@ impl<'a> TensorFile<'a> {
         let payload = bytes
             .get(data_start..)
             .ok_or_else(|| err(path, "invalid safetensors payload start"))?;
-        let mut tensors = std::collections::BTreeMap::new();
+        let mut tensors = BTreeMap::new();
         let mut ranges = Vec::new();
         for (name, descriptor) in header {
             if name == "__metadata__" {
@@ -355,7 +356,7 @@ pub(crate) fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, St
     let mut previous_output = None;
     let mut parameters = 0usize;
     let mut multiply_adds = 0usize;
-    let mut used_tensors = std::collections::BTreeSet::new();
+    let mut used_tensors = BTreeSet::new();
     for (index, layer) in layer_values.iter().enumerate() {
         let weight_tensor = string(layer, "weight", manifest_path)?;
         let bias_name = string(layer, "bias", manifest_path)?;
@@ -562,13 +563,7 @@ pub(crate) fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, St
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if eval_seeds
-        .iter()
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        != eval_seeds.len()
-    {
+    if eval_seeds.iter().copied().collect::<BTreeSet<_>>().len() != eval_seeds.len() {
         return Err(err(
             manifest_path,
             "provenance.eval_seeds values must be unique",

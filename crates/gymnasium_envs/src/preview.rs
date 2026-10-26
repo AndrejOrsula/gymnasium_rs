@@ -1,10 +1,9 @@
-use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, RenderMode};
-use rand::SeedableRng;
+use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, RenderMode};
+use rand::rngs::StdRng;
+use std::collections::BTreeMap;
 
-use crate::{
-    catalog::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig},
-    cleanup::{derive_seed, run_with_cleanup},
-};
+use crate::catalog::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig};
+use crate::cleanup;
 
 /// Configuration for a deterministic text preview over Rust-native environments.
 #[derive(Clone, Debug, PartialEq)]
@@ -13,7 +12,7 @@ pub struct NativeTextPreviewConfig {
     count: usize,
     seed: u64,
     focus: Option<usize>,
-    params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
+    params: BTreeMap<String, InfoValue>,
 }
 
 impl NativeTextPreviewConfig {
@@ -24,23 +23,20 @@ impl NativeTextPreviewConfig {
             count: 1,
             seed: 0,
             focus: None,
-            params: std::collections::BTreeMap::new(),
+            params: BTreeMap::new(),
         }
     }
 
     /// Construction-time parameter overrides applied to every previewed tile.
     #[must_use]
-    pub fn with_params_map(
-        mut self,
-        params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
-    ) -> Self {
+    pub fn with_params_map(mut self, params: BTreeMap<String, InfoValue>) -> Self {
         self.params = params;
         self
     }
 
     /// Construction-time parameter overrides carried by this config.
     #[must_use]
-    pub const fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue> {
+    pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
         &self.params
     }
 
@@ -164,7 +160,9 @@ impl NativeTextPreview {
         let mut spec = None;
 
         for index in 0..cfg.count() {
-            let env_seed = derive_seed(
+            use rand::SeedableRng;
+
+            let env_seed = cleanup::derive_seed(
                 cfg.seed(),
                 index,
                 "Native text preview seed overflows u64 at tile",
@@ -176,10 +174,10 @@ impl NativeTextPreview {
                     .with_params_map(cfg.params().clone()),
             )?;
             spec.get_or_insert_with(|| env.spec().clone());
-            let frame = run_with_cleanup(
+            let frame = cleanup::run_with_cleanup(
                 env,
                 |env| {
-                    let mut rng = rand::rngs::StdRng::seed_from_u64(env_seed);
+                    let mut rng = StdRng::seed_from_u64(env_seed);
                     env.reset()?;
                     let step = env.step_sampled(&mut rng)?;
                     let mut text = env.render_text()?;

@@ -2,10 +2,10 @@
 
 use gymnasium::{GymnasiumError, GymnasiumResult};
 
-use super::Swarm;
-use super::action::{ActionDomain, sample_action};
+use super::action::{self, ActionDomain};
 #[cfg(target_arch = "wasm32")]
-use super::{Simulator, action::neutral_action};
+use super::swarm::Simulator;
+use super::swarm::Swarm;
 use crate::controller;
 
 /// How a swarm chooses its actions.
@@ -24,10 +24,12 @@ pub enum Policy {
 }
 
 impl Swarm {
+    #[must_use]
     pub fn heuristic_info(&self) -> String {
         self.heuristic.info_json()
     }
 
+    #[must_use]
     pub fn heuristic_values(&self) -> &[f32] {
         self.heuristic.values()
     }
@@ -60,10 +62,12 @@ impl Swarm {
         Ok(())
     }
 
+    #[must_use]
     pub fn editable_policy_info(&self) -> String {
         self.editable.info_json().to_owned()
     }
 
+    #[must_use]
     pub fn editable_weights(&self) -> &[f32] {
         self.editable.values()
     }
@@ -129,7 +133,7 @@ impl Swarm {
             && resident.ended[lane]
         {
             // This step resets the lane and ignores its action, which must still be admissible.
-            neutral_action(domain, action);
+            action::neutral_action(domain, action);
             return Ok(&self.action);
         }
         let obs = sim
@@ -192,7 +196,7 @@ impl Swarm {
                 }
                 domain.map_pretrained(action)?;
             }
-            Policy::Random => sample_action(domain, &mut lane.rng, action),
+            Policy::Random => action::sample_action(domain, &mut lane.rng, action),
         }
         lane.flappy_features = flappy_history;
         lane.flappy_features_initialized = true;

@@ -1,10 +1,7 @@
 //! Non-materializing JSON syntax and budget scan for Arrow string payloads.
 
-use super::{arrow_limit_error, arrow_limit_location};
-use crate::dataset::{
-    DatasetLimits,
-    limits::{bump, to_u64_saturating},
-};
+use crate::dataset::DatasetLimits;
+use crate::dataset::limits;
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
 
 /// Shared JSON budget for one Arrow row. Each payload is scanned separately so
@@ -48,10 +45,10 @@ pub(super) fn scan_json_payload(
         && let Some(element_count) = root_array_elements
         && element_count > limits.max_tensor_elements()
     {
-        return Err(arrow_limit_error(
+        return Err(super::arrow_limit_error(
             DatasetLimit::TensorElements,
-            to_u64_saturating(limits.max_tensor_elements()),
-            to_u64_saturating(element_count),
+            limits::to_u64_saturating(limits.max_tensor_elements()),
+            limits::to_u64_saturating(element_count),
             batch_index,
             row_index,
         ));
@@ -60,14 +57,14 @@ pub(super) fn scan_json_payload(
     Ok(())
 }
 
-struct JsonScanner<'a> {
-    text: &'a str,
-    bytes: &'a [u8],
+struct JsonScanner<'payload> {
+    text: &'payload str,
+    bytes: &'payload [u8],
     position: usize,
-    limits: &'a DatasetLimits,
+    limits: &'payload DatasetLimits,
     batch_index: Option<usize>,
     row_index: Option<usize>,
-    column: &'a str,
+    column: &'payload str,
     elements: usize,
 }
 
@@ -158,7 +155,7 @@ impl JsonScanner<'_> {
                     } else {
                         DatasetLimit::JsonElements
                     },
-                    to_u64_saturating(if tensor_values {
+                    limits::to_u64_saturating(if tensor_values {
                         self.limits.max_tensor_elements()
                     } else {
                         self.limits.max_json_elements()
@@ -169,8 +166,8 @@ impl JsonScanner<'_> {
             if tensor_values && length > self.limits.max_tensor_elements() {
                 return Err(self.limit_error(
                     DatasetLimit::TensorElements,
-                    to_u64_saturating(self.limits.max_tensor_elements()),
-                    to_u64_saturating(length),
+                    limits::to_u64_saturating(self.limits.max_tensor_elements()),
+                    limits::to_u64_saturating(length),
                 ));
             }
             self.bump_element()?;
@@ -275,8 +272,8 @@ impl JsonScanner<'_> {
             if decoded_bytes > self.limits.max_string_bytes() {
                 return Err(self.limit_error(
                     DatasetLimit::StringBytes,
-                    to_u64_saturating(self.limits.max_string_bytes()),
-                    to_u64_saturating(decoded_bytes),
+                    limits::to_u64_saturating(self.limits.max_string_bytes()),
+                    limits::to_u64_saturating(decoded_bytes),
                 ));
             }
         }
@@ -350,11 +347,11 @@ impl JsonScanner<'_> {
     }
 
     fn bump_element(&mut self) -> GymnasiumResult<()> {
-        bump(
+        limits::bump(
             &mut self.elements,
             self.limits.max_json_elements(),
             DatasetLimit::JsonElements,
-            arrow_limit_location(self.batch_index, self.row_index),
+            super::arrow_limit_location(self.batch_index, self.row_index),
         )
     }
 
@@ -367,15 +364,15 @@ impl JsonScanner<'_> {
         if observed > limit {
             return Err(self.limit_error(
                 resource,
-                to_u64_saturating(limit),
-                to_u64_saturating(observed),
+                limits::to_u64_saturating(limit),
+                limits::to_u64_saturating(observed),
             ));
         }
         Ok(())
     }
 
     fn limit_error(&self, resource: DatasetLimit, limit: u64, observed: u64) -> GymnasiumError {
-        arrow_limit_error(resource, limit, observed, self.batch_index, self.row_index)
+        super::arrow_limit_error(resource, limit, observed, self.batch_index, self.row_index)
     }
 
     fn syntax_error(&self, message: &str) -> GymnasiumError {

@@ -8,7 +8,9 @@
 #[cfg(feature = "cubecl-cpu")]
 #[path = "resident"]
 mod cpu {
-    type Rt = cubecl::cpu::CpuRuntime;
+    use cubecl::cpu::CpuRuntime;
+
+    type Rt = CpuRuntime;
     #[path = "contract.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
     mod suite;
@@ -17,7 +19,9 @@ mod cpu {
 #[cfg(feature = "cubecl-wgpu")]
 #[path = "resident"]
 mod wgpu {
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    use cubecl::wgpu::WgpuRuntime;
+
+    type Rt = WgpuRuntime;
     #[path = "contract.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
     mod suite;

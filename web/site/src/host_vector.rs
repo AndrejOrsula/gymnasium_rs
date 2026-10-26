@@ -7,11 +7,11 @@ use gymnasium::envs::{
     Observation,
 };
 use gymnasium::{
-    Env, GymnasiumError, GymnasiumResult, IS_SUCCESS_KEY, InfoValue, ParamSchema, ResetOptions,
-    Scene, TensorLike,
+    Env, GymnasiumError, GymnasiumResult, IS_SUCCESS_KEY, Info, InfoValue, ParamSchema,
+    ResetOptions, Scene, TensorLike,
 };
 
-use crate::params::write_lanes_all_or_nothing;
+use crate::params;
 
 enum LaneEnv {
     Discrete(AnyNativeEnv),
@@ -100,6 +100,7 @@ impl HostVector {
         })
     }
 
+    #[must_use]
     pub(crate) fn observation(&self, lane: usize) -> Option<&[f32]> {
         let start = lane.checked_mul(self.width)?;
         self.observations.get(start..start + self.width)
@@ -164,8 +165,8 @@ impl HostVector {
                 "host scalar reset needs one mask and seed per lane".to_owned(),
             ));
         }
-        for (index, ((lane, reset), seed)) in self.lanes.iter_mut().zip(mask).zip(seeds).enumerate()
-        {
+        let lanes = self.lanes.iter_mut().zip(mask).zip(seeds);
+        for (index, ((lane, reset), seed)) in lanes.enumerate() {
             if !reset {
                 continue;
             }
@@ -219,7 +220,7 @@ impl HostVector {
             candidates.push(values);
         }
 
-        write_lanes_all_or_nothing(
+        params::write_lanes_all_or_nothing(
             self.lanes.as_mut_slice(),
             maps.len(),
             |_, _| Ok(()),
@@ -234,6 +235,7 @@ impl HostVector {
         Ok(())
     }
 
+    #[must_use]
     pub(crate) fn lane_params(&self, lane: usize) -> Option<&[f64]> {
         self.params.get(lane).map(Vec::as_slice)
     }
@@ -252,6 +254,7 @@ impl HostVector {
         })
     }
 
+    #[must_use]
     pub(crate) fn render_fps(&self) -> Option<u32> {
         self.lanes.first().and_then(|lane| match lane {
             LaneEnv::Discrete(env) => env.render_fps(),
@@ -279,7 +282,7 @@ fn absorb_step<E>(
     signals: &mut StepSignals,
 ) -> GymnasiumResult<Vec<f32>>
 where
-    E: Env<TensorLike = Observation, RewardType = f32, InfoType = gymnasium::Info>,
+    E: Env<TensorLike = Observation, RewardType = f32, InfoType = Info>,
 {
     let step = env.step(action)?;
     signals.rewards.push(step.reward);
@@ -293,7 +296,8 @@ where
     Ok(observation)
 }
 
-fn info_success(info: &gymnasium::Info) -> Option<bool> {
+#[must_use]
+fn info_success(info: &Info) -> Option<bool> {
     match info.get(IS_SUCCESS_KEY) {
         Some(InfoValue::Bool(value)) => Some(*value),
         _ => None,
@@ -372,7 +376,7 @@ mod tests {
 
     #[test]
     fn native_success_info_preserves_true_false_and_unknown() {
-        let mut info = gymnasium::Info::new();
+        let mut info = Info::new();
         assert_eq!(info_success(&info), None);
         info.insert(IS_SUCCESS_KEY, true);
         assert_eq!(info_success(&info), Some(true));
@@ -384,11 +388,17 @@ mod tests {
 
     #[test]
     fn later_lane_relational_refusal_rolls_back_earlier_lanes_and_trace() {
-        let catalog = NativeEnvCatalog::new().unwrap();
-        let descriptor = catalog.descriptor("rs/physics/reacher").unwrap();
-        let mut changed = HostVector::new(&descriptor, vec![Some(8), Some(9)]).unwrap();
-        let mut control = HostVector::new(&descriptor, vec![Some(8), Some(9)]).unwrap();
-        let target = changed.observation(1).unwrap();
+        let catalog = NativeEnvCatalog::new().expect("native catalog builds");
+        let descriptor = catalog
+            .descriptor("rs/physics/reacher")
+            .expect("Reacher is in the native catalog");
+        let mut changed = HostVector::new(&descriptor, vec![Some(8), Some(9)])
+            .expect("changed host vector builds");
+        let mut control = HostVector::new(&descriptor, vec![Some(8), Some(9)])
+            .expect("control host vector builds");
+        let target = changed
+            .observation(1)
+            .expect("second Reacher lane has an observation");
         let radius = f64::from(target[12]).hypot(f64::from(target[13]));
         let smaller = 0.05_f64.max(radius * 0.5);
         let maps = [
@@ -400,8 +410,12 @@ mod tests {
         assert!(changed.write_lanes(&maps).is_err());
         assert_eq!(changed.observations, before);
         assert_eq!(changed.params, params);
-        let changed_signals = changed.step_continuous(&[0.2, -0.1, -0.3, 0.4], 2).unwrap();
-        let control_signals = control.step_continuous(&[0.2, -0.1, -0.3, 0.4], 2).unwrap();
+        let changed_signals = changed
+            .step_continuous(&[0.2, -0.1, -0.3, 0.4], 2)
+            .expect("changed vector accepts the paired actions");
+        let control_signals = control
+            .step_continuous(&[0.2, -0.1, -0.3, 0.4], 2)
+            .expect("control vector accepts the paired actions");
         assert_eq!(changed_signals.rewards, control_signals.rewards);
         assert_eq!(changed_signals.terminated, control_signals.terminated);
         assert_eq!(changed_signals.truncated, control_signals.truncated);

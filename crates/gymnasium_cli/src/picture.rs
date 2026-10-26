@@ -12,6 +12,7 @@ use crate::args::{ViewColor, ViewPixels};
 #[cfg(any(feature = "dataset", feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
 pub(crate) const SCENE_RASTER_HEIGHT: usize = 400;
 
+#[must_use]
 pub(crate) const fn pixel_mode(value: Option<ViewPixels>) -> PixelMode {
     let Some(value) = value else {
         return PixelMode::Auto;
@@ -26,6 +27,7 @@ pub(crate) const fn pixel_mode(value: Option<ViewPixels>) -> PixelMode {
 
 /// Automatic colour is detected only for interactive runs, so headless output stays
 /// deterministic.
+#[must_use]
 pub(crate) fn color_mode(value: Option<ViewColor>, interactive: bool) -> ColorMode {
     match value.unwrap_or_default() {
         ViewColor::Auto if interactive => ColorMode::detect(),
@@ -103,7 +105,7 @@ mod tests {
                 primitives: Vec::new(),
                 aspect_ratio,
             })
-            .unwrap() else {
+            .expect("valid scene must rasterize") else {
                 panic!("rasterized scenes are RGB frames");
             };
             (width, height)

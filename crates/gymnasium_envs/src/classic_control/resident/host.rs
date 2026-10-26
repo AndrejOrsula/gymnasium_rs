@@ -15,7 +15,7 @@ use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumError, G
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::runtime::catch_provider_panic;
+use super::runtime;
 
 #[cfg(test)]
 thread_local! {
@@ -75,7 +75,7 @@ pub(crate) fn read_device_values<R: CubeClBackend, T: CubeElement>(
 ) -> GymnasiumResult<Vec<T>> {
     let expected_bytes = expected_byte_len::<T>(expected_len, label)?;
     record_provider_read();
-    catch_provider_panic(label, || {
+    runtime::catch_provider_panic(label, || {
         let bytes = client
             .read_one(handle)
             .map_err(|error| provider_read_error::<R, _>(label, error))?;
@@ -86,19 +86,19 @@ pub(crate) fn read_device_values<R: CubeClBackend, T: CubeElement>(
 
 /// One handle of a [`read_device_bytes_batch`] call: the values it must hold and the label its
 /// own errors carry.
-pub(crate) struct DeviceRead<'a> {
+pub(crate) struct DeviceRead<'label> {
     handle: Handle,
     expected_bytes: usize,
-    label: &'a str,
+    label: &'label str,
 }
 
-impl<'a> DeviceRead<'a> {
+impl<'label> DeviceRead<'label> {
     /// Request `expected_len` values of `T` from `handle`. The byte count is checked here exactly
     /// as [`read_device_values`] checks it, so an overflowing request never reaches the provider.
     pub(crate) fn new<T: CubeElement>(
         handle: Handle,
         expected_len: usize,
-        label: &'a str,
+        label: &'label str,
     ) -> GymnasiumResult<Self> {
         Ok(Self {
             handle,
@@ -125,7 +125,7 @@ pub(crate) fn read_device_bytes_batch<R: CubeClBackend>(
         return Ok(Vec::new());
     }
     record_provider_read();
-    catch_provider_panic(label, || {
+    runtime::catch_provider_panic(label, || {
         let (handles, extents): (Vec<_>, Vec<_>) = reads
             .into_iter()
             .map(|read| (read.handle, (read.expected_bytes, read.label)))
@@ -238,7 +238,8 @@ where
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.as_mut().get_mut();
-        let result = catch_provider_panic(this.operation, || Ok(this.pending.as_mut().poll(cx)));
+        let result =
+            runtime::catch_provider_panic(this.operation, || Ok(this.pending.as_mut().poll(cx)));
         match result {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(Ok(values))) => Poll::Ready(Ok(values)),
@@ -273,7 +274,7 @@ where
             .as_mut()
             .expect("polled a completed resident read drain");
 
-        let result = catch_provider_panic("detached resident read drain", || {
+        let result = runtime::catch_provider_panic("detached resident read drain", || {
             Ok(future.as_mut().poll(cx))
         });
 
@@ -355,11 +356,9 @@ pub(crate) fn read_lease_f32<R: CubeClBackend>(
     label: &str,
 ) -> GymnasiumResult<Vec<f32>> {
     buffer.expect(expected_shape, DeviceDType::F32, expected_device)?;
-    let expected_len =
-        super::runtime::validate_host_shape(expected_shape, DeviceDType::F32, label)?;
-    let client = catch_provider_panic(label, || {
-        Ok(super::runtime::runtime_client::<R>(expected_device))
-    })?;
+    let expected_len = runtime::validate_host_shape(expected_shape, DeviceDType::F32, label)?;
+    let client =
+        runtime::catch_provider_panic(label, || Ok(runtime::runtime_client::<R>(expected_device)))?;
     read_device_values::<R, f32>(&client, buffer.as_handle().clone(), expected_len, label)
 }
 

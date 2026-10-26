@@ -1,7 +1,9 @@
 //! Portable rendering for packed RGB environment frames.
 
 use gymnasium::RenderFrame;
-use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::widgets::Widget;
 use thiserror::Error;
 
 /// A validated, borrowed RGB frame rendered with terminal half blocks.
@@ -12,20 +14,20 @@ use thiserror::Error;
 /// the target buffer, visible cells crop the full requested resize instead of
 /// rescaling the source into the intersection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FrameWidget<'a> {
-    data: &'a [u8],
+pub struct FrameWidget<'frame> {
+    data: &'frame [u8],
     width: u32,
     height: u32,
 }
 
-impl<'a> FrameWidget<'a> {
+impl<'frame> FrameWidget<'frame> {
     /// Validates and borrows an RGB render frame.
     ///
     /// # Errors
     ///
     /// Returns an error for non-RGB variants, zero or unsupported dimensions,
     /// dimension arithmetic overflow, or an incorrect packed byte length.
-    pub fn try_new(frame: &'a RenderFrame) -> Result<Self, FrameWidgetError> {
+    pub fn try_new(frame: &'frame RenderFrame) -> Result<Self, FrameWidgetError> {
         let (data, width, height) = match frame {
             RenderFrame::RgbArray {
                 data,
@@ -89,7 +91,7 @@ impl<'a> FrameWidget<'a> {
 
     /// Returns the validated packed RGB bytes.
     #[cfg(feature = "graphics")]
-    pub(crate) const fn data(&self) -> &'a [u8] {
+    pub(crate) const fn data(&self) -> &'frame [u8] {
         self.data
     }
 
@@ -125,6 +127,7 @@ pub(crate) fn nearest_source_index(target: u32, target_len: u32, source_len: u32
 }
 
 /// Validation failure while constructing a [`FrameWidget`].
+#[must_use]
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum FrameWidgetError {

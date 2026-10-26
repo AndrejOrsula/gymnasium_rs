@@ -4,24 +4,23 @@
 //! ([`run_interactive_view`]), and the deterministic headless grid renderer
 //! ([`render_headless_view`]).
 
-use std::{num::NonZeroU32, time::Duration};
+use std::num::NonZeroU32;
+use std::time::Duration;
 
-use gymnasium_tui::{
-    EnvTile, HeadlessTextTile, render_text_grid,
-    rendering::{Buffer, Rect},
-    runner::{RunnerConfig, RunnerMode, RunnerState, TerminalApp},
-};
+use gymnasium::RenderMode;
+use gymnasium::envs::NativeEnvCatalog;
+use gymnasium_tui::rendering::{Buffer, Rect};
+use gymnasium_tui::runner::{RunnerConfig, RunnerMode, RunnerState, TerminalApp};
+use gymnasium_tui::{EnvTile, HeadlessTextTile};
 
 use super::ViewState;
 use super::scalar::ScalarLiveApp;
-use super::support::{Presentation, tile_title};
+use super::support::{self, Presentation};
 use super::vector::VectorLiveApp;
-use crate::picture::{color_mode, pixel_mode};
-use crate::{
-    CliError, CliResult,
-    formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines},
-    run_terminal_app,
-};
+use crate::args::ViewRender;
+use crate::formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines};
+use crate::picture;
+use crate::{CliError, CliResult};
 
 /// Both variants are boxed: each live model owns per-tile or per-lane state whose size is
 /// unrelated to the other's, so keeping the dispatch enum one pointer wide means neither model
@@ -32,8 +31,8 @@ enum LiveViewApp {
 }
 
 impl LiveViewApp {
-    fn new(
-        catalog: &gymnasium::envs::NativeEnvCatalog,
+    fn try_new(
+        catalog: &NativeEnvCatalog,
         state: &ViewState,
         vector: bool,
         fallback_fps: NonZeroU32,
@@ -72,15 +71,15 @@ impl LiveViewApp {
 fn view_presentation(state: &ViewState, interactive: bool) -> Presentation {
     Presentation {
         render: render_mode(state.render.unwrap_or_default()),
-        pixels: pixel_mode(state.pixels),
-        color: color_mode(state.color, interactive),
+        pixels: picture::pixel_mode(state.pixels),
+        color: picture::color_mode(state.color, interactive),
     }
 }
 
-fn render_mode(mode: crate::args::ViewRender) -> gymnasium::RenderMode {
+fn render_mode(mode: ViewRender) -> RenderMode {
     match mode {
-        crate::args::ViewRender::Scene => gymnasium::RenderMode::Scene,
-        crate::args::ViewRender::Rgb => gymnasium::RenderMode::Image,
+        ViewRender::Scene => RenderMode::Scene,
+        ViewRender::Rgb => RenderMode::Image,
     }
 }
 
@@ -145,7 +144,7 @@ impl TerminalApp for LiveViewApp {
 }
 
 pub(super) fn render_headless_view(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
+    catalog: &NativeEnvCatalog,
     state: &ViewState,
     width: u16,
     height: u16,
@@ -172,11 +171,11 @@ pub(super) fn render_headless_view(
         .zip(&escaped)
         .map(|(frame, (title, text))| HeadlessTextTile::new(title, text).focused(frame.focused()))
         .collect::<Vec<_>>();
-    Ok(render_text_grid(&tiles, width, height))
+    Ok(gymnasium_tui::render_text_grid(&tiles, width, height))
 }
 
 fn render_configured_headless_view(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
+    catalog: &NativeEnvCatalog,
     state: &ViewState,
     width: u16,
     height: u16,
@@ -185,7 +184,7 @@ fn render_configured_headless_view(
     let mut titles = Vec::with_capacity(state.count);
     let mut visuals = Vec::with_capacity(state.count);
     for index in 0..state.count {
-        let seed = super::support::tile_seed(state.seed, index)?;
+        let seed = support::tile_seed(state.seed, index)?;
         let env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(&state.env_id)
                 .with_seed(seed)
@@ -203,7 +202,7 @@ fn render_configured_headless_view(
             },
             gymnasium::envs::AnyNativeFamilyEnv::close,
         )?;
-        titles.push(tile_title(&state.env_id, index));
+        titles.push(support::tile_title(&state.env_id, index));
         visuals.push(visual);
     }
     let tiles = titles
@@ -223,17 +222,17 @@ fn render_configured_headless_view(
 }
 
 pub(super) fn run_interactive_view(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
+    catalog: &NativeEnvCatalog,
     state: &ViewState,
     vector: bool,
     fallback_fps: NonZeroU32,
 ) -> CliResult<()> {
-    run_terminal_app(
+    crate::run_terminal_app(
         RunnerConfig {
             focus: state.focus,
             ..RunnerConfig::default()
         },
-        || LiveViewApp::new(catalog, state, vector, fallback_fps),
+        || LiveViewApp::try_new(catalog, state, vector, fallback_fps),
     )
 }
 
@@ -247,7 +246,7 @@ pub(super) fn run_resident_view<R: gymnasium::backend::CubeClBackend>(
     app: super::resident::ResidentLiveApp<R>,
     focus: usize,
 ) -> CliResult<()> {
-    run_terminal_app(
+    crate::run_terminal_app(
         RunnerConfig {
             focus,
             ..RunnerConfig::default()

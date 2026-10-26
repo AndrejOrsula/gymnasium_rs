@@ -182,6 +182,7 @@ pub(super) fn prepare(env: &str, values: &[f32]) -> Option<Prepared> {
 }
 
 /// Write one action for a validated parameter vector. False leaves `action` empty.
+#[must_use]
 pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
     let Some(prepared) = prepare(env, values) else {
         action.clear();
@@ -191,6 +192,7 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
 }
 
 /// Write an action using a precomputed plan. No planning or allocation occurs here.
+#[must_use]
 pub(super) fn act_prepared(
     env: &str,
     obs: &[f32],
@@ -659,12 +661,10 @@ fn blackjack_action(sum: u8, upcard: u8, usable_ace: bool, values: &[f32]) -> us
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gymnasium::{
-        Env,
-        envs::{
-            FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, GridWorldConfig, GridWorldEnv,
-            GridWorldParams,
-        },
+    use gymnasium::Env;
+    use gymnasium::envs::{
+        FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, GridWorldConfig, GridWorldEnv,
+        GridWorldParams,
     };
 
     fn one_hot(position: usize) -> [f32; 16] {
@@ -702,7 +702,8 @@ mod tests {
             if matches!(tile, b'H' | b'G') {
                 continue;
             }
-            let action = choose("frozenlake", &one_hot(start), &lake_values).unwrap();
+            let action = choose("frozenlake", &one_hot(start), &lake_values)
+                .expect("valid FrozenLake observation has an action");
             let next = lake_move(start, action);
             assert_ne!(LAKE_CELLS[next], b'H', "FrozenLake {start} -> {next}");
         }
@@ -712,7 +713,8 @@ mod tests {
             if matches!(tile, b'#' | b'H' | b'G') {
                 continue;
             }
-            let action = choose("gridworld", &grid_observation(start), &grid_values).unwrap();
+            let action = choose("gridworld", &grid_observation(start), &grid_values)
+                .expect("valid GridWorld observation has an action");
             let next = grid_move(start, action);
             assert_ne!(GRID_CELLS[next], b'#', "GridWorld {start} -> {next}");
             assert_ne!(GRID_CELLS[next], b'H', "GridWorld {start} -> {next}");
@@ -722,20 +724,34 @@ mod tests {
     #[test]
     fn frozen_lake_default_slip_has_seeded_goal_reaches() {
         let mut reached_goal = 0;
-        let prepared = prepare("frozenlake", &[2.0 / 3.0, 0.99]).unwrap();
+        let prepared = prepare("frozenlake", &[2.0 / 3.0, 0.99])
+            .expect("default FrozenLake settings prepare a plan");
         for seed in 0..1024 {
             let mut lake = FrozenLakeEnv::new(FrozenLakeConfig {
                 seed: Some(seed),
                 params: FrozenLakeParams::default(),
                 ..Default::default()
             })
-            .unwrap();
-            let mut observation = lake.reset().unwrap().observation;
+            .expect("seeded FrozenLake construction succeeds");
+            let mut observation = lake
+                .reset()
+                .expect("seeded FrozenLake reset succeeds")
+                .observation;
             for _ in 0..100 {
-                let action =
-                    choose_prepared("frozenlake", observation.as_slice().unwrap(), &prepared)
-                        .expect("valid native FrozenLake observation");
-                let step = lake.step(FrozenLakeEnv::action(action).unwrap()).unwrap();
+                let action = choose_prepared(
+                    "frozenlake",
+                    observation
+                        .as_slice()
+                        .expect("FrozenLake observation is contiguous"),
+                    &prepared,
+                )
+                .expect("valid native FrozenLake observation");
+                let step = lake
+                    .step(
+                        FrozenLakeEnv::action(action)
+                            .expect("chosen FrozenLake action is in range"),
+                    )
+                    .expect("seeded FrozenLake step succeeds");
                 observation = step.observation;
                 if step.terminated {
                     if encoded_one(step.reward) {
@@ -757,13 +773,24 @@ mod tests {
             params: GridWorldParams::default(),
             ..Default::default()
         })
-        .unwrap();
-        let prepared = prepare("gridworld", &[0.0, 8.0]).unwrap();
-        let mut observation = world.reset().unwrap().observation;
+        .expect("construct the default GridWorld");
+        let prepared =
+            prepare("gridworld", &[0.0, 8.0]).expect("default GridWorld settings prepare a plan");
+        let mut observation = world
+            .reset()
+            .expect("reset the default GridWorld")
+            .observation;
         for _ in 0..100 {
-            let action = choose_prepared("gridworld", observation.as_slice().unwrap(), &prepared)
-                .expect("valid native GridWorld observation");
-            let step = world.step(GridWorldEnv::action(action).unwrap()).unwrap();
+            let action = choose_prepared(
+                "gridworld",
+                observation
+                    .as_slice()
+                    .expect("GridWorld observation is contiguous"),
+                &prepared,
+            )
+            .expect("valid native GridWorld observation");
+            let action = GridWorldEnv::action(action).expect("chosen GridWorld action is valid");
+            let step = world.step(action).expect("default GridWorld step succeeds");
             observation = step.observation;
             if step.terminated {
                 assert!(encoded_one(step.reward));
@@ -780,7 +807,7 @@ mod tests {
         let mut picked_up = false;
         let mut delivered = false;
         for _ in 0..80 {
-            let action = choose("taxi", &state, &values).unwrap();
+            let action = choose("taxi", &state, &values).expect("valid Taxi state has an action");
             let (row, col, passenger, destination) = (
                 state[0] as usize,
                 state[1] as usize,
@@ -817,7 +844,7 @@ mod tests {
 
     #[test]
     fn taxi_policy_delivers_from_every_valid_native_state() {
-        let prepared = prepare("taxi", &[1.0]).unwrap();
+        let prepared = prepare("taxi", &[1.0]).expect("default Taxi settings prepare a plan");
         for start_row in 0..5 {
             for start_col in 0..5 {
                 for start_passenger in 0..5 {
@@ -831,7 +858,8 @@ mod tests {
                         let mut picked_up = start_passenger == 4;
                         let mut delivered = false;
                         for _ in 0..80 {
-                            let action = choose_prepared("taxi", &state, &prepared).unwrap();
+                            let action = choose_prepared("taxi", &state, &prepared)
+                                .expect("valid Taxi state has an action");
                             let (row, col, passenger, destination) = (
                                 state[0] as usize,
                                 state[1] as usize,
@@ -911,8 +939,10 @@ mod tests {
             choose("cliffwalking", &[8.0], &[0.0]),
             choose("cliffwalking", &[8.0], &[-0.8])
         );
-        let lake_no_slip = prepare("frozenlake", &[0.0, 0.99]).unwrap();
-        let lake_default_slip = prepare("frozenlake", &[2.0 / 3.0, 0.99]).unwrap();
+        let lake_no_slip = prepare("frozenlake", &[0.0, 0.99])
+            .expect("no-slip FrozenLake settings prepare a plan");
+        let lake_default_slip = prepare("frozenlake", &[2.0 / 3.0, 0.99])
+            .expect("default-slip FrozenLake settings prepare a plan");
         assert!(
             (0..16)
                 .filter(|&cell| !matches!(LAKE_CELLS[cell], b'H' | b'G'))
@@ -921,8 +951,10 @@ mod tests {
                         != choose_prepared("frozenlake", &one_hot(cell), &lake_default_slip)
                 )
         );
-        let lake_low_discount = prepare("frozenlake", &[2.0 / 3.0, 0.8]).unwrap();
-        let lake_full_discount = prepare("frozenlake", &[2.0 / 3.0, 1.0]).unwrap();
+        let lake_low_discount = prepare("frozenlake", &[2.0 / 3.0, 0.8])
+            .expect("low-discount FrozenLake settings prepare a plan");
+        let lake_full_discount = prepare("frozenlake", &[2.0 / 3.0, 1.0])
+            .expect("full-discount FrozenLake settings prepare a plan");
         assert!(
             (0..16)
                 .filter(|&cell| !matches!(LAKE_CELLS[cell], b'H' | b'G'))
@@ -931,8 +963,10 @@ mod tests {
                         != choose_prepared("frozenlake", &one_hot(cell), &lake_full_discount)
                 )
         );
-        let grid_no_slip = prepare("gridworld", &[0.0, 8.0]).unwrap();
-        let grid_full_slip = prepare("gridworld", &[1.0, 8.0]).unwrap();
+        let grid_no_slip =
+            prepare("gridworld", &[0.0, 8.0]).expect("no-slip GridWorld settings prepare a plan");
+        let grid_full_slip =
+            prepare("gridworld", &[1.0, 8.0]).expect("full-slip GridWorld settings prepare a plan");
         assert!(
             (0..25)
                 .filter(|&cell| !matches!(GRID_CELLS[cell], b'#' | b'H' | b'G'))
@@ -941,8 +975,10 @@ mod tests {
                         != choose_prepared("gridworld", &grid_observation(cell), &grid_full_slip)
                 )
         );
-        let grid_no_hazard_cost = prepare("gridworld", &[0.0, 0.0]).unwrap();
-        let grid_high_hazard_cost = prepare("gridworld", &[0.0, 20.0]).unwrap();
+        let grid_no_hazard_cost = prepare("gridworld", &[0.0, 0.0])
+            .expect("zero-hazard-cost GridWorld settings prepare a plan");
+        let grid_high_hazard_cost = prepare("gridworld", &[0.0, 20.0])
+            .expect("high-hazard-cost GridWorld settings prepare a plan");
         assert!(
             (0..25)
                 .filter(|&cell| !matches!(GRID_CELLS[cell], b'#' | b'H' | b'G'))
@@ -975,7 +1011,7 @@ mod tests {
             ("gridworld", &grid_observation(7), &[0.2, 8.0]),
         ];
         for (env, observation, values) in cases {
-            let prepared = prepare(env, values).unwrap();
+            let prepared = prepare(env, values).expect("valid parameters prepare a policy table");
             let mut fresh = Vec::new();
             let mut cached = Vec::new();
             assert!(act(env, observation, values, &mut fresh));

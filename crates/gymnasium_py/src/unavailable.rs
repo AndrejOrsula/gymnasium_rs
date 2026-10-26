@@ -75,7 +75,7 @@ impl NativeEnv {
     pub(crate) fn reset_py_with(
         &mut self,
         _py: Python<'_>,
-        _request: &ResetRequest,
+        _request: ResetRequest,
     ) -> PyResult<Py<PyAny>> {
         Err(envs_unavailable_error())
     }
@@ -105,7 +105,7 @@ pub(crate) fn make_native_env(
     _env_id: &str,
     _seed: Option<u64>,
     _render_mode: RenderMode,
-    _params: &BTreeMap<String, InfoValue>,
+    _params: BTreeMap<String, InfoValue>,
     _time_limit: bool,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     Err(envs_unavailable_error())

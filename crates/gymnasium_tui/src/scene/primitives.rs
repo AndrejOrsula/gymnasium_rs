@@ -12,9 +12,9 @@ use super::color::scene_color;
 use super::raster::{RasterSpace, RasterTransform, raster_polygon, raster_rect};
 
 /// Orphan-safe adapter between gymnasium primitives and Ratatui's canvas.
-pub(super) struct SceneShape<'a> {
-    pub(super) primitive: &'a Primitive,
-    pub(super) options: &'a SceneOptions,
+pub(super) struct SceneShape<'scene_inputs> {
+    pub(super) primitive: &'scene_inputs Primitive,
+    pub(super) options: &'scene_inputs SceneOptions,
     pub(super) raster: RasterTransform,
 }
 
@@ -261,6 +261,7 @@ fn clip_line_segment(
     }
 }
 
+#[must_use]
 pub(super) fn letterboxed_area(area: Rect, aspect_ratio: f32) -> Rect {
     if area.is_empty() {
         return area;

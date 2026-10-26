@@ -3,11 +3,11 @@
 use super::Rt;
 use cubecl::prelude::*;
 use cubecl_runtime::runtime::Runtime;
-use gymnasium_core::MutationDisposition;
-use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
+use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult, MutationDisposition};
 use gymnasium_envs::{
-    ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentMountainCar,
-    ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv, ResidentPointMass,
+    DeviceStep, ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy,
+    ResidentMountainCar, ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv,
+    ResidentPointMass,
 };
 
 type Dev = <Rt as Runtime>::Device;
@@ -64,10 +64,7 @@ fn read_u32(lease: GymnasiumResult<Lease>) -> Vec<u32> {
     .to_vec()
 }
 
-fn assert_steps_match(
-    checked: &gymnasium_envs::DeviceStep<Rt>,
-    unchecked: &gymnasium_envs::DeviceStep<Rt>,
-) {
+fn assert_steps_match(checked: &DeviceStep<Rt>, unchecked: &DeviceStep<Rt>) {
     assert_eq!(
         read_f32(checked.reward_buffer()),
         read_f32(unchecked.reward_buffer())
@@ -92,15 +89,19 @@ fn assert_steps_match(
 
 #[test]
 fn resident_unchecked_valid_steps_match_checked_for_all_families() {
+    use gymnasium_envs::ResidentDiscreteEnv;
+
     let n = 2;
 
     let mut checked = CartPole::new(n, 71);
     let mut unchecked = CartPole::new(n, 71);
     checked.reset_device();
     unchecked.reset_device();
-    let checked_step = checked
-        .step_device(u32_action(&[1, 0], vec![n]))
-        .expect("checked CartPole step");
+    let checked_step = <CartPole as ResidentDiscreteEnv<Rt>>::step_device(
+        &mut checked,
+        u32_action(&[1, 0], vec![n]),
+    )
+    .expect("checked CartPole step");
     // SAFETY: the action is a default-device, contiguous `[N]` u32 lease containing only 0/1.
     let unchecked_step = unsafe {
         unchecked
@@ -111,36 +112,43 @@ fn resident_unchecked_valid_steps_match_checked_for_all_families() {
 
     let mut checked = DiscreteMountainCar::new(n, 76);
     let mut unchecked = DiscreteMountainCar::new(n, 76);
-    checked.try_reset_device().unwrap();
-    unchecked.try_reset_device().unwrap();
-    let checked_step =
-        <DiscreteMountainCar as gymnasium_envs::ResidentDiscreteEnv<Rt>>::step_device(
-            &mut checked,
-            u32_action(&[2, 0], vec![n]),
-        )
-        .unwrap();
+    checked
+        .try_reset_device()
+        .expect("device reset must succeed");
+    unchecked
+        .try_reset_device()
+        .expect("device reset must succeed");
+    let checked_step = <DiscreteMountainCar as ResidentDiscreteEnv<Rt>>::step_device(
+        &mut checked,
+        u32_action(&[2, 0], vec![n]),
+    )
+    .expect("device step must succeed");
     // SAFETY: default-device contiguous [N] u32 values in [0, 3).
     let unchecked_step = unsafe {
         unchecked
             .step_device_unchecked(u32_action(&[2, 0], vec![n]))
-            .unwrap()
+            .expect("step device unchecked result must succeed")
     };
     assert_steps_match(&checked_step, &unchecked_step);
 
     let mut checked = Acrobot::new(n, 77);
     let mut unchecked = Acrobot::new(n, 77);
-    checked.try_reset_device().unwrap();
-    unchecked.try_reset_device().unwrap();
-    let checked_step = <Acrobot as gymnasium_envs::ResidentDiscreteEnv<Rt>>::step_device(
+    checked
+        .try_reset_device()
+        .expect("device reset must succeed");
+    unchecked
+        .try_reset_device()
+        .expect("device reset must succeed");
+    let checked_step = <Acrobot as ResidentDiscreteEnv<Rt>>::step_device(
         &mut checked,
         u32_action(&[2, 0], vec![n]),
     )
-    .unwrap();
+    .expect("device step must succeed");
     // SAFETY: default-device contiguous [N] u32 values in [0, 3).
     let unchecked_step = unsafe {
         unchecked
             .step_device_unchecked(u32_action(&[2, 0], vec![n]))
-            .unwrap()
+            .expect("step device unchecked result must succeed")
     };
     assert_steps_match(&checked_step, &unchecked_step);
 

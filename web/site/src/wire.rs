@@ -88,6 +88,7 @@ fn json_number(out: &mut String, value: f64) {
 }
 
 /// The published parameter schema as JSON for the page's controls.
+#[must_use]
 pub fn schema_json(schema: ParamSchema) -> String {
     let mut out = String::from("[");
     for (index, field) in schema.fields().iter().enumerate() {
@@ -128,7 +129,8 @@ mod tests {
     #[test]
     fn schema_json_is_well_formed_for_every_environment() {
         for (short, _) in ENVIRONMENTS {
-            let swarm = Swarm::new(short, 1, 0).unwrap();
+            let swarm = Swarm::new(short, 1, 0)
+                .expect("listed environment should construct for schema serialization");
             let json = schema_json(swarm.schema());
             assert!(json.starts_with('[') && json.ends_with(']'), "{json}");
             assert_eq!(

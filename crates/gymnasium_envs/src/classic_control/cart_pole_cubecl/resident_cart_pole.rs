@@ -7,9 +7,11 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
+    MutationDisposition, Scene,
 };
 
 use super::super::cart_pole_params::CartPoleParams;
+use super::super::resident;
 #[cfg(test)]
 use super::super::resident::ResidentFailureStage;
 use super::super::resident::family::{
@@ -17,8 +19,7 @@ use super::super::resident::family::{
 };
 use super::super::resident::{
     ActionValidationSpec, DeviceRead, DeviceStep, ResidentCore, ResidentDiscreteEnv,
-    ResidentPixelEnv, ResidentSceneEnv, catch_provider_panic, launch_dims, read_device_bytes_batch,
-    read_device_values, validate_host_discrete_action_rows,
+    ResidentPixelEnv, ResidentSceneEnv,
 };
 use super::kernels::{CARTPOLE_CUBE_BLOCK, cartpole_autoreset_step, pack_obs, render_pixels};
 
@@ -31,7 +32,7 @@ const _: () = assert!(CARTPOLE_CUBE_BLOCK == RESIDENT_CUBE_BLOCK);
 /// The lane's own parameters set the drawing ranges, so a lane retargeted to a longer pole or a
 /// wider track is drawn with one, exactly as the host environment's `render()` is.
 impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
-    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "CartPole scene state")?;
         #[allow(
             unknown_lints,
@@ -123,7 +124,8 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// Default [`Self::rollout_chunk_steps`]: 256 steps per readback, which retains at most
     /// `256 · 28 · N` bytes of rollout buffers (packed state, termination, reward and episode
     /// start) on the device.
-    pub const DEFAULT_ROLLOUT_CHUNK_STEPS: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+    pub const DEFAULT_ROLLOUT_CHUNK_STEPS: NonZeroUsize =
+        NonZeroUsize::new(256).expect("default rollout chunk length is non-zero");
 
     /// Build a resident CartPole for `num_envs` lanes with RNG `seed`. All lanes start
     /// "done", so the first [`Self::reset`] draws a fresh on-device init state per lane.
@@ -132,6 +134,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use = "retain the resident environment for subsequent operations"]
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident CartPole configuration: {error}"))
@@ -179,6 +182,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     }
 
     /// device selector used by this environment.
+    #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
@@ -252,11 +256,13 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     }
 
     /// Number of parallel lanes.
+    #[must_use]
     pub fn num_envs(&self) -> usize {
         self.core.num_envs
     }
 
     /// Steps [`Self::step_k`] launches between readbacks.
+    #[must_use]
     pub const fn rollout_chunk_steps(&self) -> NonZeroUsize {
         self.rollout_chunk_steps
     }
@@ -275,7 +281,8 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
-    pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
+    #[must_use]
+    pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
     }
 
@@ -353,27 +360,36 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     pub fn try_reset(&mut self) -> GymnasiumResult<Vec<[f32; 4]>> {
         self.try_reset_device()?;
-        let s = catch_provider_panic("CartPole reset observation readback", || {
-            let client = self.core.client();
-            read_device_values::<R, f32>(
-                &client,
-                self.core.state.clone(),
-                self.core.num_envs * Self::OBS_DIM,
-                "CartPole reset observation",
-            )
-        })
-        .map_err(|source| {
-            self.core
-                .poisoned_failure(EnvironmentOperation::Reset, source)
-        })?;
+        let state_values =
+            resident::catch_provider_panic("CartPole reset observation readback", || {
+                let client = self.core.client();
+                resident::read_device_values::<R, f32>(
+                    &client,
+                    self.core.state.clone(),
+                    self.core.num_envs * Self::OBS_DIM,
+                    "CartPole reset observation",
+                )
+            })
+            .map_err(|source| {
+                self.core
+                    .poisoned_failure(EnvironmentOperation::Reset, source)
+            })?;
         let d = Self::OBS_DIM;
         Ok((0..self.core.num_envs)
-            .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
+            .map(|i| {
+                [
+                    state_values[i * d],
+                    state_values[i * d + 1],
+                    state_values[i * d + 2],
+                    state_values[i * d + 3],
+                ]
+            })
             .collect())
     }
 
     /// Compatibility reset convenience. Use [`Self::try_reset`] for a typed provider error; an
     /// empty vector means reset or its observation readback failed.
+    #[must_use = "consume reset observations or use reset_device when only the side effect is needed"]
     pub fn reset(&mut self) -> Vec<[f32; 4]> {
         self.try_reset().unwrap_or_default()
     }
@@ -416,7 +432,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn step_k(&mut self, actions: &[Vec<u32>]) -> GymnasiumResult<ResidentRollout> {
         self.core.ensure_ready(EnvironmentOperation::Step)?;
-        validate_host_discrete_action_rows(
+        resident::validate_host_discrete_action_rows(
             actions,
             self.core.num_envs,
             Self::N_ACTIONS,
@@ -445,7 +461,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
                 // is the sole owner, so this clone makes later launches write another buffer.
                 handles.push((self.core.state.clone(), step));
             }
-            let result = catch_provider_panic("CartPole rollout readback", || {
+            let result = resident::catch_provider_panic("CartPole rollout readback", || {
                 self.read_rollout_chunk(handles, &mut rollout)
             });
             if let Err(source) = result {
@@ -496,25 +512,40 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
                 "CartPole rollout first",
             )?);
         }
-        let bytes = read_device_bytes_batch::<R>(&client, reads, "CartPole rollout")?;
-        for [s, term, rew, fst] in bytes.as_chunks::<READS_PER_STEP>().0 {
-            // `s` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
-            let s = f32::from_bytes(s);
+        let bytes = resident::read_device_bytes_batch::<R>(&client, reads, "CartPole rollout")?;
+        for [state_bytes, termination_bytes, reward_bytes, first_bytes] in
+            bytes.as_chunks::<READS_PER_STEP>().0
+        {
+            // State bytes are packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
+            let state_values = f32::from_bytes(state_bytes);
             rollout.observations.push(
                 (0..n)
-                    .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
+                    .map(|i| {
+                        [
+                            state_values[i * d],
+                            state_values[i * d + 1],
+                            state_values[i * d + 2],
+                            state_values[i * d + 3],
+                        ]
+                    })
                     .collect(),
             );
-            rollout.rewards.push(f32::from_bytes(rew).to_vec());
-            rollout
-                .terminated
-                .push(u32::from_bytes(term).iter().map(|&t| t == 1).collect());
+            rollout.rewards.push(f32::from_bytes(reward_bytes).to_vec());
+            rollout.terminated.push(
+                u32::from_bytes(termination_bytes)
+                    .iter()
+                    .map(|&t| t == 1)
+                    .collect(),
+            );
             // Bare CartPole has no time-limit signal. Synthesize its contractually false
             // truncation row instead of reading the immutable zero device buffer back.
             rollout.truncated.push(vec![false; n]);
-            rollout
-                .first
-                .push(u32::from_bytes(fst).iter().map(|&f| f == 1).collect());
+            rollout.first.push(
+                u32::from_bytes(first_bytes)
+                    .iter()
+                    .map(|&f| f == 1)
+                    .collect(),
+            );
         }
         Ok(())
     }
@@ -645,7 +676,7 @@ fn launch_render<R: CubeClBackend>(
     } else {
         rows * ResidentCartPole::<R>::RENDER_W
     };
-    let (cubes, dim) = launch_dims(client, units as u32, RESIDENT_CUBE_BLOCK);
+    let (cubes, dim) = resident::launch_dims(client, units as u32, RESIDENT_CUBE_BLOCK);
     render_pixels::launch(client, cubes, dim, state, params, out, row_per_unit);
 }
 

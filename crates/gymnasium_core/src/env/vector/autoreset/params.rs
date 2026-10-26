@@ -1,11 +1,13 @@
 //! Per-lane parameter doors.
 
-use super::{SyncVectorEnv, refuse, vector_operation_error};
+use super::{SyncVectorEnv, vector_operation_error};
 use crate::env::Env;
+use crate::utils::error::catch_provider_call;
 use crate::{
-    EnvParams, EnvironmentOperation, GymnasiumError, Result, VectorOperation,
-    utils::error::catch_provider_call,
+    EnvParams, EnvironmentOperation, GymnasiumError, InfoValue, ParameterizedEnv, Result,
+    VectorOperation,
 };
+use std::collections::BTreeMap;
 
 /// Per-lane parameter doors.
 ///
@@ -16,7 +18,7 @@ use crate::{
 /// other lanes' trajectories untouched. That is what a level-design or curriculum loop needs
 /// while the batch keeps stepping, and it is why these writes touch no worker state, no space,
 /// and no random number generator.
-impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
+impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
     /// The parameters of one lane.
     ///
     /// # Errors
@@ -49,7 +51,7 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
 
     fn preflight_params(&self, worker_index: usize, candidate: &E::Params) -> Result<()> {
         let env = self.envs.get(worker_index).ok_or_else(|| {
-            refuse(
+            super::refuse(
                 VectorOperation::SetParams,
                 Some(worker_index),
                 GymnasiumError::ValueError(format!(
@@ -61,7 +63,7 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
         catch_provider_call(EnvironmentOperation::SetParams, || {
             env.validate_params(candidate)
         })
-        .map_err(|source| refuse(VectorOperation::SetParams, Some(worker_index), source))
+        .map_err(|source| super::refuse(VectorOperation::SetParams, Some(worker_index), source))
     }
 
     fn preflight_all_params(&self, params: &[E::Params]) -> Result<()> {
@@ -151,7 +153,7 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
     pub fn set_all_params(&mut self, params: &[E::Params]) -> Result<()> {
         self.ensure_params_allowed()?;
         if params.len() != self.envs.len() {
-            return Err(refuse(
+            return Err(super::refuse(
                 VectorOperation::SetParams,
                 None,
                 GymnasiumError::ValueError(format!(
@@ -167,7 +169,7 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
             let candidate =
                 catch_provider_call(EnvironmentOperation::SetParams, || Ok(candidate.clone()))
                     .map_err(|source| {
-                        refuse(VectorOperation::SetParams, Some(worker_index), source)
+                        super::refuse(VectorOperation::SetParams, Some(worker_index), source)
                     })?;
             prepared.push(candidate);
         }
@@ -195,10 +197,7 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
     /// [`MutationDisposition::Unchanged`]: crate::MutationDisposition::Unchanged
     /// [`ParameterizedEnv::set_params`]: crate::ParameterizedEnv::set_params
     /// [`ParameterizedEnv::validate_params`]: crate::ParameterizedEnv::validate_params
-    pub fn set_all_params_map(
-        &mut self,
-        map: &std::collections::BTreeMap<String, crate::InfoValue>,
-    ) -> Result<()> {
+    pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> Result<()> {
         self.ensure_params_allowed()?;
         let mut updated = Vec::with_capacity(self.envs.len());
         for (worker_index, env) in self.envs.iter().enumerate() {
@@ -207,7 +206,9 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
                 params.apply_map(map, true)?;
                 Ok(params)
             })
-            .map_err(|source| refuse(VectorOperation::SetParams, Some(worker_index), source))?;
+            .map_err(|source| {
+                super::refuse(VectorOperation::SetParams, Some(worker_index), source)
+            })?;
             updated.push(params);
         }
         self.preflight_all_params(&updated)?;
@@ -241,11 +242,11 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
     pub fn set_worker_params_map(
         &mut self,
         worker_index: usize,
-        map: &std::collections::BTreeMap<String, crate::InfoValue>,
+        map: &BTreeMap<String, InfoValue>,
     ) -> Result<()> {
         self.ensure_params_allowed()?;
         let current = self.envs.get(worker_index).ok_or_else(|| {
-            refuse(
+            super::refuse(
                 VectorOperation::SetParams,
                 Some(worker_index),
                 GymnasiumError::ValueError(format!(
@@ -259,7 +260,7 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
             params.apply_map(map, true)?;
             Ok(params)
         })
-        .map_err(|source| refuse(VectorOperation::SetParams, Some(worker_index), source))?;
+        .map_err(|source| super::refuse(VectorOperation::SetParams, Some(worker_index), source))?;
         self.set_worker_params(worker_index, params)
     }
 }

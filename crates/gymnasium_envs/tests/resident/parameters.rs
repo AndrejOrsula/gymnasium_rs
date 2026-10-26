@@ -36,33 +36,63 @@ type PointMass = ResidentPointMass<Rt>;
 fn new_discrete_families_read_lane_parameters() {
     let mut base = ResidentMountainCar::<Rt>::new(2, 815);
     let mut changed = ResidentMountainCar::<Rt>::new(2, 815);
-    base.try_reset_device().unwrap();
-    changed.try_reset_device().unwrap();
+    base.try_reset_device().expect("reset baseline MountainCar");
+    changed
+        .try_reset_device()
+        .expect("reset changed MountainCar");
     let params = MountainCarParams {
         force: 0.005,
         ..Default::default()
     };
-    changed.set_lane_params(0, params).unwrap();
-    base.step_host_actions(&[2, 2]).unwrap();
-    changed.step_host_actions(&[2, 2]).unwrap();
-    let a = read(base.obs_packed_buffer().unwrap().into_handle());
-    let b = read(changed.obs_packed_buffer().unwrap().into_handle());
+    changed
+        .set_lane_params(0, params)
+        .expect("update MountainCar lane parameters");
+    base.step_host_actions(&[2, 2])
+        .expect("step baseline MountainCar");
+    changed
+        .step_host_actions(&[2, 2])
+        .expect("step changed MountainCar");
+    let a = read(
+        base.obs_packed_buffer()
+            .expect("get baseline MountainCar observation lease")
+            .into_handle(),
+    );
+    let b = read(
+        changed
+            .obs_packed_buffer()
+            .expect("get changed MountainCar observation lease")
+            .into_handle(),
+    );
     assert_ne!(&a[..2], &b[..2]);
     assert_eq!(&a[2..], &b[2..]);
 
     let mut base = ResidentAcrobot::<Rt>::new(2, 816);
     let mut changed = ResidentAcrobot::<Rt>::new(2, 816);
-    base.try_reset_device().unwrap();
-    changed.try_reset_device().unwrap();
+    base.try_reset_device().expect("reset baseline Acrobot");
+    changed.try_reset_device().expect("reset changed Acrobot");
     let params = AcrobotParams {
         torque_magnitude: 20.0,
         ..Default::default()
     };
-    changed.set_lanes_params(&[(0, params)]).unwrap();
-    base.step_host_actions(&[2, 2]).unwrap();
-    changed.step_host_actions(&[2, 2]).unwrap();
-    let a = read(base.obs_packed_buffer().unwrap().into_handle());
-    let b = read(changed.obs_packed_buffer().unwrap().into_handle());
+    changed
+        .set_lanes_params(&[(0, params)])
+        .expect("update Acrobot lane parameters");
+    base.step_host_actions(&[2, 2])
+        .expect("step baseline Acrobot");
+    changed
+        .step_host_actions(&[2, 2])
+        .expect("step changed Acrobot");
+    let a = read(
+        base.obs_packed_buffer()
+            .expect("get baseline Acrobot observation lease")
+            .into_handle(),
+    );
+    let b = read(
+        changed
+            .obs_packed_buffer()
+            .expect("get changed Acrobot observation lease")
+            .into_handle(),
+    );
     assert_ne!(&a[..6], &b[..6]);
     assert_eq!(&a[6..], &b[6..]);
 }
@@ -384,7 +414,7 @@ fn a_parameter_agnostic_physics_provider_is_refused_for_a_non_default_level() {
     heavy.gravity = 3.0;
     let error = LegacyPhysics
         .try_step_with_params(&heavy, &state, &state, &state, &state, &action)
-        .unwrap_err()
+        .expect_err("legacy provider rejects non-default parameters")
         .to_string();
     assert!(error.contains("try_step_with_params"), "{error}");
 }
@@ -465,7 +495,10 @@ fn a_static_field_is_refused_by_a_resident_environment() {
     assert!(error.contains("static"), "{error}");
 
     let mut env = Pendulum::try_new_on(2, 1, Dev::default()).expect("default resident Pendulum");
-    let error = env.set_params(narrowed).unwrap_err().to_string();
+    let error = env
+        .set_params(narrowed)
+        .expect_err("resident provider rejects a changed static field")
+        .to_string();
     assert!(error.contains("static"), "{error}");
 
     // The refused write changed nothing: the environment still steps.
@@ -481,6 +514,9 @@ fn a_cross_field_violation_is_refused_by_a_resident_environment() {
     invalid.gap_draw_span = 15.0;
 
     let mut env = Flappy::try_new_on(2, 2, Dev::default()).expect("default resident Flappy");
-    let error = env.set_params(invalid).unwrap_err().to_string();
+    let error = env
+        .set_params(invalid)
+        .expect_err("resident provider rejects a cross-field violation")
+        .to_string();
     assert!(error.contains("outside the"), "{error}");
 }

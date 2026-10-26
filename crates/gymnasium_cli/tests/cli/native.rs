@@ -1,6 +1,8 @@
 //! Native env command routing: list discovery, check, and the envs-feature gate.
 
 use crate::{gymnasium, stderr, stdout};
+#[cfg(feature = "envs")]
+use ::gymnasium::envs::NativeEnvCatalog;
 
 #[test]
 #[cfg(feature = "envs")]
@@ -42,7 +44,7 @@ fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
         "stdout: {listed}"
     );
 
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native environment catalog should construct");
     for env_id in catalog.continuous_ids() {
         let checked = gymnasium(&["check", env_id, "--seed", "1"]);
         assert!(
@@ -113,7 +115,7 @@ fn list_leaves_every_host_row_bare_and_flappy_builds() {
 
     assert!(!listed.contains("[resident-only]"), "stdout: {listed}");
 
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native environment catalog should construct");
     assert!(catalog.ids().contains(&"rs/classic_control/flappy"));
     for id in catalog.ids() {
         let line = listed

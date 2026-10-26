@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use ndarray::{Array, ArrayD, IxDyn};
+
 use gymnasium_core::{InfoValue, ResetOptions, VectorAutoResetMode, VectorEnv, VectorResetOptions};
 use gymnasium_envs::{NativeEnvCatalog, NativeVectorEnvConfig};
 
@@ -12,12 +14,12 @@ fn catalog() -> NativeEnvCatalog {
     NativeEnvCatalog::new().expect("native catalog registers")
 }
 
-fn discrete_actions(actions: &[usize]) -> ndarray::ArrayD<usize> {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[actions.len(), 1]), actions.to_vec())
+fn discrete_actions(actions: &[usize]) -> ArrayD<usize> {
+    Array::from_shape_vec(IxDyn(&[actions.len(), 1]), actions.to_vec())
         .expect("one discrete action per lane")
 }
 
-fn lane(values: &ndarray::ArrayD<f32>, lane_index: usize, width: usize) -> Vec<f32> {
+fn lane(values: &ArrayD<f32>, lane_index: usize, width: usize) -> Vec<f32> {
     values.as_slice().expect("standard-layout observations")
         [lane_index * width..(lane_index + 1) * width]
         .to_vec()
@@ -39,12 +41,15 @@ fn reacher_partial_reset_isolates_other_world_and_preserves_the_200_step_limit()
         .make_continuous_vector(config())
         .expect("reference vector");
     assert_eq!(actual.spec().max_episode_steps(), Some(200));
-    actual.reset(VectorResetOptions::new()).unwrap();
-    reference.reset(VectorResetOptions::new()).unwrap();
+    actual
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
+    reference
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
 
     let actions = || {
-        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 2]), vec![0.0_f32; 4])
-            .expect("two zero-torque actions")
+        Array::from_shape_vec(IxDyn(&[2, 2]), vec![0.0_f32; 4]).expect("two zero-torque actions")
     };
     for _ in 0..37 {
         let actual_step = actual.step(actions()).expect("pre-reset step");
@@ -94,21 +99,26 @@ fn a_nan_reacher_action_refuses_the_whole_vector_step() {
             .with_seed(701)
             .with_auto_reset_mode(VectorAutoResetMode::Disabled)
     };
-    let mut actual = catalog.make_continuous_vector(config()).unwrap();
-    let mut reference = catalog.make_continuous_vector(config()).unwrap();
-    actual.reset(VectorResetOptions::new()).unwrap();
-    reference.reset(VectorResetOptions::new()).unwrap();
+    let mut actual = catalog
+        .make_continuous_vector(config())
+        .expect("make_continuous_vector succeeds");
+    let mut reference = catalog
+        .make_continuous_vector(config())
+        .expect("make_continuous_vector succeeds");
+    actual
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
+    reference
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
 
-    let invalid = ndarray::Array::from_shape_vec(
-        ndarray::IxDyn(&[2, 2]),
-        vec![0.25_f32, -0.25, f32::NAN, 0.0],
-    )
-    .unwrap();
+    let invalid = Array::from_shape_vec(IxDyn(&[2, 2]), vec![0.25_f32, -0.25, f32::NAN, 0.0])
+        .expect("action array has the expected shape");
     assert!(actual.step(invalid).is_err());
 
     let valid = || {
-        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 2]), vec![0.25_f32, -0.25, 0.0, 0.0])
-            .unwrap()
+        Array::from_shape_vec(IxDyn(&[2, 2]), vec![0.25_f32, -0.25, 0.0, 0.0])
+            .expect("action array has the expected shape")
     };
     let actual_step = actual
         .step(valid())
@@ -135,13 +145,13 @@ fn taxi_same_step_delivery_keeps_the_terminal_state_and_lane_infos() {
             0,
             &BTreeMap::from([("success_reward".to_owned(), InfoValue::F64(30.0))]),
         )
-        .unwrap();
+        .expect("worker parameters update succeeds");
     vector
         .set_worker_params_map(
             1,
             &BTreeMap::from([("success_reward".to_owned(), InfoValue::F64(25.0))]),
         )
-        .unwrap();
+        .expect("worker parameters update succeeds");
     let reset = vector
         .reset(
             VectorResetOptions::new().with_worker_options([
@@ -153,13 +163,21 @@ fn taxi_same_step_delivery_keeps_the_terminal_state_and_lane_infos() {
                     .with_tag("ordinary-lane"),
             ]),
         )
-        .unwrap();
+        .expect("reset with tag succeeds");
     assert_eq!(
-        reset.infos.worker_info(0).unwrap().get("tag"),
+        reset
+            .infos
+            .worker_info(0)
+            .expect("worker_info succeeds")
+            .get("tag"),
         Some(&InfoValue::String("delivery-lane".into()))
     );
     assert_eq!(
-        reset.infos.worker_info(1).unwrap().get("tag"),
+        reset
+            .infos
+            .worker_info(1)
+            .expect("worker_info succeeds")
+            .get("tag"),
         Some(&InfoValue::String("ordinary-lane".into()))
     );
 
@@ -177,13 +195,23 @@ fn taxi_same_step_delivery_keeps_the_terminal_state_and_lane_infos() {
         .expect("delivery final observation");
     assert_eq!(lane(finals, 0, 4), [4.0, 3.0, 3.0, 3.0]);
     assert_eq!(lane(finals, 1, 4), lane(&step.observations, 1, 4));
-    assert!(step.final_infos.worker_info(0).unwrap().is_empty());
+    assert!(
+        step.final_infos
+            .worker_info(0)
+            .expect("worker_info succeeds")
+            .is_empty()
+    );
     assert!(matches!(
-        step.infos.worker_info(0).unwrap().get("params"),
+        step.infos.worker_info(0).expect("worker_info succeeds").get("params"),
         Some(InfoValue::Map(values))
             if values.get("success_reward") == Some(&InfoValue::F64(30.0))
     ));
-    assert!(step.infos.worker_info(1).unwrap().is_empty());
+    assert!(
+        step.infos
+            .worker_info(1)
+            .expect("worker_info succeeds")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -202,7 +230,7 @@ fn blackjack_lane_rules_are_reported_and_bad_lane_action_spends_no_card_rng() {
             1,
             &BTreeMap::from([("natural".to_owned(), InfoValue::Bool(false))]),
         )
-        .unwrap();
+        .expect("worker parameters update succeeds");
     let natural_hand = [21.0, 1.0, 1.0, 20.0, 0.0, 0.0, 10.0];
     let reset = rules
         .reset(
@@ -215,25 +243,37 @@ fn blackjack_lane_rules_are_reported_and_bad_lane_action_spends_no_card_rng() {
                     .with_tag("default-rule"),
             ]),
         )
-        .unwrap();
+        .expect("reset with tag succeeds");
     assert_eq!(
-        rules.worker_params_map(0).unwrap().get("natural"),
+        rules
+            .worker_params_map(0)
+            .expect("worker_params_map succeeds")
+            .get("natural"),
         Some(&InfoValue::Bool(true))
     );
     assert_eq!(
-        rules.worker_params_map(1).unwrap().get("natural"),
+        rules
+            .worker_params_map(1)
+            .expect("worker_params_map succeeds")
+            .get("natural"),
         Some(&InfoValue::Bool(false))
     );
-    let lane_zero_params = reset.infos.worker_info(0).unwrap();
+    let lane_zero_params = reset.infos.worker_info(0).expect("worker_info succeeds");
     assert!(matches!(
         lane_zero_params.get("params"),
         Some(InfoValue::Map(values)) if values.get("natural") == Some(&InfoValue::Bool(true))
     ));
     assert_eq!(
-        reset.infos.worker_info(1).unwrap().get("tag"),
+        reset
+            .infos
+            .worker_info(1)
+            .expect("worker_info succeeds")
+            .get("tag"),
         Some(&InfoValue::String("default-rule".into()))
     );
-    let natural_step = rules.step(discrete_actions(&[0, 0])).unwrap();
+    let natural_step = rules
+        .step(discrete_actions(&[0, 0]))
+        .expect("step succeeds");
     assert_eq!(natural_step.rewards, [1.5, 1.0]);
     assert_eq!(natural_step.terminations, [true, true]);
 
@@ -255,11 +295,15 @@ fn blackjack_lane_rules_are_reported_and_bad_lane_action_spends_no_card_rng() {
             ResetOptions::new().with_initial_state(rng_hand),
         ])
     };
-    actual.reset(reset_rng()).unwrap();
-    reference.reset(reset_rng()).unwrap();
+    actual.reset(reset_rng()).expect("reset succeeds");
+    reference.reset(reset_rng()).expect("reset succeeds");
     assert!(actual.step(discrete_actions(&[1, 2])).is_err());
-    let actual_step = actual.step(discrete_actions(&[1, 1])).unwrap();
-    let reference_step = reference.step(discrete_actions(&[1, 1])).unwrap();
+    let actual_step = actual
+        .step(discrete_actions(&[1, 1]))
+        .expect("step succeeds");
+    let reference_step = reference
+        .step(discrete_actions(&[1, 1]))
+        .expect("step succeeds");
     assert_eq!(actual_step.observations, reference_step.observations);
     assert_eq!(actual_step.rewards, reference_step.rewards);
     assert_eq!(actual_step.terminations, reference_step.terminations);

@@ -1,6 +1,9 @@
 //! Rust-native environments for `gymnasium_rs`.
 
 #[cfg(feature = "ndarray")]
+use gymnasium_core::{GymnasiumResult, Registry};
+
+#[cfg(feature = "ndarray")]
 pub mod catalog;
 #[cfg(feature = "ndarray")]
 pub mod classic_control;
@@ -26,6 +29,14 @@ pub use catalog::{
     NativeFamilyVectorReset, NativeFamilyVectorStep, NativeResidentEnvConfig, NativeSpaceSchema,
     NativeVectorEnvConfig, VectorizationMode,
 };
+#[cfg(feature = "ndarray")]
+pub use classic_control::acrobot::{
+    ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, AcrobotState,
+};
+#[cfg(feature = "ndarray")]
+pub use classic_control::cart_pole::{
+    CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
+};
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::cart_pole_cubecl::{
     CpuHostCartPoleVectorEnv, CpuResidentCartPole, CubeCartPoleVectorEnv,
@@ -46,29 +57,32 @@ pub use classic_control::cart_pole_swing_up::{
     CartPoleSwingUpState,
 };
 #[cfg(feature = "ndarray")]
+pub use classic_control::flappy::{
+    FLAPPY_ID, FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState,
+};
+#[cfg(feature = "ndarray")]
+pub use classic_control::flappy_features::{FLAPPY_FEATURES_V1_ID, FlappyFeaturesV1};
+#[cfg(feature = "ndarray")]
+pub use classic_control::mountain_car::{
+    MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
+    MountainCarState,
+};
+#[cfg(feature = "ndarray")]
+pub use classic_control::mountain_car_continuous::{
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
+    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+};
+#[cfg(feature = "ndarray")]
+pub use classic_control::pendulum::{
+    PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, PendulumConfig, PendulumEnv, PendulumState,
+};
+#[cfg(feature = "ndarray")]
+pub use classic_control::point_mass::{
+    POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
+};
+#[cfg(feature = "ndarray")]
 pub use classic_control::{
-    ContinuousAction, DiscreteAction, Observation,
-    acrobot::{ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, AcrobotState},
-    cart_pole::{
-        CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
-    },
-    flappy::{FLAPPY_ID, FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState},
-    flappy_features::{FLAPPY_FEATURES_V1_ID, FlappyFeaturesV1},
-    mountain_car::{
-        MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
-        MountainCarState,
-    },
-    mountain_car_continuous::{
-        MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
-        MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
-    },
-    pendulum::{
-        PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, PendulumConfig, PendulumEnv, PendulumState,
-    },
-    point_mass::{
-        POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
-    },
-    scene_from_obs, scene_from_obs_with_params,
+    ContinuousAction, DiscreteAction, Observation, scene_from_obs, scene_from_obs_with_params,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::{
@@ -118,8 +132,6 @@ pub use toy_text::{
 /// outside the catalog's registration table: the closure check requires a registry that
 /// contains only catalog rows. Rows registered before the failure stay registered.
 #[cfg(feature = "ndarray")]
-pub fn register_all(
-    registry: &mut gymnasium_core::Registry,
-) -> gymnasium_core::GymnasiumResult<()> {
+pub fn register_all(registry: &mut Registry) -> GymnasiumResult<()> {
     classic_control::register_all(registry)
 }

@@ -1,18 +1,19 @@
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
-    Env, EnvSpec, GymnasiumResult, Info, Registry, RenderMode, RenderOutput, ResetOptions,
-    ResetReturn, Scene, StepReturn, space::BoxSpace,
+    Env, EnvSpec, GymnasiumResult, Info, InfoValue, Registry, RenderMode, RenderOutput,
+    ResetOptions, ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
-use super::lanes::{LaneDynamics, LaneStep, admit_finite};
+use super::actions;
+use super::contract::{self, ClassicState};
+use super::lanes::{self, LaneDynamics, LaneStep};
+use super::lifecycle;
 use super::mountain_car_continuous_params::MountainCarContinuousParams;
-use super::{
-    ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
-    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
-    scene_before_reset, seeded_rng, step_before_reset, validate_finite_config,
-    validate_reset_range, validate_state_field, write_f64_observation,
-};
+use super::numeric;
+use super::render;
+use super::validation;
+use super::{ContinuousAction, Observation, impl_classic_config, impl_classic_parameterized};
 
 pub const MOUNTAIN_CAR_CONTINUOUS_ID: &str = "rs/classic_control/mountain_car_continuous";
 pub const MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS: u64 = 999;
@@ -46,7 +47,7 @@ impl MountainCarContinuousState {
     /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
     /// the shape is always the two values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([self.position, self.velocity])
+        numeric::observation([self.position, self.velocity])
     }
 }
 
@@ -63,13 +64,13 @@ impl ClassicState for MountainCarContinuousState {
     }
 
     fn validate(&self, params: &MountainCarContinuousParams) -> GymnasiumResult<()> {
-        validate_state_field(
+        validation::validate_state_field(
             "MountainCarContinuous",
             "position",
             self.position,
             params.min_position..=params.max_position,
         )?;
-        validate_state_field(
+        validation::validate_state_field(
             "MountainCarContinuous",
             "velocity",
             self.velocity,
@@ -78,7 +79,7 @@ impl ClassicState for MountainCarContinuousState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct MountainCarContinuousConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
@@ -95,18 +96,6 @@ pub struct MountainCarContinuousConfig {
     /// would make every randomization loop able to turn it on by accident. Default recordings and
     /// goldens are therefore unmoved.
     pub report_success: bool,
-}
-
-impl Default for MountainCarContinuousConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            report_success: false,
-            params: MountainCarContinuousParams::default(),
-        }
-    }
 }
 
 impl MountainCarContinuousConfig {
@@ -178,7 +167,7 @@ impl MountainCarContinuousEnv {
     /// the shape is always `[1]`, so this does not fail in practice. `force` is not checked here;
     /// [`Env::step`] refuses a non-finite value and clips one outside the bounds.
     pub fn action(force: f32) -> GymnasiumResult<ContinuousAction> {
-        continuous_action(force)
+        actions::continuous_action(force)
     }
 
     /// The registration spec: canonical ID, alias, episode limit and declared metadata.
@@ -201,7 +190,7 @@ impl MountainCarContinuousEnv {
                 )),
                 Some(100.0),
             )
-            .map(finish_spec)
+            .map(render::finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
@@ -211,6 +200,7 @@ impl MountainCarContinuousEnv {
         )
     }
 
+    #[must_use]
     fn reward_lower_bound(params: &MountainCarContinuousParams) -> f64 {
         // Bound in-action-space penalties using the consumed f32 endpoints,
         // step's f64 multiplication order and the final f32 reward rounding.
@@ -250,17 +240,18 @@ impl MountainCarContinuousEnv {
 
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
+    #[must_use]
     fn render_text(&self) -> String {
         match self.state {
             Some(state) => format!(
                 "MountainCarContinuous position={:.6} velocity={:.6}",
                 state.position, state.velocity,
             ),
-            None => needs_reset_text("MountainCarContinuous"),
+            None => lifecycle::needs_reset_text("MountainCarContinuous"),
         }
     }
 }
@@ -294,7 +285,7 @@ impl Env for MountainCarContinuousEnv {
         // them and `Config` is not `Copy`.
         let params = cfg.params;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: validation::seeded_rng(cfg.seed),
             cfg,
             action_space: {
                 let (low, high) = params.action_bounds_f32();
@@ -315,10 +306,10 @@ impl Env for MountainCarContinuousEnv {
     where
         Self: Sized,
     {
-        let raw = extract_continuous_action(&action, "MountainCarContinuous")?;
+        let raw = actions::extract_continuous_action(&action, "MountainCarContinuous")?;
         let state = self
             .state
-            .ok_or_else(|| step_before_reset("MountainCarContinuous"))?;
+            .ok_or_else(|| lifecycle::step_before_reset("MountainCarContinuous"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[raw], &mut self.rng)?;
         let terminated = step.terminated;
@@ -326,10 +317,7 @@ impl Env for MountainCarContinuousEnv {
 
         let mut info = Info::new();
         if terminated && self.cfg.report_success {
-            info.insert(
-                gymnasium_core::IS_SUCCESS_KEY,
-                gymnasium_core::InfoValue::Bool(true),
-            );
+            info.insert(gymnasium_core::IS_SUCCESS_KEY, InfoValue::Bool(true));
         }
 
         Ok(StepReturn {
@@ -358,13 +346,13 @@ impl Env for MountainCarContinuousEnv {
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
         let (pinned, tag) =
-            decode_reset_request::<Self, MountainCarContinuousState>(self, &options)?
+            contract::decode_reset_request::<Self, MountainCarContinuousState>(self, &options)?
                 .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        render::render_frame(
             &self.cfg.render_mode,
             "MountainCarContinuous",
             super::RenderSize::Fixed {
@@ -375,7 +363,7 @@ impl Env for MountainCarContinuousEnv {
             || {
                 let state = self
                     .state
-                    .ok_or_else(|| scene_before_reset("MountainCarContinuous"))?;
+                    .ok_or_else(|| lifecycle::scene_before_reset("MountainCarContinuous"))?;
                 Ok(super::visual::mountain_car_continuous_scene(
                     state,
                     &self.cfg.params,
@@ -399,24 +387,26 @@ fn validate_mountain_car_continuous_params(
     params: &MountainCarContinuousParams,
     initial_state: Option<MountainCarContinuousState>,
 ) -> GymnasiumResult<()> {
-    validate_reset_range(
+    validation::validate_reset_range(
         "MountainCarContinuous",
         params.reset_low,
         params.reset_high,
         params.min_position..=params.max_position,
     )?;
-    validate_finite_config(
+    validation::validate_finite_config(
         "MountainCarContinuous",
         "goal_velocity",
         params.goal_velocity,
     )?;
-    validate_params_and_state(params, initial_state)
+    contract::validate_params_and_state(params, initial_state)
 }
 
 fn sample_initial_state(
     params: &MountainCarContinuousParams,
     rng: &mut StdRng,
 ) -> MountainCarContinuousState {
+    use rand::RngExt;
+
     MountainCarContinuousState::new(rng.random_range(params.reset_low..params.reset_high), 0.0)
 }
 
@@ -439,7 +429,7 @@ impl LaneDynamics for MountainCarContinuousEnv {
     }
 
     fn admit_action(_params: &MountainCarContinuousParams, action: &[f32]) -> GymnasiumResult<()> {
-        admit_finite("MountainCarContinuous", 1, action)
+        lanes::admit_finite("MountainCarContinuous", 1, action)
     }
 
     fn sample_state(
@@ -498,7 +488,7 @@ impl LaneDynamics for MountainCarContinuousEnv {
         state: &MountainCarContinuousState,
         out: &mut [f32],
     ) {
-        write_f64_observation(out, [state.position, state.velocity]);
+        numeric::write_f64_observation(out, [state.position, state.velocity]);
     }
 
     fn frame_rate(_params: &MountainCarContinuousParams) -> u32 {

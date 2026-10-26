@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumResult, Info, InfoValue, MutationDisposition, ParamSchema,
     ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, StepReturn,
-    space::{BoxSpace, DiscreteSpace},
 };
 
 use super::admission::{admit_continuous_action, admit_discrete_action};
@@ -266,10 +266,9 @@ impl AnyNativeContinuousEnv {
     /// `values.len()` differs from the element count of the action space's shape. Values are not
     /// bounds-checked here.
     pub fn continuous_action_values(&self, values: Vec<f32>) -> GymnasiumResult<ContinuousAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(
-            <Self as Env>::action_space(self).shape(),
-            values,
-        )
+        use gymnasium_core::backend::TensorLike;
+
+        TensorLike::from_shape_vec(<Self as Env>::action_space(self).shape(), values)
     }
 
     /// Render one frame and convert it to text.

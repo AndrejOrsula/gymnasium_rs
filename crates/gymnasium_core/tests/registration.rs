@@ -1,14 +1,18 @@
 #![cfg(feature = "ndarray")]
 
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec, GymnasiumResult, Registry,
-    ResetReturn, RewardRange, RewardSemantics, StepReturn, registration, space::BoxSpace,
+    ResetReturn, RewardRange, RewardSemantics, StepReturn, registration,
 };
-use std::{num::NonZeroU32, sync::Mutex, time::Duration};
+use ndarray::{Array, IxDyn};
+use std::num::NonZeroU32;
+use std::sync::Mutex;
+use std::time::Duration;
 
 static GLOBAL_REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, IxDyn>;
 
 #[derive(Clone, Copy)]
 struct CounterConfig;
@@ -40,11 +44,11 @@ impl EnvFactory<CounterEnv> for CounterFactory {
 
 impl CounterEnv {
     fn action() -> ArrayF32 {
-        ndarray::Array::from_vec(vec![0.0]).into_dyn()
+        Array::from_vec(vec![0.0]).into_dyn()
     }
 
     fn observation(steps: u64) -> ArrayF32 {
-        ndarray::Array::from_vec(vec![steps as f32]).into_dyn()
+        Array::from_vec(vec![steps as f32]).into_dyn()
     }
 }
 
@@ -322,10 +326,8 @@ impl Env for SameConfigEnv {
 
 #[test]
 fn registry_refuses_a_wrong_environment_type_before_running_the_factory() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let calls = Arc::new(AtomicUsize::new(0));
     let factory_calls = Arc::clone(&calls);

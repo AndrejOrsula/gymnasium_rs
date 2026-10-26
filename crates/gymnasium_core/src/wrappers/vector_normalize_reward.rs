@@ -3,15 +3,12 @@
 
 use core::marker::PhantomData;
 
-use crate::{
-    GymnasiumError, Result,
-    env::{VectorEnv, VectorResetReturn, VectorStepReturn},
-    wrappers::{
-        normalize_reward_shared::RewardNormalizer,
-        stats::RewardSite,
-        vector::{VectorWrapper, check_lane_width, check_restored_lane_width},
-    },
-};
+use crate::env::{VectorEnv, VectorResetReturn, VectorStepReturn};
+use crate::wrappers::normalize_reward_shared::RewardNormalizer;
+use crate::wrappers::stats::RewardSite;
+use crate::wrappers::vector;
+use crate::wrappers::vector::VectorWrapper;
+use crate::{GymnasiumError, Result};
 
 const WRAPPER: &str = "VectorNormalizeReward";
 
@@ -195,7 +192,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// before the provider can mutate.
     fn validate(&self, num_envs: usize) -> Result<()> {
         self.normalizer.validate_configuration()?;
-        check_lane_width(WRAPPER, self.discounted_returns.len(), num_envs)
+        vector::check_lane_width(WRAPPER, self.discounted_returns.len(), num_envs)
     }
 
     /// Per-lane in-flight discounted-return accumulators. Empty until the first step/reset
@@ -231,7 +228,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// non-finite, `m2` is negative, or `count` is zero while any discounted return, `mean`, or
     /// `m2` is non-zero. No field is installed on error.
     pub fn set_state(&mut self, state: VectorNormalizeRewardState) -> Result<()> {
-        check_restored_lane_width(
+        vector::check_restored_lane_width(
             WRAPPER,
             self.discounted_returns.len(),
             state.discounted_returns.len(),

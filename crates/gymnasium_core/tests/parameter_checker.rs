@@ -1,12 +1,14 @@
 #![cfg(feature = "ndarray")]
 
-use std::{cell::Cell, collections::BTreeMap, panic::AssertUnwindSafe, rc::Rc};
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use gymnasium_core::space::{BoxSpace, SpaceSemantics};
 use gymnasium_core::{
     CheckOptions, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
     ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, ResetReturn, Space,
-    StepReturn, check_parameterized_env, check_parameterized_env_with_probes,
-    space::{BoxSpace, SpaceSemantics},
+    StepReturn,
 };
 
 #[derive(Clone, Debug)]
@@ -219,12 +221,8 @@ impl<const WIDE: bool> ParameterizedEnv for ProbeEnv<WIDE> {
 #[test]
 fn automatic_checker_does_not_fabricate_invalid_typed_parameters() {
     let mut env = ProbeEnv::<false>::new(Config).unwrap();
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        check_parameterized_env(&mut env, CheckOptions::strict())
-    }));
-    let report = result
-        .expect("checker must obey from_values admission")
-        .unwrap();
+    let report = gymnasium_core::check_parameterized_env(&mut env, CheckOptions::strict())
+        .expect("checker must obey from_values admission");
     assert!(report.is_ok());
     assert_eq!(
         env.params.to_values(),
@@ -235,7 +233,8 @@ fn automatic_checker_does_not_fabricate_invalid_typed_parameters() {
 #[test]
 fn automatic_checker_never_calls_a_rounded_boundary_outside_the_domain() {
     let mut env = ProbeEnv::<true>::new(Config).unwrap();
-    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    let report =
+        gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
     assert!(
         report.is_ok(),
         "a conforming large-domain provider was rejected: {:?}",
@@ -248,10 +247,8 @@ fn malformed_current_parameter_width_is_reported_before_any_write() {
     for values in [vec![], vec![5.0], vec![5.0, 0.0, 7.0]] {
         let mut env = ProbeEnv::<false>::new(Config).unwrap();
         env.params = ProbeParams(values.clone());
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            check_parameterized_env(&mut env, CheckOptions::warning())
-        }));
-        let report = result.expect("width rejection must not panic").unwrap();
+        let report = gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning())
+            .expect("checker should report malformed parameter width");
         assert!(report.has_issues());
         assert_eq!((env.writes, env.maps, env.texts), (0, 0, 0));
         assert_eq!(env.params.to_values(), values);
@@ -262,7 +259,8 @@ fn malformed_current_parameter_width_is_reported_before_any_write() {
 fn parameter_checker_reports_render_rate_mutation() {
     let mut env = ProbeEnv::<true>::new(Config).unwrap();
     env.fault = Fault::ChangeFps;
-    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    let report =
+        gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
     assert!(
         report
             .issues()
@@ -276,7 +274,8 @@ fn automatic_checker_exercises_both_invalid_codec_doors_including_bool() {
     for fault in [Fault::AcceptInvalidMap, Fault::AcceptInvalidText] {
         let mut env = ProbeEnv::<false>::new(Config).unwrap();
         env.fault = fault;
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         let messages: Vec<_> = report
             .issues()
             .iter()
@@ -301,7 +300,7 @@ fn automatic_checker_exercises_both_invalid_codec_doors_including_bool() {
             env.params.to_values(),
             ProbeParams::<false>::defaults().to_values()
         );
-        assert!(check_parameterized_env(&mut env, CheckOptions::strict()).is_err());
+        assert!(gymnasium_core::check_parameterized_env(&mut env, CheckOptions::strict()).is_err());
     }
 }
 
@@ -309,7 +308,8 @@ fn automatic_checker_exercises_both_invalid_codec_doors_including_bool() {
 fn rejected_codec_mutation_is_restored_before_later_probes() {
     let mut env = ProbeEnv::<false>::new(Config).unwrap();
     env.fault = Fault::MutateRejectedMap;
-    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    let report =
+        gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
     assert!(
         report
             .issues()
@@ -338,7 +338,7 @@ fn failed_restoration_preserves_both_diagnostics_and_stops_later_probes() {
     for fault in [Fault::RefuseRestoration, Fault::IgnoreRestoration] {
         let mut env = ProbeEnv::<false>::new(Config).unwrap();
         env.fault = fault;
-        let report = check_parameterized_env_with_probes(
+        let report = gymnasium_core::check_parameterized_env_with_probes(
             &mut env,
             CheckOptions::warning(),
             &[ProbeParams(vec![11.0, 0.0])],
@@ -373,7 +373,7 @@ fn failed_restoration_preserves_both_diagnostics_and_stops_later_probes() {
 fn explicit_typed_candidates_detect_clamping_and_preserve_construction_invariants() {
     let invalid = ProbeParams(vec![11.0, 0.0]);
     let mut conforming = ProbeEnv::<false>::new(Config).unwrap();
-    let report = check_parameterized_env_with_probes(
+    let report = gymnasium_core::check_parameterized_env_with_probes(
         &mut conforming,
         CheckOptions::strict(),
         &[
@@ -388,7 +388,7 @@ fn explicit_typed_candidates_detect_clamping_and_preserve_construction_invariant
 
     let mut faulty = ProbeEnv::<false>::new(Config).unwrap();
     faulty.fault = Fault::ClampTyped;
-    let report = check_parameterized_env_with_probes(
+    let report = gymnasium_core::check_parameterized_env_with_probes(
         &mut faulty,
         CheckOptions::warning(),
         std::slice::from_ref(&invalid),
@@ -408,15 +408,19 @@ fn explicit_typed_candidates_detect_clamping_and_preserve_construction_invariant
     );
     assert_eq!(faulty.params.0, vec![5.0, 0.0]);
     assert!(
-        check_parameterized_env_with_probes(&mut faulty, CheckOptions::strict(), &[invalid])
-            .is_err()
+        gymnasium_core::check_parameterized_env_with_probes(
+            &mut faulty,
+            CheckOptions::strict(),
+            &[invalid]
+        )
+        .is_err()
     );
 }
 
 #[test]
 fn valid_typed_candidates_are_reported_without_sending_them_to_the_setter() {
     let mut env = ProbeEnv::<false>::new(Config).unwrap();
-    let report = check_parameterized_env_with_probes(
+    let report = gymnasium_core::check_parameterized_env_with_probes(
         &mut env,
         CheckOptions::warning(),
         &[ProbeParams(vec![4.0, 0.0])],
@@ -441,7 +445,8 @@ fn parameter_checker_snapshots_shared_space_metadata_and_checks_each_probe() {
         let mut env = ProbeEnv::<false>::new(Config).unwrap();
         env.fault = fault;
         let shared_clone = env.space.clone();
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         assert!(
             report
                 .issues()

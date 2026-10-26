@@ -1,12 +1,15 @@
-use std::{borrow::Cow, cmp::Ordering};
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::fmt::Debug;
+
+use num_traits::Float;
+use rand::distr::uniform::SampleUniform;
 
 use super::update_host;
-use crate::{
-    Env, GymnasiumError, Result, VectorEnv, VectorWrapper, Wrapper,
-    backend::{DType, TensorLike},
-    env::BatchSpace,
-    space::{BoxBounds, BoxSpace, Space},
-};
+use crate::backend::{DType, TensorLike};
+use crate::env::BatchSpace;
+use crate::space::{BoxBounds, BoxSpace, Space};
+use crate::{Env, GymnasiumError, Result, VectorEnv, VectorWrapper, Wrapper};
 
 /// Clip scalar observations to an inclusive interval.
 ///
@@ -51,6 +54,7 @@ impl<T: PartialOrd + Copy> ClipObservation<T> {
 }
 
 /// Clamp `value` into `[min, max]`; an unordered value (NaN) compares false and is kept.
+#[must_use]
 pub(super) fn clamp_partial<T: PartialOrd + Copy>(value: T, min: T, max: T) -> T {
     if value < min {
         min
@@ -64,8 +68,8 @@ pub(super) fn clamp_partial<T: PartialOrd + Copy>(value: T, min: T, max: T) -> T
 impl<E, T> Wrapper<E> for ClipObservation<T>
 where
     E: Env<DType = T, ObservationSpace = BoxSpace<T>>,
-    T: PartialOrd + Copy + DType + std::fmt::Debug + rand::distr::uniform::SampleUniform,
-    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    T: PartialOrd + Copy + DType + Debug + SampleUniform,
+    <T as SampleUniform>::Sampler: Clone,
 {
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
         update_host(observation, |values| self.apply(values))
@@ -82,12 +86,12 @@ where
 
 /// Clip scalar rewards to an inclusive interval.
 #[derive(Debug)]
-pub struct ClipReward<T: num_traits::Float> {
+pub struct ClipReward<T: Float> {
     min: Option<T>,
     max: Option<T>,
 }
 
-impl<T: num_traits::Float> ClipReward<T> {
+impl<T: Float> ClipReward<T> {
     /// Create a reward clipper with at least one inclusive bound.
     ///
     /// # Errors
@@ -101,14 +105,10 @@ impl<T: num_traits::Float> ClipReward<T> {
 }
 
 /// Require at least one non-NaN reward bound and `min <= max`, naming `wrapper` in the refusal.
-fn validate_reward_bounds<T: num_traits::Float>(
-    wrapper: &str,
-    min: Option<T>,
-    max: Option<T>,
-) -> Result<()> {
+fn validate_reward_bounds<T: Float>(wrapper: &str, min: Option<T>, max: Option<T>) -> Result<()> {
     if min.is_none() && max.is_none()
-        || min.is_some_and(num_traits::Float::is_nan)
-        || max.is_some_and(num_traits::Float::is_nan)
+        || min.is_some_and(Float::is_nan)
+        || max.is_some_and(Float::is_nan)
         || min.zip(max).is_some_and(|(min, max)| min > max)
     {
         return Err(GymnasiumError::ValueError(format!(
@@ -118,7 +118,7 @@ fn validate_reward_bounds<T: num_traits::Float>(
     Ok(())
 }
 
-impl<E: Env<RewardType = T>, T: num_traits::Float> Wrapper<E> for ClipReward<T> {
+impl<E: Env<RewardType = T>, T: Float> Wrapper<E> for ClipReward<T> {
     fn wrap_reward(&mut self, _env: &E, reward: &mut T) -> Result<()> {
         *reward = clip_value(*reward, self.min, self.max);
         Ok(())
@@ -158,8 +158,8 @@ where
             ObservationSpace = BoxSpace<T>,
             BatchedObservationSpace = BatchSpace<BoxSpace<T>>,
         >,
-    T: PartialOrd + Copy + DType + std::fmt::Debug + rand::distr::uniform::SampleUniform,
-    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    T: PartialOrd + Copy + DType + Debug + SampleUniform,
+    <T as SampleUniform>::Sampler: Clone,
 {
     fn wrap_batched_observation(
         &mut self,
@@ -233,10 +233,11 @@ fn clip_final_rows<T: PartialOrd + Copy>(
 /// The image of `space` under clipping to `[min, max]`: each inner bound is clamped into the clip
 /// range per element. Clamping is monotone and `min <= max`, so every clamped pair stays ordered
 /// and the result is never empty; see [`ClipObservation`] for the disjoint-range case.
+#[must_use]
 fn clipped_box_space<T>(space: Cow<'_, BoxSpace<T>>, min: T, max: T) -> Cow<'_, BoxSpace<T>>
 where
-    T: DType + PartialOrd + std::fmt::Debug + Copy + rand::distr::uniform::SampleUniform,
-    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    T: DType + PartialOrd + Debug + Copy + SampleUniform,
+    <T as SampleUniform>::Sampler: Clone,
 {
     let clamp = |value: T| clamp_partial(value, min, max);
     let bounds = match space.bounds() {
@@ -255,12 +256,12 @@ where
 
 /// Clip each reward in a vector step to an inclusive interval.
 #[derive(Debug)]
-pub struct VectorClipReward<T: num_traits::Float> {
+pub struct VectorClipReward<T: Float> {
     min: Option<T>,
     max: Option<T>,
 }
 
-impl<T: num_traits::Float> VectorClipReward<T> {
+impl<T: Float> VectorClipReward<T> {
     /// Create a vector reward clipper with at least one inclusive bound.
     ///
     /// # Errors
@@ -273,7 +274,7 @@ impl<T: num_traits::Float> VectorClipReward<T> {
     }
 }
 
-impl<V: VectorEnv<RewardType = T>, T: num_traits::Float> VectorWrapper<V> for VectorClipReward<T> {
+impl<V: VectorEnv<RewardType = T>, T: Float> VectorWrapper<V> for VectorClipReward<T> {
     fn wrap_rewards(&mut self, _env: &V, rewards: &mut Vec<T>) -> Result<()> {
         for reward in rewards {
             *reward = clip_value(*reward, self.min, self.max);
@@ -282,6 +283,7 @@ impl<V: VectorEnv<RewardType = T>, T: num_traits::Float> VectorWrapper<V> for Ve
     }
 }
 
+#[must_use]
 fn clip_value<T: PartialOrd + Copy>(value: T, min: Option<T>, max: Option<T>) -> T {
     let value = match min {
         Some(min) if value < min => min,
@@ -326,6 +328,7 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
     /// # Returns
     ///
     /// * The newly created [`ActionClipping`] instance.
+    #[must_use]
     pub fn new(min: T, max: T) -> Self {
         Self { min, max }
     }
@@ -507,12 +510,10 @@ mod transform_tests {
 #[cfg(all(test, feature = "ndarray"))]
 mod vector_integration_tests {
     use super::*;
-    use crate::{
-        EnvConfig, Info, VectorAutoResetMode, VectorResetOptions,
-        env::{ResetReturn, StepReturn, SyncVectorEnv},
-        space::DiscreteSpace,
-        wrappers::vector::WrappedVectorEnv,
-    };
+    use crate::env::{ResetReturn, StepReturn, SyncVectorEnv};
+    use crate::space::DiscreteSpace;
+    use crate::wrappers::vector::WrappedVectorEnv;
+    use crate::{EnvConfig, Info, VectorAutoResetMode, VectorResetOptions};
     use ndarray::{Array, IxDyn};
 
     type Tensor<T> = Array<T, IxDyn>;

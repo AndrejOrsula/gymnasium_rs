@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "envs")]
 use gymnasium::{InfoValue, ParamField, ParamKind, ParamSchema, Scale};
 
-use crate::formatting::escape_terminal_text;
+use crate::formatting;
 #[cfg(feature = "envs")]
 use crate::{CliError, CliResult};
 
@@ -41,14 +41,14 @@ pub(crate) struct ParamAssignment {
 /// mistaken for the separator.
 pub(crate) fn parse_param_assignment(value: &str) -> Result<ParamAssignment, String> {
     let Some((name, literal)) = value.split_once('=') else {
-        return Err(escape_terminal_text(&format!(
+        return Err(formatting::escape_terminal_text(&format!(
             "invalid parameter assignment '{value}'; expected NAME=VALUE"
         )));
     };
     let name = name.trim();
     let literal = literal.trim();
     if name.is_empty() || literal.is_empty() {
-        return Err(escape_terminal_text(&format!(
+        return Err(formatting::escape_terminal_text(&format!(
             "invalid parameter assignment '{value}'; expected NAME=VALUE with both sides non-empty"
         )));
     }
@@ -131,7 +131,7 @@ pub(crate) fn print_schema_dsl(schema: &ParamSchema, searchable_only: bool) {
         if searchable_only && !(field.mutability.is_dynamic() && field.kind == ParamKind::F64) {
             continue;
         }
-        outln!("{}", escape_terminal_text(&dsl_line(field)));
+        outln!("{}", formatting::escape_terminal_text(&dsl_line(field)));
     }
 }
 

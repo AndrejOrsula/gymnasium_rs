@@ -1,6 +1,6 @@
-use std::fmt::Write as _;
-
 use gymnasium::{GymnasiumError, GymnasiumResult};
+
+use super::toy::Prepared;
 
 /// One editable setting in a heuristic.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +21,7 @@ pub struct Config {
     /// The environment's heuristic schema, resolved once at construction.
     schema: &'static [Parameter],
     values: Vec<f32>,
-    pub(super) toy_plan: Option<super::toy::Prepared>,
+    pub(super) toy_plan: Option<Prepared>,
 }
 
 impl Config {
@@ -108,6 +108,8 @@ impl Config {
 
     /// Serialize the versioned setting descriptors for the browser editor.
     pub fn info_json(&self) -> String {
+        use std::fmt::Write as _;
+
         let schema = self.schema;
         let mut json = String::from("{\"version\":1,\"env\":");
         push_json_string(&mut json, &self.env);
@@ -133,7 +135,7 @@ impl Config {
     }
 }
 
-fn prepare_toy(env: &str, values: &[f32]) -> GymnasiumResult<Option<super::toy::Prepared>> {
+fn prepare_toy(env: &str, values: &[f32]) -> GymnasiumResult<Option<Prepared>> {
     let plan = super::toy::prepare(env, values);
     if super::toy::schema(env).is_some() && plan.is_none() {
         return Err(GymnasiumError::ValueError(format!(
@@ -144,6 +146,8 @@ fn prepare_toy(env: &str, values: &[f32]) -> GymnasiumResult<Option<super::toy::
 }
 
 fn push_json_string(json: &mut String, value: &str) {
+    use std::fmt::Write as _;
+
     json.push('"');
     for character in value.chars() {
         match character {

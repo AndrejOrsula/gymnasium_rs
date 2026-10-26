@@ -2,6 +2,8 @@
 //! fixtures, and the Python Gymnasium parity harness (trace runner + parsers +
 //! `PythonGymnasium*` types), including parser regression checks.
 
+use ndarray::{Array, IxDyn};
+
 use gymnasium_core::{
     EnvironmentOperation, GymnasiumError, InfoValue, MutationDisposition, ResetOptions,
 };
@@ -14,10 +16,7 @@ pub(crate) fn assert_close(actual: f64, expected: f64) {
     );
 }
 
-pub(crate) fn assert_observation_close(
-    observation: &ndarray::Array<f32, ndarray::IxDyn>,
-    expected: &[f64],
-) {
+pub(crate) fn assert_observation_close(observation: &Array<f32, IxDyn>, expected: &[f64]) {
     let values = observation
         .as_slice_memory_order()
         .expect("contiguous observation");
@@ -120,9 +119,9 @@ impl PythonGymnasiumStep {
 /// Actions to drive a Python parity trace with: discrete envs take an integer
 /// per step, continuous envs a scalar f64 that Python re-encodes as the env's
 /// f32 action array.
-pub(crate) enum TraceActions<'a> {
-    Discrete(&'a [usize]),
-    Continuous(&'a [f64]),
+pub(crate) enum TraceActions<'actions> {
+    Discrete(&'actions [usize]),
+    Continuous(&'actions [f64]),
 }
 
 impl TraceActions<'_> {

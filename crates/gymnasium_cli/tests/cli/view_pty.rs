@@ -5,13 +5,13 @@ use portable_pty::{
     Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
 };
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-use std::time::{Duration, Instant};
+use std::io::{Read, Write};
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-use std::{
-    io::{Read, Write},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
-    thread::JoinHandle,
-};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use std::thread::JoinHandle;
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use std::time::{Duration, Instant};
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 const ALT_ENTER: &[u8] = b"\x1b[?1049h";
@@ -881,7 +881,7 @@ fn watch_replays_a_host_flappy_recording_under_pty() {
     let record = crate::gymnasium(&[
         "record",
         "rs/classic_control/flappy",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary replay path must be UTF-8"),
         "--steps",
         "24",
         "--seed",
@@ -894,7 +894,12 @@ fn watch_replays_a_host_flappy_recording_under_pty() {
     );
 
     let mut harness = PtyHarness::spawn(
-        &["watch", path.to_str().unwrap(), "--format", "trajectory"],
+        &[
+            "watch",
+            path.to_str().expect("temporary replay path must be UTF-8"),
+            "--format",
+            "trajectory",
+        ],
         None,
     );
     let capture = Arc::clone(&harness.capture);
@@ -910,7 +915,7 @@ fn watch_replays_a_host_flappy_recording_under_pty() {
     harness.send(b"q");
     let status = harness.finish();
     let output = capture.snapshot();
-    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&path).expect("failed to remove temporary replay dataset");
     assert!(status.success(), "watch PTY child status: {status}");
     assert!(
         !contains_bytes(&output, b"cannot reconstruct"),
@@ -929,7 +934,7 @@ fn watch_replay_honours_render_pixel_and_colour_switches_under_pty() {
     let record = crate::gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary replay path must be UTF-8"),
         "--steps",
         "8",
         "--seed",
@@ -945,7 +950,7 @@ fn watch_replay_honours_render_pixel_and_colour_switches_under_pty() {
         let mut harness = PtyHarness::spawn(
             &[
                 "watch",
-                path.to_str().unwrap(),
+                path.to_str().expect("temporary replay path must be UTF-8"),
                 "--render",
                 "rgb",
                 "--pixels",
@@ -984,5 +989,5 @@ fn watch_replay_honours_render_pixel_and_colour_switches_under_pty() {
             escape_bytes(&mono)
         );
     }
-    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&path).expect("failed to remove temporary replay dataset");
 }

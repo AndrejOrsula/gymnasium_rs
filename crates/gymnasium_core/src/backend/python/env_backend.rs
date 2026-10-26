@@ -12,10 +12,12 @@
 
 #[cfg(feature = "numpy")]
 use super::limits::PythonConversionBudget;
-use super::transition::render_env_output;
+use super::transition;
 #[cfg(feature = "numpy")]
 use crate::TensorLike;
-use crate::{DynSpaceSampleUniform, GymnasiumError, RenderMode, RenderOutput, Result, Space};
+use crate::{
+    DType, DynSpaceSampleUniform, GymnasiumError, RenderMode, RenderOutput, Result, Space,
+};
 use pyo3::types::PyAnyMethods;
 
 // ---------------------------------------------------------------------------
@@ -28,7 +30,7 @@ pub(crate) type ObsTensor<T> = pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>;
 
 /// The element bound carried by every adapter over this backend.
 ///
-/// `super::env` combines this with [`crate::DType`] (`Clone + 'static`), which
+/// `super::env` combines this with [`DType`] (`Clone + 'static`), which
 /// reproduces the original `numpy::Element + Clone + 'static` struct bound.
 #[cfg(feature = "numpy")]
 pub(crate) trait ObsElement: numpy::Element {}
@@ -44,7 +46,7 @@ pub(crate) fn extract_obs<T>(
     context: std::fmt::Arguments<'_>,
 ) -> Result<ObsTensor<T>>
 where
-    T: numpy::Element + crate::DType,
+    T: numpy::Element + DType,
 {
     let value = output.get_item(index)?;
     let value: pyo3::Bound<'_, numpy::PyArray<T, numpy::IxDyn>> =
@@ -139,7 +141,7 @@ pub(crate) fn render_output(
     render_mode: &RenderMode,
     adapter_name: &str,
 ) -> Result<RenderOutput> {
-    render_env_output(env, render_mode, |render_output| {
+    transition::render_env_output(env, render_mode, |render_output| {
         let render_output: pyo3::Bound<'_, numpy::PyArray<u8, numpy::IxDyn>> =
             render_output.cast_into().map_err(|err| {
                 GymnasiumError::TypeError(format!(
@@ -209,7 +211,7 @@ pub(crate) type ObsTensor<T> = super::tensor::PyTensor<T>;
 
 /// The element bound carried by every adapter over this backend.
 ///
-/// `super::env` combines this with [`crate::DType`] (`Clone + 'static`), which
+/// `super::env` combines this with [`DType`] (`Clone + 'static`), which
 /// reproduces the original `IntoPyObject + FromPyObject + Clone + 'static`
 /// struct bound.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
@@ -232,7 +234,7 @@ pub(crate) fn extract_obs<T>(
     context: std::fmt::Arguments<'_>,
 ) -> Result<ObsTensor<T>>
 where
-    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
 {
     super::tensor::PyTensor::from_py_any_with_context(&output.get_item(index)?, context)
 }
@@ -244,7 +246,7 @@ pub(crate) fn extract_box_bounds<T>(
     high: &pyo3::Bound<'_, pyo3::PyAny>,
 ) -> Result<(Vec<T>, Vec<T>)>
 where
-    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
 {
     Ok((
         extract_tensor_box_bound(low, "Box.low")?,
@@ -255,7 +257,7 @@ where
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 fn extract_tensor_box_bound<T>(value: &pyo3::Bound<'_, pyo3::PyAny>, label: &str) -> Result<Vec<T>>
 where
-    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
 {
     use crate::backend::TensorLike;
 
@@ -289,7 +291,7 @@ pub(crate) fn validate_obs<T>(
     method_name: &str,
 ) -> Result<()>
 where
-    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
 {
     let observation_check = observation_space.check(observation);
     if let Some(issue) = observation_check.issue() {
@@ -327,7 +329,7 @@ pub(crate) fn render_output(
     render_mode: &RenderMode,
     adapter_name: &str,
 ) -> Result<RenderOutput> {
-    render_env_output(env, render_mode, |render_output| {
+    transition::render_env_output(env, render_mode, |render_output| {
         ensure_uint8_render_dtype(&render_output, adapter_name)?;
         let render_output = super::tensor::PyTensor::<u8>::from_py_any_with_context(
             &render_output,
@@ -385,20 +387,17 @@ pub(crate) fn action_to_py<'py, A>(
     env: &pyo3::Bound<'py, pyo3::PyAny>,
 ) -> Result<pyo3::Bound<'py, pyo3::PyAny>>
 where
-    A: crate::DType,
+    A: DType,
 {
     use pyo3::types::{PyDict, PyDictMethods};
 
     let py = env.py();
     let action = action.as_py_any(py).clone();
     let modules = py.import("sys")?.getattr("modules")?;
-    let Some(numpy) = modules
-        .cast::<PyDict>()
-        .ok()
-        .map(|modules| modules.get_item("numpy"))
-        .transpose()?
-        .flatten()
-    else {
+    let Ok(modules) = modules.cast::<PyDict>() else {
+        return Ok(action);
+    };
+    let Some(numpy) = modules.get_item("numpy")? else {
         return Ok(action);
     };
     let action_space = env.getattr("action_space")?;
@@ -416,7 +415,7 @@ where
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn snapshot_action<T>(action: ObsTensor<T>) -> Result<ObsTensor<T>>
 where
-    T: crate::DType + ObsElement,
+    T: DType + ObsElement,
 {
     action.into_action_snapshot()
 }

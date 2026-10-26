@@ -11,7 +11,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl_environment::stream::StreamId;
 use gymnasium_core::{CubeClBackend, DeviceDType, GymnasiumError, GymnasiumResult};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{self, AssertUnwindSafe};
 
 /// Acquire the compute client of runtime `R` for a device selector — the ONE provider
 /// runtime-acquisition point in the resident area. Every resident owner (state core, lease
@@ -58,7 +58,7 @@ pub(crate) fn catch_provider_panic<T>(
     operation: &str,
     operation_fn: impl FnOnce() -> GymnasiumResult<T>,
 ) -> GymnasiumResult<T> {
-    match catch_unwind(AssertUnwindSafe(operation_fn)) {
+    match panic::catch_unwind(AssertUnwindSafe(operation_fn)) {
         Ok(result) => result,
         Err(_) => Err(GymnasiumError::DependencyError(format!(
             "CubeCL provider {operation} panicked; CubeCL does not expose a fallible provider API"

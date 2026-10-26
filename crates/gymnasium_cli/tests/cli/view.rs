@@ -2,8 +2,6 @@
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use sha2::{Digest, Sha256};
-#[cfg(all(feature = "envs", feature = "ratatui"))]
-use std::fmt::Write as _;
 
 use crate::{gymnasium, stderr, stdout};
 
@@ -114,6 +112,8 @@ fn view_feature_gate_escapes_env_id_controls() {
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn view_renders_headless_ratatui_grid() {
+    use std::fmt::Write as _;
+
     let output = gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
@@ -137,7 +137,7 @@ fn view_renders_headless_ratatui_grid() {
     // the assertion still proves the bump did not alter the hash.
     let digest = Sha256::digest(output.as_bytes());
     let digest_hex = digest.iter().fold(String::new(), |mut hex, byte| {
-        write!(hex, "{byte:02x}").unwrap();
+        write!(hex, "{byte:02x}").expect("failed to format snapshot digest");
         hex
     });
     assert_eq!(
@@ -153,8 +153,12 @@ fn view_renders_headless_ratatui_grid() {
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn view_renders_headless_grid_for_every_catalog_family() {
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.host_descriptors().unwrap() {
+    let catalog = gymnasium::envs::NativeEnvCatalog::new()
+        .expect("native environment catalog should construct");
+    for descriptor in catalog
+        .host_descriptors()
+        .expect("failed to load native host descriptors")
+    {
         let id = descriptor.id();
         // Wide enough that the longest catalog title fits one of two tiles.
         let output = gymnasium(&[
@@ -241,7 +245,9 @@ fn view_pixel_modes_are_deterministic_and_change_rendering() {
     ]);
     assert!(ascii.status.success(), "{}", stderr(&ascii));
     let ramp = " .:-=+*#%@";
-    for line in stdout(&ascii).lines().filter(|line| line.starts_with('│')) {
+    let ascii_stdout = stdout(&ascii);
+    let ascii_lines = ascii_stdout.lines().filter(|line| line.starts_with('│'));
+    for line in ascii_lines {
         for cell_content in line.trim_matches('│').split("││") {
             assert!(
                 cell_content

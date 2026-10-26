@@ -14,10 +14,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 #[cfg(feature = "envs")]
-use std::str::FromStr;
-
-#[cfg(feature = "envs")]
 pub(crate) fn parse_render_mode(render_mode: Option<&str>) -> PyResult<RenderMode> {
+    use std::str::FromStr;
+
     render_mode
         .map_or(Ok(RenderMode::None), RenderMode::from_str)
         .map_err(|()| PyValueError::new_err("Invalid render mode"))

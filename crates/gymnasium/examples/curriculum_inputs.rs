@@ -8,11 +8,12 @@
 
 use std::collections::BTreeMap;
 
+use gymnasium::envs::classic_control::point_mass_params::PointMassParams;
+use gymnasium::envs::{PointMassConfig, PointMassEnv};
 use gymnasium::{
     DomainRandomization, Env, GymnasiumError, GymnasiumResult, Info, InfoValue, ParamDistribution,
     ParamSampler, ParameterizedEnv, ResetOptions, SyncVectorEnv, TAG_KEY, TimeLimit,
     VectorAutoResetMode, VectorDomainRandomization, VectorEnv, VectorResetOptions, WrappedEnv,
-    envs::{PointMassConfig, PointMassEnv, classic_control::point_mass_params::PointMassParams},
 };
 
 const EPISODES: usize = 4;
@@ -252,9 +253,9 @@ fn vector_training(interleave_evaluation: bool) -> GymnasiumResult<Vec<Trace>> {
 }
 
 fn main() -> GymnasiumResult<()> {
-    let mut traces = scalar_training(true)?;
+    let mut traces = scalar_training(/* interleave_evaluation = */ true)?;
     traces.push(scalar_evaluation()?);
-    traces.extend(vector_training(true)?);
+    traces.extend(vector_training(/* interleave_evaluation = */ true)?);
     traces.extend(vector_evaluation()?);
     println!(
         "mode\tphase\tepisode\tworker\treset_seed\ttag\tdrag\tradius_low\tradius_high\tinitial\trewards\tfinal_observation"
@@ -286,9 +287,18 @@ mod tests {
     #[test]
     fn curriculum_training_replays_and_evaluation_does_not_consume_training_streams() {
         for run in [scalar_training, vector_training] {
-            let baseline = run(false).unwrap();
-            assert_eq!(baseline, run(false).unwrap());
-            assert_eq!(baseline, run(true).unwrap());
+            let baseline =
+                run(/* interleave_evaluation = */ false).expect("training run should complete");
+            assert_eq!(
+                baseline,
+                run(/* interleave_evaluation = */ false)
+                    .expect("repeated training run should complete")
+            );
+            assert_eq!(
+                baseline,
+                run(/* interleave_evaluation = */ true)
+                    .expect("interleaved training run should complete")
+            );
             for trace in baseline {
                 let radius = f64::from(trace.initial[0]).hypot(f64::from(trace.initial[1]));
                 let (low, high) = if trace.episode < 2 {
@@ -298,8 +308,15 @@ mod tests {
                 };
                 assert_eq!(trace.params.reset_radius_low, low);
                 assert_eq!(trace.params.reset_radius_high, high);
-                assert!(radius >= low - 1e-6 && radius <= high + 1e-6);
-                assert!((0.05..0.25).contains(&trace.params.drag));
+                assert!(
+                    radius >= low - 1e-6 && radius <= high + 1e-6,
+                    "sampled radius {radius} outside expected interval [{low}, {high}]"
+                );
+                assert!(
+                    (0.05..0.25).contains(&trace.params.drag),
+                    "sampled drag {} outside expected interval [0.05, 0.25)",
+                    trace.params.drag
+                );
                 assert_eq!(trace.seed.is_some(), trace.episode == 0);
                 assert_eq!(trace.rewards.len(), HORIZON as usize);
             }
@@ -308,12 +325,15 @@ mod tests {
 
     #[test]
     fn curriculum_fixed_evaluation_has_identical_scalar_and_vector_trajectories() {
-        let scalar = scalar_evaluation().unwrap();
-        assert_eq!(scalar, scalar_evaluation().unwrap());
+        let scalar = scalar_evaluation().expect("fixed scalar evaluation should complete");
+        assert_eq!(
+            scalar,
+            scalar_evaluation().expect("repeated fixed scalar evaluation should complete")
+        );
         assert_eq!(scalar.initial, vec![1.25, -0.75, 0.25, -0.5]);
         assert_eq!(scalar.params.drag, 0.35);
         assert_eq!(scalar.tag, "eval/fixed-v1");
-        for vector in vector_evaluation().unwrap() {
+        for vector in vector_evaluation().expect("fixed vector evaluation should complete") {
             assert_eq!(vector.params, scalar.params);
             assert_eq!(vector.tag, scalar.tag);
             assert_eq!(vector.initial, scalar.initial);

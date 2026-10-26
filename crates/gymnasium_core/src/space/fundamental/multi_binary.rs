@@ -1,15 +1,17 @@
 use super::num_elements;
+use crate::backend::TensorLike;
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
     with_checked_tensor_values,
 };
-use crate::{GymnasiumError, Result, backend::TensorLike};
+use crate::{GymnasiumError, Result};
+use rand::distr::{Distribution, Uniform};
 
 /// Multi-dimensional binary space with values in `{0, 1}`.
 #[derive(Clone, Debug)]
 pub struct MultiBinarySpace {
     shape: Vec<usize>,
-    dist: rand::distr::Uniform<u8>,
+    dist: Uniform<u8>,
 }
 
 impl<T> Space<u8, T> for MultiBinarySpace
@@ -67,7 +69,7 @@ where
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         let num_elements = self.num_elements();
         let mut data = try_reserve_space(num_elements, "a MultiBinary space sample")?;
-        data.extend((0..num_elements).map(|_| rand::distr::Distribution::sample(&self.dist, rng)));
+        data.extend((0..num_elements).map(|_| Distribution::sample(&self.dist, rng)));
         T::from_shape_vec(self.shape.as_slice(), data)
     }
 }
@@ -130,7 +132,7 @@ impl MultiBinarySpace {
             values.push(if let Some(mask) = mask {
                 match mask[index] {
                     0 | 1 => mask[index],
-                    _ => rand::distr::Distribution::sample(&self.dist, rng),
+                    _ => Distribution::sample(&self.dist, rng),
                 }
             } else if let Some(probability) = probability {
                 let p = probability[index];
@@ -140,7 +142,7 @@ impl MultiBinarySpace {
                     u8::from(p == 1.0 || rng.random::<f64>() < p)
                 }
             } else {
-                rand::distr::Distribution::sample(&self.dist, rng)
+                Distribution::sample(&self.dist, rng)
             });
         }
         T::from_shape_vec(self.shape.as_slice(), values)
@@ -181,7 +183,7 @@ impl MultiBinarySpace {
 
         Ok(Self {
             shape,
-            dist: rand::distr::Uniform::new(0, 2).map_err(|err| {
+            dist: Uniform::new(0, 2).map_err(|err| {
                 GymnasiumError::SpaceError(format!(
                     "MultiBinary space cannot create sampling distribution: {err}"
                 ))

@@ -31,15 +31,17 @@
 //! and the u32 kernel-index limit; provider memory limits still apply.
 
 use cubecl::prelude::*;
-use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
+use gymnasium_core::{
+    CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
+};
 
 use super::pendulum_params as param_layout;
 use super::pendulum_params::{PENDULUM_PARAM_COUNT, PendulumParams};
 
 /// Pendulum's per-lane scene: the rod length comes from the lane's own parameters, so a lane
 /// retargeted to a longer rod is drawn with one.
-impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentPendulum<R> {
-    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+impl<R: CubeClBackend> resident::ResidentSceneEnv for ResidentPendulum<R> {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let observations = <Self as ResidentContinuousEnv<R>>::lane_observations(self)?;
         family::lane_scenes(
             &self.core,
@@ -52,15 +54,13 @@ impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentPendulum<R>
     }
 }
 
+use super::resident;
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::family::{
     self, Boundary, OutputLaunch, OutputPass, ResidentFamily, StepKernel,
 };
-use super::resident::{
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    hash_draw,
-};
+use super::resident::{ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore};
 
 /// The step cap at which the never-terminating Pendulum autoresets — Gymnasium's `Pendulum-v1`
 /// `max_episode_steps`. Baked into the kernel AND re-exported as
@@ -110,13 +110,14 @@ fn pendulum_autoreset_step(
         // Per-lane parameters, one flat row of PENDULUM_PARAM_COUNT slots per lane. The indices
         // are the ones `pendulum_params` publishes; the host test pins them against the schema.
         let p = idx * PENDULUM_PARAM_COUNT;
-        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        let flag = resident::autoreset_flag_index(idx, out_reward.len(), 2);
         if counters[flag] == 1u32 {
             let ep = counters[idx * 2];
             let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let theta_bound = params[p + param_layout::IDX_RESET_THETA_BOUND];
             let thetadot_bound = params[p + param_layout::IDX_RESET_THETADOT_BOUND];
-            let mut theta = hash_draw(base ^ 1u32, 0.0f32 - theta_bound, 2.0f32 * theta_bound);
+            let mut theta =
+                resident::hash_draw(base ^ 1u32, 0.0f32 - theta_bound, 2.0f32 * theta_bound);
             // A Dynamic reset bound can exceed pi. Restore the stored-angle invariant before
             // either reward evaluation or the live step's single-wrap update. Trig reduction
             // avoids cancellation in a large f32 quotient/product; ordinary draws stay exact.
@@ -124,7 +125,7 @@ fn pendulum_autoreset_step(
                 theta = theta.sin().atan2(theta.cos());
             }
             out_state[idx * 2] = theta;
-            out_state[idx * 2 + 1] = hash_draw(
+            out_state[idx * 2 + 1] = resident::hash_draw(
                 base ^ 2u32,
                 0.0f32 - thetadot_bound,
                 2.0f32 * thetadot_bound,
@@ -236,6 +237,7 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use = "retain the resident environment for subsequent operations"]
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident Pendulum configuration: {error}"))
@@ -287,6 +289,7 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
     }
 
     /// device selector used by this environment.
+    #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
@@ -377,7 +380,8 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
-    pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
+    #[must_use]
+    pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
     }
 

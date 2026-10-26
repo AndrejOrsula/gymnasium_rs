@@ -10,11 +10,15 @@
 //! sampler that clamped instead would hand back a level the caller did not ask for and did not
 //! know it got, which is the failure mode this whole contract exists to prevent.
 
+use std::fmt::{Debug, Formatter, Result as FmtResult};
+use std::marker::PhantomData;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use rand::{RngExt, SeedableRng, rngs::ChaCha12Rng};
+use rand::RngExt;
+use rand::rngs::ChaCha12Rng;
 
-use crate::{EnvParams, GymnasiumError, ParamKind, ParamSchema, Result, Scale};
+use crate::{EnvParams, GymnasiumError, ParamField, ParamKind, ParamSchema, Result, Scale};
 
 /// Reproducible generator owned by parameter samplers.
 ///
@@ -61,8 +65,8 @@ pub enum ParamDistribution {
     Custom(Arc<dyn Fn(&mut SamplerRng) -> f64 + Send + Sync>),
 }
 
-impl std::fmt::Debug for ParamDistribution {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for ParamDistribution {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         match self {
             Self::Fixed(value) => write!(formatter, "Fixed({value})"),
             Self::Uniform { low, high } => write!(formatter, "Uniform({low}, {high})"),
@@ -80,7 +84,7 @@ impl ParamDistribution {
     /// an empty Choice. Prefer [`Self::try_from_field`] for an immediate, descriptive error.
     /// Wide integer ranges use a bounded representation rather than a vector of every value.
     #[must_use]
-    pub fn from_field(field: &crate::ParamField) -> Self {
+    pub fn from_field(field: &ParamField) -> Self {
         Self::try_from_field(field).unwrap_or_else(|_| Self::Choice(Vec::new()))
     }
 
@@ -102,7 +106,7 @@ impl ParamDistribution {
     /// invalid (non-finite or crossed domain or default range, a default range
     /// outside the domain, a `Log` field without a strictly positive domain, a
     /// `Bool` field whose domain is not `[0, 1]`, or a default failing
-    /// [`ParamField::check`](crate::ParamField::check)). Returns
+    /// [`ParamField::check`](ParamField::check)). Returns
     /// [`GymnasiumError::ValueError`] if an `I64` default range contains no exactly
     /// representable `i64`, or if the resulting distribution is unusable, such as a
     /// `Bool` default range containing neither `0` nor `1`.
@@ -112,7 +116,7 @@ impl ParamDistribution {
     /// Does not panic in practice: the `expect` calls assert that enumerated
     /// offsets (fewer than 4,096) and drawn integer offsets stay within the
     /// admitted `i64` rank span, which the range checks above establish.
-    pub fn try_from_field(field: &crate::ParamField) -> Result<Self> {
+    pub fn try_from_field(field: &ParamField) -> Result<Self> {
         field.validate_definition()?;
         let (low, high) = field.default_range;
         let distribution = match field.kind {
@@ -256,9 +260,10 @@ fn integer_from_rank(rank: i64) -> f64 {
 ///
 /// Fields with no declared distribution keep the base value they came in with, so a sampler is a
 /// partial description of a randomization and not a demand to specify every field.
+#[derive(Clone)]
 pub struct ParamSampler<P: EnvParams> {
     entries: Vec<(usize, ParamDistribution)>,
-    marker: std::marker::PhantomData<fn() -> P>,
+    marker: PhantomData<fn() -> P>,
 }
 
 impl<P: EnvParams> Default for ParamSampler<P> {
@@ -267,17 +272,8 @@ impl<P: EnvParams> Default for ParamSampler<P> {
     }
 }
 
-impl<P: EnvParams> Clone for ParamSampler<P> {
-    fn clone(&self) -> Self {
-        Self {
-            entries: self.entries.clone(),
-            marker: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<P: EnvParams> std::fmt::Debug for ParamSampler<P> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<P: EnvParams> Debug for ParamSampler<P> {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         let schema = P::schema();
         formatter
             .debug_map()
@@ -296,7 +292,7 @@ impl<P: EnvParams> ParamSampler<P> {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
-            marker: std::marker::PhantomData,
+            marker: PhantomData,
         }
     }
 
@@ -399,21 +395,18 @@ impl<P: EnvParams> ParamSampler<P> {
             distribution.validate_distribution()?;
         }
         let mut values =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| base.to_values())).map_err(
-                |_| {
-                    GymnasiumError::ValueError(
-                        "parameter provider panicked while preparing base values".to_string(),
-                    )
-                },
-            )?;
+            std::panic::catch_unwind(AssertUnwindSafe(|| base.to_values())).map_err(|_| {
+                GymnasiumError::ValueError(
+                    "parameter provider panicked while preparing base values".to_string(),
+                )
+            })?;
         for (index, distribution) in &self.entries {
-            let draw =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| distribution.draw(rng)))
-                    .map_err(|_| {
-                        GymnasiumError::ValueError(
-                            "parameter distribution callback panicked".to_string(),
-                        )
-                    })??;
+            let draw = std::panic::catch_unwind(AssertUnwindSafe(|| distribution.draw(rng)))
+                .map_err(|_| {
+                    GymnasiumError::ValueError(
+                        "parameter distribution callback panicked".to_string(),
+                    )
+                })??;
             let Some(value) = values.get_mut(*index) else {
                 return Err(GymnasiumError::ValueError(format!(
                     "parameter provider returned too few base values for sampled field index {index}"
@@ -423,14 +416,13 @@ impl<P: EnvParams> ParamSampler<P> {
         }
         // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
         // sampler that repaired the draw would hand back a level nobody asked for.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            P::from_values_checked(&values)
-        }))
-        .map_err(|_| {
-            GymnasiumError::ValueError(
-                "parameter provider panicked while reconstructing sampled values".to_string(),
-            )
-        })?
+        std::panic::catch_unwind(AssertUnwindSafe(|| P::from_values_checked(&values))).map_err(
+            |_| {
+                GymnasiumError::ValueError(
+                    "parameter provider panicked while reconstructing sampled values".to_string(),
+                )
+            },
+        )?
     }
 }
 
@@ -448,6 +440,7 @@ pub fn derived_sampler_seed(seed: u64) -> u64 {
 /// A generator for a sampler, from an optional reset seed.
 #[must_use]
 pub fn sampler_rng(seed: Option<u64>) -> SamplerRng {
+    use rand::SeedableRng;
     seed.map_or_else(rand::make_rng::<SamplerRng>, |seed| {
         SamplerRng::seed_from_u64(derived_sampler_seed(seed))
     })

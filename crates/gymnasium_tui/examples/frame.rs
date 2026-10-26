@@ -3,10 +3,8 @@
 use std::io::{self, Write};
 
 use gymnasium::RenderFrame;
-use gymnasium_tui::{
-    FrameWidget,
-    rendering::{Buffer, Rect, Widget},
-};
+use gymnasium_tui::FrameWidget;
+use gymnasium_tui::rendering::{Buffer, Rect, Widget};
 use ratatui_core::style::Color;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

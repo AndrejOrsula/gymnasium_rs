@@ -3,7 +3,8 @@
 //! Doc comments on these items are the user-visible `--help` text, so editing them changes CLI
 //! output.
 
-use std::{num::NonZeroU32, path::PathBuf};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use gymnasium::{RenderMode, VectorAutoResetMode};

@@ -1,4 +1,5 @@
-use super::{BackendKind, DType, DeviceKind, Result, TensorLike};
+use super::{BackendKind, DType, DeviceKind, TensorLike};
+use crate::Result;
 use ::std::borrow::Cow;
 
 impl<T> TensorLike<T> for ndarray::Array<T, ndarray::IxDyn>

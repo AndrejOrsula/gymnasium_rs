@@ -1,0 +1,84 @@
+//! Instance-spec derivation rules for erased host rows.
+
+use gymnasium_core::{EnvSpec, GymnasiumResult};
+
+use crate::classic_control::{
+    AcrobotEnv, CartPoleEnv, CartPoleSwingUpEnv, FlappyEnv, MountainCarContinuousEnv,
+    MountainCarEnv, PendulumEnv, PointMassEnv,
+};
+#[cfg(feature = "rapier")]
+use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
+use crate::toy_text::{BlackjackEnv, CliffWalkingEnv, FrozenLakeEnv, GridWorldEnv, TaxiEnv};
+
+/// How a constructed host environment derives its instance spec from the registered template.
+///
+/// The default is the template unchanged, which is truthful for a row whose parameters never
+/// change a published spec field. Rows whose parameters do (the integration step sets the
+/// decision interval) override it with their own `instance_spec_from` derivation.
+pub(in crate::catalog) trait HostInstanceSpec {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        Ok(spec)
+    }
+}
+
+impl HostInstanceSpec for MountainCarEnv {}
+impl HostInstanceSpec for FlappyEnv {}
+impl HostInstanceSpec for FrozenLakeEnv {}
+impl HostInstanceSpec for CliffWalkingEnv {}
+impl HostInstanceSpec for TaxiEnv {}
+impl HostInstanceSpec for BlackjackEnv {}
+impl HostInstanceSpec for GridWorldEnv {}
+#[cfg(feature = "rapier")]
+impl HostInstanceSpec for ReacherEnv {}
+#[cfg(feature = "rapier")]
+impl HostInstanceSpec for PusherEnv {}
+
+impl HostInstanceSpec for CartPoleEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for CartPoleSwingUpEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for AcrobotEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for PendulumEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for MountainCarContinuousEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for PointMassEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+#[cfg(feature = "rapier")]
+impl HostInstanceSpec for LanderEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+#[cfg(feature = "rapier")]
+impl HostInstanceSpec for LanderContinuousEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}

@@ -1,26 +1,29 @@
 //! Validated packed-image views and terminal pixel widgets.
 
 use gymnasium::RenderFrame;
-use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::widgets::Widget;
 use thiserror::Error;
 
-use crate::{ColorMode, frame::nearest_source_index, rendering::clear_area, scene::terminal_color};
+use crate::ColorMode;
+use crate::{frame, rendering, scene};
 
 /// A borrowed packed RGB8 or Gray8 image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ImageView<'a> {
-    pixels: Pixels<'a>,
+pub struct ImageView<'pixels> {
+    pixels: Pixels<'pixels>,
     width: u32,
     height: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Pixels<'a> {
-    Rgb8(&'a [u8]),
-    Gray8(&'a [u8]),
+enum Pixels<'pixels> {
+    Rgb8(&'pixels [u8]),
+    Gray8(&'pixels [u8]),
 }
 
-impl<'a> ImageView<'a> {
+impl<'pixels> ImageView<'pixels> {
     /// Validates a packed row-major RGB8 image.
     ///
     /// # Errors
@@ -30,7 +33,7 @@ impl<'a> ImageView<'a> {
     /// overflows `usize`, [`ImageViewError::UnsupportedDimensions`] if either
     /// dimension exceeds `u32::MAX`, or [`ImageViewError::LengthMismatch`] if
     /// `data.len()` is not exactly `width * height * 3`.
-    pub fn rgb8(data: &'a [u8], width: usize, height: usize) -> Result<Self, ImageViewError> {
+    pub fn rgb8(data: &'pixels [u8], width: usize, height: usize) -> Result<Self, ImageViewError> {
         Self::new(Pixels::Rgb8(data), width, height, 3)
     }
 
@@ -43,7 +46,7 @@ impl<'a> ImageView<'a> {
     /// overflows `usize`, [`ImageViewError::UnsupportedDimensions`] if either
     /// dimension exceeds `u32::MAX`, or [`ImageViewError::LengthMismatch`] if
     /// `data.len()` is not exactly `width * height`.
-    pub fn gray8(data: &'a [u8], width: usize, height: usize) -> Result<Self, ImageViewError> {
+    pub fn gray8(data: &'pixels [u8], width: usize, height: usize) -> Result<Self, ImageViewError> {
         Self::new(Pixels::Gray8(data), width, height, 1)
     }
 
@@ -54,7 +57,7 @@ impl<'a> ImageView<'a> {
     /// Returns [`ImageViewError::WrongVariant`] for [`RenderFrame::None`] and
     /// [`RenderFrame::Text`]; for [`RenderFrame::RgbArray`] it returns the same
     /// errors as [`Self::rgb8`].
-    pub fn try_from_render_frame(frame: &'a RenderFrame) -> Result<Self, ImageViewError> {
+    pub fn try_from_render_frame(frame: &'pixels RenderFrame) -> Result<Self, ImageViewError> {
         match frame {
             RenderFrame::RgbArray {
                 data,
@@ -118,7 +121,7 @@ impl<'a> ImageView<'a> {
     }
 
     fn new(
-        pixels: Pixels<'a>,
+        pixels: Pixels<'pixels>,
         width: usize,
         height: usize,
         channels: usize,
@@ -200,20 +203,20 @@ pub enum PixelMode {
 
 /// A validated image rendered with terminal cells.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ImageWidget<'a> {
-    image: ImageView<'a>,
+pub struct ImageWidget<'image> {
+    image: ImageView<'image>,
     pixel_mode: PixelMode,
     color_mode: ColorMode,
     preserve_aspect: bool,
 }
 
-impl<'a> ImageWidget<'a> {
+impl<'image> ImageWidget<'image> {
     /// Creates a widget with automatic pixel mode and truecolor output.
     ///
     /// Applications that should adapt to the terminal pass
     /// [`ColorMode::detect`] to [`Self::color_mode`].
     #[must_use]
-    pub const fn new(image: ImageView<'a>) -> Self {
+    pub const fn new(image: ImageView<'image>) -> Self {
         Self {
             image,
             pixel_mode: PixelMode::Auto,
@@ -254,7 +257,7 @@ impl Widget for &ImageWidget<'_> {
         if visible.is_empty() {
             return;
         }
-        clear_area(visible, buf);
+        rendering::clear_area(visible, buf);
         let mode = self.effective_mode();
         let draw = if self.preserve_aspect {
             image_area(area, self.image, mode)
@@ -322,8 +325,8 @@ fn sample(
     let tx = u32::from(x - area.x) * scale.0 + sub.0;
     let ty = u32::from(y - area.y) * scale.1 + sub.1;
     image.rgb(
-        nearest_source_index(tx, u32::from(area.width) * scale.0, image.width),
-        nearest_source_index(ty, u32::from(area.height) * scale.1, image.height),
+        frame::nearest_source_index(tx, u32::from(area.width) * scale.0, image.width),
+        frame::nearest_source_index(ty, u32::from(area.height) * scale.1, image.height),
     )
 }
 
@@ -351,8 +354,8 @@ fn render_half(
                 continue;
             }
             cell.set_symbol("▀")
-                .set_fg(terminal_color(upper, colors))
-                .set_bg(terminal_color(lower, colors));
+                .set_fg(scene::terminal_color(upper, colors))
+                .set_bg(scene::terminal_color(lower, colors));
         }
     }
 }
@@ -393,7 +396,10 @@ fn render_braille(
             let dot = char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' ');
             cell.set_symbol(dot.encode_utf8(&mut [0; 4]));
             if count > 0 && colors != ColorMode::Monochrome {
-                cell.set_fg(terminal_color(sum.map(|v| (v / count) as u8), colors));
+                cell.set_fg(scene::terminal_color(
+                    sum.map(|v| (v / count) as u8),
+                    colors,
+                ));
             }
         }
     }
@@ -417,14 +423,15 @@ fn render_ascii(
             let cell = &mut buf[(x, y)];
             cell.set_symbol(&RAMP[index..=index]);
             if colors != ColorMode::Monochrome {
-                cell.set_fg(terminal_color(rgb, colors));
+                cell.set_fg(scene::terminal_color(rgb, colors));
             }
         }
     }
 }
 
 /// A failure while constructing a borrowed image.
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum ImageViewError {
     /// The frame was not RGB.
@@ -456,10 +463,17 @@ mod tests {
     #[test]
     fn validates_rgb_gray_and_frame_views() {
         assert_eq!(
-            ImageView::rgb8(&[1, 2, 3], 1, 1).unwrap().dimensions(),
+            ImageView::rgb8(&[1, 2, 3], 1, 1)
+                .expect("one-pixel RGB data should form a valid image view")
+                .dimensions(),
             (1, 1)
         );
-        assert_eq!(ImageView::gray8(&[7], 1, 1).unwrap().dimensions(), (1, 1));
+        assert_eq!(
+            ImageView::gray8(&[7], 1, 1)
+                .expect("one-pixel grayscale data should form a valid image view")
+                .dimensions(),
+            (1, 1)
+        );
         assert_eq!(
             ImageView::rgb8(&[], 1, 1),
             Err(ImageViewError::LengthMismatch {
@@ -478,14 +492,16 @@ mod tests {
     }
     #[test]
     fn gray_conversion_clamps_rounds_and_maps_nan_to_black() {
-        let g = ImageView::gray8_from_f32(&[-1.0, 0.5, 2.0, f32::NAN], 2, 2).unwrap();
+        let g = ImageView::gray8_from_f32(&[-1.0, 0.5, 2.0, f32::NAN], 2, 2)
+            .expect("four normalized grayscale values should form a valid image");
         assert_eq!(g.data(), [0, 128, 255, 0]);
         assert_eq!(g.view().dimensions(), (2, 2));
     }
     #[test]
     fn half_block_sampling_matches_framewidget_colors() {
         let bytes = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
-        let v = ImageView::rgb8(&bytes, 2, 2).unwrap();
+        let v = ImageView::rgb8(&bytes, 2, 2)
+            .expect("packed RGB bytes should match the declared 2x2 image dimensions");
         let b = render(
             &ImageWidget::new(v)
                 .pixel_mode(PixelMode::HalfBlock)
@@ -504,7 +520,8 @@ mod tests {
     }
     #[test]
     fn monochrome_half_blocks_threshold_each_half() {
-        let v = ImageView::gray8(&[255, 0, 0, 255, 255, 255, 0, 0], 4, 2).unwrap();
+        let v = ImageView::gray8(&[255, 0, 0, 255, 255, 255, 0, 0], 4, 2)
+            .expect("packed grayscale bytes should match the declared 4x2 image dimensions");
         let b = render(
             &ImageWidget::new(v)
                 .pixel_mode(PixelMode::HalfBlock)
@@ -519,7 +536,8 @@ mod tests {
 
     #[test]
     fn square_images_fit_square_on_two_to_one_cells() {
-        let v = ImageView::gray8(&[255; 16], 4, 4).unwrap();
+        let v = ImageView::gray8(&[255; 16], 4, 4)
+            .expect("white grayscale bytes should match the declared 4x4 image dimensions");
         for (mode, columns) in [
             (PixelMode::HalfBlock, 20),
             (PixelMode::Braille, 20),
@@ -536,7 +554,8 @@ mod tests {
 
     #[test]
     fn braille_dither_and_mono_have_expected_cells() {
-        let white = ImageView::gray8(&[255; 8], 2, 4).unwrap();
+        let white = ImageView::gray8(&[255; 8], 2, 4)
+            .expect("white grayscale bytes should match the declared 2x4 image dimensions");
         let b = render(
             &ImageWidget::new(white)
                 .pixel_mode(PixelMode::Braille)
@@ -546,7 +565,8 @@ mod tests {
         );
         assert_eq!(b[(0, 0)].symbol(), "⣿");
         assert_eq!(b[(0, 0)].fg, Color::Rgb(255, 255, 255));
-        let black = ImageView::gray8(&[0; 8], 2, 4).unwrap();
+        let black = ImageView::gray8(&[0; 8], 2, 4)
+            .expect("black grayscale bytes should match the declared 2x4 image dimensions");
         let b = render(
             &ImageWidget::new(black)
                 .pixel_mode(PixelMode::Braille)
@@ -559,7 +579,8 @@ mod tests {
     }
     #[test]
     fn ascii_mono_has_grayscale_ramp_without_color() {
-        let v = ImageView::gray8(&[0, 255], 2, 1).unwrap();
+        let v = ImageView::gray8(&[0, 255], 2, 1)
+            .expect("grayscale bytes should match the declared 2x1 image dimensions");
         let b = render(
             &ImageWidget::new(v)
                 .pixel_mode(PixelMode::Ascii)
@@ -572,7 +593,8 @@ mod tests {
     }
     #[test]
     fn auto_mono_selects_braille_and_image_fits_aspect() {
-        let v = ImageView::gray8(&[255; 8], 2, 4).unwrap();
+        let v = ImageView::gray8(&[255; 8], 2, 4)
+            .expect("white grayscale bytes should match the declared 2x4 image dimensions");
         let auto = render(
             &ImageWidget::new(v).color_mode(ColorMode::Monochrome),
             Rect::new(0, 0, 2, 2),
@@ -628,7 +650,7 @@ mod tests {
             ColorMode::Monochrome
         );
         assert_eq!(
-            terminal_color([255, 0, 0], ColorMode::Ansi16),
+            scene::terminal_color([255, 0, 0], ColorMode::Ansi16),
             Color::LightRed
         );
     }

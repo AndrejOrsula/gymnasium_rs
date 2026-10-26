@@ -1,17 +1,22 @@
 #![cfg(feature = "ndarray")]
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use ndarray::Array;
+
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     BoxDynEnv, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn, Env, EnvConfig, EnvExt,
     EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, InfoValue, IntoInfo,
-    MutationDisposition, RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
+    MutationDisposition, RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
 
-type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, ndarray::IxDyn>;
 
 fn array(data: Vec<f32>) -> ArrayF32 {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+    Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
 }
 
 #[derive(Clone, Copy)]
@@ -194,8 +199,10 @@ fn error_string<T>(result: GymnasiumResult<T>) -> String {
 
 #[test]
 fn dyn_env_preserves_spaces_lifecycle_and_dynamic_info() {
-    let mut env: BoxDynEnv<f32, ArrayF32, f32, ArrayF32, f32> =
-        ScalarInfoEnv::new_test().unwrap().checked().boxed_dyn();
+    let mut env: BoxDynEnv<f32, ArrayF32, f32, ArrayF32, f32> = ScalarInfoEnv::new_test()
+        .expect("valid scalar info environment")
+        .checked()
+        .boxed_dyn();
 
     assert_eq!(env.action_space().shape(), &[1]);
     assert_eq!(env.observation_space().shape(), &[1]);
@@ -209,7 +216,7 @@ fn dyn_env_preserves_spaces_lifecycle_and_dynamic_info() {
             "difficulty".to_string(),
             InfoValue::String("hard".to_string()),
         )])))
-        .unwrap();
+        .expect("valid dynamic environment reset");
     assert!(env.observation_space().contains(&reset.observation));
     assert_eq!(
         reset.info.get("source"),
@@ -221,7 +228,9 @@ fn dyn_env_preserves_spaces_lifecycle_and_dynamic_info() {
         Some(&InfoValue::String("hard".to_string()))
     );
 
-    let step = env.step(array(vec![0.25])).unwrap();
+    let step = env
+        .step(array(vec![0.25]))
+        .expect("valid dynamic environment step");
     assert!(env.observation_space().contains(&step.observation));
     assert_eq!(step.reward, 1.0);
     assert!(!step.terminated);
@@ -242,17 +251,20 @@ fn dyn_env_preserves_spaces_lifecycle_and_dynamic_info() {
 
 #[test]
 fn unit_info_erases_to_empty_dynamic_info() {
-    let mut env: BoxDynEnv<f32, ArrayF32, f32, ArrayF32, f32> =
-        UnitInfoEnv::new(ScalarInfoConfig).unwrap().boxed_dyn();
+    let mut env: BoxDynEnv<f32, ArrayF32, f32, ArrayF32, f32> = UnitInfoEnv::new(ScalarInfoConfig)
+        .expect("valid unit info environment")
+        .boxed_dyn();
 
     assert_eq!(env.render_fps(), None);
-    let reset = env.reset().unwrap();
+    let reset = env.reset().expect("valid unit info reset");
     assert!(reset.info.is_empty());
 
     let error = error_string(env.reset_with(ResetOptions::new().with_seed(5)));
     assert!(error.contains("does not support reset options"));
 
-    let step = env.step(array(vec![0.5])).unwrap();
+    let step = env
+        .step(array(vec![0.5]))
+        .expect("valid unit-info environment step");
     assert!(step.info.is_empty());
 }
 

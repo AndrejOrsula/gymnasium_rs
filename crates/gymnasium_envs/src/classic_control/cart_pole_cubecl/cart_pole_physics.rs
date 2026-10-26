@@ -9,9 +9,8 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{EnvParams, GymnasiumError, GymnasiumResult};
 
 use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
-use super::super::resident::{
-    catch_provider_panic, kernel_array, launch_dims, runtime_client, validate_launch_elements,
-};
+use super::super::resident;
+
 use super::kernels::CARTPOLE_CUBE_BLOCK;
 #[cfg(feature = "cubecl-cpu")]
 use super::kernels::cartpole_step_kernel;
@@ -30,6 +29,10 @@ pub type CartPolePhysicsOutput = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
 ///   (host f64 <-> device f32 at the boundary); WGPU-accelerated host-state, within-tolerance
 ///   parity.
 pub trait CartPolePhysics {
+    /// Construct the provider value when a host-state vector environment is created.
+    ///
+    /// Runtime acquisition may happen later, when the first physics step runs.
+    #[must_use]
     fn new() -> Self;
     /// Advance every lane one Euler step.
     ///
@@ -41,6 +44,7 @@ pub trait CartPolePhysics {
     ///
     /// The built-in CubeCL implementations panic when a direct call has mismatched input lengths
     /// or exceeds the `u32` kernel-index limit. Use [`Self::try_step`] for typed preflight errors.
+    #[must_use]
     fn step(
         &self,
         in_x: &[f64],
@@ -72,7 +76,7 @@ pub trait CartPolePhysics {
         in_action: &[u32],
     ) -> GymnasiumResult<CartPolePhysicsOutput> {
         validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)?;
-        catch_provider_panic("CartPole physics step", || {
+        resident::catch_provider_panic("CartPole physics step", || {
             Ok(self.step(in_x, in_x_dot, in_theta, in_theta_dot, in_action))
         })
     }
@@ -144,7 +148,7 @@ fn validate_physics_inputs(
             in_action.len(),
         )));
     }
-    validate_launch_elements(n, 1, "CartPole physics lanes")?;
+    resident::validate_launch_elements(n, 1, "CartPole physics lanes")?;
     let launch_lanes = u32::try_from(n).map_err(|_| {
         GymnasiumError::ValueError(format!(
             "CartPole physics lane count {n} exceeds the u32 kernel-index limit"
@@ -245,7 +249,7 @@ impl CartPolePhysics for CpuPhysics {
         in_action: &[u32],
     ) -> GymnasiumResult<CartPolePhysicsOutput> {
         validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)?;
-        catch_provider_panic("CartPole physics step", || {
+        resident::catch_provider_panic("CartPole physics step", || {
             Ok(Self::step_with_params(
                 params,
                 in_x,
@@ -282,7 +286,7 @@ impl CpuPhysics {
         }
         let tiled_params = tile_lane_params(&params.to_values(), n);
         // Acquired through the resident area's one private runtime-acquisition point.
-        let client = runtime_client::<CpuRuntime>(&CpuDevice);
+        let client = resident::runtime_client::<CpuRuntime>(&CpuDevice);
         let h_params = client.create_from_slice(f64::as_bytes(&tiled_params));
 
         let h_x = client.create_from_slice(f64::as_bytes(in_x));
@@ -297,7 +301,7 @@ impl CpuPhysics {
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
-        let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
+        let (cubes, dim) = resident::launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
         // `validate_physics_inputs` proved every input slice holds `n` lanes, so each input handle
         // uploaded from one holds `n` values; each output was allocated with the same byte length,
         // and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n` times.
@@ -306,16 +310,16 @@ impl CpuPhysics {
             &client,
             cubes,
             dim,
-            kernel_array::<f64>(h_x, n),
-            kernel_array::<f64>(h_x_dot, n),
-            kernel_array::<f64>(h_theta, n),
-            kernel_array::<f64>(h_theta_dot, n),
-            kernel_array::<u32>(h_action, n),
-            kernel_array::<f64>(h_params, n * CART_POLE_PARAM_COUNT),
-            kernel_array::<f64>(o_x.clone(), n),
-            kernel_array::<f64>(o_x_dot.clone(), n),
-            kernel_array::<f64>(o_theta.clone(), n),
-            kernel_array::<f64>(o_theta_dot.clone(), n),
+            resident::kernel_array::<f64>(h_x, n),
+            resident::kernel_array::<f64>(h_x_dot, n),
+            resident::kernel_array::<f64>(h_theta, n),
+            resident::kernel_array::<f64>(h_theta_dot, n),
+            resident::kernel_array::<u32>(h_action, n),
+            resident::kernel_array::<f64>(h_params, n * CART_POLE_PARAM_COUNT),
+            resident::kernel_array::<f64>(o_x.clone(), n),
+            resident::kernel_array::<f64>(o_x_dot.clone(), n),
+            resident::kernel_array::<f64>(o_theta.clone(), n),
+            resident::kernel_array::<f64>(o_theta_dot.clone(), n),
         );
 
         (
@@ -385,7 +389,7 @@ impl CartPolePhysics for WgpuPhysics {
         in_action: &[u32],
     ) -> GymnasiumResult<CartPolePhysicsOutput> {
         validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)?;
-        catch_provider_panic("CartPole host WGPU physics step", || {
+        resident::catch_provider_panic("CartPole host WGPU physics step", || {
             Ok(Self::step_with_params(
                 params,
                 in_x,
@@ -422,7 +426,7 @@ impl WgpuPhysics {
         }
         let tiled_params = tile_lane_params(&params.to_f32_values(), n);
         // Acquired through the resident area's one private runtime-acquisition point.
-        let client = runtime_client::<WgpuRuntime>(&WgpuDevice::default());
+        let client = resident::runtime_client::<WgpuRuntime>(&WgpuDevice::default());
         let h_params = client.create_from_slice(f32::as_bytes(&tiled_params));
 
         let narrow = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
@@ -443,7 +447,7 @@ impl WgpuPhysics {
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
-        let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
+        let (cubes, dim) = resident::launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
         // `validate_physics_inputs` proved every input slice holds `n` lanes, so each input handle
         // uploaded from one holds `n` values; each output was allocated with the same byte length,
         // and `tile_lane_params` repeats the `CART_POLE_PARAM_COUNT` lane parameters `n` times.
@@ -452,16 +456,16 @@ impl WgpuPhysics {
             &client,
             cubes,
             dim,
-            kernel_array::<f32>(h_x, n),
-            kernel_array::<f32>(h_x_dot, n),
-            kernel_array::<f32>(h_theta, n),
-            kernel_array::<f32>(h_theta_dot, n),
-            kernel_array::<u32>(h_action, n),
-            kernel_array::<f32>(h_params, n * CART_POLE_PARAM_COUNT),
-            kernel_array::<f32>(o_x.clone(), n),
-            kernel_array::<f32>(o_x_dot.clone(), n),
-            kernel_array::<f32>(o_theta.clone(), n),
-            kernel_array::<f32>(o_theta_dot.clone(), n),
+            resident::kernel_array::<f32>(h_x, n),
+            resident::kernel_array::<f32>(h_x_dot, n),
+            resident::kernel_array::<f32>(h_theta, n),
+            resident::kernel_array::<f32>(h_theta_dot, n),
+            resident::kernel_array::<u32>(h_action, n),
+            resident::kernel_array::<f32>(h_params, n * CART_POLE_PARAM_COUNT),
+            resident::kernel_array::<f32>(o_x.clone(), n),
+            resident::kernel_array::<f32>(o_x_dot.clone(), n),
+            resident::kernel_array::<f32>(o_theta.clone(), n),
+            resident::kernel_array::<f32>(o_theta_dot.clone(), n),
         );
 
         let widen = |bytes: &[u8]| -> Vec<f64> {

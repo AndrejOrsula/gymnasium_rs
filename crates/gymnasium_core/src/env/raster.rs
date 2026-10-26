@@ -472,7 +472,9 @@ mod tests {
             data,
             width,
             height,
-        } = scene(Vec::new(), 1.0).rasterize(3, 2, [7, 8, 9]).unwrap()
+        } = scene(Vec::new(), 1.0)
+            .rasterize(3, 2, [7, 8, 9])
+            .expect("valid test scene rasterizes")
         else {
             panic!("expected RGB frame");
         };
@@ -485,7 +487,7 @@ mod tests {
         let frame = pixels(
             scene(vec![solid([1, 2, 3, 255])], 1.0)
                 .rasterize(6, 2, [9, 8, 7])
-                .unwrap(),
+                .expect("valid test scene rasterizes"),
         );
         assert_eq!(&frame[0..3], &[9, 8, 7]);
         assert_eq!(&frame[3..6], &[9, 8, 7]);
@@ -496,7 +498,7 @@ mod tests {
             pixels(
                 scene(vec![solid([1, 2, 3, 255])], f32::NAN)
                     .rasterize(6, 2, [9, 8, 7])
-                    .unwrap()
+                    .expect("valid test scene rasterizes")
             ),
             frame
         );
@@ -535,7 +537,7 @@ mod tests {
             let frame = pixels(
                 scene(vec![primitive], 1.0)
                     .rasterize(8, 8, [0, 0, 0])
-                    .unwrap(),
+                    .expect("valid test scene rasterizes"),
             );
             assert!(frame.as_chunks::<3>().0.contains(&[1, 2, 3]));
         }
@@ -559,7 +561,7 @@ mod tests {
         let frame = pixels(
             scene(vec![polygon], 1.0)
                 .rasterize(10, 10, [0, 0, 0])
-                .unwrap(),
+                .expect("valid test scene rasterizes"),
         );
         assert_eq!(&frame[(2 * 10 + 5) * 3..(2 * 10 + 5) * 3 + 3], &[0, 0, 0]);
         assert_eq!(&frame[(7 * 10 + 1) * 3..(7 * 10 + 1) * 3 + 3], &[255, 0, 0]);
@@ -571,13 +573,13 @@ mod tests {
         let frame = pixels(
             scene(vec![solid([220, 140, 60, 128])], 1.0)
                 .rasterize(2, 2, [20, 40, 60])
-                .unwrap(),
+                .expect("valid test scene rasterizes"),
         );
         assert_eq!(&frame[..3], &[120, 90, 60]);
         let layered = pixels(
             scene(vec![solid([255, 0, 0, 255]), solid([0, 0, 255, 128])], 1.0)
                 .rasterize(1, 1, [0, 0, 0])
-                .unwrap(),
+                .expect("valid test scene rasterizes"),
         );
         assert_eq!(layered, [127, 0, 128]);
     }
@@ -591,7 +593,7 @@ mod tests {
         let frame = pixels(
             scene(vec![sliver], 1.0)
                 .rasterize(10, 10, [0, 0, 0])
-                .unwrap(),
+                .expect("valid test scene rasterizes"),
         );
         assert!(frame.as_chunks::<3>().0.contains(&[255, 0, 0]));
 
@@ -602,7 +604,7 @@ mod tests {
         let frame = pixels(
             scene(vec![translucent], 1.0)
                 .rasterize(10, 10, [20, 40, 60])
-                .unwrap(),
+                .expect("valid test scene rasterizes"),
         );
         assert!(
             frame
@@ -674,7 +676,11 @@ mod tests {
                 color: [255, 255, 255, 255],
             },
         ];
-        let frame = pixels(scene(skipped, 1.0).rasterize(4, 4, [1, 2, 3]).unwrap());
+        let frame = pixels(
+            scene(skipped, 1.0)
+                .rasterize(4, 4, [1, 2, 3])
+                .expect("valid test scene rasterizes"),
+        );
         assert_eq!(frame, [1, 2, 3].repeat(16));
     }
 
@@ -701,7 +707,11 @@ mod tests {
         };
         // 0.4 units wide on a 10x10 frame is a 2 px line around y = 5.
         let covered = lit(
-            &pixels(scene(vec![line], 1.0).rasterize(10, 10, [0; 3]).unwrap()),
+            &pixels(
+                scene(vec![line], 1.0)
+                    .rasterize(10, 10, [0; 3])
+                    .expect("valid test scene rasterizes"),
+            ),
             10,
         );
         assert!(covered.iter().all(|&(_, y)| y == 4 || y == 5));
@@ -716,7 +726,11 @@ mod tests {
         };
         // Width scales horizontally and height vertically: 20x4 px on a 2:1 frame.
         let covered = lit(
-            &pixels(scene(vec![rect], 2.0).rasterize(40, 20, [0; 3]).unwrap()),
+            &pixels(
+                scene(vec![rect], 2.0)
+                    .rasterize(40, 20, [0; 3])
+                    .expect("valid test scene rasterizes"),
+            ),
             40,
         );
         assert_eq!(covered.len(), 20 * 4);
@@ -729,11 +743,25 @@ mod tests {
         };
         // The radius scales horizontally: 4 px on a 40-px-wide view.
         let covered = lit(
-            &pixels(scene(vec![circle], 2.0).rasterize(40, 20, [0; 3]).unwrap()),
+            &pixels(
+                scene(vec![circle], 2.0)
+                    .rasterize(40, 20, [0; 3])
+                    .expect("valid test scene rasterizes"),
+            ),
             40,
         );
         let span = |axis: fn(&(usize, usize)) -> usize| {
-            covered.iter().map(axis).max().unwrap() - covered.iter().map(axis).min().unwrap() + 1
+            covered
+                .iter()
+                .map(axis)
+                .max()
+                .expect("rasterized circle covers pixels")
+                - covered
+                    .iter()
+                    .map(axis)
+                    .min()
+                    .expect("rasterized circle covers pixels")
+                + 1
         };
         assert_eq!((span(|p| p.0), span(|p| p.1)), (8, 8));
     }
@@ -743,7 +771,7 @@ mod tests {
         let frame = pixels(
             scene(vec![solid([1, 2, 3, 255])], 1.0)
                 .rasterize(2, 6, [9, 8, 7])
-                .unwrap(),
+                .expect("valid test scene rasterizes"),
         );
         let rows: Vec<_> = frame
             .as_chunks::<6>()
@@ -775,7 +803,11 @@ mod tests {
             color: [9, 9, 9, 255],
         };
         let covered = lit(
-            &pixels(scene(vec![line], 1.0).rasterize(10, 10, [0; 3]).unwrap()),
+            &pixels(
+                scene(vec![line], 1.0)
+                    .rasterize(10, 10, [0; 3])
+                    .expect("valid test scene rasterizes"),
+            ),
             10,
         );
         assert!((0..10).all(|x| covered.contains(&(x, 4)) || covered.contains(&(x, 5))));
@@ -850,7 +882,11 @@ mod tests {
     }
 
     fn pixels_of(scene: Scene) -> Vec<u8> {
-        pixels(scene.rasterize(10, 10, [0; 3]).unwrap())
+        pixels(
+            scene
+                .rasterize(10, 10, [0; 3])
+                .expect("valid test scene rasterizes"),
+        )
     }
 
     #[test]

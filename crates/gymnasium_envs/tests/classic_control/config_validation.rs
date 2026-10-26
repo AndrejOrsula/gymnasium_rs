@@ -3,18 +3,20 @@
 //! reset inside the declared observation space, and non-finite actions are
 //! rejected without mutating state.
 
-use gymnasium_core::{Env, ParameterizedEnv, Space};
+use gymnasium_core::{Env, GymnasiumError};
 use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
 use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
-    MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
+    ContinuousAction, MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
     MountainCarContinuousState, MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv,
     PendulumState, PointMassConfig, PointMassEnv, PointMassState,
 };
 
 #[test]
 fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
+    use gymnasium_core::TensorLike;
+
     let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
     pendulum.reset().unwrap();
     let pendulum_state = pendulum.state().unwrap();
@@ -47,10 +49,8 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
     assert!(error.to_string().contains("must be finite"));
     assert_eq!(point_mass.state().unwrap(), point_mass_state);
 
-    let wrong_shape = <gymnasium_envs::ContinuousAction as gymnasium_core::backend::TensorLike<
-        f32,
-    >>::from_shape_vec(&[1], vec![0.5])
-    .unwrap();
+    let wrong_shape =
+        <ContinuousAction as TensorLike<f32>>::from_shape_vec(&[1], vec![0.5]).unwrap();
     let Err(error) = point_mass.step(wrong_shape) else {
         panic!("PointMass accepted a 1-dim action")
     };
@@ -70,7 +70,7 @@ fn cart_pole_rejects_nonfinite_next_state_without_mutating_state() {
             panic!("CartPole accepted a non-finite next state on attempt {attempt}")
         };
         assert!(
-            matches!(error, gymnasium_core::GymnasiumError::EnvLifecycleError(_)),
+            matches!(error, GymnasiumError::EnvLifecycleError(_)),
             "unexpected CartPole error: {error}"
         );
         assert!(error.to_string().contains("non-finite"), "{error}");
@@ -82,6 +82,8 @@ fn cart_pole_rejects_nonfinite_next_state_without_mutating_state() {
 /// state, rather than published as an infinite observation outside the observation space.
 #[test]
 fn cart_pole_refuses_an_initial_velocity_beyond_the_f32_observation_range() {
+    use gymnasium_core::ParameterizedEnv;
+
     for state in [
         CartPoleState::new(0.0, 1e39, 0.0, 0.0),
         CartPoleState::new(0.0, 0.0, 0.0, -1e39),
@@ -261,6 +263,8 @@ fn custom_track_rejects_a_goal_above_its_right_wall() {
 
 #[test]
 fn accepted_configs_reset_inside_the_declared_observation_space() {
+    use gymnasium_core::Space;
+
     // Wide-but-in-domain reset bounds stay accepted and reset in-space.
     let mut mountain_car = MountainCarEnv::new(
         MountainCarConfig::default()

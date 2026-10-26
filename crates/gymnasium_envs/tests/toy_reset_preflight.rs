@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use gymnasium_core::{InfoValue, ResetOptions, VectorAutoResetMode, VectorEnv, VectorResetOptions};
 use gymnasium_envs::{NativeEnvCatalog, NativeVectorEnvConfig};
+use ndarray::{Array, IxDyn};
 
 fn assert_invalid_later_lane_preserves_vector(
     env_id: &'static str,
@@ -50,18 +51,24 @@ fn assert_invalid_later_lane_preserves_vector(
     );
 
     assert_eq!(
-        actual.worker_params_map(0).unwrap(),
-        reference.worker_params_map(0).unwrap()
+        actual
+            .worker_params_map(0)
+            .expect("actual lane zero parameters remain available after rejection"),
+        reference
+            .worker_params_map(0)
+            .expect("reference lane zero parameters remain available")
     );
     assert_eq!(
-        actual.worker_params_map(1).unwrap(),
-        reference.worker_params_map(1).unwrap()
+        actual
+            .worker_params_map(1)
+            .expect("actual lane one parameters remain available after rejection"),
+        reference
+            .worker_params_map(1)
+            .expect("reference lane one parameters remain available")
     );
 
-    let action = || {
-        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![action; 2])
-            .expect("one action per lane")
-    };
+    let action =
+        || Array::from_shape_vec(IxDyn(&[2, 1]), vec![action; 2]).expect("one action per lane");
     let actual_step = actual.step(action()).expect("vector remains usable");
     let reference_step = reference.step(action()).expect("reference step");
     assert_eq!(

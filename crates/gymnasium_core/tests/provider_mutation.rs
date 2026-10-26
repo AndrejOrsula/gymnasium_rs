@@ -1,13 +1,13 @@
 #![cfg(feature = "ndarray")]
 
-use gymnasium_core::wrappers::{
-    normalize::NormalizeObservation, normalize_reward::NormalizeReward, time_limit::TimeLimit,
-};
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
+use gymnasium_core::wrappers::normalize::NormalizeObservation;
+use gymnasium_core::wrappers::normalize_reward::NormalizeReward;
+use gymnasium_core::wrappers::time_limit::TimeLimit;
 use gymnasium_core::{
     DynEnv, Env, EnvConfig, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, IntoInfo,
     MutationDisposition, RenderOutput, ResetReturn, StepReturn, WrappedEnv, Wrapper,
 };
-use gymnasium_core::{space::BoxSpace, space::DiscreteSpace};
 use ndarray::{Array, IxDyn, arr0};
 
 type Observation = Array<f32, IxDyn>;

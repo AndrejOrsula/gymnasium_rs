@@ -30,6 +30,7 @@ pub(super) struct StreamProgress {
 }
 
 impl StreamProgress {
+    #[must_use]
     pub(super) const fn new(
         episodes_per_chunk: usize,
         max_live_episodes: usize,
@@ -108,10 +109,12 @@ impl StreamProgress {
         Ok(())
     }
 
+    #[must_use]
     pub(super) const fn chunks_written(&self) -> usize {
         self.chunks_written
     }
 
+    #[must_use]
     pub(super) const fn episodes_written(&self) -> usize {
         self.episodes_written
     }
@@ -148,6 +151,7 @@ impl StreamProgress {
         }
     }
 
+    #[must_use]
     pub(super) fn into_report(
         self,
         spec: EnvSpec,
@@ -173,10 +177,13 @@ pub(super) trait ChunkSource {
     type Action: DType;
 
     /// Largest accepted active-episode `(transitions, logical bytes)`.
+    #[must_use]
     fn peak_active_episode(&self) -> (usize, usize);
 
+    #[must_use]
     fn completed_episode_count(&self) -> usize;
 
+    #[must_use]
     fn take_completed_episodes(&mut self) -> Vec<Episode<f32, Self::Action, f32>>;
 }
 

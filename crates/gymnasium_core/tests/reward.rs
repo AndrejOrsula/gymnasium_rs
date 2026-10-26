@@ -65,9 +65,9 @@ fn reward_shapes_match_known_numerical_values() {
     ] {
         close(
             RewardTerm::new(2.0, shape)
-                .unwrap()
+                .expect("valid reward shape and weight construct a reward term")
                 .evaluate(input)
-                .unwrap(),
+                .expect("the constructed reward term evaluates this finite sample"),
             expected,
         );
     }

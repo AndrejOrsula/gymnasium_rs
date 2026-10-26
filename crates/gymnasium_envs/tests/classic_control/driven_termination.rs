@@ -24,9 +24,12 @@ fn mountain_car_continuous_energy_pumping_drives_default_reset_to_goal_boundary(
     // probed — far below the 999-step spec TimeLimit (the raw env itself never
     // truncates).
     let mut env =
-        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(0)).unwrap();
-    let reset = env.reset().unwrap();
-    let start = env.state().unwrap();
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(0))
+            .expect("construct the seeded MountainCarContinuous environment");
+    let reset = env.reset().expect("reset MountainCarContinuous");
+    let start = env
+        .state()
+        .expect("read the reset MountainCarContinuous state");
     assert_eq!(start.velocity, 0.0, "default reset starts at rest");
     assert!(
         (-0.6..-0.4).contains(&start.position),

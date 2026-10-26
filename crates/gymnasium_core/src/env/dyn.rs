@@ -1,9 +1,7 @@
 use super::{Env, Info, IntoInfo, RenderOutput, ResetOptions};
-use crate::{
-    EnvironmentOperation, Result, Space,
-    backend::{DType, TensorLike},
-    utils::error::provider_unknown,
-};
+use crate::backend::{DType, TensorLike};
+use crate::utils::error;
+use crate::{EnvironmentOperation, Result, Space};
 
 /// Object-safe return value for [`DynEnv::step`].
 #[derive(Debug)]
@@ -40,17 +38,19 @@ pub struct DynResetReturn<T> {
 /// conversion still occurs after that wrapper's successful call: a conversion failure does not
 /// invalidate the wrapper's state. The caller must stop normal use and explicitly reset or close
 /// after such an error rather than infer recovery from the wrapped provider's state.
-pub trait DynEnv<OA, OT, AA, AT, R>
+pub trait DynEnv<OD, OT, AD, AT, R>
 where
-    OA: DType,
-    OT: TensorLike<OA>,
-    AA: DType,
-    AT: TensorLike<AA>,
+    OD: DType,
+    OT: TensorLike<OD>,
+    AD: DType,
+    AT: TensorLike<AD>,
     R: num_traits::Float,
 {
-    fn action_space(&self) -> &dyn Space<AA, AT>;
+    #[must_use]
+    fn action_space(&self) -> &dyn Space<AD, AT>;
 
-    fn observation_space(&self) -> &dyn Space<OA, OT>;
+    #[must_use]
+    fn observation_space(&self) -> &dyn Space<OD, OT>;
 
     /// Erased form of [`Env::step`].
     ///
@@ -106,6 +106,7 @@ where
     /// with [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     fn render(&mut self) -> Result<RenderOutput>;
 
+    #[must_use]
     fn render_fps(&self) -> Option<u32>;
 
     /// Erased form of [`Env::close`].
@@ -136,7 +137,7 @@ where
         action: E::ActionTensorLike,
     ) -> Result<DynStepReturn<E::TensorLike, E::RewardType>> {
         let step = Env::step(self, action)
-            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))?;
         Ok(DynStepReturn {
             observation: step.observation,
             reward: step.reward,
@@ -145,31 +146,31 @@ where
             info: step
                 .info
                 .into_info()
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?,
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))?,
         })
     }
 
     fn reset(&mut self) -> Result<DynResetReturn<E::TensorLike>> {
-        let reset =
-            Env::reset(self).map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        let reset = Env::reset(self)
+            .map_err(|err| error::provider_unknown(EnvironmentOperation::Reset, err))?;
         Ok(DynResetReturn {
             observation: reset.observation,
             info: reset
                 .info
                 .into_info()
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?,
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Reset, err))?,
         })
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> Result<DynResetReturn<E::TensorLike>> {
         let reset = Env::reset_with(self, options)
-            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            .map_err(|err| error::provider_unknown(EnvironmentOperation::Reset, err))?;
         Ok(DynResetReturn {
             observation: reset.observation,
             info: reset
                 .info
                 .into_info()
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?,
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Reset, err))?,
         })
     }
 
@@ -178,7 +179,7 @@ where
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        Env::render(self).map_err(|err| provider_unknown(EnvironmentOperation::Render, err))
+        Env::render(self).map_err(|err| error::provider_unknown(EnvironmentOperation::Render, err))
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -186,11 +187,11 @@ where
     }
 
     fn close(&mut self) -> Result<()> {
-        Env::close(self).map_err(|err| provider_unknown(EnvironmentOperation::Close, err))
+        Env::close(self).map_err(|err| error::provider_unknown(EnvironmentOperation::Close, err))
     }
 }
 
-pub type BoxDynEnv<OA, OT, AA, AT, R> = Box<dyn DynEnv<OA, OT, AA, AT, R>>;
+pub type BoxDynEnv<OD, OT, AD, AT, R> = Box<dyn DynEnv<OD, OT, AD, AT, R>>;
 
 pub type BoxDynEnvFor<E> = BoxDynEnv<
     <E as Env>::DType,
@@ -204,6 +205,7 @@ pub trait DynEnvExt: Env + Sized + 'static
 where
     Self::InfoType: IntoInfo,
 {
+    #[must_use]
     fn boxed_dyn(self) -> BoxDynEnvFor<Self> {
         Box::new(self)
     }

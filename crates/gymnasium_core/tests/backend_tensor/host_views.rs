@@ -19,11 +19,16 @@ use crate::{ArrayF32, ArrayI32};
 #[test]
 fn ndarray_host_views_borrow_standard_layout_and_refuse_foreign_layout() {
     let mut tensor =
-        <ArrayF32 as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        <ArrayF32 as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
+            .expect("2x2 ndarray tensor fixture has four values");
 
     // (1) the read view sees exactly what `to_vec` exports.
-    let expected = tensor.to_vec().unwrap();
-    let seen = tensor.with_host_read(<[f32]>::to_vec).unwrap();
+    let expected = tensor
+        .to_vec()
+        .expect("ndarray tensor exports owned values");
+    let seen = tensor
+        .with_host_read(<[f32]>::to_vec)
+        .expect("standard-layout ndarray supports a borrowed read view");
     assert_eq!(seen, Some(expected));
 
     // (2) write-view mutations are visible to a subsequent `to_vec`.
@@ -34,33 +39,53 @@ fn ndarray_host_views_borrow_standard_layout_and_refuse_foreign_layout() {
             }
             values.len()
         })
-        .unwrap();
+        .expect("standard-layout ndarray supports a borrowed write view");
     assert_eq!(touched, Some(4));
-    assert_eq!(tensor.to_vec().unwrap(), vec![10.0, 20.0, 30.0, 40.0]);
+    assert_eq!(
+        tensor
+            .to_vec()
+            .expect("ndarray tensor exports mutated values"),
+        vec![10.0, 20.0, 30.0, 40.0]
+    );
 
     // (3) a non-standard (transposed / column-major) layout has no sound
     // borrowed path: logical order != memory order.
     let mut transposed = tensor.reversed_axes();
     assert!(!ndarray::Array::is_standard_layout(&transposed));
-    assert_eq!(transposed.with_host_read(<[f32]>::to_vec).unwrap(), None);
     assert_eq!(
-        transposed.with_host_write(|values| values.len()).unwrap(),
+        transposed
+            .with_host_read(<[f32]>::to_vec)
+            .expect("borrowed host read view succeeds"),
+        None
+    );
+    assert_eq!(
+        transposed
+            .with_host_write(|values| values.len())
+            .expect("borrowed host write view succeeds"),
         None
     );
     // The refusal must not have disturbed the values.
-    assert_eq!(transposed.to_vec().unwrap(), vec![10.0, 30.0, 20.0, 40.0]);
+    assert_eq!(
+        transposed.to_vec().expect("tensor exports owned values"),
+        vec![10.0, 30.0, 20.0, 40.0]
+    );
 }
 
 #[cfg(feature = "ndarray")]
 #[test]
 fn ndarray_host_views_handle_zero_length_tensors() {
-    let mut tensor = <ArrayI32 as TensorLike<i32>>::from_shape_vec(&[0], Vec::new()).unwrap();
+    let mut tensor = <ArrayI32 as TensorLike<i32>>::from_shape_vec(&[0], Vec::new())
+        .expect("tensor fixture has a valid shape");
     assert_eq!(
-        tensor.with_host_read(<[i32]>::to_vec).unwrap(),
+        tensor
+            .with_host_read(<[i32]>::to_vec)
+            .expect("borrowed host read view succeeds"),
         Some(vec![])
     );
     assert_eq!(
-        tensor.with_host_write(|values| values.len()).unwrap(),
+        tensor
+            .with_host_write(|values| values.len())
+            .expect("borrowed host write view succeeds"),
         Some(0)
     );
 }
@@ -72,11 +97,13 @@ fn burn_host_data_views_read_and_write_in_place() {
 
     let mut tensor =
         <BurnTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
-            .unwrap();
+            .expect("tensor fixture has a valid shape");
 
-    let expected = tensor.to_vec().unwrap();
+    let expected = tensor.to_vec().expect("tensor exports owned values");
     assert_eq!(
-        tensor.with_host_read(<[f32]>::to_vec).unwrap(),
+        tensor
+            .with_host_read(<[f32]>::to_vec)
+            .expect("borrowed host read view succeeds"),
         Some(expected)
     );
 
@@ -87,9 +114,12 @@ fn burn_host_data_views_read_and_write_in_place() {
             }
             values.len()
         })
-        .unwrap();
+        .expect("borrowed host write view succeeds");
     assert_eq!(touched, Some(4));
-    assert_eq!(tensor.to_vec().unwrap(), vec![1.5, 2.5, 3.5, 4.5]);
+    assert_eq!(
+        tensor.to_vec().expect("tensor exports owned values"),
+        vec![1.5, 2.5, 3.5, 4.5]
+    );
 }
 
 /// Ranked, potentially device-resident Burn tensors inherit the `Ok(None)`
@@ -100,14 +130,16 @@ fn ranked_burn_tensor_has_no_borrowed_host_view() {
     type RankedBurnTensor1 = burn::tensor::Tensor<1>;
 
     let mut tensor =
-        <RankedBurnTensor1 as TensorLike<f32>>::from_shape_vec(&[3], vec![1.0, 2.0, 3.0]).unwrap();
+        <RankedBurnTensor1 as TensorLike<f32>>::from_shape_vec(&[3], vec![1.0, 2.0, 3.0])
+            .expect("tensor fixture has a valid shape");
     assert_eq!(
-        <RankedBurnTensor1 as TensorLike<f32>>::with_host_read(&tensor, <[f32]>::to_vec).unwrap(),
+        <RankedBurnTensor1 as TensorLike<f32>>::with_host_read(&tensor, <[f32]>::to_vec)
+            .expect("borrowed host read view succeeds"),
         None
     );
     assert_eq!(
         <RankedBurnTensor1 as TensorLike<f32>>::with_host_write(&mut tensor, |values| values.len())
-            .unwrap(),
+            .expect("borrowed host write view succeeds"),
         None
     );
 }
@@ -120,12 +152,15 @@ fn numpy_host_views_read_write_and_refuse_noncontiguous() {
     pyo3::Python::initialize();
 
     let mut tensor =
-        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
+            .expect("tensor fixture has a valid shape");
 
     // (1) read view == `to_vec`.
-    let expected = tensor.to_vec().unwrap();
+    let expected = tensor.to_vec().expect("tensor exports owned values");
     assert_eq!(
-        tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+        tensor
+            .with_host_read(<[f64]>::to_vec)
+            .expect("borrowed host read view succeeds"),
         Some(expected)
     );
 
@@ -137,15 +172,26 @@ fn numpy_host_views_read_write_and_refuse_noncontiguous() {
             }
             values.len()
         })
-        .unwrap();
+        .expect("borrowed host write view succeeds");
     assert_eq!(touched, Some(4));
-    assert_eq!(tensor.to_vec().unwrap(), vec![2.0, 4.0, 6.0, 8.0]);
+    assert_eq!(
+        tensor.to_vec().expect("tensor exports owned values"),
+        vec![2.0, 4.0, 6.0, 8.0]
+    );
 
     // Zero-length arrays are borrowable without touching data pointers.
-    let mut empty = <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[0], Vec::new()).unwrap();
-    assert_eq!(empty.with_host_read(<[f64]>::to_vec).unwrap(), Some(vec![]));
+    let mut empty = <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[0], Vec::new())
+        .expect("tensor fixture has a valid shape");
     assert_eq!(
-        empty.with_host_write(|values| values.len()).unwrap(),
+        empty
+            .with_host_read(<[f64]>::to_vec)
+            .expect("borrowed host read view succeeds"),
+        Some(vec![])
+    );
+    assert_eq!(
+        empty
+            .with_host_write(|values| values.len())
+            .expect("borrowed host write view succeeds"),
         Some(0)
     );
 
@@ -159,17 +205,27 @@ fn numpy_host_views_read_write_and_refuse_noncontiguous() {
                 None,
                 None,
             )
-            .unwrap()
+            .expect("Python array-view fixture evaluates")
             .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
-            .unwrap();
+            .expect("Python array-view fixture returns the expected array type");
         let mut strided = view.clone().unbind();
         assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&strided));
-        assert_eq!(strided.with_host_read(<[f64]>::to_vec).unwrap(), None);
         assert_eq!(
-            strided.with_host_write(|values| values.len()).unwrap(),
+            strided
+                .with_host_read(<[f64]>::to_vec)
+                .expect("borrowed host read view succeeds"),
             None
         );
-        assert_eq!(strided.to_vec().unwrap(), vec![0.0, 2.0, 3.0, 5.0]);
+        assert_eq!(
+            strided
+                .with_host_write(|values| values.len())
+                .expect("borrowed host write view succeeds"),
+            None
+        );
+        assert_eq!(
+            strided.to_vec().expect("tensor exports owned values"),
+            vec![0.0, 2.0, 3.0, 5.0]
+        );
     });
 }
 
@@ -186,15 +242,17 @@ fn numpy_host_read_refuses_while_array_is_mutably_borrowed() {
 
     pyo3::Python::initialize();
 
-    let mut tensor =
-        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[3], vec![1.0, 2.0, 3.0]).unwrap();
+    let mut tensor = <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[3], vec![1.0, 2.0, 3.0])
+        .expect("tensor fixture has a valid shape");
 
     pyo3::Python::attach(|py| {
         let bound = tensor.bind(py);
         let mut guard = bound
             .try_readwrite()
             .expect("a fresh array must be mutably borrowable");
-        guard.as_slice_mut().unwrap()[0] = 9.0;
+        guard
+            .as_slice_mut()
+            .expect("contiguous NumPy view exposes a mutable slice")[0] = 9.0;
 
         let read_error = tensor
             .with_host_read(<[f64]>::to_vec)
@@ -211,7 +269,9 @@ fn numpy_host_read_refuses_while_array_is_mutably_borrowed() {
 
     // Once the guard is dropped the borrowed path works again.
     assert_eq!(
-        tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+        tensor
+            .with_host_read(<[f64]>::to_vec)
+            .expect("borrowed host read view succeeds"),
         Some(vec![9.0, 2.0, 3.0])
     );
 }
@@ -228,7 +288,8 @@ fn numpy_host_write_mutates_in_place_while_replace_from_vec_rebinds() {
     pyo3::Python::initialize();
 
     let mut tensor =
-        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
+            .expect("tensor fixture has a valid shape");
     let alias = pyo3::Python::attach(|py| tensor.clone_ref(py));
     let pointer_before = tensor.as_ptr();
 
@@ -239,7 +300,7 @@ fn numpy_host_write_mutates_in_place_while_replace_from_vec_rebinds() {
             }
             values.len()
         })
-        .unwrap();
+        .expect("borrowed host write view succeeds");
     assert_eq!(touched, Some(4));
 
     assert_eq!(
@@ -248,19 +309,21 @@ fn numpy_host_write_mutates_in_place_while_replace_from_vec_rebinds() {
         "with_host_write must not rebind the Python object"
     );
     assert_eq!(
-        alias.to_vec().unwrap(),
+        alias.to_vec().expect("tensor exports owned values"),
         vec![10.0, 20.0, 30.0, 40.0],
         "a pre-existing handle must observe the in-place mutation"
     );
 
-    tensor.replace_from_vec(vec![0.0, 0.0, 0.0, 0.0]).unwrap();
+    tensor
+        .replace_from_vec(vec![0.0, 0.0, 0.0, 0.0])
+        .expect("tensor replacement succeeds");
     assert_ne!(
         tensor.as_ptr(),
         pointer_before,
         "replace_from_vec rebinds to fresh storage"
     );
     assert_eq!(
-        alias.to_vec().unwrap(),
+        alias.to_vec().expect("tensor exports owned values"),
         vec![10.0, 20.0, 30.0, 40.0],
         "the old handle keeps the pre-replacement values"
     );
@@ -274,10 +337,20 @@ fn py_tensor_has_no_borrowed_host_view() {
 
     pyo3::Python::initialize();
 
-    let mut tensor =
-        <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2], vec![1.0, 2.5]).unwrap();
-    assert_eq!(tensor.with_host_read(<[f32]>::to_vec).unwrap(), None);
-    assert_eq!(tensor.with_host_write(|values| values.len()).unwrap(), None);
+    let mut tensor = <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2], vec![1.0, 2.5])
+        .expect("tensor fixture has a valid shape");
+    assert_eq!(
+        tensor
+            .with_host_read(<[f32]>::to_vec)
+            .expect("borrowed host read view succeeds"),
+        None
+    );
+    assert_eq!(
+        tensor
+            .with_host_write(|values| values.len())
+            .expect("borrowed host write view succeeds"),
+        None
+    );
 }
 
 /// Borrowed/absent split: a read-only NumPy array is a permanent capability ABSENCE, not a
@@ -302,27 +375,31 @@ fn numpy_read_only_array_has_no_borrowed_write_path_but_stays_readable() {
                 None,
                 None,
             )
-            .unwrap();
+            .expect("Python array-view fixture evaluates");
         let kwargs = PyDict::new(py);
         kwargs.set_item("write", false).unwrap();
         array.call_method("setflags", (), Some(&kwargs)).unwrap();
 
         array
             .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
-            .unwrap()
+            .expect("Python array-view fixture returns the expected array type")
             .unbind()
     });
 
     // Reading a read-only array is perfectly sound.
     assert_eq!(
-        tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+        tensor
+            .with_host_read(<[f64]>::to_vec)
+            .expect("borrowed host read view succeeds"),
         Some(vec![0.0, 1.0, 2.0, 3.0])
     );
 
     // Writing has no borrowed path — absence, not an error.
     let pointer_before = tensor.as_ptr();
     assert_eq!(
-        tensor.with_host_write(|values| values.len()).unwrap(),
+        tensor
+            .with_host_write(|values| values.len())
+            .expect("borrowed host write view succeeds"),
         None,
         "a read-only array must report absence, not an aliasing conflict"
     );
@@ -330,11 +407,16 @@ fn numpy_read_only_array_has_no_borrowed_write_path_but_stays_readable() {
     // ... and the documented fallback works: `replace_from_vec` rebinds to a
     // fresh, writeable array.
     <PyArrayF64 as TensorLike<f64>>::replace_from_vec(&mut tensor, vec![9.0, 8.0, 7.0, 6.0])
-        .unwrap();
+        .expect("replacement NumPy tensor storage is allocated");
     assert_ne!(tensor.as_ptr(), pointer_before);
-    assert_eq!(tensor.to_vec().unwrap(), vec![9.0, 8.0, 7.0, 6.0]);
     assert_eq!(
-        tensor.with_host_write(|values| values.len()).unwrap(),
+        tensor.to_vec().expect("tensor exports owned values"),
+        vec![9.0, 8.0, 7.0, 6.0]
+    );
+    assert_eq!(
+        tensor
+            .with_host_write(|values| values.len())
+            .expect("borrowed host write view succeeds"),
         Some(4),
         "the rebound array is writeable again"
     );
@@ -372,9 +454,9 @@ fn numpy_fortran_contiguous_array_has_no_borrowed_host_view() {
                 None,
                 None,
             )
-            .unwrap()
+            .expect("Python array-view fixture evaluates")
             .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
-            .unwrap();
+            .expect("Python array-view fixture returns the expected array type");
         let mut tensor = view.clone().unbind();
 
         // Precondition: the raw memory IS borrowable, it is just in the wrong order.
@@ -382,18 +464,25 @@ fn numpy_fortran_contiguous_array_has_no_borrowed_host_view() {
         assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
 
         assert_eq!(
-            tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+            tensor
+                .with_host_read(<[f64]>::to_vec)
+                .expect("borrowed host read view succeeds"),
             None,
             "an F-contiguous array must be refused, never exposed as [0, 3, 1, 4, 2, 5]"
         );
         assert_eq!(
-            tensor.with_host_write(|values| values.len()).unwrap(),
+            tensor
+                .with_host_write(|values| values.len())
+                .expect("borrowed host write view succeeds"),
             None,
             "an F-contiguous array must be refused rather than written through in memory order"
         );
 
         // The refusal left the array untouched; the owned fallback still repacks correctly.
-        assert_eq!(tensor.to_vec().unwrap(), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(
+            tensor.to_vec().expect("tensor exports owned values"),
+            vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+        );
     });
 }
 
@@ -427,7 +516,12 @@ fn burn_host_views_reject_unchecked_dtype_mismatch_without_calling_closures() {
     ));
     assert!(!called.get());
     assert_eq!(host.as_data().dtype(), burn::tensor::DType::F64);
-    assert_eq!(host.as_data().to_vec::<f64>().unwrap(), values);
+    assert_eq!(
+        host.as_data()
+            .to_vec::<f64>()
+            .expect("tensor exports owned values"),
+        values
+    );
 }
 
 #[cfg(feature = "burn")]
@@ -435,14 +529,18 @@ fn burn_host_views_reject_unchecked_dtype_mismatch_without_calling_closures() {
 fn burn_host_views_handle_zero_length_tensors() {
     use gymnasium_core::backend::burn::BurnTensor;
 
-    let mut tensor =
-        <BurnTensor<f32> as TensorLike<f32>>::from_shape_vec(&[0], Vec::new()).unwrap();
+    let mut tensor = <BurnTensor<f32> as TensorLike<f32>>::from_shape_vec(&[0], Vec::new())
+        .expect("tensor fixture has a valid shape");
     assert_eq!(
-        tensor.with_host_read(<[f32]>::to_vec).unwrap(),
+        tensor
+            .with_host_read(<[f32]>::to_vec)
+            .expect("borrowed host read view succeeds"),
         Some(vec![])
     );
     assert_eq!(
-        tensor.with_host_write(|values| values.len()).unwrap(),
+        tensor
+            .with_host_write(|values| values.len())
+            .expect("borrowed host write view succeeds"),
         Some(0)
     );
 }

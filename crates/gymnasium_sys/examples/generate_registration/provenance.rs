@@ -21,15 +21,13 @@
 //! `gymnasium_sys` provenance/drift tests via `#[path]` inclusion, so the
 //! check has exactly one implementation.
 
-use std::{
-    collections::BTreeSet,
-    env,
-    error::Error,
-    ffi::{OsStr, OsString},
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::collections::BTreeSet;
+use std::env;
+use std::error::Error;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 /// The Python module whose bindings are packaged by `gymnasium_sys`.
 pub(crate) const MODULE_NAME: &str = "gymnasium.envs.registration";
@@ -306,7 +304,7 @@ fn read_untracked_without_following_symlinks(
     if relative_path.is_absolute()
         || relative_path
             .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+            .any(|component| !matches!(component, Component::Normal(_)))
     {
         // Debug formatting escapes control characters and preserves the raw
         // path representation in this diagnostic.

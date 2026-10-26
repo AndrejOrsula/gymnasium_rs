@@ -2,11 +2,13 @@
 
 use std::borrow::Cow;
 
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     AutoResetMode, DatasetMetadata, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info,
     RecorderOptions, RenderOutput, ResetReturn, ScalarTrajectoryRecorder, StepReturn,
     VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
-    VectorStepReturn, VectorTrajectoryRecorder, backend::TensorLike, space::BoxSpace,
+    VectorStepReturn, VectorTrajectoryRecorder,
 };
 
 const FAILURE: f32 = -999.0;

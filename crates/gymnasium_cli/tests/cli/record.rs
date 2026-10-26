@@ -57,7 +57,7 @@ fn record_writes_jsonl_dataset() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "2",
         "--seed",
@@ -77,11 +77,11 @@ fn record_writes_jsonl_dataset() {
         assert!(stdout.contains("step=1 reward="), "stdout: {stdout}");
         assert!(stdout.contains("observation=shape=[4]"), "stdout: {stdout}");
     }
-    let contents = std::fs::read_to_string(&path).unwrap();
-    assert!(contents.contains("\"type\":\"metadata\""));
-    assert!(contents.contains("\"type\":\"episode\""));
-    assert!(contents.contains("gymnasium_cli_rollout"));
-    std::fs::remove_file(path).unwrap();
+    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
+    assert!(contents.contains("\"type\":\"metadata\""), "{contents}");
+    assert!(contents.contains("\"type\":\"episode\""), "{contents}");
+    assert!(contents.contains("gymnasium_cli_rollout"), "{contents}");
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "1",
         "--render-mode",
@@ -103,11 +103,11 @@ fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
     assert!(text.contains("reset: shape=[4]"), "stdout: {text}");
     assert!(text.contains("step=1 reward="), "stdout: {text}");
     assert!(text.contains("recorded:"), "stdout: {text}");
-    let contents = std::fs::read_to_string(&path).unwrap();
-    assert!(contents.contains("\"type\":\"metadata\""));
-    assert!(contents.contains("\"type\":\"episode\""));
-    assert!(contents.contains("gymnasium_cli_rollout"));
-    std::fs::remove_file(path).unwrap();
+    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
+    assert!(contents.contains("\"type\":\"metadata\""), "{contents}");
+    assert!(contents.contains("\"type\":\"episode\""), "{contents}");
+    assert!(contents.contains("gymnasium_cli_rollout"), "{contents}");
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn record_output_escapes_path_controls() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "0",
         "--seed",
@@ -134,7 +134,7 @@ fn record_output_escapes_path_controls() {
             .all(|character| !character.is_control()),
         "stdout contains a terminal control: {stdout:?}"
     );
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn record_vector_output_reports_worker_step_semantics() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--num-envs",
         "2",
         "--steps",
@@ -175,7 +175,7 @@ fn record_vector_output_reports_worker_step_semantics() {
         !stdout.contains("auto_reset="),
         "stdout still exposes raw vector autoreset mask: {stdout}",
     );
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn record_uses_bounded_streaming_and_does_not_publish_on_active_limit() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "2",
         "--seed",
@@ -221,7 +221,7 @@ fn record_undeclared_render_mode_fails_before_writer_or_stdout() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "1",
         "--render-mode",
@@ -273,7 +273,15 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
         let slug = id.replace('/', "-");
 
         let scalar_path = temp_path(&format!("gymnasium-record-scalar-{slug}"), "jsonl");
-        let scalar = gymnasium(&["record", &id, scalar_path.to_str().unwrap(), "--steps", "3"]);
+        let scalar = gymnasium(&[
+            "record",
+            &id,
+            scalar_path
+                .to_str()
+                .expect("temporary dataset path must be UTF-8"),
+            "--steps",
+            "3",
+        ]);
         assert!(
             scalar.status.success(),
             "scalar recording failed for {id}: {}",
@@ -283,7 +291,8 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
             scalar_path.exists(),
             "scalar recording wrote nothing for {id}"
         );
-        let scalar_contents = std::fs::read_to_string(&scalar_path).unwrap();
+        let scalar_contents =
+            std::fs::read_to_string(&scalar_path).expect("failed to read recorded dataset");
         assert!(
             !scalar_contents.trim().is_empty(),
             "scalar recording is empty for {id}"
@@ -294,7 +303,9 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
         let vector = gymnasium(&[
             "record",
             &id,
-            vector_path.to_str().unwrap(),
+            vector_path
+                .to_str()
+                .expect("temporary dataset path must be UTF-8"),
             "--steps",
             "3",
             "--num-envs",
@@ -345,14 +356,14 @@ fn record_publishes_its_dataset_when_the_stdout_reader_is_gone() {
     let output = gymnasium_into_closed_pipe(&[
         "record",
         "rs/classic_control/cart_pole",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "2",
         "--seed",
         "4",
     ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let contents = std::fs::read_to_string(&path).unwrap();
+    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
     assert!(contents.contains("\"type\":\"episode\""), "{contents}");
-    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&path).expect("failed to remove temporary dataset");
 }

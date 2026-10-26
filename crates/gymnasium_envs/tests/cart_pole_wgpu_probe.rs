@@ -8,8 +8,9 @@
 //! Gated behind the `cubecl-wgpu` feature.
 
 use cubecl::prelude::*;
-use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+use cubecl::wgpu::{AutoCompiler, WgpuDevice, WgpuRuntime};
 use cubecl_runtime::runtime::Runtime;
+use std::collections::HashSet;
 
 const BLOCK: u32 = 64;
 
@@ -81,7 +82,7 @@ fn scalar_step(
 
 #[test]
 fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
 
     let x = [0.0f32, 0.1, -0.2, 0.05];
     let x_dot = [0.0f32, -0.1, 0.2, 0.0];
@@ -159,7 +160,7 @@ fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
 /// kernel probe proves the separate resident pattern the mature GPU env needs.)
 #[test]
 fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let bytes = n * size_of::<f32>();
 
@@ -349,7 +350,7 @@ fn cartpole_resident_step(
 /// thresholds). This is the core the resident `VectorEnv` will wrap.
 #[test]
 fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let bf = n * size_of::<f32>();
     let bu = n * size_of::<u32>();
@@ -444,7 +445,7 @@ fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
 /// collection.
 #[test]
 fn cube_wgpu_resident_multistep_collection_separate_reads() {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let k_steps = 12usize;
     let bf = n * size_of::<f32>();
@@ -588,7 +589,7 @@ fn prng_probe_kernel(in_seed: &[u32], out: &mut [f32]) {
 
 #[test]
 fn cube_wgpu_in_kernel_prng_matches_host_bitexact() {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
     let n = 64usize;
     let seed = 0x1234_5678u32;
 
@@ -617,10 +618,7 @@ fn cube_wgpu_in_kernel_prng_matches_host_bitexact() {
         );
     }
     // Distinct lanes must give distinct draws (the hash actually decorrelates lanes).
-    let distinct = g
-        .iter()
-        .map(|v| v.to_bits())
-        .collect::<std::collections::HashSet<_>>();
+    let distinct = g.iter().map(|v| v.to_bits()).collect::<HashSet<_>>();
     println!(
         "cubecl-wgpu in-kernel PRNG: max |gpu - host| = {max_err:.3e}, {} / {n} distinct",
         distinct.len()
@@ -731,7 +729,7 @@ fn cartpole_autoreset_step(
 /// reference and advancing its episode counter — while other lanes step undisturbed.
 #[test]
 fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
     let seed = 0xABCD_1234u32;
     let bf = n * size_of::<f32>();
@@ -878,7 +876,7 @@ fn linear_policy(
 /// after the rollout). Proves the loop structure a real Burn-net policy will slot into.
 #[test]
 fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&WgpuDevice::default());
+    let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
     let n = 8usize;
     let k = 100usize;
     let seed = 7u32;

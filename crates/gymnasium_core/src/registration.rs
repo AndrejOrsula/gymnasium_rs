@@ -1,15 +1,12 @@
-use crate::{
-    Env, GymnasiumError, GymnasiumResult, Result,
-    env::{BoxDynEnvFor, DynEnvExt, IntoInfo, RenderMode},
-    wrappers::{WrappedEnv, time_limit::TimeLimit},
-};
-use std::{
-    any::{Any, TypeId, type_name},
-    collections::HashMap,
-    num::NonZeroU32,
-    sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
-    time::Duration,
-};
+use crate::env::{BoxDynEnvFor, IntoInfo, RenderMode};
+use crate::wrappers::WrappedEnv;
+use crate::wrappers::time_limit::TimeLimit;
+use crate::{Env, GymnasiumError, GymnasiumResult, Result};
+use std::any::{self, Any, TypeId};
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::Duration;
 
 /// Source family for a registered environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,44 +160,54 @@ impl EnvSpec {
         }
     }
 
+    #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
 
+    #[must_use]
     pub fn entry_point(&self) -> &str {
         &self.entry_point
     }
 
+    #[must_use]
     pub fn package_version(&self) -> Option<&str> {
         self.package_version.as_deref()
     }
 
+    #[must_use]
     pub fn provider(&self) -> Option<&str> {
         self.provider.as_deref()
     }
 
+    #[must_use]
     pub fn source(&self) -> &EnvSource {
         &self.source
     }
 
+    #[must_use]
     pub fn render_modes(&self) -> &[RenderMode] {
         &self.render_modes
     }
 
+    #[must_use]
     pub fn aliases(&self) -> &[String] {
         &self.aliases
     }
 
+    #[must_use]
     pub fn max_episode_steps(&self) -> Option<u64> {
         self.max_episode_steps
     }
 
     /// Episode return at which the task counts as solved, as in Gymnasium's
     /// `EnvSpec.reward_threshold`. `None` means no threshold is declared.
+    #[must_use]
     pub fn reward_threshold(&self) -> Option<f64> {
         self.reward_threshold
     }
 
+    #[must_use]
     pub fn reward_range(&self) -> Option<RewardRange> {
         self.reward_range
     }
@@ -209,16 +216,19 @@ impl EnvSpec {
     ///
     /// This interval already includes [`Self::action_repeat`] when both are
     /// present. `None` means the provider has not declared physical timing.
+    #[must_use]
     pub fn decision_interval(&self) -> Option<Duration> {
         self.decision_interval
     }
 
     /// Number of internal simulator transitions per externally supplied action.
+    #[must_use]
     pub fn action_repeat(&self) -> Option<NonZeroU32> {
         self.action_repeat
     }
 
     /// Declared interpretation of per-transition rewards.
+    #[must_use]
     pub fn reward_semantics(&self) -> Option<RewardSemantics> {
         self.reward_semantics
     }
@@ -514,6 +524,7 @@ pub struct Registry {
 }
 
 impl Registry {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -548,14 +559,14 @@ impl Registry {
     {
         self.validate_available(&spec)?;
 
-        let expected_config = type_name::<E::Config>();
+        let expected_config = any::type_name::<E::Config>();
         let build = Arc::new(move |cfg: Box<dyn Any>| -> Box<dyn Any> {
             let cfg = if let Ok(cfg) = cfg.downcast::<E::Config>() {
                 *cfg
             } else {
                 let error: Result<E> = Err(GymnasiumError::TypeError(format!(
                     "Wrong config type for environment '{}': expected {}",
-                    type_name::<E>(),
+                    any::type_name::<E>(),
                     expected_config,
                 )));
                 return Box::new(error);
@@ -569,8 +580,8 @@ impl Registry {
 
         tracing::debug!(
             environment_id = spec.id(),
-            environment_type = type_name::<E>(),
-            factory_type = type_name::<F>(),
+            environment_type = any::type_name::<E>(),
+            factory_type = any::type_name::<F>(),
             "registering environment factory"
         );
 
@@ -593,7 +604,7 @@ impl Registry {
     where
         E: Env + 'static,
     {
-        self.register::<E>(EnvSpec::new_rs(id, type_name::<E>())?)
+        self.register::<E>(EnvSpec::new_rs(id, any::type_name::<E>())?)
     }
 
     /// Build an environment and apply registry-level wrappers such as `TimeLimit`.
@@ -650,6 +661,7 @@ impl Registry {
         E: Env + 'static,
         E::InfoType: IntoInfo,
     {
+        use crate::env::DynEnvExt;
         Ok(self.make::<E>(id, cfg)?.boxed_dyn())
     }
 
@@ -664,16 +676,19 @@ impl Registry {
         Ok(&self.entries[canonical_id].spec)
     }
 
+    #[must_use]
     pub fn contains(&self, id_or_alias: &str) -> bool {
         self.resolve_id(id_or_alias).is_ok()
     }
 
+    #[must_use]
     pub fn ids(&self) -> Vec<&str> {
         let mut ids = self.entries.keys().map(String::as_str).collect::<Vec<_>>();
         ids.sort_unstable();
         ids
     }
 
+    #[must_use]
     pub fn aliases(&self) -> Vec<(&str, &str)> {
         let mut aliases = self
             .aliases
@@ -772,7 +787,7 @@ where
     let span = tracing::debug_span!(
         "gymnasium.registry.construct",
         environment_id = spec.id(),
-        requested_type = type_name::<E>(),
+        requested_type = any::type_name::<E>(),
     );
     let _entered = span.enter();
     if constructor.env_type != TypeId::of::<E>() {
@@ -781,7 +796,7 @@ where
             "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
             spec.id(),
             spec.entry_point(),
-            type_name::<E>(),
+            any::type_name::<E>(),
         )));
     }
     let output = (constructor.build)(cfg);
@@ -803,7 +818,7 @@ where
             "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
             spec.id(),
             spec.entry_point(),
-            type_name::<E>(),
+            any::type_name::<E>(),
         )))
     }
 }
@@ -820,6 +835,7 @@ where
 }
 
 /// Access the process-wide convenience registry.
+#[must_use]
 pub fn global_registry() -> &'static RwLock<Registry> {
     static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
     REGISTRY.get_or_init(Default::default)
@@ -847,7 +863,7 @@ pub fn register<E>(id: &str) -> Result<()>
 where
     E: Env + 'static,
 {
-    register_with_spec::<E>(EnvSpec::new_rs(id, type_name::<E>())?)
+    register_with_spec::<E>(EnvSpec::new_rs(id, any::type_name::<E>())?)
 }
 
 /// Register an environment with explicit metadata in the global registry.
@@ -937,6 +953,7 @@ where
     E: Env + 'static,
     E::InfoType: IntoInfo,
 {
+    use crate::env::DynEnvExt;
     Ok(make::<E>(id, cfg)?.boxed_dyn())
 }
 
@@ -955,10 +972,8 @@ pub fn spec(id_or_alias: &str) -> Result<EnvSpec> {
 mod tests {
     use super::{Registry, registry_read, registry_write};
     use crate::GymnasiumError;
-    use std::{
-        panic::{AssertUnwindSafe, catch_unwind},
-        sync::RwLock,
-    };
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::RwLock;
 
     #[test]
     fn poisoned_registry_locks_are_structured_errors() {

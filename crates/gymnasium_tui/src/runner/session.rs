@@ -3,28 +3,20 @@
 //! active-session registry behind the chained panic hook, stdio TTY-contract
 //! validation, and staged failure injection.
 
-use std::{
-    fmt::Display,
-    io::{self, BufWriter, IsTerminal, Write},
-    panic,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU8, Ordering},
-    },
-    thread::{self, ThreadId},
-};
+use std::fmt::Display;
+use std::io::{self, BufWriter, IsTerminal, Write};
+use std::panic;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, ThreadId};
 
-use ratatui::{
-    Terminal,
-    backend::CrosstermBackend,
-    crossterm::{
-        ExecutableCommand,
-        cursor::{Hide, Show},
-        terminal::{
-            EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-            is_raw_mode_enabled,
-        },
-    },
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::ExecutableCommand;
+use ratatui::crossterm::cursor::{Hide, Show};
+use ratatui::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    is_raw_mode_enabled,
 };
 
 use crate::event::lock_recover;
@@ -261,6 +253,7 @@ impl RestoreSession {
         }
     }
 
+    #[must_use]
     pub(super) fn restore(&self) -> Vec<String> {
         // Keep signal-driven cleanup from racing setup or normal restoration.
         // The panic hook runs on the owner thread while setup may already hold
@@ -293,6 +286,7 @@ impl RestoreSession {
         errors
     }
 
+    #[must_use]
     pub(super) fn take_cleanup_errors(&self) -> Vec<String> {
         std::mem::take(&mut *lock_recover(&self.cleanup_errors))
     }
@@ -349,6 +343,7 @@ impl TerminalSession {
         })
     }
 
+    #[must_use]
     pub(super) fn restore(&self) -> Vec<String> {
         self.state.restore()
     }
@@ -379,11 +374,9 @@ fn install_once(cell: &OnceLock<()>, install: impl FnOnce()) {
 pub(super) fn install_termination_signal_handler() -> Result<(), String> {
     TERMINATION_SIGNALS_INSTALLED
         .get_or_init(|| {
-            use signal_hook::{
-                consts::signal::{SIGHUP, SIGTERM},
-                iterator::Signals,
-                low_level::emulate_default_handler,
-            };
+            use signal_hook::consts::signal::{SIGHUP, SIGTERM};
+            use signal_hook::iterator::Signals;
+            use signal_hook::low_level::emulate_default_handler;
 
             let mut signals = Signals::new([SIGHUP, SIGTERM])
                 .map_err(|error| format!("register terminal termination signals: {error}"))?;
@@ -544,10 +537,8 @@ pub(super) fn validate_terminal_matrix(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-    use super::{
-        super::test_support::{FakeTerminalOps, restore_session},
-        *,
-    };
+    use super::super::test_support::{FakeTerminalOps, restore_session};
+    use super::*;
 
     #[test]
     fn setup_prearms_each_mutation_and_restores_every_partial_failure() {

@@ -6,6 +6,7 @@ use ratatui_core::style::Color;
 
 use super::ColorMode;
 
+#[must_use]
 pub(crate) fn scene_color(rgba: [u8; 4], background: [u8; 3], mode: ColorMode) -> Color {
     let alpha = u16::from(rgba[3]);
     let blend = |source: u8, backdrop: u8| {
@@ -21,6 +22,7 @@ pub(crate) fn scene_color(rgba: [u8; 4], background: [u8; 3], mode: ColorMode) -
     )
 }
 
+#[must_use]
 pub(crate) fn terminal_color(rgb: [u8; 3], mode: ColorMode) -> Color {
     match mode {
         ColorMode::TrueColor => Color::Rgb(rgb[0], rgb[1], rgb[2]),
@@ -51,6 +53,7 @@ const ANSI16: [Color; 16] = [
     Color::White,
 ];
 
+#[must_use]
 fn nearest_ansi16(rgb: [u8; 3]) -> u8 {
     const COLORS: [[u8; 3]; 16] = [
         [0, 0, 0],
@@ -82,6 +85,7 @@ fn nearest_ansi16(rgb: [u8; 3]) -> u8 {
         .map_or(0, |(index, _)| u8::try_from(index).unwrap_or(0))
 }
 
+#[must_use]
 pub(super) fn nearest_xterm(rgb: [u8; 3]) -> u8 {
     const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
     let mut best = (u32::MAX, 16);

@@ -8,14 +8,11 @@
 //! actually accepts. The success flag must be off unless asked for, and must appear only on the
 //! step that terminates.
 
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use gymnasium_core::space::BoxBounds;
 use gymnasium_core::{
     DomainRandomization, Env, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
     InfoValue, MutationDisposition, PARAMS_KEY, ParamDistribution, ParamSampler, ParameterizedEnv,
@@ -29,7 +26,7 @@ use gymnasium_envs::{
     AcrobotEnv, CartPoleEnv, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarEnv, PendulumConfig, PendulumEnv, PointMassEnv,
 };
-use rand::{SeedableRng, make_rng};
+use rand::SeedableRng;
 
 fn pendulum() -> PendulumEnv {
     PendulumEnv::new(PendulumConfig::default().with_seed(9)).unwrap()
@@ -318,7 +315,10 @@ fn a_draw_outside_the_domain_is_an_error_and_never_a_clamp() {
         .with("mass", ParamDistribution::Fixed(-1.0))
         .unwrap();
     let error = sampler
-        .sample(&PendulumParams::defaults(), &mut make_rng::<SamplerRng>())
+        .sample(
+            &PendulumParams::defaults(),
+            &mut rand::make_rng::<SamplerRng>(),
+        )
         .unwrap_err()
         .to_string();
     assert!(error.contains("domain"), "{error}");
@@ -334,7 +334,7 @@ fn a_draw_that_breaks_a_cross_field_rule_is_refused() {
     let error = sampler
         .sample(
             &MountainCarContinuousParams::defaults(),
-            &mut make_rng::<SamplerRng>(),
+            &mut rand::make_rng::<SamplerRng>(),
         )
         .unwrap_err()
         .to_string();
@@ -369,7 +369,10 @@ fn the_default_sampler_covers_every_dynamic_field() {
     );
     for _ in 0..64 {
         sampler
-            .sample(&PendulumParams::defaults(), &mut make_rng::<SamplerRng>())
+            .sample(
+                &PendulumParams::defaults(),
+                &mut rand::make_rng::<SamplerRng>(),
+            )
             .expect("a draw from the declared default ranges must always be valid");
     }
 }
@@ -835,7 +838,7 @@ fn every_level_schema_is_well_formed_and_searchable() {
         let space = <E as ParameterizedEnv>::level_space()
             .unwrap_or_else(|error| panic!("{name} has no level space: {error}"));
         assert_eq!(space.shape(), &[schema.searchable_names().len()]);
-        let gymnasium_core::space::BoxBounds::Independent(bounds) = space.bounds() else {
+        let BoxBounds::Independent(bounds) = space.bounds() else {
             panic!("{name} level space should carry one bound per field");
         };
         for (field, &(low, high)) in schema.searchable_fields().zip(bounds) {
@@ -1136,11 +1139,8 @@ fn invalid_distributions_return_errors_without_advancing_rng() {
         let sampler = ParamSampler::<PendulumParams>::new()
             .with("gravity", distribution)
             .unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sampler.sample(&PendulumParams::defaults(), &mut rng)
-        }));
-        assert!(result.is_ok(), "invalid distribution must not panic");
-        assert!(result.unwrap().is_err());
+        let result = sampler.sample(&PendulumParams::defaults(), &mut rng);
+        assert!(result.is_err());
         assert_eq!(rng.random::<u64>(), expected.random::<u64>());
     }
 }

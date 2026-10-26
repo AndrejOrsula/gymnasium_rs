@@ -92,14 +92,12 @@
 use std::borrow::Cow;
 
 use super::lifecycle::{StackLifecycle, action_hook_error};
-use crate::{
-    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
-    env::{
-        RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
-        VectorResetReturn, VectorStepReturn,
-    },
-    utils::error::{catch_provider_call, environment_operation_error, reports_unchanged},
+use crate::env::{
+    RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
+    VectorResetReturn, VectorStepReturn,
 };
+use crate::utils::error::{catch_provider_call, environment_operation_error, reports_unchanged};
+use crate::{EnvironmentOperation, GymnasiumError, MutationDisposition, Result};
 
 /// Abstraction for wrapping [`VectorEnv`] instances with additional functionality.
 ///
@@ -304,6 +302,7 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// whose rescaled values need not inhabit the inner env's bounded box). Evaluated once when
     /// [`WrappedVectorEnv::new`] is constructed, so implementations must derive the override from
     /// immutable wrapper configuration, not runtime state changed by lifecycle hooks.
+    #[must_use]
     fn observation_space<'a>(
         &self,
         _env: &'a V,
@@ -321,6 +320,7 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// leading `num_envs` dimension). [`WrappedVectorEnv`] also proves post-wrap step/reset
     /// observations against this declared space instead of the inner env's own, so a transforming
     /// wrapper's output is validated against the space it declares.
+    #[must_use]
     fn batched_observation_space<'a>(
         &self,
         _env: &'a V,
@@ -453,6 +453,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// [`WrappedEnv::add_wrapper`](crate::wrappers::WrappedEnv::add_wrapper)), so implementations
     /// must derive them from immutable wrapper configuration, not runtime state changed by
     /// lifecycle hooks.
+    #[must_use]
     pub fn new(env: V, wrapper: W) -> Self
     where
         V::ObservationSpace: Clone,
@@ -476,13 +477,14 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// Stack another [`VectorWrapper`] outside this one.
     ///
     /// [`WrappedVectorEnv<V, W>`] already implements [`VectorEnv`], so wrapping it again with
-    /// `wrapper2` produces a [`WrappedVectorEnv<WrappedVectorEnv<V, W>, W2>`] whose hooks run
+    /// `wrapper2` produces a [`WrappedVectorEnv<WrappedVectorEnv<V, W>, OW>`] whose hooks run
     /// after (for actions/pre-hooks: before) `W`'s, i.e. `wrapper2` is the outermost layer. This
     /// is the documented way to compose more than one [`VectorWrapper`] around a [`VectorEnv`],
     /// mirroring nesting `WrappedEnv` for the scalar [`Wrapper`](crate::wrappers::Wrapper) case.
     /// Space overrides compose the same way: `wrapper2`'s hooks receive the space this layer
     /// already declares.
-    pub fn wrap<W2: VectorWrapper<Self>>(self, wrapper2: W2) -> WrappedVectorEnv<Self, W2>
+    #[must_use]
+    pub fn wrap<OW: VectorWrapper<Self>>(self, wrapper2: OW) -> WrappedVectorEnv<Self, OW>
     where
         V::ObservationSpace: Clone,
         V::BatchedObservationSpace: Clone,
@@ -1006,17 +1008,20 @@ mod tests {
     }
 
     fn obs(state: usize) -> Obs {
-        Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![state as f32]).unwrap()
+        Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![state as f32])
+            .expect("single-worker observation fixture shape matches its value")
     }
 
     /// Batched observation with `state` repeated across both workers, matching the shape
     /// [`SyncVectorEnv`] stacks per-worker observations into.
     fn batched_obs(state: usize) -> Obs {
-        Obs::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![state as f32; 2]).unwrap()
+        Obs::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![state as f32; 2])
+            .expect("two-worker observation fixture shape matches its values")
     }
 
     fn actions(values: &[usize]) -> Act {
-        Act::from_shape_vec(ndarray::IxDyn(&[values.len(), 1]), values.to_vec()).unwrap()
+        Act::from_shape_vec(ndarray::IxDyn(&[values.len(), 1]), values.to_vec())
+            .expect("action fixture shape matches its worker values")
     }
 
     fn sync_env(terminal_at: usize) -> SyncVectorEnv<TestEnv> {
@@ -1029,12 +1034,14 @@ mod tests {
     ) -> SyncVectorEnv<TestEnv> {
         SyncVectorEnv::from_envs(
             vec![
-                TestEnv::new(TestEnvConfig { terminal_at }).unwrap(),
-                TestEnv::new(TestEnvConfig { terminal_at }).unwrap(),
+                TestEnv::new(TestEnvConfig { terminal_at })
+                    .expect("test environment configuration is valid"),
+                TestEnv::new(TestEnvConfig { terminal_at })
+                    .expect("test environment configuration is valid"),
             ],
             auto_reset_mode,
         )
-        .unwrap()
+        .expect("two test environments form a synchronous vector environment")
     }
 
     /// A trivial batch-aware [`VectorWrapper`] that rescales every worker's reward by a fixed
@@ -1076,8 +1083,12 @@ mod tests {
             },
         );
 
-        wrapped.reset(VectorResetOptions::new()).unwrap();
-        let step = wrapped.step(actions(&[0, 1])).unwrap();
+        wrapped
+            .reset(VectorResetOptions::new())
+            .expect("vector wrapper reset succeeds before reward scaling");
+        let step = wrapped
+            .step(actions(&[0, 1]))
+            .expect("vector wrapper step reaches the reward hook");
 
         assert_eq!(
             step.rewards,
@@ -1086,7 +1097,9 @@ mod tests {
         );
         assert_eq!(wrapped.wrapper.calls, 1);
 
-        let step = wrapped.step(actions(&[0, 1])).unwrap();
+        let step = wrapped
+            .step(actions(&[0, 1]))
+            .expect("second vector wrapper step reaches the reward hook");
         assert_eq!(step.rewards, vec![10.0, 10.0]);
         assert_eq!(wrapped.wrapper.calls, 2);
     }
@@ -1154,12 +1167,16 @@ mod tests {
             },
         );
 
-        wrapped.reset(VectorResetOptions::new()).unwrap();
+        wrapped
+            .reset(VectorResetOptions::new())
+            .expect("vector reset starts the same-step autoreset test");
         // `terminal_at == 1`, so both workers terminate on the very first step and, under
         // `SameStep` autoreset, are reset within the same call: `observations` carries the
         // (negated) reset observation while `final_observations` carries the (negated) terminal
         // observation.
-        let step = wrapped.step(actions(&[0, 1])).unwrap();
+        let step = wrapped
+            .step(actions(&[0, 1]))
+            .expect("terminal vector step performs same-step autoreset");
 
         assert_eq!(
             wrapped.wrapper.final_observation_calls, 1,
@@ -1194,11 +1211,15 @@ mod tests {
         )
         .wrap(StampInfos("outer"));
 
-        let reset = wrapped.reset(VectorResetOptions::new()).unwrap();
+        let reset = wrapped
+            .reset(VectorResetOptions::new())
+            .expect("nested wrapper reset produces infos");
         assert!(reset.infos.get("inner").is_some());
         assert!(reset.infos.get("outer").is_some());
 
-        let step = wrapped.step(actions(&[0, 1])).unwrap();
+        let step = wrapped
+            .step(actions(&[0, 1]))
+            .expect("nested wrapper step produces primary and final infos");
         for infos in [&step.infos, &step.final_infos] {
             assert!(infos.get("inner").is_some());
             assert!(infos.get("outer").is_some());
@@ -1216,10 +1237,12 @@ mod tests {
                 },
             );
 
-        let reset = VectorEnv::reset(&mut wrapped, VectorResetOptions::new()).unwrap();
+        let reset = VectorEnv::reset(&mut wrapped, VectorResetOptions::new())
+            .expect("wrapped vector environment reset succeeds through the trait");
         assert_eq!(reset.observations.shape(), &[2, 1]);
 
-        let step = VectorEnv::step(&mut wrapped, actions(&[0, 1])).unwrap();
+        let step = VectorEnv::step(&mut wrapped, actions(&[0, 1]))
+            .expect("wrapped vector environment step succeeds through the trait");
         assert_eq!(step.rewards, vec![2.0, 2.0]);
     }
 
@@ -1236,7 +1259,10 @@ mod tests {
             _env: &'a SyncVectorEnv<TestEnv>,
             _space: Cow<'a, BoxSpace<f32>>,
         ) -> Cow<'a, BoxSpace<f32>> {
-            Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -self.high, self.high).unwrap())
+            Cow::Owned(
+                BoxSpace::new_identical_bounds(vec![1], -self.high, self.high)
+                    .expect("scaled observation bounds are valid"),
+            )
         }
 
         fn batched_observation_space<'a>(
@@ -1283,7 +1309,9 @@ mod tests {
         );
 
         wrapped.wrapper.panic_in_batched_hook = false;
-        wrapped.refresh_spaces().unwrap();
+        wrapped
+            .refresh_spaces()
+            .expect("space refresh succeeds after disabling the panicking hook");
         assert_ne!(wrapped.observation_space().bounds(), &bounds);
     }
 }

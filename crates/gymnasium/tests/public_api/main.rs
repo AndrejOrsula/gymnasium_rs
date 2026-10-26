@@ -125,12 +125,17 @@ mod feature_x {
 }
 
 fn bullet_list(lines: &[String]) -> String {
+    use std::fmt::Write as _;
+
     if lines.is_empty() {
         return "  (none)\n".to_owned();
     }
-    lines
-        .iter()
-        .fold(String::new(), |list, line| list + "  " + line + "\n")
+
+    let mut list = String::new();
+    for line in lines {
+        writeln!(&mut list, "  {line}").expect("writing to a String cannot fail");
+    }
+    list
 }
 
 /// One public root path of the facade and the `cfg` predicate gating it.

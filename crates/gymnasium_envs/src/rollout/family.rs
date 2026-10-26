@@ -126,21 +126,26 @@ pub(super) trait RecordableInstanceMetadata {
     fn instance_spec(&self) -> &EnvSpec;
 }
 
-macro_rules! instance_metadata_from_spec {
-    ($($env:ty),+ $(,)?) => {
-        $(
-            impl RecordableInstanceMetadata for $env {
-                fn instance_spec(&self) -> &EnvSpec {
-                    <$env>::spec(self)
-                }
-            }
-        )+
-    };
+impl RecordableInstanceMetadata for AnyNativeEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        Self::spec(self)
+    }
 }
 
-instance_metadata_from_spec!(
-    AnyNativeEnv,
-    AnyNativeContinuousEnv,
-    AnyNativeVectorEnv,
-    AnyNativeContinuousVectorEnv,
-);
+impl RecordableInstanceMetadata for AnyNativeContinuousEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        Self::spec(self)
+    }
+}
+
+impl RecordableInstanceMetadata for AnyNativeVectorEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        Self::spec(self)
+    }
+}
+
+impl RecordableInstanceMetadata for AnyNativeContinuousVectorEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        Self::spec(self)
+    }
+}

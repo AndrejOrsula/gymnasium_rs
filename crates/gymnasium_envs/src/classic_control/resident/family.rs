@@ -9,7 +9,7 @@
 //! decode.
 //!
 //! Every kernel argument a family launch binds goes through [`bind`], a thin wrapper over the
-//! resident area's one checked raw-handle binder (`kernel_array`), so the family launch path holds
+//! resident area's one checked raw-handle binder (`runtime::kernel_array`), so the family launch path holds
 //! no `unsafe` block of its own: the binder checks each element extent against the byte extent
 //! the handle itself records.
 //!
@@ -29,11 +29,7 @@ use gymnasium_core::{
 #[cfg(test)]
 use super::ResidentFailureStage;
 use super::{
-    ActionValidationSpec, DeviceStep, ResidentCore, catch_provider_panic, check_resident_params,
-    kernel_array, launch_dims, read_device_values, resident_lease,
-    validate_device_continuous_action_buffer, validate_device_continuous_action_buffer_async,
-    validate_device_discrete_action_buffer, validate_device_discrete_action_buffer_async,
-    validate_f32_buffer, validate_host_discrete_action_row,
+    ActionValidationSpec, DeviceStep, ResidentCore, check_resident_params, host, lease, runtime,
 };
 
 /// Units per cube for every resident family launch; bounds the CubeCL thread count. CartPole's
@@ -210,14 +206,14 @@ pub(in crate::classic_control) const fn continuous_action(
 /// Bind the first `elements` values of `handle` as one resident family kernel array.
 ///
 /// Every family array holds 4-byte `f32` or `u32` values, so one width covers them all; the
-/// extent check and the one `unsafe` conversion live in `kernel_array`.
+/// extent check and the one `unsafe` conversion live in `runtime::kernel_array`.
 ///
 /// # Panics
 ///
 /// Panics if `elements` 4-byte values do not fit in `handle`'s in-use bytes. Every caller runs
-/// inside a `catch_provider_panic` boundary, which turns the panic into a gating provider failure.
+/// inside a `runtime::catch_provider_panic` boundary, which turns the panic into a gating provider failure.
 fn bind(handle: Handle, elements: usize) -> BufferArg {
-    kernel_array::<f32>(handle, elements)
+    runtime::kernel_array::<f32>(handle, elements)
 }
 
 /// `[num_envs, row..]`.
@@ -239,7 +235,7 @@ pub(in crate::classic_control) fn try_new_with_params_on<F: ResidentFamily>(
 ) -> GymnasiumResult<F> {
     check_resident_params(params)?;
     for &(width, label) in F::OUTPUT_EXTENTS {
-        validate_f32_buffer(num_envs, width, label)?;
+        runtime::validate_f32_buffer(num_envs, width, label)?;
     }
     let core = ResidentCore::try_new_on(
         num_envs,
@@ -351,12 +347,12 @@ fn classify<R: CubeClBackend>(
     observation_len: usize,
 ) -> GymnasiumResult<(DeviceStep<R>, Handle)> {
     let num_envs = core.num_envs;
-    let finished = catch_provider_panic(label, || {
+    let finished = runtime::catch_provider_panic(label, || {
         let client = core.client();
         let out_terminated = client.empty(num_envs * size_of::<u32>());
         let out_truncated = client.empty(num_envs * size_of::<u32>());
         let out_obs = client.empty(observation_len * size_of::<f32>());
-        let (cubes, dim) = launch_dims(&client, num_envs as u32, RESIDENT_CUBE_BLOCK);
+        let (cubes, dim) = runtime::launch_dims(&client, num_envs as u32, RESIDENT_CUBE_BLOCK);
         let state = bind(core.state.clone(), core.state_len());
         let done = bind(step.terminated.clone(), num_envs);
         // The lane counters lead the buffer; the autoreset flags after them are not read here.
@@ -407,7 +403,7 @@ pub(in crate::classic_control) fn try_reset_device<F: ResidentFamily>(
     env: &mut F,
 ) -> GymnasiumResult<()> {
     env.core_mut().reset_flags()?;
-    let result = catch_provider_panic(F::RESET_LABEL, || {
+    let result = runtime::catch_provider_panic(F::RESET_LABEL, || {
         let client = env.core().client();
         let num_envs = env.core().num_envs;
         // The autoreset ignores a done lane's action, but the kernel still binds the buffer at
@@ -437,8 +433,8 @@ pub(in crate::classic_control) fn launch_host_step<F: ResidentFamily>(
     name: &str,
     label: &str,
 ) -> GymnasiumResult<DeviceStep<F::Runtime>> {
-    validate_host_discrete_action_row(actions, env.core().num_envs, n_actions, name)?;
-    let result = catch_provider_panic(label, || {
+    lease::validate_host_discrete_action_row(actions, env.core().num_envs, n_actions, name)?;
+    let result = runtime::catch_provider_panic(label, || {
         let client = env.core().client();
         let action = client.create_from_slice(u32::as_bytes(actions));
         launch_step(env, action)
@@ -454,7 +450,7 @@ pub(in crate::classic_control) fn output_handle<F: ResidentFamily>(
     pass: &OutputPass,
 ) -> GymnasiumResult<Handle> {
     let core = env.core();
-    catch_provider_panic(pass.label, || {
+    runtime::catch_provider_panic(pass.label, || {
         let client = core.client();
         let num_envs = core.num_envs;
         let elements = num_envs * pass.row.iter().product::<usize>();
@@ -466,7 +462,7 @@ pub(in crate::classic_control) fn output_handle<F: ResidentFamily>(
                 units_per_lane,
             } => {
                 let units = num_envs * units_per_lane;
-                let (cubes, dim) = launch_dims(&client, units as u32, RESIDENT_CUBE_BLOCK);
+                let (cubes, dim) = runtime::launch_dims(&client, units as u32, RESIDENT_CUBE_BLOCK);
                 kernel(&client, cubes, dim, state, bind(out.clone(), elements));
             }
             OutputLaunch::WithParams(launch) => launch(
@@ -492,9 +488,9 @@ pub(in crate::classic_control) fn output_lease<F: ResidentFamily>(
         ResidentCore::<F::Runtime>::unchanged_failure(EnvironmentOperation::Render, source)
     })?;
     // SAFETY: `output_handle` allocated `handle` from `core.client()`, whose selector is
-    // `core.device()`, the device the lease records (see `resident_lease`).
+    // `core.device()`, the device the lease records (see `lease::resident_lease`).
     unsafe {
-        resident_lease(
+        lease::resident_lease(
             handle,
             lane_shape(core.num_envs, pass.row),
             DeviceDType::F32,
@@ -519,18 +515,20 @@ pub(in crate::classic_control) fn step_device<F: ResidentFamily>(
     let core = env.core();
     core.ensure_ready(EnvironmentOperation::Step)?;
     let validated = match F::ACTION {
-        ActionValidationSpec::Discrete { .. } => validate_device_discrete_action_buffer(
+        ActionValidationSpec::Discrete { .. } => lease::validate_device_discrete_action_buffer(
             &action,
             &[core.num_envs],
             core.device(),
             core.action_validation(),
         ),
-        ActionValidationSpec::Continuous { low, .. } => validate_device_continuous_action_buffer(
-            &action,
-            &[core.num_envs, low.len()],
-            core.device(),
-            core.action_validation(),
-        ),
+        ActionValidationSpec::Continuous { low, .. } => {
+            lease::validate_device_continuous_action_buffer(
+                &action,
+                &[core.num_envs, low.len()],
+                core.device(),
+                core.action_validation(),
+            )
+        }
     }
     .map_err(|source| env.core_mut().validation_failure(source))?;
     // SAFETY: the checked validator established all action metadata and values, and returned a
@@ -547,7 +545,7 @@ pub(in crate::classic_control) async fn step_device_async<F: ResidentFamily>(
     core.ensure_ready(EnvironmentOperation::Step)?;
     let validated = match F::ACTION {
         ActionValidationSpec::Discrete { .. } => {
-            validate_device_discrete_action_buffer_async(
+            lease::validate_device_discrete_action_buffer_async(
                 &action,
                 &[core.num_envs],
                 core.device(),
@@ -556,7 +554,7 @@ pub(in crate::classic_control) async fn step_device_async<F: ResidentFamily>(
             .await
         }
         ActionValidationSpec::Continuous { low, .. } => {
-            validate_device_continuous_action_buffer_async(
+            lease::validate_device_continuous_action_buffer_async(
                 &action,
                 &[core.num_envs, low.len()],
                 core.device(),
@@ -582,14 +580,14 @@ pub(in crate::classic_control) fn step_host_discrete_actions<F: ResidentFamily>(
     actions: &[u32],
 ) -> GymnasiumResult<DeviceStep<F::Runtime>> {
     let num_envs = env.core().num_envs;
-    super::runtime::validate_host_shape(&[num_envs], DeviceDType::U32, "host action")?;
+    runtime::validate_host_shape(&[num_envs], DeviceDType::U32, "host action")?;
     if actions.len() != num_envs {
         return Err(GymnasiumError::ValueError(format!(
             "a resident host action row must hold {num_envs} actions, got {}",
             actions.len()
         )));
     }
-    let lease = super::upload_action_lease(
+    let lease = lease::upload_action_lease(
         actions,
         vec![actions.len()],
         DeviceDType::U32,
@@ -611,7 +609,7 @@ pub(in crate::classic_control) unsafe fn step_device_unchecked<F: ResidentFamily
     env: &mut F,
     action: CubeClBuffer<F::Runtime>,
 ) -> GymnasiumResult<DeviceStep<F::Runtime>> {
-    let result = catch_provider_panic(F::UNCHECKED_STEP_LABEL, || {
+    let result = runtime::catch_provider_panic(F::UNCHECKED_STEP_LABEL, || {
         let step = launch_step(env, action.into_handle())?;
         if matches!(F::BOUNDARY, Boundary::Classified { .. }) {
             return Ok(step);
@@ -636,7 +634,7 @@ pub(in crate::classic_control) fn state_values<R: CubeClBackend>(
     label: &str,
 ) -> GymnasiumResult<Vec<f32>> {
     core.ensure_ready(EnvironmentOperation::Render)?;
-    read_device_values::<R, f32>(
+    host::read_device_values::<R, f32>(
         &core.client(),
         core.state.clone(),
         core.num_envs * width,

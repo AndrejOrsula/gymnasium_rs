@@ -17,7 +17,7 @@ use gymnasium_core::{
 use gymnasium_envs::catalog::NativeFamilyAction;
 use gymnasium_envs::{
     AnyNativeBatchEnv, NativeActionKind, NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig,
-    NativeVectorEnvConfig, Observation, scene_from_obs,
+    NativeVectorEnvConfig, Observation,
 };
 
 const MODES: [VectorAutoResetMode; 3] = [
@@ -228,7 +228,7 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
                     let action_shape = [LANES, 1];
                     let reset = vector.reset(VectorResetOptions::new()).expect("reset");
                     assert_eq!(
-                        bits(reset.observations.as_slice().unwrap()),
+                        bits(reset.observations.as_slice().expect("as_slice succeeds")),
                         bits(batch.observations()),
                         "{id} {mode:?}: reset"
                     );
@@ -260,7 +260,7 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
                     let action_shape = [LANES, bounds.len()];
                     let reset = vector.reset(VectorResetOptions::new()).expect("reset");
                     assert_eq!(
-                        bits(reset.observations.as_slice().unwrap()),
+                        bits(reset.observations.as_slice().expect("as_slice succeeds")),
                         bits(batch.observations()),
                         "{id} {mode:?}: reset"
                     );
@@ -366,7 +366,7 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                 let observation = if step.terminated || step.truncated {
                     let len = batch.observation_len();
                     assert_eq!(
-                        bits(step.observation.as_slice().unwrap()),
+                        bits(step.observation.as_slice().expect("as_slice succeeds")),
                         bits(&batch.final_observations()[lane * len..(lane + 1) * len]),
                         "{lane_context}: final observation"
                     );
@@ -375,8 +375,12 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                     step.observation
                 };
                 assert_eq!(
-                    bits(observation.as_slice().unwrap()),
-                    bits(batch.lane_observation(lane).unwrap()),
+                    bits(observation.as_slice().expect("as_slice succeeds")),
+                    bits(
+                        batch.lane_observation(lane).unwrap_or_else(|| {
+                            panic!("{lane_context}: lane observation exists")
+                        }),
+                    ),
                     "{lane_context}: observation"
                 );
                 if step_index % 37 == 0 {
@@ -384,8 +388,11 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                         panic!("{lane_context}: scalar scene render returned another frame");
                     };
                     if id == "rs/classic_control/cart_pole_swing_up" {
-                        let replay = scene_from_obs(&id, observation.as_slice().unwrap())
-                            .expect("valid SwingUp observation replays to a scene");
+                        let replay = gymnasium_envs::scene_from_obs(
+                            &id,
+                            observation.as_slice().expect("as_slice succeeds"),
+                        )
+                        .expect("valid SwingUp observation replays to a scene");
                         assert_eq!(
                             scene, replay,
                             "{lane_context}: scalar render and stateless replay"
@@ -393,12 +400,16 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                     }
                     assert_eq!(
                         scene,
-                        batch.lane_scene(lane).unwrap(),
+                        batch.lane_scene(lane).unwrap_or_else(|error| {
+                            panic!("{lane_context}: lane scene exists: {error}")
+                        }),
                         "{lane_context}: scene"
                     );
                     assert_eq!(
                         env.render_fps(),
-                        Some(batch.lane_frame_rate(lane).unwrap()),
+                        Some(batch.lane_frame_rate(lane).unwrap_or_else(|error| {
+                            panic!("{lane_context}: lane frame rate exists: {error}")
+                        }),),
                         "{lane_context}: frame rate"
                     );
                 }
@@ -412,9 +423,11 @@ fn a_refused_step_changes_no_lane() {
     let catalog = catalog();
     let mut cart_pole = catalog
         .make_batch(vector_config("rs/classic_control/cart_pole", MODES[0]))
-        .unwrap();
-    cart_pole.reset().unwrap();
-    cart_pole.step_discrete(&[0, 1, 0, 1]).unwrap();
+        .expect("make_batch succeeds");
+    cart_pole.reset().expect("reset succeeds");
+    cart_pole
+        .step_discrete(&[0, 1, 0, 1])
+        .expect("step_discrete succeeds");
     let snapshot = |batch: &AnyNativeBatchEnv| {
         (
             bits(batch.observations()),
@@ -422,7 +435,7 @@ fn a_refused_step_changes_no_lane() {
             batch.terminations().to_vec(),
             batch.reset_mask().to_vec(),
             (0..LANES)
-                .map(|lane| batch.elapsed_steps(lane).unwrap())
+                .map(|lane| batch.elapsed_steps(lane).expect("elapsed_steps succeeds"))
                 .collect::<Vec<_>>(),
         )
     };
@@ -442,13 +455,18 @@ fn a_refused_step_changes_no_lane() {
     );
     assert_eq!(snapshot(&cart_pole), before);
     // The batch still steps from where it was.
-    cart_pole.step_discrete(&[1, 1, 1, 1]).unwrap();
-    assert_eq!(cart_pole.elapsed_steps(0).unwrap(), 2);
+    cart_pole
+        .step_discrete(&[1, 1, 1, 1])
+        .expect("step_discrete succeeds");
+    assert_eq!(
+        cart_pole.elapsed_steps(0).expect("elapsed_steps succeeds"),
+        2
+    );
 
     let mut point_mass = catalog
         .make_batch(vector_config("rs/classic_control/point_mass", MODES[0]))
-        .unwrap();
-    point_mass.reset().unwrap();
+        .expect("make_batch succeeds");
+    point_mass.reset().expect("reset succeeds");
     let before = bits(point_mass.observations());
     let mut actions = vec![0.5; LANES * 2];
     actions[5] = f32::NAN;
@@ -472,7 +490,7 @@ fn lifecycle_misuse_is_refused() {
             "rs/classic_control/cart_pole",
             VectorAutoResetMode::Disabled,
         ))
-        .unwrap();
+        .expect("make_batch succeeds");
     assert!(!batch.is_reset());
     for error in [
         batch.step_discrete(&[0; LANES]).unwrap_err(),
@@ -484,18 +502,24 @@ fn lifecycle_misuse_is_refused() {
             "{error}"
         );
     }
-    batch.reset().unwrap();
+    batch.reset().expect("reset succeeds");
     assert!(batch.reset_mask().iter().all(|reset| *reset));
     assert!(batch.reset_lane(LANES, None).is_err(), "out of range");
     assert!(batch.lane_observation(LANES).is_none());
     // Push until a lane ends: under Disabled the next step is refused until that lane resets.
     let mut steps = 0;
     while !batch.terminations().iter().any(|terminated| *terminated) {
-        batch.step_discrete(&[1; LANES]).unwrap();
+        batch
+            .step_discrete(&[1; LANES])
+            .expect("step_discrete succeeds");
         steps += 1;
         assert!(steps < 500, "no pole fell");
     }
-    let ended = batch.terminations().iter().position(|t| *t).unwrap();
+    let ended = batch
+        .terminations()
+        .iter()
+        .position(|t| *t)
+        .expect("terminating lane exists");
     let error = batch.step_discrete(&[1; LANES]).unwrap_err();
     assert!(
         matches!(&error, GymnasiumError::EnvLifecycleError(message) if message.contains(&format!("lane {ended}"))),
@@ -503,10 +527,12 @@ fn lifecycle_misuse_is_refused() {
     );
     for lane in 0..LANES {
         if batch.terminations()[lane] {
-            batch.reset_lane(lane, None).unwrap();
+            batch.reset_lane(lane, None).expect("reset_lane succeeds");
         }
     }
-    batch.step_discrete(&[0; LANES]).unwrap();
+    batch
+        .step_discrete(&[0; LANES])
+        .expect("step_discrete succeeds");
 }
 
 #[test]
@@ -515,25 +541,35 @@ fn a_seeded_lane_reset_matches_a_seeded_scalar_reset() {
     for (id, _) in host_ids() {
         let mut batch = catalog
             .make_batch(NativeVectorEnvConfig::new(&id, 3).with_seed(1))
-            .unwrap();
-        batch.reset().unwrap();
-        batch.reset_lane(1, Some(99)).unwrap();
+            .expect("environment construction succeeds");
+        batch.reset().expect("reset succeeds");
+        batch.reset_lane(1, Some(99)).expect("reset_lane succeeds");
         assert_eq!(batch.reset_mask(), [true, true, true]);
-        let mut scalar = catalog.make_family(NativeEnvConfig::new(&id)).unwrap();
+        let mut scalar = catalog
+            .make_family(NativeEnvConfig::new(&id))
+            .expect("native family environment constructs");
         let reset = scalar
             .reset_with(ResetOptions::new().with_seed(99))
-            .unwrap();
+            .expect("environment construction succeeds");
         assert_eq!(
-            bits(reset.observation.as_slice().unwrap()),
-            bits(batch.lane_observation(1).unwrap()),
+            bits(reset.observation.as_slice().expect("as_slice succeeds")),
+            bits(
+                batch
+                    .lane_observation(1)
+                    .expect("lane_observation succeeds")
+            ),
             "{id}"
         );
         // The next unseeded reset continues the reseeded stream, as the scalar's does.
-        batch.reset_lane(1, None).unwrap();
-        let reset = scalar.reset().unwrap();
+        batch.reset_lane(1, None).expect("reset_lane succeeds");
+        let reset = scalar.reset().expect("reset succeeds");
         assert_eq!(
-            bits(reset.observation.as_slice().unwrap()),
-            bits(batch.lane_observation(1).unwrap()),
+            bits(reset.observation.as_slice().expect("as_slice succeeds")),
+            bits(
+                batch
+                    .lane_observation(1)
+                    .expect("lane_observation succeeds")
+            ),
             "{id}"
         );
     }
@@ -545,38 +581,61 @@ fn lane_parameter_writes_follow_the_scalar_rule() {
     let id = "rs/classic_control/cart_pole";
     let mut batch = catalog
         .make_batch(NativeVectorEnvConfig::new(id, 2).with_worker_seeds([Some(3), Some(3)]))
-        .unwrap();
-    batch.reset().unwrap();
+        .expect("batch construction succeeds");
+    batch.reset().expect("reset succeeds");
     let mut scalar = catalog
         .make_family(NativeEnvConfig::new(id).with_seed(3))
-        .unwrap();
-    scalar.reset().unwrap();
+        .expect("environment construction succeeds");
+    scalar.reset().expect("reset succeeds");
 
     let write = BTreeMap::from([("length".to_owned(), InfoValue::F64(0.9))]);
-    batch.set_lane_params_map(1, &write).unwrap();
-    scalar.set_params_map(&write).unwrap();
-    assert_eq!(batch.lane_params_map(1).unwrap(), scalar.params_map());
+    batch
+        .set_lane_params_map(1, &write)
+        .expect("set_lane_params_map succeeds");
+    scalar
+        .set_params_map(&write)
+        .expect("set_params_map succeeds");
+    assert_eq!(
+        batch.lane_params_map(1).expect("lane_params_map succeeds"),
+        scalar.params_map()
+    );
     assert_ne!(
-        batch.lane_params_map(0).unwrap(),
-        batch.lane_params_map(1).unwrap()
+        batch.lane_params_map(0).expect("lane_params_map succeeds"),
+        batch.lane_params_map(1).expect("lane_params_map succeeds")
     );
     for step_index in 0..8 {
-        batch.step_discrete(&[1, 1]).unwrap();
-        let step = scalar.step_action(NativeFamilyAction::Discrete(1)).unwrap();
+        batch
+            .step_discrete(&[1, 1])
+            .expect("step_discrete succeeds");
+        let step = scalar
+            .step_action(NativeFamilyAction::Discrete(1))
+            .expect("scalar step succeeds");
         assert_eq!(
-            bits(step.observation.as_slice().unwrap()),
-            bits(batch.lane_observation(1).unwrap()),
+            bits(step.observation.as_slice().expect("as_slice succeeds")),
+            bits(
+                batch
+                    .lane_observation(1)
+                    .expect("lane_observation succeeds")
+            ),
             "step {step_index}"
         );
     }
     assert_ne!(
-        bits(batch.lane_observation(0).unwrap()),
-        bits(batch.lane_observation(1).unwrap()),
+        bits(
+            batch
+                .lane_observation(0)
+                .expect("lane_observation succeeds")
+        ),
+        bits(
+            batch
+                .lane_observation(1)
+                .expect("lane_observation succeeds")
+        ),
         "the written lane diverged from its twin"
     );
 
     // Refusals change nothing: a value outside the domain, an unknown name, a static field.
-    let before = batch.lane_params_map(1).unwrap();
+    let before = batch.lane_params_map(1).expect("lane_params_map succeeds");
     let nan = BTreeMap::from([("length".to_owned(), InfoValue::F64(f64::NAN))]);
     assert!(batch.set_lane_params_map(1, &nan).is_err());
     let unknown = BTreeMap::from([("no_such".to_owned(), InfoValue::F64(1.0))]);
@@ -606,7 +665,10 @@ fn lane_parameter_writes_follow_the_scalar_rule() {
         refused_static = true;
     }
     assert!(refused_static, "CartPole publishes Static fields to refuse");
-    assert_eq!(batch.lane_params_map(1).unwrap(), before);
+    assert_eq!(
+        batch.lane_params_map(1).expect("lane_params_map succeeds"),
+        before
+    );
 }
 
 #[test]
@@ -642,10 +704,13 @@ fn the_batch_door_admits_like_the_vector_door() {
     // Construction-time overrides reach every lane, static fields included.
     let batch = catalog
         .make_batch(NativeVectorEnvConfig::new(id, 2).with_param("gravity", 4.0))
-        .unwrap();
+        .expect("batch construction succeeds");
     for lane in 0..2 {
         assert_eq!(
-            batch.lane_params_map(lane).unwrap().get("gravity"),
+            batch
+                .lane_params_map(lane)
+                .expect("lane_params_map succeeds")
+                .get("gravity"),
             Some(&InfoValue::F64(4.0))
         );
     }

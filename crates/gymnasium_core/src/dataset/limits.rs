@@ -55,7 +55,8 @@ pub(crate) fn bump(
 ///
 /// The defaults are deliberately finite. Callers handling a trusted source can
 /// opt into a wider budget explicitly, while readers using their historical
-/// constructors continue to receive these safe defaults.
+/// constructors continue to receive these safe defaults. A zero limit permits
+/// only input that consumes or contains none of the limited resource.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 #[expect(
@@ -90,19 +91,30 @@ pub struct DatasetLimits {
 }
 
 impl DatasetLimits {
+    /// Default maximum physical JSONL record size, including a trailing newline when present.
     pub const DEFAULT_MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
+    /// Default maximum number of physical bytes consumed from one dataset stream.
     pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+    /// Default maximum number of non-blank records in one dataset stream.
     pub const DEFAULT_MAX_RECORDS: usize = 1_000_000;
+    /// Default maximum number of Arrow record batches in one file or stream.
     pub const DEFAULT_MAX_BATCHES: usize = 100_000;
+    /// Default maximum number of Arrow rows in one file or stream.
     pub const DEFAULT_MAX_ROWS: usize = 10_000_000;
+    /// Default maximum number of episode records in one dataset stream.
     pub const DEFAULT_MAX_EPISODES: usize = 100_000;
+    /// Default maximum number of transitions in one episode record.
     pub const DEFAULT_MAX_TRANSITIONS_PER_EPISODE: usize = 4_096;
+    /// Default maximum nesting depth of JSON arrays and objects in one record.
     pub const DEFAULT_MAX_JSON_DEPTH: usize = 64;
+    /// Default aggregate maximum of JSON array elements and object members in one record.
     pub const DEFAULT_MAX_JSON_ELEMENTS: usize = 1_000_000;
+    /// Default maximum number of elements in one tensor's `values` array.
     pub const DEFAULT_MAX_TENSOR_ELEMENTS: usize = 1_000_000;
+    /// Default maximum UTF-8 byte length of one JSON string after escape decoding.
     pub const DEFAULT_MAX_STRING_BYTES: usize = 1024 * 1024;
 
-    /// Returns the safe default budget.
+    /// Returns the finite default budget for dataset readers.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -120,24 +132,27 @@ impl DatasetLimits {
         }
     }
 
+    /// Sets the maximum physical size of one JSONL record, including its newline when present.
     #[must_use]
     pub const fn with_max_record_bytes(mut self, limit: usize) -> Self {
         self.max_record_bytes = limit;
         self
     }
 
-    /// Alias using the physical-line terminology used by JSONL callers.
+    /// Sets the maximum physical size of one JSONL line, including its newline when present.
     #[must_use]
     pub const fn with_max_line_bytes(self, limit: usize) -> Self {
         self.with_max_record_bytes(limit)
     }
 
+    /// Sets the maximum physical bytes consumed from one dataset stream.
     #[must_use]
     pub const fn with_max_total_bytes(mut self, limit: u64) -> Self {
         self.max_total_bytes = limit;
         self
     }
 
+    /// Sets the maximum number of non-blank records accepted from one dataset stream.
     #[must_use]
     pub const fn with_max_records(mut self, limit: usize) -> Self {
         self.max_records = limit;
@@ -159,36 +174,42 @@ impl DatasetLimits {
         self
     }
 
+    /// Sets the maximum number of episode records accepted from one dataset stream.
     #[must_use]
     pub const fn with_max_episodes(mut self, limit: usize) -> Self {
         self.max_episodes = limit;
         self
     }
 
+    /// Sets the maximum number of transitions accepted in one episode record.
     #[must_use]
     pub const fn with_max_transitions_per_episode(mut self, limit: usize) -> Self {
         self.max_transitions_per_episode = limit;
         self
     }
 
+    /// Sets the maximum nesting depth of JSON arrays and objects in one record.
     #[must_use]
     pub const fn with_max_json_depth(mut self, limit: usize) -> Self {
         self.max_json_depth = limit;
         self
     }
 
+    /// Sets the aggregate maximum of JSON array elements and object members in one record.
     #[must_use]
     pub const fn with_max_json_elements(mut self, limit: usize) -> Self {
         self.max_json_elements = limit;
         self
     }
 
+    /// Sets the maximum number of elements accepted in one tensor's `values` array.
     #[must_use]
     pub const fn with_max_tensor_elements(mut self, limit: usize) -> Self {
         self.max_tensor_elements = limit;
         self
     }
 
+    /// Sets the maximum UTF-8 byte length of one JSON string after escape decoding.
     #[must_use]
     pub const fn with_max_string_bytes(mut self, limit: usize) -> Self {
         self.max_string_bytes = limit;

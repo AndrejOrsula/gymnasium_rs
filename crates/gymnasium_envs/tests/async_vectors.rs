@@ -7,7 +7,7 @@ use gymnasium_envs::{
     AnyNativeFamilyVectorEnv, NativeEnvCatalog, NativeVectorEnvConfig, VectorizationMode,
 };
 use ndarray::ArrayD;
-use rand::{SeedableRng, rngs::StdRng};
+use rand::rngs::StdRng;
 
 fn snapshot<V: VectorEnv<BatchedTensorLike = ArrayD<f32>, RewardType = f32>>(
     s: VectorStepReturn<V>,
@@ -34,22 +34,26 @@ fn snapshot<V: VectorEnv<BatchedTensorLike = ArrayD<f32>, RewardType = f32>>(
     )
 }
 fn compare(id: &str, lanes: usize, mode: VectorAutoResetMode) {
-    let catalog = NativeEnvCatalog::new().unwrap();
+    use rand::SeedableRng;
+
+    let catalog = NativeEnvCatalog::new().expect("construct native env catalog");
     let cfg = NativeVectorEnvConfig::new(id, lanes)
         .with_seed(21)
         .with_auto_reset_mode(mode);
-    let mut sync = catalog.make_family_vector(cfg.clone()).unwrap();
+    let mut sync = catalog
+        .make_family_vector(cfg.clone())
+        .expect("construct sync vector env");
     let mut asynchronous = catalog
         .make_family_vector(cfg.with_vectorization_mode(VectorizationMode::Async))
-        .unwrap();
+        .expect("construct async vector env");
     assert_eq!(sync.spec(), asynchronous.spec());
     let a = sync
         .reset(VectorResetOptions::new().with_base_seed(44))
-        .unwrap()
+        .expect("reset sync vector env")
         .into_parts();
     let b = asynchronous
         .reset(VectorResetOptions::new().with_base_seed(44))
-        .unwrap()
+        .expect("reset async vector env")
         .into_parts();
     assert_eq!(a, b);
     let mut left_rngs = (0..lanes)
@@ -59,10 +63,12 @@ fn compare(id: &str, lanes: usize, mode: VectorAutoResetMode) {
         .map(|lane| StdRng::seed_from_u64(lane as u64))
         .collect::<Vec<_>>();
     for step in 0..16 {
-        let a = sync.step_sampled_per_worker(&mut left_rngs).unwrap();
+        let a = sync
+            .step_sampled_per_worker(&mut left_rngs)
+            .expect("step sync vector env");
         let b = asynchronous
             .step_sampled_per_worker(&mut right_rngs)
-            .unwrap();
+            .expect("step async vector env");
         let (a, b, mask) = match (a, b) {
             (Discrete(a), Discrete(b)) => {
                 let mask = a.final_observation_mask.clone();
@@ -78,18 +84,26 @@ fn compare(id: &str, lanes: usize, mode: VectorAutoResetMode) {
         if mode == VectorAutoResetMode::Disabled && mask.iter().any(|&done| done) {
             let opts = VectorResetOptions::new().with_reset_mask(mask);
             assert_eq!(
-                sync.reset(opts.clone()).unwrap().into_parts(),
-                asynchronous.reset(opts).unwrap().into_parts()
+                sync.reset(opts.clone())
+                    .expect("reset sync vector lanes")
+                    .into_parts(),
+                asynchronous
+                    .reset(opts)
+                    .expect("reset async vector lanes")
+                    .into_parts()
             );
         }
     }
     // Parameter reads and writes still go through the same public catalog vector.
     assert_eq!(
-        sync.worker_params_map(0).unwrap(),
-        asynchronous.worker_params_map(0).unwrap()
+        sync.worker_params_map(0)
+            .expect("read sync worker parameters"),
+        asynchronous
+            .worker_params_map(0)
+            .expect("read async worker parameters")
     );
-    asynchronous.close().unwrap();
-    sync.close().unwrap();
+    asynchronous.close().expect("close async vector env");
+    sync.close().expect("close sync vector env");
 }
 #[test]
 fn classic_control_and_toy_rows_match_at_1_8_64_lanes() {
@@ -149,56 +163,58 @@ fn all_four_rapier_rows_match_at_1_8_64_lanes() {
 }
 #[test]
 fn sync_split_phase_refusal_and_async_parameter_updates() {
-    let catalog = NativeEnvCatalog::new().unwrap();
+    use gymnasium_core::InfoValue;
+    use std::collections::BTreeMap;
+
+    let catalog = NativeEnvCatalog::new().expect("construct native env catalog");
     let cfg = NativeVectorEnvConfig::new("rs/classic_control/cart_pole", 2);
-    let AnyNativeFamilyVectorEnv::Discrete(mut sync) =
-        catalog.make_family_vector(cfg.clone()).unwrap()
+    let AnyNativeFamilyVectorEnv::Discrete(mut sync) = catalog
+        .make_family_vector(cfg.clone())
+        .expect("construct sync vector env")
     else {
-        panic!()
+        panic!("CartPole catalog entry has a discrete action family")
     };
+    let error = sync.reset_async(VectorResetOptions::new()).unwrap_err();
     assert!(
-        sync.reset_async(VectorResetOptions::new())
-            .unwrap_err()
-            .to_string()
-            .contains("vectorization_mode=async")
+        error.to_string().contains("vectorization_mode=async"),
+        "{error}"
     );
     let mut asynchronous = catalog
         .make_family_vector(
             cfg.clone()
                 .with_vectorization_mode(VectorizationMode::Async),
         )
-        .unwrap();
-    let map = std::collections::BTreeMap::from([(
-        "gravity".to_string(),
-        gymnasium_core::InfoValue::F64(8.0),
-    )]);
-    asynchronous.set_all_params_map(&map).unwrap();
+        .expect("construct async vector env");
+    let map = BTreeMap::from([("gravity".to_string(), InfoValue::F64(8.0))]);
+    asynchronous
+        .set_all_params_map(&map)
+        .expect("set parameters for all async workers");
     assert_eq!(
-        asynchronous.worker_params_map(1).unwrap()["gravity"],
-        gymnasium_core::InfoValue::F64(8.0)
+        asynchronous
+            .worker_params_map(1)
+            .expect("read async worker 1 parameters")["gravity"],
+        InfoValue::F64(8.0)
     );
     asynchronous
         .set_worker_params_map(
             0,
-            &std::collections::BTreeMap::from([(
-                "gravity".to_string(),
-                gymnasium_core::InfoValue::F64(9.0),
-            )]),
+            &BTreeMap::from([("gravity".to_string(), InfoValue::F64(9.0))]),
         )
-        .unwrap();
+        .expect("set parameters for async worker 0");
     assert_eq!(
-        asynchronous.worker_params_map(0).unwrap()["gravity"],
-        gymnasium_core::InfoValue::F64(9.0)
+        asynchronous
+            .worker_params_map(0)
+            .expect("read async worker 0 parameters")["gravity"],
+        InfoValue::F64(9.0)
     );
     assert_eq!(
-        asynchronous.worker_params_map(1).unwrap()["gravity"],
-        gymnasium_core::InfoValue::F64(8.0)
+        asynchronous
+            .worker_params_map(1)
+            .expect("read async worker 1 parameters")["gravity"],
+        InfoValue::F64(8.0)
     );
-    assert!(
-        catalog
-            .make_batch(cfg.with_vectorization_mode(VectorizationMode::Async))
-            .unwrap_err()
-            .to_string()
-            .contains("asynchronous")
-    );
+    let error = catalog
+        .make_batch(cfg.with_vectorization_mode(VectorizationMode::Async))
+        .unwrap_err();
+    assert!(error.to_string().contains("asynchronous"), "{error}");
 }

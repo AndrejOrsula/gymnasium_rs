@@ -88,7 +88,7 @@ fn discrete_actions(lanes: usize, mix: &mut Mix) -> ArrayD<usize> {
         IxDyn(&[lanes, 1]),
         (0..lanes).map(|_| (mix.next_u64() % 4) as usize).collect(),
     )
-    .unwrap()
+    .expect("discrete action tensor shape matches")
 }
 
 /// Both Lander thrusters in `[0, 1)`, inside the continuous Lander's bounds.
@@ -97,7 +97,7 @@ fn thrust_actions(lanes: usize, mix: &mut Mix) -> ArrayD<f32> {
         IxDyn(&[lanes, 2]),
         (0..2 * lanes).map(|_| mix.uniform(0.0)).collect(),
     )
-    .unwrap()
+    .expect("thrust action tensor shape matches")
 }
 
 fn torque_actions(lanes: usize, mix: &mut Mix) -> ArrayD<f32> {
@@ -105,7 +105,7 @@ fn torque_actions(lanes: usize, mix: &mut Mix) -> ArrayD<f32> {
         IxDyn(&[lanes, 2]),
         (0..2 * lanes).map(|_| mix.uniform(-1.0)).collect(),
     )
-    .unwrap()
+    .expect("torque action tensor shape matches")
 }
 
 fn lander() -> Row<LanderEnv> {
@@ -182,8 +182,9 @@ where
         }),
         mode,
     )
-    .unwrap();
-    env.reset(VectorResetOptions::new()).unwrap();
+    .expect("vector construction succeeds");
+    env.reset(VectorResetOptions::new())
+        .expect("vector reset succeeds");
     env
 }
 
@@ -211,9 +212,16 @@ fn assert_threaded_matches_serial<E>(
     let mut ended = 0_usize;
     for step in 0..steps {
         let actions = (row.actions)(lanes, &mut mix);
-        let expected = snapshot(&serial.step(actions.clone()).unwrap());
+        let expected = snapshot(
+            &serial
+                .step(actions.clone())
+                .expect("serial vector step succeeds"),
+        );
         for (threads, env) in &mut threaded {
-            let actual = snapshot(&env.step_threaded(actions.clone(), *threads).unwrap());
+            let actual = snapshot(
+                &env.step_threaded(actions.clone(), *threads)
+                    .expect("threaded vector step succeeds"),
+            );
             assert!(
                 actual == expected,
                 "{} at {lanes} lanes, {threads} threads, {mode:?}: step {step} diverged",
@@ -234,7 +242,7 @@ fn assert_threaded_matches_serial<E>(
 }
 
 fn threads(count: usize) -> NonZeroUsize {
-    NonZeroUsize::new(count).unwrap()
+    NonZeroUsize::new(count).expect("thread count is nonzero")
 }
 
 fn available() -> NonZeroUsize {
@@ -292,7 +300,7 @@ where
     E::ObservationSpace: Clone,
 {
     let mut registry = Registry::new();
-    register(&mut registry).unwrap();
+    register(&mut registry).expect("physics environment registers");
     let registry = &registry;
     let mut env = SyncVectorEnv::from_env_fns(
         seeds
@@ -300,8 +308,9 @@ where
             .map(|&seed| move || registry.make::<E>(id, config(seed))),
         VectorAutoResetMode::NextStep,
     )
-    .unwrap();
-    env.reset(VectorResetOptions::new()).unwrap();
+    .expect("registry vector construction succeeds");
+    env.reset(VectorResetOptions::new())
+        .expect("registry vector reset succeeds");
     env
 }
 
@@ -319,9 +328,13 @@ fn catalog_config(id: &str) -> NativeVectorEnvConfig {
 
 #[test]
 fn the_catalog_lander_vector_matches_a_serial_registry_vector() {
-    let catalog = NativeEnvCatalog::new().unwrap();
-    let mut actual = catalog.make_vector(catalog_config(LANDER_ID)).unwrap();
-    actual.reset(VectorResetOptions::new()).unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native catalog registers");
+    let mut actual = catalog
+        .make_vector(catalog_config(LANDER_ID))
+        .expect("catalog Lander vector constructs");
+    actual
+        .reset(VectorResetOptions::new())
+        .expect("catalog Lander vector resets");
     let mut expected = registry_vector::<LanderEnv>(
         register_lander,
         LANDER_ID,
@@ -335,8 +348,16 @@ fn the_catalog_lander_vector_matches_a_serial_registry_vector() {
     for step in 0..CATALOG_STEPS {
         let actions = discrete_actions(8, &mut mix);
         assert_eq!(
-            snapshot(&actual.step(actions.clone()).unwrap()),
-            snapshot(&expected.step(actions).unwrap()),
+            snapshot(
+                &actual
+                    .step(actions.clone())
+                    .expect("catalog Lander vector step succeeds")
+            ),
+            snapshot(
+                &expected
+                    .step(actions)
+                    .expect("registry Lander vector step succeeds")
+            ),
             "catalog Lander diverged at step {step}"
         );
     }
@@ -344,11 +365,13 @@ fn the_catalog_lander_vector_matches_a_serial_registry_vector() {
 
 #[test]
 fn the_catalog_pusher_vector_matches_a_serial_registry_vector() {
-    let catalog = NativeEnvCatalog::new().unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native catalog registers");
     let mut actual = catalog
         .make_continuous_vector(catalog_config(PUSHER_ID))
-        .unwrap();
-    actual.reset(VectorResetOptions::new()).unwrap();
+        .expect("catalog Pusher vector constructs");
+    actual
+        .reset(VectorResetOptions::new())
+        .expect("catalog Pusher vector resets");
     let mut expected = registry_vector::<PusherEnv>(
         register_pusher,
         PUSHER_ID,
@@ -362,8 +385,16 @@ fn the_catalog_pusher_vector_matches_a_serial_registry_vector() {
     for step in 0..CATALOG_STEPS {
         let actions = torque_actions(8, &mut mix);
         assert_eq!(
-            snapshot(&actual.step(actions.clone()).unwrap()),
-            snapshot(&expected.step(actions).unwrap()),
+            snapshot(
+                &actual
+                    .step(actions.clone())
+                    .expect("catalog Pusher vector step succeeds")
+            ),
+            snapshot(
+                &expected
+                    .step(actions)
+                    .expect("registry Pusher vector step succeeds")
+            ),
             "catalog Pusher diverged at step {step}"
         );
     }

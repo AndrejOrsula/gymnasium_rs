@@ -6,8 +6,8 @@ use gymnasium_core::{Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions};
 use gymnasium_envs::{
     BlackjackConfig, BlackjackEnv, BlackjackParams, BlackjackState, CliffWalkingConfig,
     CliffWalkingEnv, CliffWalkingParams, CliffWalkingState, FrozenLakeConfig, FrozenLakeEnv,
-    FrozenLakeParams, GridWorldConfig, GridWorldEnv, GridWorldParams, TaxiConfig, TaxiEnv,
-    TaxiParams, TaxiState,
+    FrozenLakeParams, FrozenLakeState, GridWorldConfig, GridWorldEnv, GridWorldParams, TaxiConfig,
+    TaxiEnv, TaxiParams, TaxiState,
 };
 
 fn params(entries: &[(&str, InfoValue)]) -> BTreeMap<String, InfoValue> {
@@ -222,7 +222,7 @@ fn frozen_lake_slip_probability_endpoints_have_independent_known_outcomes() {
     let mut dry = make(0.0);
     dry.reset().unwrap();
     let step = dry.step(FrozenLakeEnv::action(2).unwrap()).unwrap();
-    assert_eq!(dry.state(), Some(gymnasium_envs::FrozenLakeState::new(1)));
+    assert_eq!(dry.state(), Some(FrozenLakeState::new(1)));
     assert_eq!(step.reward, 0.0);
 
     let mut always_slips = make(1.0);
@@ -238,7 +238,13 @@ fn frozen_lake_slip_probability_endpoints_have_independent_known_outcomes() {
 
 #[test]
 fn all_blackjack_rule_switch_combinations_are_valid_and_pay_known_natural_outcomes() {
-    let natural = BlackjackState::new(21, true, true, 20, false, false, 10);
+    let natural = BlackjackState::new(
+        21, true, // Player has a usable ace.
+        true, // Player has a natural blackjack.
+        20, false, // Dealer has no usable ace.
+        false, // Dealer has no natural blackjack.
+        10,
+    );
     for (natural_rule, sab_rule, expected_reward) in [
         (false, false, 1.0),
         (true, false, 1.5),
@@ -327,7 +333,13 @@ fn successful_parameter_and_pinned_state_resets_apply_together() {
     assert_eq!(step.reward, -0.25);
     assert!(!step.terminated);
 
-    let natural = BlackjackState::new(21, true, true, 20, false, false, 10);
+    let natural = BlackjackState::new(
+        21, true, // Player has a usable ace.
+        true, // Player has a natural blackjack.
+        20, false, // Dealer has no usable ace.
+        false, // Dealer has no natural blackjack.
+        10,
+    );
     let mut blackjack = BlackjackEnv::new(BlackjackConfig::default()).unwrap();
     blackjack.reset().unwrap();
     blackjack

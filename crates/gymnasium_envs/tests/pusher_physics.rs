@@ -1,7 +1,8 @@
 #![cfg(feature = "rapier")]
 
 use gymnasium_core::{
-    Env, EnvParams, IS_SUCCESS_KEY, InfoValue, ParameterizedEnv, ResetOptions, Space,
+    Env, EnvParams, GymnasiumResult, IS_SUCCESS_KEY, InfoValue, ParameterizedEnv, ResetOptions,
+    Space,
 };
 use gymnasium_envs::physics::{PusherConfig, PusherEnv, PusherParams, PusherState};
 
@@ -9,7 +10,7 @@ fn state(values: [f64; 10]) -> PusherState {
     PusherState::new(values)
 }
 
-fn action(x: f32, y: f32) -> gymnasium_core::GymnasiumResult<<PusherEnv as Env>::ActionTensorLike> {
+fn action(x: f32, y: f32) -> GymnasiumResult<<PusherEnv as Env>::ActionTensorLike> {
     PusherEnv::action(x, y)
 }
 
@@ -62,7 +63,10 @@ fn endpoint_params() -> Vec<(usize, PusherParams)> {
                     },
                 )
                 .collect::<Vec<_>>();
-            (bits, PusherParams::from_values(&values).unwrap())
+            (
+                bits,
+                PusherParams::from_values(&values).expect("valid parameter values"),
+            )
         })
         .collect()
 }
@@ -83,10 +87,10 @@ fn run_wall_scenario(
         initial_state: Some(initial),
         ..PusherConfig::default()
     };
-    let mut left = PusherEnv::new(config()).unwrap();
-    let mut right = PusherEnv::new(config()).unwrap();
-    let left_reset = left.reset().unwrap();
-    let right_reset = right.reset().unwrap();
+    let mut left = PusherEnv::new(config()).expect("environment construction succeeds");
+    let mut right = PusherEnv::new(config()).expect("environment construction succeeds");
+    let left_reset = left.reset().expect("environment reset succeeds");
+    let right_reset = right.reset().expect("environment reset succeeds");
     assert_eq!(left_reset.observation, right_reset.observation);
     assert_observation_is_finite_and_in_space(&left, &left_reset.observation);
 
@@ -94,8 +98,12 @@ fn run_wall_scenario(
     let mut steps = 0;
     for step in 0..max_steps {
         let (x, y) = actions[step % actions.len()];
-        let left_step = left.step(action(x, y).unwrap()).unwrap();
-        let right_step = right.step(action(x, y).unwrap()).unwrap();
+        let left_step = left
+            .step(action(x, y).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
+        let right_step = right
+            .step(action(x, y).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
         assert_eq!(left_step.observation, right_step.observation);
         assert_eq!(left_step.reward, right_step.reward);
         assert_eq!(left_step.terminated, right_step.terminated);
@@ -104,7 +112,7 @@ fn run_wall_scenario(
         assert_observation_is_finite_and_in_space(&left, &left_step.observation);
         assert!(left_step.reward.is_finite());
 
-        let state = left.state().unwrap();
+        let state = left.state().expect("environment state is available");
         for (name, value) in [
             ("pusher_x", state.pusher_x),
             ("pusher_y", state.pusher_y),
@@ -132,12 +140,14 @@ fn puck_stays_at_rest_without_contact_and_moves_after_contact() {
         PusherConfig::default()
             .with_initial_state(state([-1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 3.0, 2.0])),
     )
-    .unwrap();
-    separated.reset().unwrap();
+    .expect("environment construction succeeds");
+    separated.reset().expect("environment reset succeeds");
     for _ in 0..20 {
-        separated.step(action(0.0, 1.0).unwrap()).unwrap();
+        separated
+            .step(action(0.0, 1.0).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
     }
-    let separated_state = separated.state().unwrap();
+    let separated_state = separated.state().expect("environment state is available");
     close(separated_state.puck_x, 1.0, 1.0e-12);
     close(separated_state.puck_y, -1.0, 1.0e-12);
     close(separated_state.puck_vx, 0.0, 1.0e-12);
@@ -149,12 +159,19 @@ fn puck_stays_at_rest_without_contact_and_moves_after_contact() {
         PusherConfig::default()
             .with_initial_state(state([-0.36, 0.0, 0.0, 0.0, 0.36, 0.0, 0.0, 0.0, 3.0, 2.0])),
     )
-    .unwrap();
-    contacting.reset().unwrap();
+    .expect("environment construction succeeds");
+    contacting.reset().expect("environment reset succeeds");
     let mut motion_transferred = false;
     for _ in 0..20 {
-        contacting.step(action(1.0, 0.0).unwrap()).unwrap();
-        if contacting.state().unwrap().puck_vx > 0.01 {
+        contacting
+            .step(action(1.0, 0.0).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
+        if contacting
+            .state()
+            .expect("environment state is available")
+            .puck_vx
+            > 0.01
+        {
             motion_transferred = true;
             break;
         }
@@ -174,45 +191,59 @@ fn applied_force_is_limited_to_its_physics_substep_and_coasts_after_release() {
         initial_state: Some(initial),
         ..PusherConfig::default()
     })
-    .unwrap();
-    env.reset().unwrap();
+    .expect("environment construction succeeds");
+    env.reset().expect("environment reset succeeds");
 
-    env.step(action(1.0, 0.0).unwrap()).unwrap();
-    let after_pulse = env.state().unwrap();
+    env.step(action(1.0, 0.0).expect("valid action construction succeeds"))
+        .expect("environment step succeeds");
+    let after_pulse = env.state().expect("environment state is available");
     close(
         after_pulse.pusher_vx,
         params.thrust / params.pusher_mass * 0.02,
         1.0e-12,
     );
 
-    env.step(action(0.0, 0.0).unwrap()).unwrap();
-    let after_coast = env.state().unwrap();
+    env.step(action(0.0, 0.0).expect("valid action construction succeeds"))
+        .expect("environment step succeeds");
+    let after_coast = env.state().expect("environment state is available");
     close(after_coast.pusher_vx, after_pulse.pusher_vx, 1.0e-12);
 }
 
 #[test]
 fn same_parameter_write_preserves_contact_solver_trajectory() {
     let initial = state([-0.36, 0.0, 0.0, 0.0, 0.36, 0.0, 0.0, 0.0, 3.0, 2.0]);
-    let mut untouched =
-        PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    let mut written = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    untouched.reset().unwrap();
-    written.reset().unwrap();
+    let mut untouched = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    let mut written = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    untouched.reset().expect("environment reset succeeds");
+    written.reset().expect("environment reset succeeds");
 
-    let action = action(1.0, 0.0).unwrap();
+    let action = action(1.0, 0.0).expect("valid action construction succeeds");
     let mut contact_observed = false;
     for _ in 0..20 {
-        let left = untouched.step(action.clone()).unwrap();
-        let right = written.step(action.clone()).unwrap();
+        let left = untouched
+            .step(action.clone())
+            .expect("environment step succeeds");
+        let right = written
+            .step(action.clone())
+            .expect("environment step succeeds");
         assert_eq!(left.observation, right.observation);
-        if untouched.state().unwrap().puck_vx > 0.01 {
+        if untouched
+            .state()
+            .expect("environment state is available")
+            .puck_vx
+            > 0.01
+        {
             contact_observed = true;
             break;
         }
     }
     assert!(contact_observed, "pusher did not transfer motion to puck");
 
-    written.set_params(*written.params()).unwrap();
+    written
+        .set_params(*written.params())
+        .expect("parameter update succeeds");
     let before_invalid_write = written.state();
     assert!(
         written
@@ -223,8 +254,10 @@ fn same_parameter_write_preserves_contact_solver_trajectory() {
             .is_err()
     );
     assert_eq!(written.state(), before_invalid_write);
-    let expected = untouched.step(action.clone()).unwrap();
-    let actual = written.step(action).unwrap();
+    let expected = untouched
+        .step(action.clone())
+        .expect("environment step succeeds");
+    let actual = written.step(action).expect("environment step succeeds");
     assert_eq!(actual.observation, expected.observation);
     assert_eq!(actual.reward, expected.reward);
     assert_eq!(written.state(), untouched.state());
@@ -233,10 +266,12 @@ fn same_parameter_write_preserves_contact_solver_trajectory() {
 #[test]
 fn live_mass_and_damping_writes_apply_without_resetting_state() {
     let initial = state([-1.0, 0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, 2.0]);
-    let mut changed = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    let mut baseline = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    changed.reset().unwrap();
-    baseline.reset().unwrap();
+    let mut changed = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    let mut baseline = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    changed.reset().expect("environment reset succeeds");
+    baseline.reset().expect("environment reset succeeds");
 
     let new_params = PusherParams {
         pusher_mass: 2.0,
@@ -245,12 +280,18 @@ fn live_mass_and_damping_writes_apply_without_resetting_state() {
         ..PusherParams::default()
     };
     let before = changed.state();
-    changed.set_params(new_params).unwrap();
+    changed
+        .set_params(new_params)
+        .expect("parameter update succeeds");
     assert_eq!(changed.state(), before);
     assert_eq!(*changed.params(), new_params);
 
-    changed.step(action(1.0, 0.0).unwrap()).unwrap();
-    baseline.step(action(1.0, 0.0).unwrap()).unwrap();
+    changed
+        .step(action(1.0, 0.0).expect("valid action construction succeeds"))
+        .expect("environment step succeeds");
+    baseline
+        .step(action(1.0, 0.0).expect("valid action construction succeeds"))
+        .expect("environment step succeeds");
     assert_ne!(changed.state(), baseline.state());
 }
 
@@ -271,14 +312,17 @@ fn arena_walls_contain_bodies_without_large_single_step_jumps() {
         initial_state: Some(state([3.9, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 2.0])),
         ..PusherConfig::default()
     })
-    .unwrap();
-    let mut previous = env.reset().unwrap().observation;
+    .expect("environment construction succeeds");
+    let mut previous = env.reset().expect("environment reset succeeds").observation;
     let mut reached_right_wall = false;
     for _ in 0..300 {
-        let current = env.step(action(1.0, 0.0).unwrap()).unwrap().observation;
+        let current = env
+            .step(action(1.0, 0.0).expect("valid action construction succeeds"))
+            .expect("environment step succeeds")
+            .observation;
         assert_observation_is_finite_and_in_space(&env, &current);
-        let before = previous.as_slice().unwrap();
-        let after = current.as_slice().unwrap();
+        let before = previous.as_slice().expect("observation is contiguous");
+        let after = current.as_slice().expect("observation is contiguous");
         for position_index in [0, 1, 4, 5] {
             let geometric_center_limit = ARENA_HALF - WALL_HALF_THICKNESS - BODY_RADIUS;
             assert!(
@@ -342,12 +386,13 @@ fn accepted_mass_and_thrust_corners_keep_bodies_inside_wall_faces() {
             initial_state: Some(initial),
             ..PusherConfig::default()
         })
-        .unwrap();
-        env.reset().unwrap();
+        .expect("environment construction succeeds");
+        env.reset().expect("environment reset succeeds");
         for step in 0..steps {
             let (x, y) = actions[step % actions.len()];
-            env.step(action(x, y).unwrap()).unwrap();
-            let current = env.state().unwrap();
+            env.step(action(x, y).expect("valid action construction succeeds"))
+                .expect("environment step succeeds");
+            let current = env.state().expect("environment state is available");
             for (name, position) in [
                 ("pusher_x", current.pusher_x),
                 ("pusher_y", current.pusher_y),
@@ -444,10 +489,12 @@ fn entering_goal_terminates_reports_success_and_uses_goal_distance_reward() {
         PusherConfig::default()
             .with_initial_state(state([-2.0, 2.0, 0.0, 0.0, 0.46, 0.0, -2.0, 0.0, 0.0, 0.0])),
     )
-    .unwrap();
-    env.reset().unwrap();
-    let output = env.step(action(0.0, 0.0).unwrap()).unwrap();
-    let after = env.state().unwrap();
+    .expect("environment construction succeeds");
+    env.reset().expect("environment reset succeeds");
+    let output = env
+        .step(action(0.0, 0.0).expect("valid action construction succeeds"))
+        .expect("environment step succeeds");
+    let after = env.state().expect("environment state is available");
     let goal_distance = (after.puck_x - after.target_x).hypot(after.puck_y - after.target_y);
     let approach_distance = (after.pusher_x - after.puck_x).hypot(after.pusher_y - after.puck_y);
     assert!(goal_distance <= PusherParams::default().success_radius);
@@ -467,30 +514,45 @@ fn entering_goal_terminates_reports_success_and_uses_goal_distance_reward() {
 #[test]
 fn actions_clip_at_normalized_bounds_and_seeded_rollouts_replay() {
     let initial = state([-1.0, -0.5, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 3.0, 2.0]);
-    let mut clipped = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    let mut boundary = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    clipped.reset().unwrap();
-    boundary.reset().unwrap();
+    let mut clipped = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    let mut boundary = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    clipped.reset().expect("environment reset succeeds");
+    boundary.reset().expect("environment reset succeeds");
     for (outside, at_boundary) in [((2.0, -3.0), (1.0, -1.0)); 5] {
-        let left = clipped.step(action(outside.0, outside.1).unwrap()).unwrap();
+        let left = clipped
+            .step(action(outside.0, outside.1).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
         let right = boundary
-            .step(action(at_boundary.0, at_boundary.1).unwrap())
-            .unwrap();
+            .step(action(at_boundary.0, at_boundary.1).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
         assert_eq!(left.observation, right.observation);
         assert_eq!(left.reward, right.reward);
         assert_eq!(left.terminated, right.terminated);
     }
 
     let actions = [(0.4, 0.1), (0.0, -0.8), (1.0, 0.0), (-0.3, 0.6)];
-    let mut left = PusherEnv::new(PusherConfig::default().with_seed(0x5055_5348)).unwrap();
-    let mut right = PusherEnv::new(PusherConfig::default().with_seed(0x5055_5348)).unwrap();
+    let mut left = PusherEnv::new(PusherConfig::default().with_seed(0x5055_5348))
+        .expect("environment construction succeeds");
+    let mut right = PusherEnv::new(PusherConfig::default().with_seed(0x5055_5348))
+        .expect("environment construction succeeds");
     assert_eq!(
-        left.reset().unwrap().observation,
-        right.reset().unwrap().observation
+        left.reset()
+            .expect("environment reset succeeds")
+            .observation,
+        right
+            .reset()
+            .expect("environment reset succeeds")
+            .observation
     );
     for (x, y) in actions.into_iter().cycle().take(200) {
-        let left_step = left.step(action(x, y).unwrap()).unwrap();
-        let right_step = right.step(action(x, y).unwrap()).unwrap();
+        let left_step = left
+            .step(action(x, y).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
+        let right_step = right
+            .step(action(x, y).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
         assert_eq!(left_step.observation, right_step.observation);
         assert_eq!(left_step.reward, right_step.reward);
         assert_eq!(left_step.terminated, right_step.terminated);
@@ -502,13 +564,16 @@ fn actions_clip_at_normalized_bounds_and_seeded_rollouts_replay() {
 fn reset_with_preserves_configured_pin_until_a_request_overrides_it() {
     let pinned = state([-1.0, -0.5, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 3.0, 2.0]);
     let requested = state([-1.5, 0.5, 0.0, 0.0, 0.5, -0.5, 0.0, 0.0, 3.0, -2.0]);
-    let mut env = PusherEnv::new(PusherConfig::default().with_initial_state(pinned)).unwrap();
+    let mut env = PusherEnv::new(PusherConfig::default().with_initial_state(pinned))
+        .expect("environment construction succeeds");
 
-    env.reset().unwrap();
+    env.reset().expect("environment reset succeeds");
     assert_eq!(env.state(), Some(pinned));
-    env.reset_with(ResetOptions::new()).unwrap();
+    env.reset_with(ResetOptions::new())
+        .expect("environment reset with options succeeds");
     assert_eq!(env.state(), Some(pinned));
-    env.reset_with(ResetOptions::new().with_seed(17)).unwrap();
+    env.reset_with(ResetOptions::new().with_seed(17))
+        .expect("environment reset with options succeeds");
     assert_eq!(env.state(), Some(pinned));
     env.reset_with(ResetOptions::new().with_initial_state(vec![
         requested.pusher_x,
@@ -522,22 +587,28 @@ fn reset_with_preserves_configured_pin_until_a_request_overrides_it() {
         requested.target_x,
         requested.target_y,
     ]))
-    .unwrap();
+    .expect("environment reset with options succeeds");
     assert_eq!(env.state(), Some(requested));
-    env.reset().unwrap();
+    env.reset().expect("environment reset succeeds");
     assert_eq!(env.state(), Some(pinned));
 }
 
 #[test]
 fn reversed_contiguous_actions_keep_logical_axis_order_and_clip_cost() {
     let initial = state([-1.0, -0.5, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 3.0, 2.0]);
-    let mut reversed = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    let mut standard = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    reversed.reset().unwrap();
-    standard.reset().unwrap();
+    let mut reversed = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    let mut standard = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    reversed.reset().expect("environment reset succeeds");
+    standard.reset().expect("environment reset succeeds");
 
-    let reversed_step = reversed.step(reversed_action(2.0, -3.0)).unwrap();
-    let standard_step = standard.step(action(1.0, -1.0).unwrap()).unwrap();
+    let reversed_step = reversed
+        .step(reversed_action(2.0, -3.0))
+        .expect("environment step succeeds");
+    let standard_step = standard
+        .step(action(1.0, -1.0).expect("valid action construction succeeds"))
+        .expect("environment step succeeds");
     assert_eq!(reversed_step.observation, standard_step.observation);
     assert_eq!(reversed_step.reward, standard_step.reward);
     assert!(reversed_step.reward.is_finite());
@@ -547,8 +618,9 @@ fn reversed_contiguous_actions_keep_logical_axis_order_and_clip_cost() {
 #[test]
 fn noncontiguous_actions_are_rejected_without_changing_state() {
     let initial = state([-1.0, -0.5, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 3.0, 2.0]);
-    let mut env = PusherEnv::new(PusherConfig::default().with_initial_state(initial)).unwrap();
-    env.reset().unwrap();
+    let mut env = PusherEnv::new(PusherConfig::default().with_initial_state(initial))
+        .expect("environment construction succeeds");
+    env.reset().expect("environment reset succeeds");
     let before = env.state();
     let action = strided_action(0.2, -0.3);
     assert!(action.as_slice_memory_order().is_none());
@@ -558,16 +630,32 @@ fn noncontiguous_actions_are_rejected_without_changing_state() {
 
 #[test]
 fn invalid_actions_and_resets_preserve_state_and_future_random_reset() {
-    let mut tested = PusherEnv::new(PusherConfig::default().with_seed(0x494E_5641)).unwrap();
-    let mut control = PusherEnv::new(PusherConfig::default().with_seed(0x494E_5641)).unwrap();
+    let mut tested = PusherEnv::new(PusherConfig::default().with_seed(0x494E_5641))
+        .expect("environment construction succeeds");
+    let mut control = PusherEnv::new(PusherConfig::default().with_seed(0x494E_5641))
+        .expect("environment construction succeeds");
     assert_eq!(
-        tested.reset().unwrap().observation,
-        control.reset().unwrap().observation
+        tested
+            .reset()
+            .expect("environment reset succeeds")
+            .observation,
+        control
+            .reset()
+            .expect("environment reset succeeds")
+            .observation
     );
     let before = tested.state();
-    assert!(tested.step(action(f32::NAN, 0.0).unwrap()).is_err());
+    assert!(
+        tested
+            .step(action(f32::NAN, 0.0).expect("valid action construction succeeds"))
+            .is_err()
+    );
     assert_eq!(tested.state(), before);
-    assert!(tested.step(action(f32::INFINITY, 0.0).unwrap()).is_err());
+    assert!(
+        tested
+            .step(action(f32::INFINITY, 0.0).expect("valid action construction succeeds"))
+            .is_err()
+    );
     assert_eq!(tested.state(), before);
 
     let invalid_initial_state = [0.0; 10];
@@ -578,20 +666,23 @@ fn invalid_actions_and_resets_preserve_state_and_future_random_reset() {
     );
     assert_eq!(tested.state(), before);
 
-    let tested_next = tested.reset().unwrap();
-    let control_next = control.reset().unwrap();
+    let tested_next = tested.reset().expect("environment reset succeeds");
+    let control_next = control.reset().expect("environment reset succeeds");
     assert_eq!(tested_next.observation, control_next.observation);
 }
 
 #[test]
 fn long_valid_rollout_keeps_f32_box_observations_finite() {
-    let mut env = PusherEnv::new(PusherConfig::default().with_seed(0xB0_0DED)).unwrap();
-    let mut observation = env.reset().unwrap().observation;
+    let mut env = PusherEnv::new(PusherConfig::default().with_seed(0xB0_0DED))
+        .expect("environment construction succeeds");
+    let mut observation = env.reset().expect("environment reset succeeds").observation;
     assert_observation_is_finite_and_in_space(&env, &observation);
     for index in 0..1_000 {
         let x = if index % 80 < 40 { 0.7 } else { -0.7 };
         let y = if index % 120 < 60 { -0.3 } else { 0.3 };
-        let output = env.step(action(x, y).unwrap()).unwrap();
+        let output = env
+            .step(action(x, y).expect("valid action construction succeeds"))
+            .expect("environment step succeeds");
         observation = output.observation;
         assert_observation_is_finite_and_in_space(&env, &observation);
         assert!(output.reward.is_finite());

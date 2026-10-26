@@ -6,7 +6,8 @@ use gymnasium_core::{BackendKind, Space, TensorLike};
 #[cfg(feature = "numpy")]
 #[test]
 fn python_gymnasium_env_observations_use_numpy_conversion() {
-    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, space::SpaceSampleUniform};
+    use gymnasium_core::space::SpaceSampleUniform;
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
 
     pyo3::Python::initialize();
 
@@ -21,24 +22,29 @@ fn python_gymnasium_env_observations_use_numpy_conversion() {
             seed: Some(7),
             render_mode: RenderMode::None,
         })
-        .unwrap();
+        .expect("Gymnasium MountainCarContinuous fixture constructs");
 
-        let reset = env.reset().unwrap();
+        let reset = env.reset().expect("Gymnasium environment resets");
         assert_eq!(reset.observation.metadata().backend, BackendKind::NumPy);
         assert_eq!(reset.observation.shape().as_ref(), &[2]);
         assert!(env.observation_space().contains(&reset.observation));
 
-        let action = env.action_space().sample_seeded(11).unwrap();
+        let action = env
+            .action_space()
+            .sample_seeded(11)
+            .expect("bounded action space samples with a fixed seed");
         assert_eq!(action.metadata().backend, BackendKind::NumPy);
         assert_eq!(action.shape().as_ref(), &[1]);
         assert!(env.action_space().contains(&action));
 
-        let step = env.step(action).unwrap();
+        let step = env
+            .step(action)
+            .expect("sampled action advances the environment");
         assert_eq!(step.observation.metadata().backend, BackendKind::NumPy);
         assert_eq!(step.observation.shape().as_ref(), &[2]);
         assert!(env.observation_space().contains(&step.observation));
 
-        env.close().unwrap();
+        env.close().expect("Gymnasium environment closes cleanly");
     });
 }
 
@@ -46,10 +52,8 @@ fn python_gymnasium_env_observations_use_numpy_conversion() {
 #[test]
 fn python_numpy_env_reports_render_fps_from_metadata() {
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -87,9 +91,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("render metadata Python fixture executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("render metadata fixture defines env")
+            .unbind();
         let env = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-render-fps-metadata".to_string(),
@@ -98,7 +106,7 @@ env = Env()
             },
             env_object,
         )
-        .unwrap();
+        .expect("render metadata fixture satisfies the Python environment contract");
 
         // Mirrors Python Gymnasium's own `env.metadata["render_fps"]` instead of reinventing it.
         assert_eq!(env.render_fps(), Some(50));
@@ -109,10 +117,8 @@ env = Env()
 #[test]
 fn python_numpy_env_render_fps_is_none_without_metadata() {
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -148,9 +154,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let env = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-render-fps-missing-metadata".to_string(),
@@ -169,10 +179,8 @@ env = Env()
 #[test]
 fn python_numpy_env_render_image_is_not_tied_to_observation_dtype() {
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     type PyArrayU8 = pyo3::Py<numpy::PyArray<u8, numpy::IxDyn>>;
 
@@ -215,9 +223,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         // The observation/action element type is `f32`, deliberately different
         // from the `uint8` render pixel type, to prove image rendering does
         // not depend on the adapter's `T`.
@@ -243,10 +255,8 @@ env = Env()
 #[test]
 fn python_numpy_discrete_action_env_passes_scalar_int_to_python_step() {
     use gymnasium_core::{Env, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode, TensorLike};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     type PyArrayUsize = pyo3::Py<numpy::PyArray<usize, numpy::IxDyn>>;
 
@@ -288,10 +298,13 @@ env = Env()
             ),
             Some(&locals),
             Some(&locals),
-        )
-        .unwrap();
+        ).expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "positive-numpy-discrete".to_string(),
@@ -328,7 +341,8 @@ env = Env()
 #[cfg(feature = "numpy")]
 #[test]
 fn python_numpy_python_envs_apply_configured_seed_only_on_first_reset() {
-    use pyo3::{ffi::c_str, types::PyDict};
+    use pyo3::ffi::c_str;
+    use pyo3::types::PyDict;
 
     pyo3::Python::initialize();
 
@@ -379,7 +393,7 @@ multidiscrete_env = SeedTrackingEnv(multidiscrete_action)
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
         crate::assert_python_adapters_seed_only_first_reset(py, &locals);
     });
@@ -392,10 +406,8 @@ fn python_numpy_python_envs_forward_reset_options_to_all_adapters() {
         Env, InfoValue, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig,
         PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode, ResetOptions,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
     use std::collections::BTreeMap;
 
     pyo3::Python::initialize();
@@ -449,7 +461,7 @@ multidiscrete_env = ResetOptionsTrackingEnv(multidiscrete_action)
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
         let info = BTreeMap::from([
             ("null".to_string(), InfoValue::Null),
@@ -484,7 +496,11 @@ multidiscrete_env = ResetOptionsTrackingEnv(multidiscrete_action)
             render_mode: RenderMode::None,
         };
 
-        let continuous_object = locals.get_item("continuous_env").unwrap().unwrap().unbind();
+        let continuous_object = locals
+            .get_item("continuous_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines continuous_env")
+            .unbind();
         let mut continuous_env =
             PythonEnv::<f32>::from_py_env(config("reset-options-continuous"), continuous_object)
                 .unwrap();
@@ -492,7 +508,11 @@ multidiscrete_env = ResetOptionsTrackingEnv(multidiscrete_action)
         continuous_env.reset_with(reset_options.clone()).unwrap();
         continuous_env.reset().unwrap();
 
-        let discrete_object = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+        let discrete_object = locals
+            .get_item("discrete_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines discrete_env")
+            .unbind();
         let mut discrete_env = PythonDiscreteActionEnv::<f32>::from_py_env(
             config("reset-options-discrete"),
             discrete_object,
@@ -555,7 +575,7 @@ for env in (continuous_env, discrete_env, multibinary_env, multidiscrete_env):
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
     });
 }
 
@@ -566,10 +586,8 @@ fn python_numpy_integer_action_envs_accept_real_gymnasium_spaces() {
         Env, PythonEnvConfig, PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode,
         TensorLike,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     type PyArrayU8 = pyo3::Py<numpy::PyArray<u8, numpy::IxDyn>>;
     type PyArrayUsize = pyo3::Py<numpy::PyArray<usize, numpy::IxDyn>>;
@@ -636,8 +654,7 @@ multidiscrete_env = MultiDiscreteEnv()
             ),
             Some(&locals),
             Some(&locals),
-        )
-        .unwrap();
+        ).expect("Python fixture source executes");
 
         let multibinary_object = locals
             .get_item("multibinary_env")
@@ -705,10 +722,8 @@ fn python_numpy_multibinary_action_env_passes_array_to_python_step() {
     use gymnasium_core::{
         Env, PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode, TensorLike,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     type PyArrayU8 = pyo3::Py<numpy::PyArray<u8, numpy::IxDyn>>;
 
@@ -747,10 +762,13 @@ env = Env()
             ),
             Some(&locals),
             Some(&locals),
-        )
-        .unwrap();
+        ).expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "positive-numpy-multibinary".to_string(),
@@ -788,10 +806,8 @@ fn python_numpy_multidiscrete_action_env_passes_array_to_python_step() {
     use gymnasium_core::{
         Env, PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode, TensorLike,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods, PyListMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyListMethods};
 
     type PyArrayUsize = pyo3::Py<numpy::PyArray<usize, numpy::IxDyn>>;
 
@@ -831,10 +847,13 @@ env = Env()
             ),
             Some(&locals),
             Some(&locals),
-        )
-        .unwrap();
+        ).expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "positive-numpy-multidiscrete".to_string(),
@@ -876,13 +895,10 @@ env = Env()
 #[cfg(feature = "numpy")]
 #[test]
 fn python_numpy_env_accepts_noncontiguous_box_bounds() {
-    use gymnasium_core::{
-        Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike, space::SpaceSampleUniform,
-    };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use gymnasium_core::space::SpaceSampleUniform;
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -922,9 +938,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "noncontiguous-box-bounds".to_string(),
@@ -951,13 +971,10 @@ env = Env()
 fn python_numpy_env_accepts_noncontiguous_observations() {
     // CarRacing returns `np.transpose` views; the adapter copies them into C order instead of
     // refusing the provider's output.
-    use gymnasium_core::{
-        Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike, space::SpaceSampleUniform,
-    };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use gymnasium_core::space::SpaceSampleUniform;
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -998,9 +1015,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "noncontiguous-observation".to_string(),
@@ -1030,13 +1051,10 @@ env = Env()
 #[cfg(feature = "numpy")]
 #[test]
 fn python_numpy_env_accepts_subclassed_box_spaces() {
-    use gymnasium_core::{
-        Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike, space::SpaceSampleUniform,
-    };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use gymnasium_core::space::SpaceSampleUniform;
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1075,9 +1093,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "subclassed-box-spaces".to_string(),

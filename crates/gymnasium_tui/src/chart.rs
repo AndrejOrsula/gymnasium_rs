@@ -2,20 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use ratatui_core::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Color, Style},
-    symbols::Marker,
-    widgets::Widget,
-};
-use ratatui_widgets::{
-    block::Block,
-    borders::Borders,
-    chart::{Axis, Chart, Dataset, GraphType, LegendPosition},
-    clear::Clear,
-    paragraph::Paragraph,
-};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::{Color, Style};
+use ratatui_core::symbols::Marker;
+use ratatui_core::widgets::Widget;
+use ratatui_widgets::block::Block;
+use ratatui_widgets::borders::Borders;
+use ratatui_widgets::chart::{Axis, Chart, Dataset, GraphType, LegendPosition};
+use ratatui_widgets::clear::Clear;
+use ratatui_widgets::paragraph::Paragraph;
 
 use crate::{ScalarSeries, SeriesKey};
 
@@ -59,16 +55,16 @@ impl TrendThreshold {
 
 /// A stable multi-series line chart with visible data-quality warnings.
 #[derive(Clone, Debug)]
-pub struct TrendChart<'a> {
-    series: Vec<&'a ScalarSeries>,
+pub struct TrendChart<'series> {
+    series: Vec<&'series ScalarSeries>,
     threshold: Option<TrendThreshold>,
 }
 
-impl<'a> TrendChart<'a> {
+impl<'series> TrendChart<'series> {
     #[must_use]
     pub fn new<I>(series: I) -> Self
     where
-        I: IntoIterator<Item = &'a ScalarSeries>,
+        I: IntoIterator<Item = &'series ScalarSeries>,
     {
         Self {
             series: series.into_iter().collect(),
@@ -83,7 +79,7 @@ impl<'a> TrendChart<'a> {
     }
 
     #[must_use]
-    pub fn series(&self) -> &[&'a ScalarSeries] {
+    pub fn series(&self) -> &[&'series ScalarSeries] {
         &self.series
     }
 
@@ -141,25 +137,21 @@ impl<'a> TrendChart<'a> {
 
         let x_origin = exact_x_extrema.map_or(0, |(minimum, _)| minimum);
         let mut x_extrema = None;
-        let series = sorted
-            .into_iter()
-            .map(|series| {
-                let name = if label_counts.get(series.label()).copied().unwrap_or(0) > 1 {
-                    format!("{} {}", series.label(), display_key_parts(series.key()))
-                } else {
-                    series.label().to_string()
-                };
-                let points = series
-                    .points_iter()
-                    .map(|point| {
-                        let x = point.x.saturating_sub(x_origin) as f64;
-                        extend_extrema(&mut x_extrema, x);
-                        (x, point.value / y_scale)
-                    })
-                    .collect();
-                PreparedSeries { name, points }
-            })
-            .collect();
+        let mut prepared_series = Vec::with_capacity(sorted.len());
+        for series in sorted {
+            let name = if label_counts.get(series.label()).copied().unwrap_or(0) > 1 {
+                format!("{} {}", series.label(), display_key_parts(series.key()))
+            } else {
+                series.label().to_string()
+            };
+            let mut points = Vec::new();
+            for point in series.points_iter() {
+                let x = point.x.saturating_sub(x_origin) as f64;
+                extend_extrema(&mut x_extrema, x);
+                points.push((x, point.value / y_scale));
+            }
+            prepared_series.push(PreparedSeries { name, points });
+        }
 
         let x_bounds = padded_bounds(x_extrema);
         let x_labels = exact_x_axis_labels(exact_x_extrema, x_bounds);
@@ -172,7 +164,7 @@ impl<'a> TrendChart<'a> {
         });
 
         PreparedChart {
-            series,
+            series: prepared_series,
             threshold,
             x_bounds,
             x_labels,

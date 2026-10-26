@@ -14,8 +14,8 @@
 //! 2. A typed per-environment `Params` struct implementing [`EnvParams`], whose canonical
 //!    exchange form is a flat `f64` vector in schema order.
 //! 3. Three codecs over that vector, all derived from the schema so they cannot disagree: the
-//!    flat vector itself, an [`InfoValue::Map`] (partial application, unknown names rejected),
-//!    and `key=value` text.
+//!    flat vector itself, an [`InfoValue::Map`](crate::InfoValue::Map) (partial application,
+//!    unknown names rejected), and `key=value` text.
 //!
 //! # Why `f64` on the host
 //!
@@ -33,20 +33,18 @@
 //! Only `Dynamic` fields may be written between steps, and only `Dynamic` `F64` fields enter a
 //! sampler's box space.
 
-use std::collections::BTreeMap;
-
-use crate::env::InfoValue;
-
-mod field;
+mod param_field;
 mod reset_request;
 mod schema;
+mod split_level;
 #[cfg(test)]
 mod tests;
 mod traits;
 
-pub use field::{ParamField, ParamKind, ParamMutability, Scale};
+pub use param_field::{ParamField, ParamKind, ParamMutability, Scale};
 pub use reset_request::NativeResetRequest;
 pub use schema::ParamSchema;
+pub use split_level::{INIT_PREFIX, SplitLevel};
 pub use traits::{EnvParams, ParameterizedEnv};
 
 /// Reserved [`crate::ResetOptions`] info key carrying a partial parameter map.
@@ -60,38 +58,3 @@ pub const TAG_KEY: &str = "tag";
 
 /// Reserved step-[`crate::Info`] key reporting goal attainment on the terminating step.
 pub const IS_SUCCESS_KEY: &str = "is_success";
-
-/// The two halves of a level map: the parameter writes and the initial state.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SplitLevel {
-    /// Parameter writes, ready for the reserved `params` reset key.
-    pub params: BTreeMap<String, InfoValue>,
-    /// The initial state in level-schema order, ready for the reserved `initial_state` key, or
-    /// `None` when the level names no state components.
-    pub initial_state: Option<Vec<f64>>,
-}
-
-impl SplitLevel {
-    /// Encode this level using the existing parameter and initial-state reset keys.
-    ///
-    /// Typically follows [`ParamSchema::split_level_map`]. Empty parameters and an absent state
-    /// are omitted, so an empty level gives ordinary empty options. An explicit `Some` state,
-    /// including an empty vector, is preserved for provider validation. This conversion adds
-    /// no seed or tag and does not validate a provider's coupled parameter/state constraints.
-    /// Attach provenance with [`crate::ResetOptions::with_tag`] and seed deliberately afterward.
-    #[must_use]
-    pub fn into_reset_options(self) -> crate::ResetOptions {
-        let mut options = crate::ResetOptions::new();
-        if !self.params.is_empty() {
-            options = options.with_params(self.params);
-        }
-        if let Some(state) = self.initial_state {
-            options = options.with_initial_state(state);
-        }
-        options
-    }
-}
-
-/// Name prefix marking a level-schema field as an initial-state component rather than a
-/// parameter. `init_theta` is the initial angle; `theta` would be a physics parameter.
-pub const INIT_PREFIX: &str = "init_";

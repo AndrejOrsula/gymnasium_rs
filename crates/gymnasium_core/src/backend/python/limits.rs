@@ -10,10 +10,8 @@
 //! such implementations.
 
 use crate::{GymnasiumError, Result};
-use pyo3::{
-    Bound, PyAny,
-    types::{PyAnyMethods, PyList, PyListMethods, PyString, PyTuple, PyTupleMethods},
-};
+use pyo3::types::{PyAnyMethods, PyList, PyListMethods, PyString, PyTuple, PyTupleMethods};
+use pyo3::{Bound, PyAny};
 
 /// Finite defaults for one Python conversion operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

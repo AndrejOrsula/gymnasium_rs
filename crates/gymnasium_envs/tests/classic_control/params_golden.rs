@@ -14,19 +14,22 @@
 
 use std::fmt::{Debug, Write as _};
 
-use gymnasium_core::{EnvParams, ParamKind, ParamSchema};
+use gymnasium_core::{EnvParams, GymnasiumResult, ParamField, ParamKind, ParamSchema};
 use gymnasium_envs::NativeEnvCatalog;
-use gymnasium_envs::classic_control::{
-    acrobot_params::{self as acrobot, AcrobotParams},
-    cart_pole_params::{self as cart_pole, CartPoleParams},
-    flappy_params::{self as flappy, FlappyParams},
-    mountain_car_continuous_params::{
-        self as mountain_car_continuous, MountainCarContinuousParams,
-    },
-    mountain_car_params::{self as mountain_car, MountainCarParams},
-    pendulum_params::{self as pendulum, PendulumParams},
-    point_mass_params::{self as point_mass, PointMassParams},
-};
+use gymnasium_envs::classic_control::acrobot_params as acrobot;
+use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
+use gymnasium_envs::classic_control::cart_pole_params as cart_pole;
+use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
+use gymnasium_envs::classic_control::flappy_params as flappy;
+use gymnasium_envs::classic_control::flappy_params::FlappyParams;
+use gymnasium_envs::classic_control::mountain_car_continuous_params as mountain_car_continuous;
+use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
+use gymnasium_envs::classic_control::mountain_car_params as mountain_car;
+use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
+use gymnasium_envs::classic_control::pendulum_params as pendulum;
+use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
+use gymnasium_envs::classic_control::point_mass_params as point_mass;
+use gymnasium_envs::classic_control::point_mass_params::PointMassParams;
 
 const FIXTURE: &str = include_str!("../fixtures/classic_control_params.txt");
 const BLESS_VAR: &str = "GYMNASIUM_BLESS_PARAMS_GOLDEN";
@@ -35,18 +38,18 @@ const BLESS_VAR: &str = "GYMNASIUM_BLESS_PARAMS_GOLDEN";
 const SWEEP_CASES: usize = 2048;
 
 /// One owner's published surface, named independently of the code under test.
-struct Owner<'a> {
-    label: &'a str,
-    catalog_id: &'a str,
+struct Owner<'fixture> {
+    label: &'fixture str,
+    catalog_id: &'fixture str,
     param_schema: ParamSchema,
     level_schema: Option<ParamSchema>,
-    indices: &'a [(&'a str, usize)],
+    indices: &'fixture [(&'fixture str, usize)],
     count: usize,
     /// Targeted validation cases: a label and the field writes applied to the defaults.
-    cases: &'a [(&'a str, &'a [(&'a str, f64)])],
+    cases: &'fixture [(&'fixture str, &'fixture [(&'fixture str, f64)])],
 }
 
-fn result_text<T>(result: &gymnasium_core::GymnasiumResult<T>) -> String {
+fn result_text<T>(result: &GymnasiumResult<T>) -> String {
     match result {
         Ok(_) => "Ok".to_string(),
         Err(error) => format!("Err({error:?})"),
@@ -55,7 +58,7 @@ fn result_text<T>(result: &gymnasium_core::GymnasiumResult<T>) -> String {
 
 /// Like [`result_text`], but an accepted vector also shows the decoded owner and its re-encoded
 /// values, so a decode that maps a value to the wrong field or flag cannot pass as `Ok`.
-fn decoded_text<P>(result: &gymnasium_core::GymnasiumResult<P>) -> String
+fn decoded_text<P>(result: &GymnasiumResult<P>) -> String
 where
     P: EnvParams + Debug,
 {
@@ -82,7 +85,7 @@ fn fnv1a(hash: &mut u64, bytes: &[u8]) {
 
 /// Deterministic candidate values for one field: its default, the corners of its default range
 /// and domain, and (rarely) a value just outside the domain so schema checks interleave.
-fn sweep_value(field: &gymnasium_core::ParamField, draw: u64) -> f64 {
+fn sweep_value(field: &ParamField, draw: u64) -> f64 {
     if matches!(field.kind, ParamKind::Bool) {
         return [0.0, 1.0, 0.5][(draw % 3) as usize];
     }

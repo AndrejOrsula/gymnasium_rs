@@ -8,11 +8,13 @@
 #[cfg(feature = "cubecl-cpu")]
 #[path = "resident"]
 mod cpu {
-    type Rt = cubecl::cpu::CpuRuntime;
+    use cubecl::cpu::{CpuDevice, CpuRuntime};
+
+    type Rt = CpuRuntime;
 
     /// CubeCL CPU has exactly one device, the host, so no foreign-device lease exists and the
     /// device-mismatch case is not observable on this runtime.
-    fn foreign_device() -> Option<cubecl::cpu::CpuDevice> {
+    fn foreign_device() -> Option<CpuDevice> {
         None
     }
     #[path = "async_doors.rs"]
@@ -23,7 +25,9 @@ mod cpu {
 #[cfg(feature = "cubecl-wgpu")]
 #[path = "resident"]
 mod wgpu {
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    use cubecl::wgpu::{self, WgpuDevice, WgpuRuntime};
+
+    type Rt = WgpuRuntime;
 
     /// A second registered client on the selected physical setup. Every test initializes it
     /// before constructing environments; the two clients share one adapter, so mismatch coverage
@@ -32,19 +36,19 @@ mod wgpu {
         clippy::unnecessary_wraps,
         reason = "the suite's hook is optional because CubeCL CPU has no second device"
     )]
-    fn foreign_device() -> Option<cubecl::wgpu::WgpuDevice> {
-        use cubecl::wgpu::{AutoGraphicsApi, RuntimeOptions, WgpuDevice, init_device, init_setup};
+    fn foreign_device() -> Option<WgpuDevice> {
         use std::sync::OnceLock;
+        use wgpu::{AutoGraphicsApi, RuntimeOptions};
 
         static FOREIGN_DEVICE: OnceLock<WgpuDevice> = OnceLock::new();
         Some(
             FOREIGN_DEVICE
                 .get_or_init(|| {
-                    let setup = init_setup::<AutoGraphicsApi>(
+                    let setup = wgpu::init_setup::<AutoGraphicsApi>(
                         &WgpuDevice::default(),
                         RuntimeOptions::default(),
                     );
-                    init_device(setup, RuntimeOptions::default())
+                    wgpu::init_device(setup, RuntimeOptions::default())
                 })
                 .clone(),
         )

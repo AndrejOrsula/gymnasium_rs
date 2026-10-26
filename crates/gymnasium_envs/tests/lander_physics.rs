@@ -1,8 +1,10 @@
 #![cfg(feature = "rapier")]
 
+use std::collections::BTreeMap;
+
 use gymnasium_core::{
     Env, InfoValue, ParameterizedEnv, Primitive, RenderFrame, RenderMode, RenderOutput,
-    ResetOptions,
+    ResetOptions, Scene,
 };
 use gymnasium_envs::physics::lander::{
     LANDER_MAX_EPISODE_STEPS, LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv,
@@ -52,18 +54,14 @@ fn raster_pixel(frame: &RenderFrame, x: usize, y: usize) -> [u8; 3] {
     [data[offset], data[offset + 1], data[offset + 2]]
 }
 
-fn polygon(scene: &gymnasium_core::Scene, index: usize) -> &[(f32, f32)] {
+fn polygon(scene: &Scene, index: usize) -> &[(f32, f32)] {
     let Primitive::Polygon { points, .. } = &scene.primitives[index] else {
         panic!("primitive {index} must be a polygon");
     };
     points
 }
 
-fn assert_lander_scene_visible_and_scaled(
-    scene: &gymnasium_core::Scene,
-    state_x: f32,
-    state_height: f32,
-) {
+fn assert_lander_scene_visible_and_scaled(scene: &Scene, state_x: f32, state_height: f32) {
     assert_eq!(scene.aspect_ratio, 1.5);
     for index in 2..=4 {
         for &(x, y) in polygon(scene, index) {
@@ -121,7 +119,7 @@ fn assert_lander_scene_visible_and_scaled(
     close(*pad_y, expected_pad_y, 2e-4);
 }
 
-fn scene_from_render(output: RenderOutput) -> gymnasium_core::Scene {
+fn scene_from_render(output: RenderOutput) -> Scene {
     let RenderOutput::Scene(scene) = output else {
         panic!("Lander scene render must return a scene");
     };
@@ -158,7 +156,9 @@ fn lander_scene_matches_rapier_hull_and_foot_geometry_at_zero_angle() {
         close(center.1, (0.53 - 0.45 - 3.5) / 4.0, 1e-6);
     }
 
-    let frame = scene.rasterize(600, 400, [0, 0, 0]).unwrap();
+    let frame = scene
+        .rasterize(600, 400, [0, 0, 0])
+        .expect("rasterize succeeds");
     assert_eq!(raster_pixel(&frame, 300, 378), [58, 176, 112]);
     assert_eq!(raster_pixel(&frame, 286, 371), [55, 180, 100]);
     assert_eq!(raster_pixel(&frame, 314, 371), [55, 180, 100]);
@@ -208,7 +208,9 @@ fn tilted_contact_scene_rotates_foot_center_before_projection_and_rasterizes_con
         .fold(f32::INFINITY, f32::min);
     close(bottom, (-3.5) / 4.0, 0.001);
 
-    let frame = scene.rasterize(600, 400, [0, 0, 0]).unwrap();
+    let frame = scene
+        .rasterize(600, 400, [0, 0, 0])
+        .expect("rasterize succeeds");
     let contact_pixel = ((left_center.0 + 1.0) * 300.0).round() as usize;
     let contact_row = ((1.0 - left_center.1) * 200.0).round() as usize;
     assert_eq!(
@@ -308,10 +310,10 @@ fn both_lander_wrappers_render_their_high_reset_state_inside_the_scene() {
             render_mode: RenderMode::Scene,
             ..LanderConfig::default().with_initial_state(initial)
         })
-        .unwrap();
-        discrete.reset().unwrap();
+        .expect("environment construction with initial state succeeds");
+        discrete.reset().expect("reset succeeds");
         assert_lander_scene_visible_and_scaled(
-            &scene_from_render(discrete.render().unwrap()),
+            &scene_from_render(discrete.render().expect("render succeeds")),
             initial.x as f32,
             initial.height as f32,
         );
@@ -320,10 +322,10 @@ fn both_lander_wrappers_render_their_high_reset_state_inside_the_scene() {
             render_mode: RenderMode::Scene,
             ..LanderContinuousConfig::default().with_initial_state(initial)
         })
-        .unwrap();
-        continuous.reset().unwrap();
+        .expect("environment construction with initial state succeeds");
+        continuous.reset().expect("reset succeeds");
         assert_lander_scene_visible_and_scaled(
-            &scene_from_render(continuous.render().unwrap()),
+            &scene_from_render(continuous.render().expect("render succeeds")),
             initial.x as f32,
             initial.height as f32,
         );
@@ -337,13 +339,13 @@ fn actual_terminal_ascent_pose_remains_inside_the_rendered_scene() {
         ..LanderContinuousConfig::default()
             .with_initial_state(LanderState::new(0.0, 5.0, 0.0, 0.0, 0.0, 0.0))
     })
-    .unwrap();
-    env.reset().unwrap();
+    .expect("environment construction succeeds");
+    env.reset().expect("reset succeeds");
     let mut terminal = None;
     for _ in 0..LANDER_MAX_EPISODE_STEPS {
         let step = env
-            .step(LanderContinuousEnv::action(1.0, 0.0).unwrap())
-            .unwrap();
+            .step(LanderContinuousEnv::action(1.0, 0.0).expect("action succeeds"))
+            .expect("step succeeds");
         if step.terminated || step.truncated {
             terminal = Some(step);
             break;
@@ -360,9 +362,9 @@ fn actual_terminal_ascent_pose_remains_inside_the_rendered_scene() {
         "ascent must exceed the old camera"
     );
     assert_lander_scene_visible_and_scaled(
-        &scene_from_render(env.render().unwrap()),
-        env.state().unwrap().x as f32,
-        env.state().unwrap().height as f32,
+        &scene_from_render(env.render().expect("render succeeds")),
+        env.state().expect("state succeeds").x as f32,
+        env.state().expect("state succeeds").height as f32,
     );
 }
 
@@ -377,51 +379,57 @@ fn horizontal_terminal_overshoot_keeps_the_craft_and_pad_in_frame() {
         render_mode: RenderMode::Scene,
         ..LanderContinuousConfig::default().with_initial_state(initial)
     })
-    .unwrap();
-    env.reset().unwrap();
+    .expect("environment construction with initial state succeeds");
+    env.reset().expect("reset succeeds");
     let terminal = env
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(terminal.terminated);
     assert_eq!(
         terminal.info.get("termination_reason"),
         Some(&InfoValue::String("out_of_bounds".into()))
     );
-    assert!(env.state().unwrap().x > 5.0);
+    assert!(env.state().expect("state succeeds").x > 5.0);
     assert_lander_scene_visible_and_scaled(
-        &scene_from_render(env.render().unwrap()),
-        env.state().unwrap().x as f32,
-        env.state().unwrap().height as f32,
+        &scene_from_render(env.render().expect("render succeeds")),
+        env.state().expect("state succeeds").x as f32,
+        env.state().expect("state succeeds").height as f32,
     );
 }
 
 #[test]
 fn coast_falls_and_main_thrust_accelerates_upward_for_both_action_apis() {
     let initial = LanderState::new(0.0, 5.0, 0.0, 0.0, 0.0, 0.0);
-    let mut coast = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    let mut thrust = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    coast.reset().unwrap();
-    thrust.reset().unwrap();
-    let down = coast.step(LanderEnv::action(0).unwrap()).unwrap();
-    let up = thrust.step(LanderEnv::action(2).unwrap()).unwrap();
+    let mut coast = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    let mut thrust = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    coast.reset().expect("reset succeeds");
+    thrust.reset().expect("reset succeeds");
+    let down = coast
+        .step(LanderEnv::action(0).expect("action succeeds"))
+        .expect("step succeeds");
+    let up = thrust
+        .step(LanderEnv::action(2).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(down.observation[1] < initial.height as f32);
     assert!(up.observation[1] > initial.height as f32);
     assert!(up.observation[1] > down.observation[1]);
 
     let mut coast =
         LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-            .unwrap();
+            .expect("environment construction with initial state succeeds");
     let mut thrust =
         LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-            .unwrap();
-    coast.reset().unwrap();
-    thrust.reset().unwrap();
+            .expect("environment construction with initial state succeeds");
+    coast.reset().expect("reset succeeds");
+    thrust.reset().expect("reset succeeds");
     let down = coast
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     let up = thrust
-        .step(LanderContinuousEnv::action(1.0, 0.0).unwrap())
-        .unwrap();
+        .step(LanderContinuousEnv::action(1.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(down.observation[1] < initial.height as f32);
     assert!(up.observation[1] > initial.height as f32);
     assert!(up.observation[1] > down.observation[1]);
@@ -441,24 +449,24 @@ fn constant_thrust_integrates_known_mass_and_coast_uses_only_gravity() {
         ..LanderContinuousConfig::default().with_initial_state(initial)
     };
 
-    let mut coast = LanderContinuousEnv::new(config.clone()).unwrap();
-    coast.reset().unwrap();
+    let mut coast = LanderContinuousEnv::new(config.clone()).expect("continuous Lander constructs");
+    coast.reset().expect("reset succeeds");
     coast
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
-    let coast_vy = coast.state().unwrap().vy;
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
+    let coast_vy = coast.state().expect("state succeeds").vy;
     let gravity_delta = -params.gravity * dt;
     assert!(
         (coast_vy - gravity_delta).abs() < 2e-4,
         "coast vy {coast_vy} should match one decision of gravity {gravity_delta}"
     );
 
-    let mut thrust = LanderContinuousEnv::new(config).unwrap();
-    thrust.reset().unwrap();
+    let mut thrust = LanderContinuousEnv::new(config).expect("continuous Lander constructs");
+    thrust.reset().expect("reset succeeds");
     thrust
-        .step(LanderContinuousEnv::action(1.0, 0.0).unwrap())
-        .unwrap();
-    let thrust_vy = thrust.state().unwrap().vy;
+        .step(LanderContinuousEnv::action(1.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
+    let thrust_vy = thrust.state().expect("state succeeds").vy;
     let expected_delta = (params.main_thrust / mass - params.gravity) * dt;
     assert!(
         (thrust_vy - expected_delta).abs() < 5e-4,
@@ -466,9 +474,9 @@ fn constant_thrust_integrates_known_mass_and_coast_uses_only_gravity() {
     );
 
     thrust
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
-    let released_vy = thrust.state().unwrap().vy;
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
+    let released_vy = thrust.state().expect("state succeeds").vy;
     assert!(
         released_vy < thrust_vy,
         "released throttle should coast under gravity: {thrust_vy} -> {released_vy}"
@@ -478,12 +486,15 @@ fn constant_thrust_integrates_known_mass_and_coast_uses_only_gravity() {
 #[test]
 fn released_torque_does_not_continue_accelerating_rotation() {
     let initial = LanderState::new(0.0, 5.0, 0.0, 0.0, 0.0, 0.0);
-    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    env.reset().unwrap();
-    env.step(LanderEnv::action(1).unwrap()).unwrap();
-    let applied_omega = env.state().unwrap().omega;
-    env.step(LanderEnv::action(0).unwrap()).unwrap();
-    let released_omega = env.state().unwrap().omega;
+    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    env.reset().expect("reset succeeds");
+    env.step(LanderEnv::action(1).expect("action succeeds"))
+        .expect("step succeeds");
+    let applied_omega = env.state().expect("state succeeds").omega;
+    env.step(LanderEnv::action(0).expect("action succeeds"))
+        .expect("step succeeds");
+    let released_omega = env.state().expect("state succeeds").omega;
     assert!(applied_omega < 0.0);
     assert!(
         released_omega.abs() < applied_omega.abs(),
@@ -494,14 +505,19 @@ fn released_torque_does_not_continue_accelerating_rotation() {
 #[test]
 fn opposite_side_controls_produce_mirrored_rotation() {
     let initial = LanderState::new(0.0, 5.0, 0.0, 0.0, 0.0, 0.0);
-    let mut left = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    let mut right = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    left.reset().unwrap();
-    right.reset().unwrap();
-    left.step(LanderEnv::action(1).unwrap()).unwrap();
-    right.step(LanderEnv::action(3).unwrap()).unwrap();
-    let left = left.state().unwrap();
-    let right = right.state().unwrap();
+    let mut left = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    let mut right = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    left.reset().expect("reset succeeds");
+    right.reset().expect("reset succeeds");
+    left.step(LanderEnv::action(1).expect("action succeeds"))
+        .expect("step succeeds");
+    right
+        .step(LanderEnv::action(3).expect("action succeeds"))
+        .expect("step succeeds");
+    let left = left.state().expect("state succeeds");
+    let right = right.state().expect("state succeeds");
     assert!(left.angle < 0.0 && right.angle > 0.0);
     assert!(left.omega < 0.0 && right.omega > 0.0);
     close(left.angle as f32, -(right.angle as f32), 1e-6);
@@ -514,19 +530,19 @@ fn discrete_and_continuous_controls_share_physics_transitions() {
     for (discrete_action, throttle, torque) in
         [(0, 0.0, 0.0), (1, 0.0, -1.0), (2, 1.0, 0.0), (3, 0.0, 1.0)]
     {
-        let mut discrete =
-            LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
+        let mut discrete = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+            .expect("environment construction with initial state succeeds");
         let mut continuous =
             LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-                .unwrap();
-        discrete.reset().unwrap();
-        continuous.reset().unwrap();
+                .expect("environment construction with initial state succeeds");
+        discrete.reset().expect("reset succeeds");
+        continuous.reset().expect("reset succeeds");
         let a = discrete
-            .step(LanderEnv::action(discrete_action).unwrap())
-            .unwrap();
+            .step(LanderEnv::action(discrete_action).expect("action succeeds"))
+            .expect("step succeeds");
         let b = continuous
-            .step(LanderContinuousEnv::action(throttle, torque).unwrap())
-            .unwrap();
+            .step(LanderContinuousEnv::action(throttle, torque).expect("action succeeds"))
+            .expect("step succeeds");
         assert_eq!(a.observation, b.observation, "action {discrete_action}");
         close(a.reward, b.reward, 1e-6);
         assert_eq!(a.terminated, b.terminated);
@@ -536,13 +552,19 @@ fn discrete_and_continuous_controls_share_physics_transitions() {
 #[test]
 fn touchdown_reports_both_real_foot_contacts_and_success() {
     let initial = LanderState::new(0.0, 0.001, 0.0, 0.0, 0.0, 0.0);
-    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    let reset = env.reset().unwrap();
-    assert_eq!(&reset.observation.as_slice().unwrap()[7..9], &[0.0, 0.0]);
+    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    let reset = env.reset().expect("reset succeeds");
+    assert_eq!(
+        &reset.observation.as_slice().expect("as_slice succeeds")[7..9],
+        &[0.0, 0.0]
+    );
 
     let mut landed = None;
     for _ in 0..4 {
-        let step = env.step(LanderEnv::action(0).unwrap()).unwrap();
+        let step = env
+            .step(LanderEnv::action(0).expect("action succeeds"))
+            .expect("step succeeds");
         if step.terminated {
             landed = Some(step);
             break;
@@ -559,15 +581,18 @@ fn touchdown_reports_both_real_foot_contacts_and_success() {
     );
     assert_eq!(landed.info.get("is_success"), Some(&InfoValue::Bool(true)));
     assert!(landed.observation[7] > 0.5 && landed.observation[8] > 0.5);
-    assert!(env.state().unwrap().height >= -0.01);
+    assert!(env.state().expect("state succeeds").height >= -0.01);
 }
 
 #[test]
 fn hard_dual_foot_touchdown_is_an_impact() {
     let initial = LanderState::new(0.0, 0.1, 0.0, -10.0, 0.0, 0.0);
-    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    env.reset().unwrap();
-    let step = env.step(LanderEnv::action(0).unwrap()).unwrap();
+    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    env.reset().expect("reset succeeds");
+    let step = env
+        .step(LanderEnv::action(0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(step.terminated);
     assert_eq!(
         step.info.get("termination_reason"),
@@ -580,10 +605,16 @@ fn hard_dual_foot_touchdown_is_an_impact() {
 #[test]
 fn hard_single_foot_touchdown_is_an_impact() {
     let initial = LanderState::new(0.0, 0.02, 0.0, -3.0, 0.1, 0.0);
-    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    let reset = env.reset().unwrap();
-    assert_eq!(&reset.observation.as_slice().unwrap()[7..9], &[0.0, 0.0]);
-    let step = env.step(LanderEnv::action(0).unwrap()).unwrap();
+    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    let reset = env.reset().expect("reset succeeds");
+    assert_eq!(
+        &reset.observation.as_slice().expect("as_slice succeeds")[7..9],
+        &[0.0, 0.0]
+    );
+    let step = env
+        .step(LanderEnv::action(0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(step.terminated);
     assert_eq!(
         step.info.get("termination_reason"),
@@ -604,10 +635,15 @@ fn touchdown_speed_threshold_is_inclusive() {
             ..LanderConfig::default()
                 .with_initial_state(LanderState::new(0.0, 0.0, 0.0, -2.0, 0.0, 0.0))
         })
-        .unwrap();
-        let reset = at_limit.reset().unwrap();
-        assert_eq!(&reset.observation.as_slice().unwrap()[7..9], &[0.0, 0.0]);
-        let mut landed = at_limit.step(LanderEnv::action(0).unwrap()).unwrap();
+        .expect("environment construction succeeds");
+        let reset = at_limit.reset().expect("reset succeeds");
+        assert_eq!(
+            &reset.observation.as_slice().expect("as_slice succeeds")[7..9],
+            &[0.0, 0.0]
+        );
+        let mut landed = at_limit
+            .step(LanderEnv::action(0).expect("action succeeds"))
+            .expect("step succeeds");
         assert_eq!(
             landed.info.get("left_contact"),
             Some(&InfoValue::Bool(true))
@@ -620,7 +656,9 @@ fn touchdown_speed_threshold_is_inclusive() {
             if landed.terminated {
                 break;
             }
-            landed = at_limit.step(LanderEnv::action(0).unwrap()).unwrap();
+            landed = at_limit
+                .step(LanderEnv::action(0).expect("action succeeds"))
+                .expect("step succeeds");
         }
         assert!(landed.terminated, "dt {dt}");
         assert_eq!(
@@ -634,9 +672,11 @@ fn touchdown_speed_threshold_is_inclusive() {
             ..LanderConfig::default()
                 .with_initial_state(LanderState::new(0.0, 0.0, 0.0, -2.0001, 0.0, 0.0))
         })
-        .unwrap();
-        above_limit.reset().unwrap();
-        let crashed = above_limit.step(LanderEnv::action(0).unwrap()).unwrap();
+        .expect("environment construction succeeds");
+        above_limit.reset().expect("reset succeeds");
+        let crashed = above_limit
+            .step(LanderEnv::action(0).expect("action succeeds"))
+            .expect("step succeeds");
         assert!(crashed.terminated, "dt {dt}");
         assert_eq!(
             crashed.info.get("termination_reason"),
@@ -649,16 +689,19 @@ fn touchdown_speed_threshold_is_inclusive() {
 #[test]
 fn continuous_hard_touchdown_matches_discrete_crash() {
     let initial = LanderState::new(0.0, 0.1, 0.0, -10.0, 0.0, 0.0);
-    let mut discrete = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
+    let mut discrete = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
     let mut continuous =
         LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-            .unwrap();
-    discrete.reset().unwrap();
-    continuous.reset().unwrap();
-    let discrete = discrete.step(LanderEnv::action(0).unwrap()).unwrap();
+            .expect("environment construction with initial state succeeds");
+    discrete.reset().expect("reset succeeds");
+    continuous.reset().expect("reset succeeds");
+    let discrete = discrete
+        .step(LanderEnv::action(0).expect("action succeeds"))
+        .expect("step succeeds");
     let continuous = continuous
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     assert_eq!(discrete.observation, continuous.observation);
     assert_eq!(discrete.reward, continuous.reward);
     assert_eq!(discrete.terminated, continuous.terminated);
@@ -685,22 +728,24 @@ fn continuous_touchdown_threshold_matches_discrete_across_dt_values() {
                 params,
                 ..LanderConfig::default().with_initial_state(initial)
             })
-            .unwrap();
+            .expect("environment construction with initial state succeeds");
             let mut continuous = LanderContinuousEnv::new(LanderContinuousConfig {
                 params,
                 ..LanderContinuousConfig::default().with_initial_state(initial)
             })
-            .unwrap();
-            let discrete_reset = discrete.reset().unwrap();
-            let continuous_reset = continuous.reset().unwrap();
+            .expect("environment construction with initial state succeeds");
+            let discrete_reset = discrete.reset().expect("reset succeeds");
+            let continuous_reset = continuous.reset().expect("reset succeeds");
             assert_eq!(discrete_reset.observation, continuous_reset.observation);
 
             let mut terminal = false;
             for _ in 0..8 {
-                let discrete_step = discrete.step(LanderEnv::action(0).unwrap()).unwrap();
+                let discrete_step = discrete
+                    .step(LanderEnv::action(0).expect("action succeeds"))
+                    .expect("step succeeds");
                 let continuous_step = continuous
-                    .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-                    .unwrap();
+                    .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+                    .expect("step succeeds");
                 assert_eq!(
                     discrete_step.observation, continuous_step.observation,
                     "dt {dt}, speed {downward_speed}"
@@ -772,10 +817,13 @@ fn continuous_touchdown_threshold_matches_discrete_across_dt_values() {
 
 #[test]
 fn default_seed_zero_coast_crashes_on_fast_touchdown() {
-    let mut env = LanderEnv::new(LanderConfig::default().with_seed(0)).unwrap();
-    env.reset().unwrap();
+    let mut env = LanderEnv::new(LanderConfig::default().with_seed(0))
+        .expect("environment construction succeeds");
+    env.reset().expect("reset succeeds");
     for _ in 0..LANDER_MAX_EPISODE_STEPS {
-        let step = env.step(LanderEnv::action(0).unwrap()).unwrap();
+        let step = env
+            .step(LanderEnv::action(0).expect("action succeeds"))
+            .expect("step succeeds");
         if step.terminated {
             assert_eq!(
                 step.info.get("termination_reason"),
@@ -793,11 +841,11 @@ fn exiting_arena_terminates_as_out_of_bounds_crash() {
     let initial = LanderState::new(4.99, 5.0, 10.0, 0.0, 0.0, 0.0);
     let mut env =
         LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-            .unwrap();
-    env.reset().unwrap();
+            .expect("environment construction with initial state succeeds");
+    env.reset().expect("reset succeeds");
     let step = env
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(step.terminated);
     assert_eq!(
         step.info.get("termination_reason"),
@@ -809,9 +857,12 @@ fn exiting_arena_terminates_as_out_of_bounds_crash() {
 #[test]
 fn hull_ground_impact_terminates_as_crash() {
     let initial = LanderState::new(0.0, 0.1, 0.0, -8.0, 0.6, 0.0);
-    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-    env.reset().unwrap();
-    let step = env.step(LanderEnv::action(0).unwrap()).unwrap();
+    let mut env = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+        .expect("environment construction with initial state succeeds");
+    env.reset().expect("reset succeeds");
+    let step = env
+        .step(LanderEnv::action(0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(step.terminated);
     assert_eq!(
         step.info.get("termination_reason"),
@@ -824,20 +875,20 @@ fn hull_ground_impact_terminates_as_crash() {
 #[test]
 fn reset_clears_contacts_and_seeded_episodes_replay() {
     let seed = 817;
-    let mut a =
-        LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(seed)).unwrap();
-    let mut b =
-        LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(seed)).unwrap();
-    let initial_a = a.reset().unwrap();
-    let initial_b = b.reset().unwrap();
+    let mut a = LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(seed))
+        .expect("environment construction succeeds");
+    let mut b = LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(seed))
+        .expect("environment construction succeeds");
+    let initial_a = a.reset().expect("reset succeeds");
+    let initial_b = b.reset().expect("reset succeeds");
     assert_eq!(initial_a.observation, initial_b.observation);
     for action in [(0.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
         let a_step = a
-            .step(LanderContinuousEnv::action(action.0, action.1).unwrap())
-            .unwrap();
+            .step(LanderContinuousEnv::action(action.0, action.1).expect("action succeeds"))
+            .expect("step succeeds");
         let b_step = b
-            .step(LanderContinuousEnv::action(action.0, action.1).unwrap())
-            .unwrap();
+            .step(LanderContinuousEnv::action(action.0, action.1).expect("action succeeds"))
+            .expect("step succeeds");
         assert_eq!(a_step.observation, b_step.observation);
         assert_eq!(a_step.reward, b_step.reward);
         assert_eq!(a_step.terminated, b_step.terminated);
@@ -846,11 +897,14 @@ fn reset_clears_contacts_and_seeded_episodes_replay() {
     let on_pad = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let reset = a
         .reset_with(ResetOptions::default().with_initial_state(on_pad.to_vec()))
-        .unwrap();
-    assert_eq!(&reset.observation.as_slice().unwrap()[7..9], &[0.0, 0.0]);
+        .expect("on-pad reset succeeds");
+    assert_eq!(
+        &reset.observation.as_slice().expect("as_slice succeeds")[7..9],
+        &[0.0, 0.0]
+    );
     let contact = a
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     assert_eq!(
         contact.info.get("left_contact"),
         Some(&InfoValue::Bool(true))
@@ -863,8 +917,11 @@ fn reset_clears_contacts_and_seeded_episodes_replay() {
     let airborne = [0.0, 3.0, 0.0, 0.0, 0.0, 0.0];
     let reset = a
         .reset_with(ResetOptions::default().with_initial_state(airborne.to_vec()))
-        .unwrap();
-    assert_eq!(&reset.observation.as_slice().unwrap()[7..9], &[0.0, 0.0]);
+        .expect("airborne reset succeeds");
+    assert_eq!(
+        &reset.observation.as_slice().expect("as_slice succeeds")[7..9],
+        &[0.0, 0.0]
+    );
 }
 
 #[test]
@@ -872,12 +929,12 @@ fn thrust_fuel_and_reward_charge_match_control_effort() {
     let initial = LanderState::new(0.0, 5.0, 0.0, 0.0, 0.0, 0.0);
     let mut env =
         LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-            .unwrap();
-    env.reset().unwrap();
+            .expect("environment construction with initial state succeeds");
+    env.reset().expect("reset succeeds");
     let step = env
-        .step(LanderContinuousEnv::action(1.0, 0.0).unwrap())
-        .unwrap();
-    let after = env.state().unwrap();
+        .step(LanderContinuousEnv::action(1.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
+    let after = env.state().expect("state succeeds");
     let expected_fuel = env.params().main_thrust * env.params().dt;
     assert_eq!(
         step.info.get("fuel_used"),
@@ -891,18 +948,21 @@ fn thrust_fuel_and_reward_charge_match_control_effort() {
 fn static_dt_replacement_is_rejected_atomically_for_both_action_families() {
     let initial = LanderState::new(0.3, 5.0, -0.2, 0.1, 0.12, -0.03);
     for dt in [0.005, 0.05] {
-        let mut discrete =
-            LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
+        let mut discrete = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+            .expect("environment construction with initial state succeeds");
         let mut discrete_control =
-            LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
-        discrete.reset().unwrap();
-        discrete_control.reset().unwrap();
+            LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+                .expect("environment construction with initial state succeeds");
+        discrete.reset().expect("reset succeeds");
+        discrete_control.reset().expect("reset succeeds");
         let dynamic = LanderParams {
             gravity: 8.0,
             ..LanderParams::default()
         };
-        discrete.set_params(dynamic).unwrap();
-        discrete_control.set_params(dynamic).unwrap();
+        discrete.set_params(dynamic).expect("set_params succeeds");
+        discrete_control
+            .set_params(dynamic)
+            .expect("set_params succeeds");
         let before_params = *discrete.params();
         let before_state = discrete.state();
         let before_fps = discrete.render_fps();
@@ -917,24 +977,28 @@ fn static_dt_replacement_is_rejected_atomically_for_both_action_families() {
         assert_eq!(*discrete.params(), before_params);
         assert_eq!(discrete.state(), before_state);
         assert_eq!(discrete.render_fps(), before_fps);
-        let actual = discrete.step(LanderEnv::action(2).unwrap()).unwrap();
+        let actual = discrete
+            .step(LanderEnv::action(2).expect("action succeeds"))
+            .expect("step succeeds");
         let expected = discrete_control
-            .step(LanderEnv::action(2).unwrap())
-            .unwrap();
+            .step(LanderEnv::action(2).expect("action succeeds"))
+            .expect("step succeeds");
         assert_eq!(actual.observation, expected.observation);
         assert_eq!(actual.reward, expected.reward);
         assert_eq!(actual.terminated, expected.terminated);
 
         let mut continuous =
             LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-                .unwrap();
+                .expect("environment construction with initial state succeeds");
         let mut continuous_control =
             LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-                .unwrap();
-        continuous.reset().unwrap();
-        continuous_control.reset().unwrap();
-        continuous.set_params(dynamic).unwrap();
-        continuous_control.set_params(dynamic).unwrap();
+                .expect("environment construction with initial state succeeds");
+        continuous.reset().expect("reset succeeds");
+        continuous_control.reset().expect("reset succeeds");
+        continuous.set_params(dynamic).expect("set_params succeeds");
+        continuous_control
+            .set_params(dynamic)
+            .expect("set_params succeeds");
         let before_params = *continuous.params();
         let before_state = continuous.state();
         let before_fps = continuous.render_fps();
@@ -950,11 +1014,11 @@ fn static_dt_replacement_is_rejected_atomically_for_both_action_families() {
         assert_eq!(continuous.state(), before_state);
         assert_eq!(continuous.render_fps(), before_fps);
         let actual = continuous
-            .step(LanderContinuousEnv::action(1.0, 0.0).unwrap())
-            .unwrap();
+            .step(LanderContinuousEnv::action(1.0, 0.0).expect("action succeeds"))
+            .expect("step succeeds");
         let expected = continuous_control
-            .step(LanderContinuousEnv::action(1.0, 0.0).unwrap())
-            .unwrap();
+            .step(LanderContinuousEnv::action(1.0, 0.0).expect("action succeeds"))
+            .expect("step succeeds");
         assert_eq!(actual.observation, expected.observation);
         assert_eq!(actual.reward, expected.reward);
         assert_eq!(actual.terminated, expected.terminated);
@@ -963,17 +1027,15 @@ fn static_dt_replacement_is_rejected_atomically_for_both_action_families() {
 
 #[test]
 fn reset_rejects_static_dt_override_without_changing_the_live_environment() {
-    let mut env = LanderEnv::new(LanderConfig::default()).unwrap();
-    env.reset().unwrap();
+    let mut env = LanderEnv::new(LanderConfig::default()).expect("Lander constructs");
+    env.reset().expect("reset succeeds");
     let before_params = *env.params();
     let before_state = env.state();
     let before_fps = env.render_fps();
     assert!(
         env.reset_with(
-            ResetOptions::default().with_params(std::collections::BTreeMap::from([(
-                "dt".to_owned(),
-                InfoValue::F64(0.01),
-            )])),
+            ResetOptions::default()
+                .with_params(BTreeMap::from([("dt".to_owned(), InfoValue::F64(0.01),)])),
         )
         .is_err()
     );
@@ -992,22 +1054,24 @@ fn configured_initial_state_wins_for_plain_and_empty_resets_until_overridden() {
             .with_seed(21)
             .with_initial_state(configured),
     )
-    .unwrap();
-    let reset = discrete.reset().unwrap();
+    .expect("environment construction with initial state succeeds");
+    let reset = discrete.reset().expect("reset succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
-    let reset = discrete.reset_with(ResetOptions::default()).unwrap();
+    let reset = discrete
+        .reset_with(ResetOptions::default())
+        .expect("reset with default options succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
     let reset = discrete
         .reset_with(ResetOptions::default().with_seed(88))
-        .unwrap();
+        .expect("seeded reset succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
     let reset = discrete
@@ -1019,14 +1083,14 @@ fn configured_initial_state_wins_for_plain_and_empty_resets_until_overridden() {
             requested.angle,
             requested.omega,
         ]))
-        .unwrap();
+        .expect("reset with requested initial state succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(requested)
     );
-    let reset = discrete.reset().unwrap();
+    let reset = discrete.reset().expect("reset succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
 
@@ -1035,22 +1099,24 @@ fn configured_initial_state_wins_for_plain_and_empty_resets_until_overridden() {
             .with_seed(21)
             .with_initial_state(configured),
     )
-    .unwrap();
-    let reset = continuous.reset().unwrap();
+    .expect("environment construction with initial state succeeds");
+    let reset = continuous.reset().expect("reset succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
-    let reset = continuous.reset_with(ResetOptions::default()).unwrap();
+    let reset = continuous
+        .reset_with(ResetOptions::default())
+        .expect("reset with default options succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
     let reset = continuous
         .reset_with(ResetOptions::default().with_seed(88))
-        .unwrap();
+        .expect("seeded reset succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
     let reset = continuous
@@ -1062,34 +1128,34 @@ fn configured_initial_state_wins_for_plain_and_empty_resets_until_overridden() {
             requested.angle,
             requested.omega,
         ]))
-        .unwrap();
+        .expect("reset with requested initial state succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(requested)
     );
-    let reset = continuous.reset().unwrap();
+    let reset = continuous.reset().expect("reset succeeds");
     assert_eq!(
-        reset.observation.as_slice().unwrap(),
+        reset.observation.as_slice().expect("as_slice succeeds"),
         &observation_values(configured)
     );
 }
 
 #[test]
 fn invalid_actions_and_resets_leave_state_parameters_and_rng_unchanged() {
-    let mut env =
-        LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(91)).unwrap();
-    env.reset().unwrap();
+    let mut env = LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(91))
+        .expect("environment construction succeeds");
+    env.reset().expect("reset succeeds");
     let before_state = env.state();
     let before_params = *env.params();
     assert!(
-        env.step(LanderContinuousEnv::action(f32::NAN, 0.0).unwrap())
+        env.step(LanderContinuousEnv::action(f32::NAN, 0.0).expect("action succeeds"))
             .is_err()
     );
     assert_eq!(env.state(), before_state);
 
     let bad_reset = ResetOptions::default()
         .with_seed(1234)
-        .with_params(std::collections::BTreeMap::from([(
+        .with_params(BTreeMap::from([(
             "gravity".to_owned(),
             InfoValue::F64(8.0),
         )]))
@@ -1098,16 +1164,21 @@ fn invalid_actions_and_resets_leave_state_parameters_and_rng_unchanged() {
     assert_eq!(env.state(), before_state);
     assert_eq!(*env.params(), before_params);
 
-    let mut control =
-        LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(91)).unwrap();
-    control.reset().unwrap();
-    let after_failed_reset = env.reset().unwrap();
-    let expected = control.reset().unwrap();
+    let mut control = LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(91))
+        .expect("environment construction succeeds");
+    control.reset().expect("reset succeeds");
+    let after_failed_reset = env.reset().expect("reset succeeds");
+    let expected = control.reset().expect("reset succeeds");
     assert_eq!(after_failed_reset.observation, expected.observation);
 
-    let mut discrete = LanderEnv::new(LanderConfig::default().with_seed(19)).unwrap();
-    discrete.reset().unwrap();
+    let mut discrete = LanderEnv::new(LanderConfig::default().with_seed(19))
+        .expect("environment construction succeeds");
+    discrete.reset().expect("reset succeeds");
     let before = discrete.state();
-    assert!(discrete.step(LanderEnv::action(4).unwrap()).is_err());
+    assert!(
+        discrete
+            .step(LanderEnv::action(4).expect("action succeeds"))
+            .is_err()
+    );
     assert_eq!(discrete.state(), before);
 }

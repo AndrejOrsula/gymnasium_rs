@@ -1,9 +1,11 @@
 #![cfg(feature = "ndarray")]
 
-use gymnasium_core::{Env, ParameterizedEnv, ResetOptions};
+use gymnasium_core::{Env, InfoValue, ParameterizedEnv, ResetOptions};
 use gymnasium_envs::{
     CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState, DiscreteAction,
 };
+use ndarray::ArrayD;
+use std::collections::BTreeMap;
 
 // An explicit board keeps the expected cliff and goal cells independent of the
 // environment's row-major constants and transition helper.
@@ -48,7 +50,7 @@ fn oracle_step(
 }
 
 fn discrete_action(shape: &[usize], values: Vec<usize>) -> DiscreteAction {
-    ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(shape), values).unwrap()
+    ArrayD::from_shape_vec(ndarray::IxDyn(shape), values).unwrap()
 }
 
 #[test]
@@ -90,9 +92,15 @@ fn every_safe_board_cell_and_action_matches_literal_transition_oracle() {
                         expected_index,
                         "from cell {position}, action {action}"
                     );
-                    assert_eq!(result.reward, expected.reward);
-                    assert_eq!(result.terminated, expected.terminated);
-                    assert!(!result.truncated);
+                    assert_eq!(
+                        result.reward, expected.reward,
+                        "from cell {position}, action {action}"
+                    );
+                    assert_eq!(
+                        result.terminated, expected.terminated,
+                        "from cell {position}, action {action}"
+                    );
+                    assert!(!result.truncated, "from cell {position}, action {action}");
                 }
             }
         }
@@ -112,9 +120,9 @@ fn safe_path_takes_thirteen_steps_and_terminates_only_at_goal() {
         .chain([2]);
     for (index, action) in path.enumerate() {
         let result = env.step(discrete_action(&[1], vec![action])).unwrap();
-        assert_eq!(result.reward, -1.0);
-        assert_eq!(result.terminated, index == 12);
-        assert!(!result.truncated);
+        assert_eq!(result.reward, -1.0, "path step {index}");
+        assert_eq!(result.terminated, index == 12, "path step {index}");
+        assert!(!result.truncated, "path step {index}");
     }
     assert_eq!(env.state().unwrap().position, 47);
     assert_eq!(GOAL, (3, 11));
@@ -135,18 +143,12 @@ fn rejected_reset_with_invalid_initial_state_preserves_parameters_state_and_futu
     tested.reset().unwrap();
     control.reset().unwrap();
 
-    let rejected = ResetOptions::new().with_initial_state([37.0]).with_params(
-        std::collections::BTreeMap::from([
-            (
-                "step_reward".to_owned(),
-                gymnasium_core::InfoValue::F64(-9.0),
-            ),
-            (
-                "cliff_reward".to_owned(),
-                gymnasium_core::InfoValue::F64(-900.0),
-            ),
-        ]),
-    );
+    let rejected = ResetOptions::new()
+        .with_initial_state([37.0])
+        .with_params(BTreeMap::from([
+            ("step_reward".to_owned(), InfoValue::F64(-9.0)),
+            ("cliff_reward".to_owned(), InfoValue::F64(-900.0)),
+        ]));
     assert!(tested.reset_with(rejected).is_err());
     assert_eq!(tested.state(), control.state());
     assert_eq!(tested.params(), &params);
@@ -171,13 +173,16 @@ fn invalid_values_and_malformed_action_shapes_are_rejected_without_state_change(
     env.reset().unwrap();
     let before = env.state();
 
-    for action in [
-        discrete_action(&[1], vec![4]),
-        discrete_action(&[2], vec![0, 1]),
-        discrete_action(&[], vec![0]),
-        discrete_action(&[1, 1], vec![0]),
+    for (action, context) in [
+        (discrete_action(&[1], vec![4]), "shape [1], value [4]"),
+        (
+            discrete_action(&[2], vec![0, 1]),
+            "shape [2], values [0, 1]",
+        ),
+        (discrete_action(&[], vec![0]), "shape [], value [0]"),
+        (discrete_action(&[1, 1], vec![0]), "shape [1, 1], value [0]"),
     ] {
-        assert!(env.step(action).is_err());
-        assert_eq!(env.state(), before);
+        assert!(env.step(action).is_err(), "malformed action {context}");
+        assert_eq!(env.state(), before, "malformed action {context}");
     }
 }

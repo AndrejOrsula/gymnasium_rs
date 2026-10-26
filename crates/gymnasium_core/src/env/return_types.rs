@@ -59,12 +59,13 @@ impl<E: Env> From<StepReturn<E>> for StepReturnTuple<E> {
 
 impl<E: Env> From<StepReturnTuple<E>> for StepReturn<E> {
     fn from(value: StepReturnTuple<E>) -> Self {
+        let (observation, reward, terminated, truncated, info) = value;
         Self {
-            observation: value.0,
-            reward: value.1,
-            terminated: value.2,
-            truncated: value.3,
-            info: value.4,
+            observation,
+            reward,
+            terminated,
+            truncated,
+            info,
         }
     }
 }
@@ -101,9 +102,7 @@ impl<E: Env> From<ResetReturn<E>> for ResetReturnTuple<E> {
 
 impl<E: Env> From<ResetReturnTuple<E>> for ResetReturn<E> {
     fn from(value: ResetReturnTuple<E>) -> Self {
-        Self {
-            observation: value.0,
-            info: value.1,
-        }
+        let (observation, info) = value;
+        Self { observation, info }
     }
 }

@@ -18,14 +18,16 @@
 //! reserved fallibly, so a space too large to materialize returns an error
 //! instead of panicking.
 
+use crate::backend::{DType, TensorLike};
 use crate::space::{AlphanumericSpace, BoxSpace, TextAlphabet};
 use crate::space::{DictSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace, TupleSpace};
-use crate::{
-    GymnasiumError, Result,
-    backend::{DType, TensorLike},
-    space::{Space, SpaceSemantics, checked_element_count, try_reserve_space},
-};
-use num_traits::{FromPrimitive, One, ToPrimitive, Zero};
+use crate::space::{Space, SpaceSemantics, checked_element_count, try_reserve_space};
+use crate::{GymnasiumError, Result};
+use num_traits::{ConstZero, FromPrimitive, One, PrimInt, ToPrimitive, Zero};
+use rand::distr::uniform::SampleUniform;
+#[cfg(all(test, feature = "ndarray"))]
+use rand::rngs::StdRng;
+use std::fmt::{Debug, Display};
 
 /// Numeric tensor element supported by flat conversions.
 pub trait FlatElement:
@@ -65,8 +67,8 @@ impl FlatSpace for MultiBinarySpace {
 
 impl<V> FlatSpace for MultiDiscreteSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PrimInt + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     type Element = V;
     fn flat_semantics(&self) -> SpaceSemantics<V> {
@@ -80,8 +82,8 @@ where
 
 impl<V> FlatSpace for BoxSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug + Copy,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + Debug + Copy,
+    <V as SampleUniform>::Sampler: Clone,
 {
     type Element = V;
     fn flat_semantics(&self) -> SpaceSemantics<V> {
@@ -115,12 +117,8 @@ impl<A: DType, T: TensorLike<A>> FlatSpace for DictSpace<A, T> {
 
 impl<V> FlatSpace for AlphanumericSpace<V>
 where
-    V: DType
-        + rand::distr::uniform::SampleUniform
-        + num_traits::PrimInt
-        + num_traits::ConstZero
-        + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PrimInt + ConstZero + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     type Element = V;
     fn flat_semantics(&self) -> SpaceSemantics<V> {
@@ -269,8 +267,8 @@ pub fn unflatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
 /// Propagates errors from [`BoxSpace::new_independent_bounds`].
 pub fn flatten_space<S: FlatSpace>(space: &S) -> Result<BoxSpace<S::Element>>
 where
-    S::Element: FlatElement + rand::distr::uniform::SampleUniform + std::fmt::Debug,
-    <S::Element as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    S::Element: FlatElement + SampleUniform + Debug,
+    <S::Element as SampleUniform>::Sampler: Clone,
 {
     let semantics = space.flat_semantics();
     if let SpaceSemantics::Text { max_len, .. } = semantics {
@@ -373,7 +371,7 @@ fn unsupported(what: &str) -> GymnasiumError {
     GymnasiumError::SpaceError(format!("space cannot be flattened: {what}"))
 }
 
-fn invalid_value(reason: impl std::fmt::Display) -> GymnasiumError {
+fn invalid_value(reason: impl Display) -> GymnasiumError {
     GymnasiumError::ValueError(format!("invalid flattening value: {reason}"))
 }
 
@@ -858,8 +856,8 @@ mod tests {
     fn masked_sampling_validates_and_does_not_change_unmasked_streams() {
         use rand::SeedableRng;
         let discrete = DiscreteSpace::new_at(2, 4).expect("valid space");
-        let mut a = rand::rngs::StdRng::seed_from_u64(7);
-        let mut b = rand::rngs::StdRng::seed_from_u64(7);
+        let mut a = StdRng::seed_from_u64(7);
+        let mut b = StdRng::seed_from_u64(7);
         assert_eq!(
             values(
                 &discrete
@@ -897,10 +895,10 @@ mod tests {
     #[test]
     fn multi_discrete_mask_and_multibinary_probability_work() {
         use rand::SeedableRng;
-        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let mut rng = StdRng::seed_from_u64(11);
         let discrete = MultiDiscreteSpace::new_at_with_shape(vec![2], vec![2usize, 3], vec![5, 9])
             .expect("valid space");
-        let mut expected_rng = rand::rngs::StdRng::seed_from_u64(11);
+        let mut expected_rng = StdRng::seed_from_u64(11);
         assert_eq!(
             values(
                 &discrete
@@ -912,8 +910,8 @@ mod tests {
                     .expect("ordinary sample")
             )
         );
-        let mut binary_rng = rand::rngs::StdRng::seed_from_u64(12);
-        let mut expected_binary_rng = rand::rngs::StdRng::seed_from_u64(12);
+        let mut binary_rng = StdRng::seed_from_u64(12);
+        let mut expected_binary_rng = StdRng::seed_from_u64(12);
         let binary = MultiBinarySpace::new(vec![3]).expect("valid space");
         assert_eq!(
             values(
@@ -1033,8 +1031,8 @@ mod tests {
         let discrete = DiscreteSpace::new_at(2, 7).expect("space");
         let multi = MultiDiscreteSpace::new_at(vec![3i64, 5, 2], vec![-4, 0, 9]).expect("space");
         let binary = MultiBinarySpace::new(vec![2, 3]).expect("space");
-        let mut masked = rand::rngs::StdRng::seed_from_u64(21);
-        let mut plain = rand::rngs::StdRng::seed_from_u64(21);
+        let mut masked = StdRng::seed_from_u64(21);
+        let mut plain = StdRng::seed_from_u64(21);
         for _ in 0..500 {
             assert_eq!(
                 discrete
@@ -1061,7 +1059,7 @@ mod tests {
     #[test]
     fn masked_and_probability_sampling_draw_only_allowed_values() {
         use rand::SeedableRng;
-        let mut rng = rand::rngs::StdRng::seed_from_u64(33);
+        let mut rng = StdRng::seed_from_u64(33);
         let discrete = DiscreteSpace::new_at(10, 4).expect("space");
         let multi = MultiDiscreteSpace::new_at(vec![3usize, 2], vec![0, 5]).expect("space");
         let mut discrete_counts = [0usize; 4];
@@ -1116,7 +1114,7 @@ mod tests {
     #[test]
     fn masked_sampling_rejects_malformed_inputs() {
         use rand::SeedableRng;
-        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let mut rng = StdRng::seed_from_u64(1);
         let discrete = DiscreteSpace::new(3).expect("space");
         for (mask, probability) in [
             (Some(&[true, true, true][..]), Some(&[0.5, 0.5, 0.0][..])),
@@ -1166,7 +1164,7 @@ mod tests {
         use rand::SeedableRng;
         let multi = MultiDiscreteSpace::new(vec![2u32, 3, 2]).expect("space");
         let binary = MultiBinarySpace::new(vec![3]).expect("space");
-        let mut rng = rand::rngs::StdRng::seed_from_u64(77);
+        let mut rng = StdRng::seed_from_u64(77);
         // The first component would draw before the invalid last component is reached.
         assert!(
             multi
@@ -1187,15 +1185,12 @@ mod tests {
                 .sample_with_mask::<ArrayD<u8>>(&mut rng, None, Some(&[0.5, 0.5, f64::NAN]))
                 .is_err()
         );
-        let mut fresh = rand::rngs::StdRng::seed_from_u64(77);
+        let mut fresh = StdRng::seed_from_u64(77);
         assert_eq!(
             SpaceSampleUniform::<u32, ArrayD<u32>>::sample(&multi, &mut rng).expect("sample"),
             SpaceSampleUniform::<u32, ArrayD<u32>>::sample(&multi, &mut fresh).expect("sample")
         );
-        let (mut rng, mut fresh) = (
-            rand::rngs::StdRng::seed_from_u64(78),
-            rand::rngs::StdRng::seed_from_u64(78),
-        );
+        let (mut rng, mut fresh) = (StdRng::seed_from_u64(78), StdRng::seed_from_u64(78));
         assert!(
             multi
                 .sample_with_mask::<ArrayD<u32>>(

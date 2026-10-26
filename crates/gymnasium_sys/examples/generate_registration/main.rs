@@ -14,13 +14,14 @@
 mod provenance;
 
 use provenance::{GeneratorLocation, ProvenanceInputs};
-use std::{
-    env,
-    error::Error,
-    ffi::OsString,
-    fs,
-    path::{Component, Path, PathBuf},
-};
+use std::env;
+use std::error::Error;
+use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 #[derive(Debug)]
 struct Args {
@@ -128,13 +129,13 @@ struct ScratchDir {
 
 impl ScratchDir {
     fn new() -> Result<Self, Box<dyn Error>> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..100 {
-            let nonce = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
             let candidate = env::temp_dir().join(format!(
                 "gymnasium_sys_registration_{}_{}_{}",
                 std::process::id(),
-                std::time::SystemTime::now()
+                SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?
                     .as_nanos(),
                 nonce
@@ -146,7 +147,7 @@ impl ScratchDir {
                         active: true,
                     });
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -389,10 +390,7 @@ fn normalized_path_following(absolute: PathBuf, hops: usize) -> std::io::Result<
                 return Ok(normalized);
             }
             Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(error) => return Err(error),
         }
     }
@@ -418,7 +416,9 @@ Environment:\n  PYO3_BINDGEN_MANIFEST_DIR    Path to a pyo3_bindgen checkout's C
 #[cfg(test)]
 mod tests {
     use super::{Args, PreparedArtifacts, ScratchDir, provenance, publish_transaction};
-    use std::{ffi::OsString, fs, path::PathBuf};
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::PathBuf;
 
     fn test_root(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

@@ -8,22 +8,21 @@
 #![cfg(all(feature = "cubecl-wgpu", target_arch = "wasm32", target_os = "unknown"))]
 
 use cubecl_runtime::runtime::Runtime;
+use js_sys::Promise;
 use std::task::{Context, Poll, Waker};
 
-use cubecl::{
-    prelude::*,
-    wgpu::{RuntimeOptions, WebGpu, WgpuDevice, WgpuRuntime, init_device, init_setup_async},
-};
+use cubecl::prelude::*;
+use cubecl::wgpu::{self as wgpu, AutoCompiler, RuntimeOptions, WebGpu, WgpuDevice, WgpuRuntime};
 use gymnasium_core::{
     CubeClWgpuBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, MutationDisposition,
 };
 use gymnasium_envs::{
-    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentCartPole, WgpuResidentFlappy,
+    DeviceStep, ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentCartPole, WgpuResidentFlappy,
     WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
 };
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
-use wasm_bindgen_test::*;
+use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -47,7 +46,7 @@ struct StepDigest {
 }
 
 async fn read_values<T: CubeElement>(buffer: &CubeClWgpuBuffer) -> Vec<T> {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(buffer.device());
+    let client = WgpuRuntime::<AutoCompiler>::client(buffer.device());
     let mut results = client
         .read_async(vec![buffer.as_handle().clone()])
         .await
@@ -56,7 +55,7 @@ async fn read_values<T: CubeElement>(buffer: &CubeClWgpuBuffer) -> Vec<T> {
     T::from_bytes(&results.remove(0)).to_vec()
 }
 
-async fn digest(step: &gymnasium_envs::DeviceStep) -> StepDigest {
+async fn digest(step: &DeviceStep) -> StepDigest {
     let observation = step.observation_buffer().expect("step observation lease");
     let reward = step.reward_buffer().expect("step reward lease");
     let terminated = step.terminated_buffer().expect("step terminated lease");
@@ -143,7 +142,7 @@ fn u32_lease(
         device, &metadata_device,
         "test lease must retain its actual origin"
     );
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device);
+    let client = WgpuRuntime::<AutoCompiler>::client(device);
     let handle = client.create_from_slice(u32::as_bytes(values));
     // SAFETY: the handle is allocated by `device`, whose identity matches the recorded selector.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, metadata_device) }
@@ -161,7 +160,7 @@ fn f32_lease(
         device, &metadata_device,
         "test lease must retain its actual origin"
     );
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device);
+    let client = WgpuRuntime::<AutoCompiler>::client(device);
     let handle = client.create_from_slice(f32::as_bytes(values));
     // SAFETY: the handle is allocated by `device`, whose identity matches the recorded selector.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, metadata_device) }
@@ -170,7 +169,7 @@ fn f32_lease(
 
 async fn yield_microtasks() {
     for _ in 0..4 {
-        JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED))
+        JsFuture::from(Promise::resolve(&JsValue::UNDEFINED))
             .await
             .expect("microtask turn");
     }
@@ -508,12 +507,12 @@ async fn async_resident_all_five_validation_and_cancellation() {
         "the browser offers no WebGPU adapter"
     );
     let device = WgpuDevice::default();
-    let setup = init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
+    let setup = wgpu::init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
     println!("ASYNC_PROBE_WGPU_ADAPTER={:?}", setup.adapter.get_info());
     println!("ASYNC_PROBE_WGPU_BACKEND={:?}", setup.backend);
     // Register the setup once under a distinct client selector. Foreign leases are allocated
     // through that actual client, preserving the typed lease's unsafe provenance contract.
-    let foreign_device = init_device(setup, RuntimeOptions::default());
+    let foreign_device = wgpu::init_device(setup, RuntimeOptions::default());
     assert_ne!(device, foreign_device);
 
     exercise_discrete::<WgpuResidentCartPole>("CartPole", &foreign_device).await;
@@ -537,7 +536,7 @@ async fn async_pendulum_wide_reset_angles_preserve_reward_geometry() {
         "the browser offers no WebGPU adapter"
     );
     let device = WgpuDevice::default();
-    let setup = init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
+    let setup = wgpu::init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
     println!("ASYNC_PROBE_WGPU_ADAPTER={:?}", setup.adapter.get_info());
     println!("ASYNC_PROBE_WGPU_BACKEND={:?}", setup.backend);
     for bound in [0.0, std::f64::consts::PI, 4.0 * std::f64::consts::PI, 1.0e6] {

@@ -1,12 +1,15 @@
 //! Run all python tests with pytest.
 #![cfg(feature = "python")]
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
 #[test]
 fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
-    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_dir = manifest_dir
         .parent()
-        .and_then(std::path::Path::parent)
+        .and_then(Path::parent)
         .ok_or("gymnasium_py manifest does not have a crates directory and workspace parent")?;
     // Build and test with the same interpreter, including explicitly selected virtualenvs.
     let python = std::env::var_os("PYO3_PYTHON").unwrap_or_else(|| "python3".into());
@@ -27,7 +30,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
 
     let build_target_dir = TestTempDir::fresh("gymnasium_rs_pytest_target")?;
 
-    let build_output = std::process::Command::new("cargo")
+    let build_output = Command::new("cargo")
         .args([
             "build",
             "--locked",
@@ -67,7 +70,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if cfg!(feature = "rapier") {
-        let preflight = std::process::Command::new(&python)
+        let preflight = Command::new(&python)
             .arg("-c")
             .arg(
                 "import gymnasium_rs; required = {'rs/physics/lander', 'rs/physics/lander_continuous', 'rs/physics/reacher', 'rs/physics/pusher'}; available = set(gymnasium_rs.available_env_ids()); missing = required - available; print(f'Rapier capability preflight: available={sorted(required & available)}, missing={sorted(missing)}'); assert not missing, f'Rapier was requested but the extension is missing physics environments: {sorted(missing)}'",
@@ -80,7 +83,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
         assert!(preflight.status.success());
     }
 
-    let output = std::process::Command::new(&python)
+    let output = Command::new(&python)
         .arg("-m")
         .arg("pytest")
         .arg(manifest_dir.join("tests"))
@@ -99,7 +102,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 struct TestTempDir {
-    path: std::path::PathBuf,
+    path: PathBuf,
 }
 
 impl TestTempDir {
@@ -112,7 +115,7 @@ impl TestTempDir {
         Ok(Self { path })
     }
 
-    fn path(&self) -> &std::path::Path {
+    fn path(&self) -> &Path {
         &self.path
     }
 }

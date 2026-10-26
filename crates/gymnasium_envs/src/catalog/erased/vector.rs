@@ -1,11 +1,12 @@
 //! The two sync-vector erased families and their `VectorEnv` dispatch.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     EnvSpec, GymnasiumResult, InfoValue, ParamSchema, RenderOutput, VectorAutoResetMode, VectorEnv,
     VectorResetOptions, VectorResetReturn, VectorStepReturn,
-    space::{BoxSpace, DiscreteSpace},
 };
 
 use super::convert::{vector_reset_return, vector_step_return};
@@ -51,16 +52,19 @@ impl AnyNativeVectorEnv {
         Ok(Self { spec, inner })
     }
 
+    /// The catalog spec instantiated for this vector environment.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// Canonical catalog identifier, independent of any alias used to construct it.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec.id()
     }
 
+    /// Discrete action family reported by the wrapped catalog row.
     #[must_use]
     pub const fn kind(&self) -> NativeEnvKind {
         self.inner.kind()
@@ -249,11 +253,13 @@ impl AnyNativeContinuousVectorEnv {
         Ok(Self { spec, inner })
     }
 
+    /// The catalog spec instantiated for this vector environment.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// Canonical catalog identifier, independent of any alias used to construct it.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec.id()
@@ -343,6 +349,10 @@ impl AnyNativeContinuousVectorEnv {
             .collect()
     }
 
+    /// Returns the natural render cadence reported by the wrapped workers.
+    ///
+    /// Catalog vectors contain homogeneous environments, so the first worker
+    /// is authoritative. An empty vector has no native cadence.
     #[must_use]
     pub fn render_fps(&self) -> Option<u32> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
@@ -447,7 +457,7 @@ impl AnyNativeVectorEnv {
     /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
     pub fn step_wait(
         &mut self,
-        timeout: Option<std::time::Duration>,
+        timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorStepReturn<Self>> {
         dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(vector_step_return))
     }
@@ -464,7 +474,7 @@ impl AnyNativeVectorEnv {
     /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
     pub fn reset_wait(
         &mut self,
-        timeout: Option<std::time::Duration>,
+        timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorResetReturn<Self>> {
         dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(vector_reset_return))
     }
@@ -487,7 +497,7 @@ impl AnyNativeContinuousVectorEnv {
     /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
     pub fn step_wait(
         &mut self,
-        timeout: Option<std::time::Duration>,
+        timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorStepReturn<Self>> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(vector_step_return))
     }
@@ -504,7 +514,7 @@ impl AnyNativeContinuousVectorEnv {
     /// Propagates pending, timeout, lifecycle and provider errors; refuses sync mode.
     pub fn reset_wait(
         &mut self,
-        timeout: Option<std::time::Duration>,
+        timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorResetReturn<Self>> {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(vector_reset_return))
     }

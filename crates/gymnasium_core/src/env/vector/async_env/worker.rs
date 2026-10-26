@@ -5,10 +5,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use crate::env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
-use crate::{
-    EnvironmentOperation, GymnasiumError, Info, RenderFrame, Result, Scene,
-    utils::error::catch_provider_call,
-};
+use crate::utils::error;
+use crate::{EnvironmentOperation, GymnasiumError, Info, RenderFrame, Result, Scene};
 
 enum RenderReply {
     Frame(RenderFrame),
@@ -80,7 +78,8 @@ impl<E: Env<InfoType = Info> + 'static> Worker<E> {
                 while let Ok(job) = jobs.recv() {
                     job(&mut env);
                 }
-                let result = catch_provider_call(EnvironmentOperation::Close, || env.close());
+                let result =
+                    error::catch_provider_call(EnvironmentOperation::Close, || env.close());
                 drop(env);
                 let _ = closed_tx.send(result);
             }) {
@@ -93,7 +92,7 @@ impl<E: Env<InfoType = Info> + 'static> Worker<E> {
                     .expect("failed spawn retains provider");
                 let primary = GymnasiumError::IoError(error);
                 return Err(
-                    match catch_provider_call(EnvironmentOperation::Close, || env.close()) {
+                    match error::catch_provider_call(EnvironmentOperation::Close, || env.close()) {
                         Ok(()) => primary,
                         Err(cleanup) => GymnasiumError::PrimaryAndCleanupError {
                             primary: Box::new(primary),
@@ -128,7 +127,7 @@ impl<E: Env<InfoType = Info> + 'static> Worker<E> {
             .as_ref()
             .ok_or_else(disconnected)?
             .send(Box::new(move |env| {
-                let result = catch_provider_call(operation, || call(env));
+                let result = error::catch_provider_call(operation, || call(env));
                 let _ = tx.send(result);
             }))
             .map_err(|_| disconnected())?;

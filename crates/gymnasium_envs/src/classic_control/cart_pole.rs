@@ -1,14 +1,14 @@
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
     ResetOptions, ResetReturn, Scene, StepReturn,
-    space::{BoxSpace, DiscreteSpace},
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 use std::time::Duration;
 
 use super::cart_pole_params::CartPoleParams;
-use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
-use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
+use super::contract::{self, ClassicState};
+use super::lanes::{self, LaneDynamics, LaneStep};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
@@ -80,24 +80,13 @@ impl ClassicState for CartPoleState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CartPoleConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<CartPoleState>,
     /// Physics, reset distribution, and declared bounds, owned by [`CartPoleParams`].
     pub params: CartPoleParams,
-}
-
-impl Default for CartPoleConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: CartPoleParams::default(),
-        }
-    }
 }
 
 impl CartPoleConfig {
@@ -145,7 +134,25 @@ pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult
         cfg.params.reset_high,
         theta_domain,
     )?;
-    validate_params_and_state(&cfg.params, cfg.initial_state)
+    contract::validate_params_and_state(&cfg.params, cfg.initial_state)
+}
+
+pub(super) fn observation_space(
+    x_threshold: f64,
+    theta_threshold_radians: f64,
+) -> GymnasiumResult<BoxSpace<f32>> {
+    let high = [
+        x_threshold * 2.0,
+        f64::INFINITY,
+        theta_threshold_radians * 2.0,
+        f64::INFINITY,
+    ];
+    BoxSpace::new_independent_bounds(
+        vec![4],
+        high.into_iter()
+            .map(|value| (-(value as f32), value as f32))
+            .collect(),
+    )
 }
 
 /// Draw a reset state uniformly from `params`' reset bounds, one draw per field in field order.
@@ -153,6 +160,8 @@ pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult
 /// The scalar and host-vector environments both reset through this function, so a shared seed
 /// yields the same draws from either.
 pub(super) fn sample_initial_state(params: &CartPoleParams, rng: &mut StdRng) -> CartPoleState {
+    use rand::RngExt;
+
     let low = params.reset_low;
     let high = params.reset_high;
     CartPoleState::new(
@@ -286,7 +295,7 @@ impl CartPoleEnv {
 
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -336,18 +345,8 @@ impl Env for CartPoleEnv {
     {
         validate_cart_pole_config(&cfg)?;
 
-        let high = [
-            cfg.params.x_threshold * 2.0,
-            f64::INFINITY,
-            cfg.params.theta_threshold_radians * 2.0,
-            f64::INFINITY,
-        ];
-        let observation_space = BoxSpace::new_independent_bounds(
-            vec![4],
-            high.into_iter()
-                .map(|value| (-(value as f32), value as f32))
-                .collect(),
-        )?;
+        let observation_space =
+            observation_space(cfg.params.x_threshold, cfg.params.theta_threshold_radians)?;
 
         Ok(Self {
             rng: seeded_rng(cfg.seed),
@@ -399,7 +398,7 @@ impl Env for CartPoleEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let (pinned, tag) = decode_reset_request::<Self, CartPoleState>(self, &options)?
+        let (pinned, tag) = contract::decode_reset_request::<Self, CartPoleState>(self, &options)?
             .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
@@ -446,7 +445,7 @@ impl LaneDynamics for CartPoleEnv {
     }
 
     fn admit_action(_params: &CartPoleParams, action: &[usize]) -> GymnasiumResult<()> {
-        admit_discrete("CartPole", 2, action)
+        lanes::admit_discrete("CartPole", 2, action)
     }
 
     fn sample_state(params: &CartPoleParams, rng: &mut StdRng) -> CartPoleState {

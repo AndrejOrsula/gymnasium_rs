@@ -1,5 +1,7 @@
-use super::{BackendKind, DType, DeviceKind, Result, TensorLike, common::num_elements};
+use super::common;
+use super::{BackendKind, DType, DeviceKind, TensorLike};
 use crate::GymnasiumError;
+use crate::Result;
 use ::burn::tensor::Device;
 use ::std::borrow::Cow;
 use ::std::marker::PhantomData;
@@ -33,6 +35,7 @@ where
     /// This compatibility constructor reads device data to the host. A mismatched
     /// dtype is rejected by later typed reads or ranked export. Prefer
     /// [`Self::try_from_ranked`] to validate the imported data immediately.
+    #[must_use]
     pub fn from_ranked<const D: usize>(tensor: ::burn::tensor::Tensor<D>) -> Self {
         Self {
             data: tensor.into_data(),
@@ -265,7 +268,7 @@ fn ranked_float_dtype<T: ::burn::tensor::Element>() -> Result<::burn::tensor::DT
 }
 
 fn validate_shape_data_len(shape: &[usize], data_len: usize) -> Result<()> {
-    let expected = num_elements(shape)?;
+    let expected = common::num_elements(shape)?;
     if expected != data_len {
         return Err(GymnasiumError::ValueError(format!(
             "shape {shape:?} expects {expected} value(s), got {data_len}"

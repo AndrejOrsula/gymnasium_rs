@@ -3,12 +3,12 @@
 
 use super::{
     SyncVectorEnv, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan, VectorResetReturn,
-    WorkerState, batch_tensors, refuse, vector_operation_error,
+    WorkerState, batch_tensors, vector_operation_error,
 };
 use crate::env::Env;
+use crate::utils::error::{catch_provider_call, reports_unchanged};
 use crate::{
     EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, VectorOperation,
-    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 impl<E> SyncVectorEnv<E>
@@ -43,7 +43,7 @@ where
         {
             for (worker_index, selected) in reset_mask.iter().copied().enumerate() {
                 if selected && self.autoreset_last_step[worker_index] {
-                    return Err(refuse(
+                    return Err(super::refuse(
                         VectorOperation::Reset,
                         Some(worker_index),
                         GymnasiumError::EnvLifecycleError(format!(
@@ -93,12 +93,12 @@ where
     {
         let plan = options
             .resolve(self.num_envs())
-            .map_err(|source| refuse(VectorOperation::Reset, None, source))?;
+            .map_err(|source| super::refuse(VectorOperation::Reset, None, source))?;
         let reset_mask = plan.reset_mask();
         self.ensure_reset_allowed(reset_mask)?;
         for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
             if !should_reset && self.last_observations[worker_index].is_none() {
-                return Err(refuse(
+                return Err(super::refuse(
                     VectorOperation::Reset,
                     Some(worker_index),
                     GymnasiumError::EnvLifecycleError(format!(
@@ -117,7 +117,7 @@ where
             catch_provider_call(EnvironmentOperation::Reset, || {
                 self.envs[worker_index].preflight_reset_with(options)
             })
-            .map_err(|source| refuse(VectorOperation::Reset, Some(worker_index), source))?;
+            .map_err(|source| super::refuse(VectorOperation::Reset, Some(worker_index), source))?;
         }
 
         Ok(plan)
@@ -144,9 +144,9 @@ where
         let prepared = catch_provider_call(EnvironmentOperation::SetParams, || {
             prepare(&self.envs, &plan)
         })
-        .map_err(|source| refuse(VectorOperation::Reset, None, source))?;
+        .map_err(|source| super::refuse(VectorOperation::Reset, None, source))?;
         if prepared.len() != self.num_envs() {
-            return Err(refuse(
+            return Err(super::refuse(
                 VectorOperation::Reset,
                 None,
                 GymnasiumError::ValueError(format!(
@@ -222,7 +222,11 @@ where
                     // Nothing has been committed and the worker says it changed nothing (an
                     // option its preflight did not cover): the vector is as it was.
                     Err(source) if committed_workers.is_empty() && reports_unchanged(&source) => {
-                        return Err(refuse(VectorOperation::Reset, Some(worker_index), source));
+                        return Err(super::refuse(
+                            VectorOperation::Reset,
+                            Some(worker_index),
+                            source,
+                        ));
                     }
                     Err(source) => {
                         return Err(self.poison(

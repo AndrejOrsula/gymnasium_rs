@@ -4,7 +4,8 @@
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use super::{ActionEffect, AppCommand, RunnerAction, RunnerState, TerminalApp};
+use super::state::AppCommand;
+use super::{ActionEffect, RunnerAction, RunnerState, TerminalApp};
 
 /// Applies an action and executes only the bounded app callback it requests.
 ///
@@ -84,15 +85,12 @@ pub fn action_for_event(event: Event) -> Option<RunnerAction> {
 mod tests {
     use std::time::Duration;
 
-    use ratatui::{buffer::Buffer, layout::Rect};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
 
-    use super::{
-        super::{
-            RunnerMode,
-            test_support::{FakeApp, ManualClock},
-        },
-        *,
-    };
+    use super::super::RunnerMode;
+    use super::super::test_support::{FakeApp, ManualClock};
+    use super::*;
 
     #[test]
     fn keymap_covers_every_documented_binding_and_ignores_releases() {
@@ -256,24 +254,29 @@ mod tests {
         };
         let mut state = RunnerState::new(app.tile_count(), 0);
 
-        apply_action(&mut app, &mut state, RunnerAction::FocusNext).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::FocusNext)
+            .expect("runner action applies successfully");
         assert_eq!(app.actions, [RunnerAction::FocusNext]);
         assert_eq!((app.steps, app.adds, app.removes), (0, 0, 0));
 
-        apply_action(&mut app, &mut state, RunnerAction::TogglePause).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::TogglePause)
+            .expect("runner action applies successfully");
         assert_eq!(
             app.actions,
             [RunnerAction::FocusNext, RunnerAction::TogglePause]
         );
-        apply_action(&mut app, &mut state, RunnerAction::StepOnce).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::StepOnce)
+            .expect("runner action applies successfully");
         assert_eq!(app.steps, 1);
         assert_eq!(app.actions.len(), 2);
 
-        apply_action(&mut app, &mut state, RunnerAction::IncreaseCount).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::IncreaseCount)
+            .expect("runner action applies successfully");
         assert_eq!((app.tile_count, app.adds), (3, 1));
         assert_eq!(app.actions.len(), 2);
 
-        let quit = apply_action(&mut app, &mut state, RunnerAction::Quit).unwrap();
+        let quit = apply_action(&mut app, &mut state, RunnerAction::Quit)
+            .expect("runner action applies successfully");
         assert!(quit.should_quit());
         assert_eq!(app.actions.len(), 2);
         assert_eq!(app.closes, 0);
@@ -294,82 +297,96 @@ mod tests {
 
         assert!(
             apply_action(&mut app, &mut state, RunnerAction::Quit)
-                .unwrap()
+                .expect("runner action applies successfully")
                 .should_quit()
         );
-        let running_step = apply_action(&mut app, &mut state, RunnerAction::StepOnce).unwrap();
+        let running_step = apply_action(&mut app, &mut state, RunnerAction::StepOnce)
+            .expect("runner action applies successfully");
         assert!(!running_step.should_step());
         assert_eq!(app.steps, 0);
         assert_eq!(state.status(), Some("pause before single-stepping"));
 
-        let pause = apply_action(&mut app, &mut state, RunnerAction::TogglePause).unwrap();
+        let pause = apply_action(&mut app, &mut state, RunnerAction::TogglePause)
+            .expect("runner action applies successfully");
         assert!(state.is_paused());
         assert!(pause.should_reschedule());
-        let step = apply_action(&mut app, &mut state, RunnerAction::StepOnce).unwrap();
+        let step = apply_action(&mut app, &mut state, RunnerAction::StepOnce)
+            .expect("runner action applies successfully");
         assert!(step.should_step());
         assert_eq!(app.steps, 1);
 
-        apply_action(&mut app, &mut state, RunnerAction::FocusNext).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::FocusNext)
+            .expect("runner action applies successfully");
         assert_eq!(state.focus(), 0);
-        apply_action(&mut app, &mut state, RunnerAction::FocusPrevious).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::FocusPrevious)
+            .expect("runner action applies successfully");
         assert_eq!(state.focus(), 1);
-        apply_action(&mut app, &mut state, RunnerAction::FocusFirst).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::FocusFirst)
+            .expect("runner action applies successfully");
         assert_eq!(state.focus(), 0);
-        apply_action(&mut app, &mut state, RunnerAction::FocusLast).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::FocusLast)
+            .expect("runner action applies successfully");
         assert_eq!(state.focus(), 1);
-        apply_action(&mut app, &mut state, RunnerAction::ToggleZoom).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::ToggleZoom)
+            .expect("runner action applies successfully");
         assert!(state.is_zoomed());
-        apply_action(&mut app, &mut state, RunnerAction::ToggleHelp).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::ToggleHelp)
+            .expect("runner action applies successfully");
         assert!(state.is_help_visible());
 
-        apply_action(&mut app, &mut state, RunnerAction::IncreaseCount).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::IncreaseCount)
+            .expect("runner action applies successfully");
         assert_eq!((app.tile_count, app.adds), (3, 1));
-        apply_action(&mut app, &mut state, RunnerAction::DecreaseCount).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::DecreaseCount)
+            .expect("runner action applies successfully");
         assert_eq!((app.tile_count, app.removes), (2, 1));
 
         assert!(
             apply_action(&mut app, &mut state, RunnerAction::Faster)
-                .unwrap()
+                .expect("runner action applies successfully")
                 .should_reschedule()
         );
         assert!(
             apply_action(&mut app, &mut state, RunnerAction::Faster)
-                .unwrap()
+                .expect("runner action applies successfully")
                 .should_reschedule()
         );
         assert!(
             !apply_action(&mut app, &mut state, RunnerAction::Faster)
-                .unwrap()
+                .expect("runner action applies successfully")
                 .should_reschedule()
         );
         assert_eq!(state.speed_multiplier(), 4.0);
         for _ in 0..4 {
             assert!(
                 apply_action(&mut app, &mut state, RunnerAction::Slower)
-                    .unwrap()
+                    .expect("runner action applies successfully")
                     .should_reschedule()
             );
         }
         assert!(
             !apply_action(&mut app, &mut state, RunnerAction::Slower)
-                .unwrap()
+                .expect("runner action applies successfully")
                 .should_reschedule()
         );
         assert_eq!(state.speed_multiplier(), 0.25);
 
         app.tile_count = 1;
-        apply_action(&mut app, &mut state, RunnerAction::DecreaseCount).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::DecreaseCount)
+            .expect("runner action applies successfully");
         assert_eq!(app.removes, 1);
         assert_eq!(state.status(), Some("at least one scalar tile is required"));
 
         app.mode = RunnerMode::Vector;
-        apply_action(&mut app, &mut state, RunnerAction::IncreaseCount).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::IncreaseCount)
+            .expect("runner action applies successfully");
         assert_eq!(app.adds, 1);
         assert_eq!(
             state.status(),
             Some("vector width is fixed at 1 for this session")
         );
-        apply_action(&mut app, &mut state, RunnerAction::DecreaseCount).unwrap();
+        apply_action(&mut app, &mut state, RunnerAction::DecreaseCount)
+            .expect("runner action applies successfully");
         assert_eq!(app.removes, 1);
         assert_eq!(
             state.status(),
@@ -377,7 +394,7 @@ mod tests {
         );
         assert!(
             apply_action(&mut app, &mut state, RunnerAction::Resize)
-                .unwrap()
+                .expect("runner action applies successfully")
                 .should_redraw()
         );
     }

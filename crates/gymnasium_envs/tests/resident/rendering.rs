@@ -12,11 +12,12 @@ use cubecl::prelude::CubeElement;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::CubeClBuffer;
 use gymnasium_core::{
-    Primitive, RenderFrame, RenderMode, RenderOutput, Scene, VectorAutoResetMode, VectorEnv,
+    DeviceDType, Primitive, RenderFrame, RenderMode, RenderOutput, Scene, VectorAutoResetMode,
+    VectorEnv, VectorResetOptions,
 };
+use gymnasium_envs::classic_control;
 use gymnasium_envs::classic_control::cart_pole::CartPoleConfig;
-use gymnasium_envs::classic_control::pixels::lease_frames;
-use gymnasium_envs::classic_control::scene_from_obs;
+use gymnasium_envs::classic_control::pixels;
 use gymnasium_envs::{
     ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentMountainCar,
     ResidentPendulum, ResidentPixelEnv, ResidentSceneEnv,
@@ -32,14 +33,20 @@ type Pendulum = ResidentPendulum<Rt>;
 fn new_discrete_resident_scenes_match_the_host_decoder() {
     fn check<E: gymnasium_envs::ResidentDiscreteEnv<Rt> + ResidentSceneEnv>(id: &str) {
         let mut env = E::new(LANES, 43);
-        env.try_reset_device().unwrap();
-        let lease = env.obs_packed_buffer().unwrap();
+        env.try_reset_device().expect("device reset must succeed");
+        let lease = env
+            .obs_packed_buffer()
+            .expect("observation lease access must succeed");
         let client = Rt::client(lease.device());
         let values = f32::from_bytes(&client.read_one_unchecked(lease.into_handle())).to_vec();
-        let scenes = env.lane_scenes().unwrap();
+        let scenes = env.lane_scenes().expect("lane scene readback must succeed");
         assert_eq!(scenes.len(), LANES);
         for (lane, row) in values.chunks_exact(E::OBS_DIM).enumerate() {
-            assert_eq!(scenes[lane], scene_from_obs(id, row).unwrap());
+            assert_eq!(
+                scenes[lane],
+                classic_control::scene_from_obs(id, row)
+                    .expect("scene from observation must succeed")
+            );
         }
     }
     check::<ResidentMountainCar<Rt>>("mountain_car");
@@ -107,7 +114,8 @@ fn a_resident_lane_scene_equals_the_host_scene_for_the_same_observation() {
 
     let observations = env.try_reset().expect("resident observation readback");
     for (lane, obs) in observations.iter().enumerate() {
-        let host = scene_from_obs("cartpole", obs).expect("the host door draws CartPole");
+        let host =
+            classic_control::scene_from_obs("cartpole", obs).expect("the host door draws CartPole");
         let resident = env.lane_scenes().expect("scenes")[lane].clone();
         assert_eq!(
             resident, host,
@@ -132,7 +140,8 @@ fn a_continuous_resident_environment_splits_its_observation_lease_per_lane() {
     let scenes = env.lane_scenes().expect("per-lane scenes");
     assert_eq!(scenes.len(), LANES);
     for (lane, obs) in observations.iter().enumerate() {
-        let host = scene_from_obs("pendulum", obs).expect("the host door draws Pendulum");
+        let host =
+            classic_control::scene_from_obs("pendulum", obs).expect("the host door draws Pendulum");
         assert_eq!(
             scenes[lane], host,
             "lane {lane} scene differs from the host"
@@ -182,7 +191,7 @@ fn the_host_cube_vector_environment_renders_one_output_per_lane_in_the_requested
             .all(|output| matches!(output, RenderOutput::None))
     );
 
-    VectorEnv::reset(&mut env, gymnasium_core::VectorResetOptions::default()).expect("reset");
+    VectorEnv::reset(&mut env, VectorResetOptions::default()).expect("reset");
     let rendered = VectorEnv::render(&mut env).expect("render after reset");
     assert_eq!(rendered.len(), LANES);
     for (lane, output) in rendered.iter().enumerate() {
@@ -213,7 +222,7 @@ fn the_host_cube_vector_environment_honours_every_render_mode() {
             VectorAutoResetMode::NextStep,
         )
         .expect("cube vector CartPole");
-        VectorEnv::reset(&mut env, gymnasium_core::VectorResetOptions::default()).expect("reset");
+        VectorEnv::reset(&mut env, VectorResetOptions::default()).expect("reset");
         let rendered = VectorEnv::render(&mut env).expect("render");
         assert_eq!(rendered.len(), LANES, "mode {mode}");
         for output in &rendered {
@@ -231,7 +240,7 @@ fn the_host_cube_vector_environment_honours_every_render_mode() {
 /// The lease conversion is reachable as a published host function, not only through an env.
 #[test]
 fn the_lease_conversion_is_a_published_host_function() {
-    let frames = lease_frames(&[0.0_f32, 1.0], 2, 1, 1, 1).expect("well-formed lease");
+    let frames = pixels::lease_frames(&[0.0_f32, 1.0], 2, 1, 1, 1).expect("well-formed lease");
     assert_eq!(frames.len(), 2);
     assert_eq!(frame_size(&frames[0]).0, 3);
 }
@@ -240,7 +249,7 @@ fn read_cart_pixels(env: &CartPole) -> (Lease, Vec<f32>) {
     use cubecl::prelude::*;
     let lease = env.render_packed_buffer().expect("pixel lease");
     assert_eq!(lease.shape(), &[2, 2, 16, 16]);
-    assert_eq!(lease.dtype(), gymnasium_core::DeviceDType::F32);
+    assert_eq!(lease.dtype(), DeviceDType::F32);
     assert_eq!(lease.device(), env.device());
     let client = Rt::client(&Dev::default());
     let pixels = f32::from_bytes(&client.read_one_unchecked(lease.clone().into_handle())).to_vec();
@@ -422,7 +431,7 @@ pub(super) mod external_host_helpers {
     use super::{Dev, Lease, Rt};
     use cubecl::prelude::*;
     use cubecl_runtime::runtime::Runtime;
-    use gymnasium_core::{DeviceDType, GymnasiumError, GymnasiumResult};
+    use gymnasium_core::{DeviceDType, GymnasiumError, GymnasiumResult, RenderFrame};
     use gymnasium_envs::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
     use std::cell::Cell;
 
@@ -549,7 +558,9 @@ pub(super) mod external_host_helpers {
             DeviceDType::U32 => client.create_from_slice(u32::as_bytes(&[0, 1, 2, 3])),
             other => panic!("unexpected test dtype {other:?}"),
         };
-        // SAFETY: the handle was allocated by the runtime client for `device`.
+        // SAFETY: the handle was allocated by the runtime client for `device`. A raw CubeCL Handle
+        // carries no runtime or device identity; safe typed lease APIs expose only resident-owned
+        // buffers and cannot import this fixture allocation.
         unsafe { Lease::try_from_handle(handle, shape, dtype, device) }
             .expect("small four-element test lease")
     }
@@ -563,55 +574,60 @@ pub(super) mod external_host_helpers {
 
     #[test]
     fn continuous_host_readback_rejects_same_count_wrong_shape() {
-        let mut env = Continuous::<2, 1>::try_new(2, 0).unwrap();
+        let mut env = Continuous::<2, 1>::try_new(2, 0).expect("fixture construction must succeed");
         env.0.output = Some(lease(vec![1, 4], DeviceDType::F32));
         assert_metadata_error(env.lane_observations(), "shape");
     }
 
     #[test]
     fn continuous_host_readback_rejects_wrong_dtype() {
-        let mut env = Continuous::<2, 1>::try_new(2, 0).unwrap();
+        let mut env = Continuous::<2, 1>::try_new(2, 0).expect("fixture construction must succeed");
         env.0.output = Some(lease(vec![2, 2], DeviceDType::U32));
         assert_metadata_error(env.lane_observations(), "dtype");
     }
 
     #[test]
     fn pixel_host_readback_rejects_same_count_wrong_shape() {
-        let mut env = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        let mut env = Pixel::<1, 1, 2>::try_new(2, 0).expect("fixture construction must succeed");
         env.0.output = Some(lease(vec![1, 1, 2, 2], DeviceDType::F32));
         assert_metadata_error(env.render_frames(), "shape");
     }
 
     #[test]
     fn pixel_host_readback_rejects_wrong_dtype() {
-        let mut env = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        let mut env = Pixel::<1, 1, 2>::try_new(2, 0).expect("fixture construction must succeed");
         env.0.output = Some(lease(vec![2, 1, 1, 2], DeviceDType::U32));
         assert_metadata_error(env.render_frames(), "dtype");
     }
 
     #[test]
     fn host_readbacks_preserve_values_and_lane_order() {
-        let mut continuous = Continuous::<2, 1>::try_new(2, 0).unwrap();
+        let mut continuous =
+            Continuous::<2, 1>::try_new(2, 0).expect("fixture construction must succeed");
         continuous.0.output = Some(lease(vec![2, 2], DeviceDType::F32));
         assert_eq!(
-            continuous.lane_observations().unwrap(),
+            continuous
+                .lane_observations()
+                .expect("observation readback must succeed"),
             [vec![0.0, 0.25], vec![0.5, 1.0]]
         );
-        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).expect("fixture construction must succeed");
         pixel.0.output = Some(lease(vec![2, 1, 1, 2], DeviceDType::F32));
-        let frames = pixel.render_frames().unwrap();
+        let frames = pixel.render_frames().expect("frame readback must succeed");
         assert_eq!(
             frames,
             [
-                gymnasium_core::RenderFrame::rgb_array(vec![0, 0, 0, 64, 64, 64], 2, 1).unwrap(),
-                gymnasium_core::RenderFrame::rgb_array(vec![128, 128, 128, 255, 255, 255], 2, 1)
-                    .unwrap(),
+                RenderFrame::rgb_array(vec![0, 0, 0, 64, 64, 64], 2, 1)
+                    .expect("RGB frame construction must succeed"),
+                RenderFrame::rgb_array(vec![128, 128, 128, 255, 255, 255], 2, 1)
+                    .expect("RGB frame construction must succeed"),
             ]
         );
     }
 
     fn bad_observation_shape<const OBS: usize>(lanes: usize) {
-        let env = Continuous::<OBS, 1>::try_new(lanes, 0).unwrap();
+        let env =
+            Continuous::<OBS, 1>::try_new(lanes, 0).expect("fixture construction must succeed");
         env.0.assert_unreached(env.lane_observations());
     }
 
@@ -624,7 +640,7 @@ pub(super) mod external_host_helpers {
     }
 
     fn bad_pixel_shape<const C: usize, const H: usize, const W: usize>(lanes: usize) {
-        let env = Pixel::<C, H, W>::try_new(lanes, 0).unwrap();
+        let env = Pixel::<C, H, W>::try_new(lanes, 0).expect("fixture construction must succeed");
         env.0.assert_unreached(env.render_frames());
     }
 
@@ -643,7 +659,8 @@ pub(super) mod external_host_helpers {
     }
 
     fn bad_action_shape<const ACT: usize>(lanes: usize) {
-        let mut env = Continuous::<1, ACT>::try_new(lanes, 0).unwrap();
+        let mut env =
+            Continuous::<1, ACT>::try_new(lanes, 0).expect("fixture construction must succeed");
         let result = env.step_host_actions(&[]);
         env.0.assert_unreached(result);
     }
@@ -655,10 +672,10 @@ pub(super) mod external_host_helpers {
         bad_action_shape::<1>(0);
         bad_action_shape::<0>(2);
         bad_action_shape::<2>(2); // wrong length for a valid layout
-        let mut pixel = Pixel::<1, 1, 2>::try_new(0, 0).unwrap();
+        let mut pixel = Pixel::<1, 1, 2>::try_new(0, 0).expect("fixture construction must succeed");
         let result = pixel.step_host_actions(&[]);
         pixel.0.assert_unreached(result);
-        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).expect("fixture construction must succeed");
         let result = pixel.step_host_actions(&[0]);
         pixel.0.assert_unreached(result);
     }
@@ -666,28 +683,44 @@ pub(super) mod external_host_helpers {
     #[test]
     fn host_actions_reach_checked_step_with_exact_values_and_metadata() {
         let client = Rt::client(&Dev::default());
-        let mut continuous = Continuous::<2, 2>::try_new(2, 0).unwrap();
+        let mut continuous =
+            Continuous::<2, 2>::try_new(2, 0).expect("continuous action fixture with two lanes");
         let actions = [-1.0, -0.5, 0.25, 1.0];
         let error = continuous.step_host_actions(&actions).unwrap_err();
         assert!(error.to_string().contains("fixture checked step reached"));
-        let action = continuous.0.action.unwrap();
+        let action = continuous
+            .0
+            .action
+            .expect("continuous fixture action captured by checked step");
         action
             .expect(&[2, 2], DeviceDType::F32, &Dev::default())
-            .unwrap();
+            .expect("continuous action lease metadata matches the fixture");
         assert_eq!(
-            f32::from_bytes(&client.read_one(action.into_handle()).unwrap()),
+            f32::from_bytes(
+                &client
+                    .read_one(action.into_handle())
+                    .expect("read back uploaded continuous actions")
+            ),
             actions
         );
 
-        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        let mut pixel =
+            Pixel::<1, 1, 2>::try_new(2, 0).expect("pixel action fixture with two lanes");
         let error = pixel.step_host_actions(&[0, 1]).unwrap_err();
         assert!(error.to_string().contains("fixture checked step reached"));
-        let action = pixel.0.action.unwrap();
+        let action = pixel
+            .0
+            .action
+            .expect("pixel fixture action captured by checked step");
         action
             .expect(&[2], DeviceDType::U32, &Dev::default())
-            .unwrap();
+            .expect("pixel action lease metadata matches the fixture");
         assert_eq!(
-            u32::from_bytes(&client.read_one(action.into_handle()).unwrap()),
+            u32::from_bytes(
+                &client
+                    .read_one(action.into_handle())
+                    .expect("read back uploaded pixel actions")
+            ),
             [0, 1]
         );
     }

@@ -3,14 +3,12 @@
 //! kwargs assembly, the 2-tuple output-shape rule, and reset-info extraction.
 
 use crate::{EnvironmentOperation, GymnasiumError, InfoValue, MutationDisposition, Result};
-use pyo3::{
-    Bound, Py, PyAny,
-    types::{PyAnyMethods, PyDict, PyDictMethods, PyTuple},
-};
+use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyTuple};
+use pyo3::{Bound, Py, PyAny};
 use std::collections::BTreeMap;
 
-use super::info::{extract_info, reset_info_to_py};
-use super::operation_error;
+use super::info;
+use crate::utils::error;
 
 pub(crate) fn call_reset<'py>(
     env: &Bound<'py, PyAny>,
@@ -26,10 +24,10 @@ pub(crate) fn call_reset<'py>(
     // Convert the complete Rust-side options tree before calling the provider. This keeps
     // conversion failures out of the provider call and gives every adapter the same kwargs.
     let options = info
-        .map(|info| reset_info_to_py(env.py(), info))
+        .map(|info| info::reset_info_to_py(env.py(), info))
         .transpose()
         .map_err(|err| {
-            operation_error(
+            error::environment_operation_error(
                 EnvironmentOperation::Reset,
                 MutationDisposition::Unchanged,
                 err,
@@ -45,7 +43,7 @@ pub(crate) fn call_reset<'py>(
                 .set_item("seed", seed)
                 .map_err(GymnasiumError::from)
                 .map_err(|err| {
-                    operation_error(
+                    error::environment_operation_error(
                         EnvironmentOperation::Reset,
                         MutationDisposition::Unchanged,
                         err,
@@ -57,7 +55,7 @@ pub(crate) fn call_reset<'py>(
                 .set_item("options", options)
                 .map_err(GymnasiumError::from)
                 .map_err(|err| {
-                    operation_error(
+                    error::environment_operation_error(
                         EnvironmentOperation::Reset,
                         MutationDisposition::Unchanged,
                         err,
@@ -68,7 +66,7 @@ pub(crate) fn call_reset<'py>(
     }
     .map_err(GymnasiumError::from)
     .map_err(|err| {
-        operation_error(
+        error::environment_operation_error(
             EnvironmentOperation::Reset,
             MutationDisposition::ProviderUnknown,
             err,
@@ -76,7 +74,7 @@ pub(crate) fn call_reset<'py>(
     })?;
 
     expect_reset_output(output).map_err(|err| {
-        operation_error(
+        error::environment_operation_error(
             EnvironmentOperation::Reset,
             MutationDisposition::ProviderUnknown,
             err,
@@ -102,5 +100,5 @@ pub(crate) fn expect_reset_output(output: Bound<'_, PyAny>) -> Result<Bound<'_, 
 }
 
 pub(crate) fn extract_reset_info(output: &Bound<'_, PyTuple>) -> Result<Py<PyDict>> {
-    extract_info(output, 1, "reset")
+    info::extract_info(output, 1, "reset")
 }

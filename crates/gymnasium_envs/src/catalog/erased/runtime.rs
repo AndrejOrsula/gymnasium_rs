@@ -1,18 +1,19 @@
 //! Private per-row execution choice; public catalog vector types keep their existing shape.
 
-use super::{
-    HostInstanceSpec,
-    convert::{vector_reset_return, vector_step_return},
-};
+use super::HostInstanceSpec;
+use super::convert::{vector_reset_return, vector_step_return};
 use crate::catalog::VectorizationMode;
 #[cfg(not(target_arch = "wasm32"))]
 use gymnasium_core::AsyncVectorEnv;
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult as Result, Info, InfoValue,
-    ParameterizedEnv, SyncVectorEnv, VectorEnv, VectorResetOptions, VectorResetReturn,
-    VectorStepReturn, WrappedEnv,
+    BatchSpace, Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult as Result, Info,
+    InfoValue, ParameterizedEnv, RenderOutput, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
+    VectorResetOptions, VectorResetReturn, VectorStepReturn, WrappedEnv,
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
+#[cfg(feature = "rapier")]
+use std::num::NonZeroUsize;
+use std::time::Duration;
 
 pub(in crate::catalog) enum CatalogVector<E: Env<InfoType = Info> + 'static> {
     Sync(SyncVectorEnv<E>),
@@ -218,8 +219,8 @@ where
     type BatchedActionTensorLike = E::ActionTensorLike;
     type ActionSpace = E::ActionSpace;
     type ObservationSpace = E::ObservationSpace;
-    type BatchedActionSpace = gymnasium_core::BatchSpace<E::ActionSpace>;
-    type BatchedObservationSpace = gymnasium_core::BatchSpace<E::ObservationSpace>;
+    type BatchedActionSpace = BatchSpace<E::ActionSpace>;
+    type BatchedObservationSpace = BatchSpace<E::ObservationSpace>;
     type RewardType = E::RewardType;
     fn num_envs(&self) -> usize {
         match self {
@@ -228,7 +229,7 @@ where
             Self::Async { env, .. } => env.num_envs(),
         }
     }
-    fn auto_reset_mode(&self) -> gymnasium_core::VectorAutoResetMode {
+    fn auto_reset_mode(&self) -> VectorAutoResetMode {
         match self {
             Self::Sync(env) => env.auto_reset_mode(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -277,7 +278,7 @@ where
             Self::Async { env, .. } => env.step(actions).map(vector_step_return),
         }
     }
-    fn render(&mut self) -> Result<Vec<gymnasium_core::RenderOutput>> {
+    fn render(&mut self) -> Result<Vec<RenderOutput>> {
         match self {
             Self::Sync(env) => env.render(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -306,7 +307,7 @@ where
     pub(in crate::catalog) fn step_threaded(
         &mut self,
         actions: E::ActionTensorLike,
-        threads: std::num::NonZeroUsize,
+        threads: NonZeroUsize,
     ) -> Result<VectorStepReturn<Self>> {
         match self {
             Self::Sync(env) => env.step_threaded(actions, threads).map(vector_step_return),

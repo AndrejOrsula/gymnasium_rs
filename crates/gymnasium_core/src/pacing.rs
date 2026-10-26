@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 /// The pacer reads [`Instant::now`], which panics on `wasm32-unknown-unknown`; browser
 /// callers pace with the host's animation clock instead.
 #[derive(Clone, Debug)]
+#[must_use]
 pub struct Pacer {
     /// Interval and next absolute deadline, or `None` while pacing is disabled.
     schedule: Option<(Duration, Instant)>,
@@ -18,7 +19,6 @@ pub struct Pacer {
 
 impl Pacer {
     /// Creates a pacer anchored at the current instant.
-    #[must_use]
     pub fn new(interval: Option<Duration>) -> Self {
         Self::with_start(interval, Instant::now())
     }
@@ -28,7 +28,6 @@ impl Pacer {
     /// A zero interval or an interval that cannot be represented as an
     /// `Instant` deadline disables pacing. This prevents busy loops and
     /// overflow panics at untrusted configuration boundaries.
-    #[must_use]
     pub fn with_start(interval: Option<Duration>, start: Instant) -> Self {
         let schedule = interval
             .filter(|duration| !duration.is_zero())

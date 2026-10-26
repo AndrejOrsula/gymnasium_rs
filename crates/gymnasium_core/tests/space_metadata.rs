@@ -1,19 +1,17 @@
 #![cfg(feature = "ndarray")]
 
+use gymnasium_core::space::{
+    BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform, SpaceSampleUniform, SpaceSemantics,
+    TextSpace, TupleSpace,
+};
+use gymnasium_core::wrappers::clipping::ActionClipping;
+use gymnasium_core::wrappers::normalize::NormalizeObservation;
+use gymnasium_core::wrappers::vector::{VectorWrapper, WrappedVectorEnv};
+use gymnasium_core::wrappers::vector_normalize::VectorNormalizeObservation;
+use gymnasium_core::wrappers::{WrappedEnv, Wrapper};
 use gymnasium_core::{
     BatchSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, ResetReturn, Space,
     StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
-    space::{
-        BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform, SpaceSampleUniform,
-        SpaceSemantics, TextSpace, TupleSpace,
-    },
-    wrappers::{
-        WrappedEnv, Wrapper,
-        clipping::ActionClipping,
-        normalize::NormalizeObservation,
-        vector::{VectorWrapper, WrappedVectorEnv},
-        vector_normalize::VectorNormalizeObservation,
-    },
 };
 use ndarray::{Array, IxDyn};
 use std::borrow::Cow;
@@ -106,7 +104,10 @@ fn composites_compare_child_shapes_before_shape_only_semantic_hooks() {
         for right_builtin in [false, true] {
             let make_member = |shape: Vec<usize>, builtin: bool| -> DynSpace {
                 if builtin {
-                    DynSpace::new(BoxSpace::new_identical_bounds(shape, -1.0, 1.0).unwrap())
+                    DynSpace::new(
+                        BoxSpace::new_identical_bounds(shape, -1.0, 1.0)
+                            .expect("identical bounds define a valid box space"),
+                    )
                 } else {
                     DynSpace::new(ShapeOnlySpace { shape })
                 }
@@ -114,8 +115,10 @@ fn composites_compare_child_shapes_before_shape_only_semantic_hooks() {
             let left_member = make_member(left_shape.clone(), false);
             let right_member = make_member(right_shape.clone(), right_builtin);
             let equal_member = make_member(left_shape.clone(), right_builtin);
-            let left = TupleSpace::new(vec![left_member.clone()]).unwrap();
-            let right = TupleSpace::new(vec![right_member.clone()]).unwrap();
+            let left =
+                TupleSpace::new(vec![left_member.clone()]).expect("the tuple has one valid member");
+            let right = TupleSpace::new(vec![right_member.clone()])
+                .expect("the tuple has one valid member");
             assert_eq!(
                 left.shape(),
                 right.shape(),
@@ -124,8 +127,11 @@ fn composites_compare_child_shapes_before_shape_only_semantic_hooks() {
             assert!(left.compatibility(&right).is_incompatible());
             assert!(right.compatibility(&left).is_incompatible());
             assert!(
-                left.compatibility(&TupleSpace::new(vec![equal_member.clone()]).unwrap())
-                    .is_compatible()
+                left.compatibility(
+                    &TupleSpace::new(vec![equal_member.clone()])
+                        .expect("the tuple space accepts this distinct member"),
+                )
+                .is_compatible()
             );
 
             let left = DictSpace::new(vec![("value".into(), left_member)]).unwrap();
@@ -286,10 +292,13 @@ fn batch_dyn_forwards_unbounded_like_and_preserves_batch_shape() {
 fn batch_member(shape: Vec<usize>, high: f32, workers: usize) -> DynSpace {
     DynSpace::new(
         BatchSpace::new::<f32, Tensor>(
-            DynSpace::new(BoxSpace::new_identical_bounds(shape, -1.0, high).unwrap()),
+            DynSpace::new(
+                BoxSpace::new_identical_bounds(shape, -1.0, high)
+                    .expect("identical bounds define a valid box space"),
+            ),
             workers,
         )
-        .unwrap(),
+        .expect("the batch wraps a valid member space"),
     )
 }
 

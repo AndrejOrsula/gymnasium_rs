@@ -1,11 +1,16 @@
+use crate::backend::{DType, TensorLike};
 use crate::space::{
     Space, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
     TextAlphabet, checked_tensor_values, try_reserve_space,
 };
-use crate::{
-    GymnasiumError, Result,
-    backend::{DType, TensorLike},
-};
+use crate::{GymnasiumError, Result};
+use num_traits::{ConstZero, PrimInt};
+use rand::distr::uniform::SampleUniform;
+use rand::distr::{Alphanumeric, Distribution, Uniform};
+use rand::rngs::StdRng;
+use std::fmt::{Debug, Formatter};
+use std::marker::PhantomData;
+use std::ops::{Range, RangeInclusive};
 
 /// A scalar, variable-length space of ASCII-alphanumeric character tensors.
 ///
@@ -17,12 +22,12 @@ use crate::{
 #[derive(Clone)]
 pub struct AlphanumericSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform,
+    V: DType + SampleUniform,
 {
-    _type: std::marker::PhantomData<V>,
-    len_range: std::ops::RangeInclusive<usize>,
-    dist_len: rand::distr::Uniform<usize>,
-    dist_char: rand::distr::Alphanumeric,
+    _type: PhantomData<V>,
+    len_range: RangeInclusive<usize>,
+    dist_len: Uniform<usize>,
+    dist_char: Alphanumeric,
     shape: [usize; 1],
 }
 
@@ -33,7 +38,7 @@ pub type TextSpace<V> = AlphanumericSpace<V>;
 impl<T, V> Space<V, T> for AlphanumericSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + Into<u8> + Copy,
+    V: DType + SampleUniform + Into<u8> + Copy,
 {
     /// The maximum sample capacity `[max_len]` — NOT a realized sample shape.
     ///
@@ -127,21 +132,19 @@ where
 impl<T, V> SpaceSampleUniform<V, T> for AlphanumericSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + Into<u8> + From<u8> + Copy,
+    V: DType + SampleUniform + Into<u8> + From<u8> + Copy,
 {
-    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let len = rand::distr::Distribution::sample(&self.dist_len, rng);
+    fn sample(&self, rng: &mut StdRng) -> Result<T> {
+        let len = Distribution::sample(&self.dist_len, rng);
         let mut data = try_reserve_space(len, "an alphanumeric space sample")?;
-        data.extend(
-            (0..len).map(|_| V::from(rand::distr::Distribution::sample(&self.dist_char, rng))),
-        );
+        data.extend((0..len).map(|_| V::from(Distribution::sample(&self.dist_char, rng))));
         T::from_vec(data)
     }
 }
 
 impl<V> AlphanumericSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform,
+    V: DType + SampleUniform,
 {
     /// Creates a text space of `1..=max_len` ASCII alphanumeric characters.
     ///
@@ -156,10 +159,10 @@ where
         }
 
         Ok(Self {
-            _type: std::marker::PhantomData,
+            _type: PhantomData,
             len_range: 1..=max_len,
             dist_len: make_len_distribution(1, max_len)?,
-            dist_char: rand::distr::Alphanumeric,
+            dist_char: Alphanumeric,
             shape: [max_len],
         })
     }
@@ -194,10 +197,10 @@ where
         };
 
         Ok(Self {
-            _type: std::marker::PhantomData,
+            _type: PhantomData,
             len_range: min_len..=max_len,
             dist_len: make_len_distribution(min_len, max_len)?,
-            dist_char: rand::distr::Alphanumeric,
+            dist_char: Alphanumeric,
             shape: [max_len],
         })
     }
@@ -217,7 +220,7 @@ where
     ///
     /// Returns [`GymnasiumError::SpaceError`] if `range.start` is zero or
     /// `range.start >= range.end`.
-    pub fn from_range(range: std::ops::Range<usize>) -> Result<Self> {
+    pub fn from_range(range: Range<usize>) -> Result<Self> {
         if range.start == 0 {
             return Err(GymnasiumError::SpaceError(format!(
                 "Alphanumeric space must have a minimum length of at least 1 char \
@@ -238,10 +241,10 @@ where
         let dist_len = make_len_distribution(range.start, max_len)?;
         let shape = [max_len];
         Ok(Self {
-            _type: std::marker::PhantomData,
+            _type: PhantomData,
             len_range: range.start..=max_len,
             dist_len,
-            dist_char: rand::distr::Alphanumeric,
+            dist_char: Alphanumeric,
             shape,
         })
     }
@@ -267,23 +270,19 @@ where
     }
 }
 
-fn make_len_distribution(start: usize, end: usize) -> Result<rand::distr::Uniform<usize>> {
-    rand::distr::Uniform::new_inclusive(start, end).map_err(|err| {
+fn make_len_distribution(start: usize, end: usize) -> Result<Uniform<usize>> {
+    Uniform::new_inclusive(start, end).map_err(|err| {
         GymnasiumError::SpaceError(format!(
             "Alphanumeric space cannot create length distribution: {err}"
         ))
     })
 }
 
-impl<V> std::fmt::Debug for AlphanumericSpace<V>
+impl<V> Debug for AlphanumericSpace<V>
 where
-    V: DType
-        + rand::distr::uniform::SampleUniform
-        + num_traits::PrimInt
-        + num_traits::ConstZero
-        + std::fmt::Debug,
+    V: DType + SampleUniform + PrimInt + ConstZero + Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "AlphanumericSpace {{ min_len: {:?}, max_len: {:?}, dtype: {} }}",

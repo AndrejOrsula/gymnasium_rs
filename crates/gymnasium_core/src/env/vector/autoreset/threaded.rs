@@ -5,22 +5,17 @@
 use std::num::NonZeroUsize;
 
 use super::step::WorkerStep;
-use super::{
-    SyncVectorEnv, VectorResetPreparationPhase, VectorStepReturn, WorkerState,
-    vector_operation_error,
-};
+use super::{SyncVectorEnv, VectorResetPreparationPhase, VectorStepReturn, WorkerState};
 use crate::env::{Env, StepReturn};
+use crate::utils::error;
 use crate::wrappers::WrappedEnv;
-use crate::{
-    EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result,
-    utils::error::catch_provider_call,
-};
+use crate::{EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result};
 
 /// One worker's inner step, run on whichever thread owns its chunk.
-struct InnerStep<'a, E: Env> {
-    env: &'a mut E,
+struct InnerStep<'step, E: Env> {
+    env: &'step mut E,
     action: Option<E::ActionTensorLike>,
-    result: &'a mut Option<Result<StepReturn<E>>>,
+    result: &'step mut Option<Result<StepReturn<E>>>,
 }
 
 impl<E> SyncVectorEnv<WrappedEnv<E>>
@@ -101,7 +96,7 @@ where
                 steps.push(WorkerStep::NotRun);
                 None
             } else {
-                match catch_provider_call(EnvironmentOperation::Step, || {
+                match error::catch_provider_call(EnvironmentOperation::Step, || {
                     self.envs[worker_index].begin_step(action)
                 }) {
                     Ok(inner_action) => {
@@ -120,19 +115,21 @@ where
         }
 
         let mut inner_results = (0..num_envs).map(|_| None).collect::<Vec<_>>();
-        let mut jobs = self
+        let mut jobs = Vec::new();
+        for ((env, action), result) in self
             .envs
             .iter_mut()
             .zip(inner_actions)
             .zip(inner_results.iter_mut())
-            .filter_map(|((env, action), result)| {
-                action.map(|action| InnerStep {
+        {
+            if let Some(action) = action {
+                jobs.push(InnerStep {
                     env: env.inner_mut_for_step(),
                     action: Some(action),
                     result,
-                })
-            })
-            .collect::<Vec<_>>();
+                });
+            }
+        }
         run_inner_steps(&mut jobs, threads);
         drop(jobs);
 
@@ -142,7 +139,7 @@ where
                 continue;
             };
             ran.push(worker_index);
-            let finished = catch_provider_call(EnvironmentOperation::Step, || {
+            let finished = error::catch_provider_call(EnvironmentOperation::Step, || {
                 self.envs[worker_index].finish_step(inner)
             });
             steps[worker_index] = WorkerStep::Ran(finished.map(|step| StepReturn {
@@ -192,7 +189,7 @@ where
                 disposition
             }
         };
-        vector_operation_error(
+        super::super::validation::vector_operation_error(
             operation,
             failed_worker,
             committed_workers,
@@ -241,9 +238,10 @@ where
 fn run_chunk<E: Env>(jobs: &mut [InnerStep<'_, E>]) {
     for job in jobs {
         if let Some(action) = job.action.take() {
-            *job.result = Some(catch_provider_call(EnvironmentOperation::Step, || {
-                job.env.step(action)
-            }));
+            *job.result = Some(error::catch_provider_call(
+                EnvironmentOperation::Step,
+                || job.env.step(action),
+            ));
         }
     }
 }

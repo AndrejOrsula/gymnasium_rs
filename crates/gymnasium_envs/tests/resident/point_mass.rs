@@ -70,7 +70,8 @@ fn read_lease_u32(lease: GymnasiumResult<Lease>) -> Vec<u32> {
 fn thrust(client: &Client, values: &[f32]) -> Lease {
     let n = values.len() / PointMass::ACT_DIM;
     // SAFETY: the handle is allocated here by the default client, whose selector is
-    // `Dev::default()`.
+    // `Dev::default()`. A raw CubeCL Handle carries no runtime or device identity, and safe typed
+    // lease APIs expose only resident-owned buffers, so they cannot import this fixture allocation.
     unsafe {
         Lease::try_from_handle(
             client.create_from_slice(f32::as_bytes(values)),
@@ -199,7 +200,9 @@ fn resident_point_mass_truncates_at_step_cap_and_autoresets() {
             .expect("typed resident step");
         if step_i == 0 {
             assert_eq!(
-                step.observation_buffer().unwrap().shape(),
+                step.observation_buffer()
+                    .expect("observation lease access must succeed")
+                    .shape(),
                 &[1, PointMass::OBS_DIM]
             );
             assert!(step.infos().is_empty());

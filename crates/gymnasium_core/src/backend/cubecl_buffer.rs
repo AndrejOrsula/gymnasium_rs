@@ -6,21 +6,19 @@
 //! supports (WGPU with feature `cubecl-wgpu`, CubeCL CPU with feature `cubecl-cpu`);
 //! `CubeClWgpuBuffer` and `CubeClCpuBuffer` are the lease for each.
 
+use core::fmt::{Debug, Formatter};
 use cubecl::server::Handle;
 use cubecl_runtime::runtime::Runtime;
 
-use super::{BackendKind, DeviceKind, TensorMetadata, common::num_elements};
+use super::common;
+use super::{BackendKind, DeviceKind, TensorMetadata};
 use crate::{GymnasiumError, Result};
-
-mod sealed {
-    pub trait Sealed {}
-}
 
 /// A CubeCL runtime whose buffers gymnasium leases and whose resident environments it builds.
 ///
 /// Sealed: gymnasium implements it for each runtime it supports, so its constants are the
 /// provider vocabulary leases and errors report. Generic resident consumers bound on it.
-pub trait CubeClBackend: Runtime<Device: PartialEq> + sealed::Sealed {
+pub trait CubeClBackend: Runtime<Device: PartialEq> + super::cubecl_sealed::Sealed {
     /// Provider label in lease error messages, e.g. `CubeCL/WGPU`.
     const LABEL: &'static str;
     /// Provider name reported by [`DeviceKind::Provider`], e.g. `cubecl-wgpu`.
@@ -30,7 +28,7 @@ pub trait CubeClBackend: Runtime<Device: PartialEq> + sealed::Sealed {
 }
 
 #[cfg(feature = "cubecl-wgpu")]
-impl sealed::Sealed for cubecl::wgpu::WgpuRuntime {}
+impl super::cubecl_sealed::Sealed for cubecl::wgpu::WgpuRuntime {}
 
 /// CubeCL's WGPU runtime (feature `cubecl-wgpu`): WebGPU, Vulkan, Metal or DirectX adapters.
 #[cfg(feature = "cubecl-wgpu")]
@@ -41,7 +39,7 @@ impl CubeClBackend for cubecl::wgpu::WgpuRuntime {
 }
 
 #[cfg(feature = "cubecl-cpu")]
-impl sealed::Sealed for cubecl::cpu::CpuRuntime {}
+impl super::cubecl_sealed::Sealed for cubecl::cpu::CpuRuntime {}
 
 /// CubeCL's CPU runtime (feature `cubecl-cpu`): kernels JIT-compiled through MLIR/LLVM and run on
 /// host threads. Native targets only.
@@ -119,8 +117,8 @@ impl<R: CubeClBackend> Clone for CubeClBuffer<R> {
     }
 }
 
-impl<R: CubeClBackend> core::fmt::Debug for CubeClBuffer<R> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl<R: CubeClBackend> Debug for CubeClBuffer<R> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CubeClBuffer")
             .field("handle", &self.handle)
             .field("shape", &self.shape)
@@ -150,7 +148,7 @@ impl<R: CubeClBackend> CubeClBuffer<R> {
         device: R::Device,
     ) -> Result<Self> {
         let shape = shape.into();
-        let elements = num_elements(&shape)?;
+        let elements = common::num_elements(&shape)?;
         let expected_bytes = elements.checked_mul(dtype.size_bytes()).ok_or_else(|| {
             GymnasiumError::ValueError(format!(
                 "{} buffer shape {shape:?} and dtype {} overflow byte count",

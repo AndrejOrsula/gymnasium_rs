@@ -7,8 +7,10 @@
 //! that has a visual meaning must change the picture. A renderer holding its own copy of a
 //! constant would pass the first and fail the second, silently.
 
+use std::collections::BTreeMap;
+
 use gymnasium_core::{
-    Env, ParameterizedEnv, Primitive, RenderMode, RenderOutput, ResetOptions, Scene,
+    Env, InfoValue, ParameterizedEnv, Primitive, RenderMode, RenderOutput, ResetOptions, Scene,
 };
 use gymnasium_envs::scene_from_obs;
 use gymnasium_envs::{
@@ -152,17 +154,15 @@ fn the_published_glyph_strips_are_unchanged() {
     )
     .unwrap();
     cart_pole
-        .reset_with(
-            ResetOptions::new().with_info(std::collections::BTreeMap::from([(
-                "initial_state".to_string(),
-                gymnasium_core::InfoValue::List(vec![
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                ]),
-            )])),
-        )
+        .reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_string(),
+            InfoValue::List(vec![
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+            ]),
+        )])))
         .unwrap();
     let text = text_of(cart_pole.render().unwrap());
     let strip = text.lines().nth(1).expect("CartPole draws a track strip");
@@ -176,15 +176,10 @@ fn the_published_glyph_strips_are_unchanged() {
     )
     .unwrap();
     mountain_car
-        .reset_with(
-            ResetOptions::new().with_info(std::collections::BTreeMap::from([(
-                "initial_state".to_string(),
-                gymnasium_core::InfoValue::List(vec![
-                    gymnasium_core::InfoValue::F64(-1.2),
-                    gymnasium_core::InfoValue::F64(0.0),
-                ]),
-            )])),
-        )
+        .reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_string(),
+            InfoValue::List(vec![InfoValue::F64(-1.2), InfoValue::F64(0.0)]),
+        )])))
         .unwrap();
     let text = text_of(mountain_car.render().unwrap());
     let strip = text.lines().nth(1).expect("MountainCar draws a hill strip");
@@ -207,15 +202,10 @@ fn a_positive_pendulum_angle_puts_the_bob_on_the_left() {
     )
     .unwrap();
     pendulum
-        .reset_with(
-            ResetOptions::new().with_info(std::collections::BTreeMap::from([(
-                "initial_state".to_string(),
-                gymnasium_core::InfoValue::List(vec![
-                    gymnasium_core::InfoValue::F64(0.5),
-                    gymnasium_core::InfoValue::F64(0.0),
-                ]),
-            )])),
-        )
+        .reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_string(),
+            InfoValue::List(vec![InfoValue::F64(0.5), InfoValue::F64(0.0)]),
+        )])))
         .unwrap();
     let scene = scene_of(pendulum.render().unwrap());
     let Some(Primitive::Line { x2, y2, .. }) = scene.primitives.first() else {
@@ -230,21 +220,16 @@ fn a_positive_pendulum_angle_puts_the_bob_on_the_left() {
                 .with_render_mode(RenderMode::Text),
         )
         .and_then(|mut env| {
-            env.reset_with(
-                ResetOptions::new().with_info(std::collections::BTreeMap::from([(
-                    "initial_state".to_string(),
-                    gymnasium_core::InfoValue::List(vec![
-                        gymnasium_core::InfoValue::F64(0.5),
-                        gymnasium_core::InfoValue::F64(0.0),
-                    ]),
-                )])),
-            )?;
+            env.reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+                "initial_state".to_string(),
+                InfoValue::List(vec![InfoValue::F64(0.5), InfoValue::F64(0.0)]),
+            )])))?;
             env.render()
         })
         .unwrap(),
     );
-    let strip = text.lines().nth(1).unwrap();
-    let bob = strip.find('O').unwrap();
+    let strip = text.lines().nth(1).expect("second rendered line exists");
+    let bob = strip.find('O').expect("rendered bob glyph exists");
     assert!(bob < strip.len() / 2, "{strip}");
 }
 
@@ -259,20 +244,23 @@ fn the_new_glyph_strips_are_pinned() {
     )
     .unwrap();
     pendulum
-        .reset_with(
-            ResetOptions::new().with_info(std::collections::BTreeMap::from([(
-                "initial_state".to_string(),
-                gymnasium_core::InfoValue::List(vec![
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                ]),
-            )])),
-        )
+        .reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_string(),
+            InfoValue::List(vec![InfoValue::F64(0.0), InfoValue::F64(0.0)]),
+        )])))
         .unwrap();
     let text = text_of(pendulum.render().unwrap());
     let mut lines = text.lines();
-    assert!(lines.next().unwrap().starts_with("Pendulum theta="));
-    assert_eq!(lines.next().unwrap(), "................O................");
+    assert!(
+        lines
+            .next()
+            .expect("Pendulum label line exists")
+            .starts_with("Pendulum theta=")
+    );
+    assert_eq!(
+        lines.next().expect("Pendulum glyph line exists"),
+        "................O................"
+    );
 
     let mut acrobot = AcrobotEnv::new(
         AcrobotConfig::default()
@@ -281,23 +269,29 @@ fn the_new_glyph_strips_are_pinned() {
     )
     .unwrap();
     acrobot
-        .reset_with(
-            ResetOptions::new().with_info(std::collections::BTreeMap::from([(
-                "initial_state".to_string(),
-                gymnasium_core::InfoValue::List(vec![
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                ]),
-            )])),
-        )
+        .reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_string(),
+            InfoValue::List(vec![
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+            ]),
+        )])))
         .unwrap();
     let text = text_of(acrobot.render().unwrap());
     let mut lines = text.lines();
-    assert!(lines.next().unwrap().starts_with("Acrobot theta1="));
+    assert!(
+        lines
+            .next()
+            .expect("Acrobot label line exists")
+            .starts_with("Acrobot theta1=")
+    );
     // Hanging straight down is the lowest the end effector goes: the far left of the strip.
-    assert_eq!(lines.next().unwrap(), "E................................");
+    assert_eq!(
+        lines.next().expect("Acrobot glyph line exists"),
+        "E................................"
+    );
 
     let mut point_mass = PointMassEnv::new(
         PointMassConfig::default()
@@ -306,21 +300,27 @@ fn the_new_glyph_strips_are_pinned() {
     )
     .unwrap();
     point_mass
-        .reset_with(
-            ResetOptions::new().with_info(std::collections::BTreeMap::from([(
-                "initial_state".to_string(),
-                gymnasium_core::InfoValue::List(vec![
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                    gymnasium_core::InfoValue::F64(0.0),
-                ]),
-            )])),
-        )
+        .reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_string(),
+            InfoValue::List(vec![
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+            ]),
+        )])))
         .unwrap();
     let text = text_of(point_mass.render().unwrap());
     let mut lines = text.lines();
-    assert!(lines.next().unwrap().starts_with("PointMass x="));
+    assert!(
+        lines
+            .next()
+            .expect("PointMass label line exists")
+            .starts_with("PointMass x=")
+    );
     // The body sits on the goal, and the body wins the collision.
-    assert_eq!(lines.next().unwrap(), "................o................");
+    assert_eq!(
+        lines.next().expect("PointMass glyph line exists"),
+        "................o................"
+    );
 }

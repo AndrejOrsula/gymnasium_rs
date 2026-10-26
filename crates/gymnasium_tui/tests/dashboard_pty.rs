@@ -1,17 +1,13 @@
-use std::{
-    error::Error,
-    ffi::OsString,
-    io::{Read, Write},
-    process,
-    sync::{Arc, Condvar, Mutex, MutexGuard},
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
-};
+use std::error::Error;
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::process;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use gymnasium_tui::{
-    RunnerConfig, run_stdout,
-    runner::{DashboardApp, validate_stdout_terminal},
-};
+use gymnasium_tui::RunnerConfig;
+use gymnasium_tui::runner::{self, DashboardApp};
 use portable_pty::{
     Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
 };
@@ -360,7 +356,9 @@ impl PtyHarness {
             .process_id()
             .expect("PTY child exposes its process ID");
         let pid = libc::pid_t::try_from(pid).expect("PTY child process ID fits pid_t");
-        // SAFETY: pid is the live child process owned by this PTY harness.
+        // SAFETY: pid is the live child process owned by this PTY harness. portable-pty 0.9.0
+        // exposes Child::kill without a signal argument, so libc::kill is required to send the
+        // requested SIGTERM or SIGHUP signal.
         let result = unsafe { libc::kill(pid, signal) };
         assert_eq!(result, 0, "failed to send signal {signal} to PTY child");
     }
@@ -599,6 +597,8 @@ fn run_termination_signal_test(signal: libc::c_int, name: &str) {
 fn signal_description(signal: libc::c_int) -> String {
     // SAFETY: `strsignal` accepts any signal number and returns null or a pointer to a
     // NUL-terminated description, which is copied out below before any other `strsignal` call.
+    // portable-pty's Unix ExitStatus conversion uses this description, so it matches the status
+    // text produced for the child signal.
     let description = unsafe { libc::strsignal(signal) };
     assert!(
         !description.is_null(),
@@ -696,9 +696,9 @@ fn run_parent(args: &[OsString]) {
 /// input poll, then proves the producer lifecycle finished before printing the
 /// shutdown marker after terminal restoration.
 fn run_pty_fixture() -> Result<(), Box<dyn Error>> {
-    validate_stdout_terminal()?;
+    runner::validate_stdout_terminal()?;
     let mut app = DashboardApp::new()?;
-    run_stdout(
+    runner::run_stdout(
         &mut app,
         RunnerConfig {
             max_poll: Duration::from_millis(50),

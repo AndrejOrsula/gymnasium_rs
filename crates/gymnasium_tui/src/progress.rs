@@ -1,19 +1,17 @@
 //! Progress derivation and deterministic terminal rendering.
 
-use std::{
-    fmt::{self, Write as _},
-    time::Duration,
-};
+use std::fmt;
+use std::time::Duration;
 
-use ratatui_core::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Color, Style},
-    widgets::Widget,
-};
-use ratatui_widgets::{
-    block::Block, borders::Borders, clear::Clear, gauge::Gauge, paragraph::Paragraph,
-};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::{Color, Style};
+use ratatui_core::widgets::Widget;
+use ratatui_widgets::block::Block;
+use ratatui_widgets::borders::Borders;
+use ratatui_widgets::clear::Clear;
+use ratatui_widgets::gauge::Gauge;
+use ratatui_widgets::paragraph::Paragraph;
 
 use crate::event::ProgressWindow;
 
@@ -369,6 +367,8 @@ where
     }
 
     fn detail_text(&self) -> String {
+        use std::fmt::Write as _;
+
         let elapsed = self
             .state
             .producer_elapsed()
@@ -439,7 +439,7 @@ mod tests {
     use ratatui_core::style::Modifier;
 
     use super::*;
-    use crate::{buffer_to_string, event::ProgressSnapshot};
+    use crate::event::ProgressSnapshot;
 
     fn window(
         first_completed: u64,
@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(pane.eta(), None);
         assert_eq!(pane.warnings(), []);
 
-        let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 5)));
+        let text = crate::buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 5)));
         assert!(text.contains("no progress data"));
         assert!(text.contains("elapsed --"));
         assert!(text.contains("eta --"));
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(pane.eta(), None);
         assert_eq!(pane.warnings(), []);
 
-        let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 5)));
+        let text = crate::buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 5)));
         assert!(text.contains("elapsed --"));
         assert!(text.contains("eta --"));
         assert!(!text.contains("warning"));
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(pane.ratio(), 0.0);
         assert_eq!(pane.throughput(), Some(5.0));
         assert_eq!(pane.eta(), None);
-        let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 60, 5)));
+        let text = crate::buffer_to_string(&render(&pane, Rect::new(0, 0, 60, 5)));
         assert!(text.contains("indeterminate"));
     }
 
@@ -545,7 +545,15 @@ mod tests {
             "updates",
         );
         assert_eq!(pane.throughput(), Some(3.0));
-        assert!((pane.eta().unwrap().as_secs_f64() - (50.0 / 3.0)).abs() < 1e-8);
+        assert!(
+            (pane
+                .eta()
+                .expect("unfinished progress with positive throughput has an ETA")
+                .as_secs_f64()
+                - (50.0 / 3.0))
+                .abs()
+                < 1e-8
+        );
         assert!((pane.ratio() - 0.5).abs() < f64::EPSILON);
         assert!(!pane.state().is_complete());
     }
@@ -575,7 +583,7 @@ mod tests {
             pane.warnings()
                 .contains(&ProgressWarning::CounterRegression)
         );
-        let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 6)));
+        let text = crate::buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 6)));
         assert!(text.contains("warning: counter regressed"));
         assert!(text.contains("eta --"));
         assert!(text.contains("rate --"));
@@ -637,7 +645,7 @@ mod tests {
         assert_eq!(pane.throughput(), Some(3.0));
         assert_eq!(pane.eta(), None);
         assert!(pane.warnings().contains(&ProgressWarning::TargetChanged));
-        let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 6)));
+        let text = crate::buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 6)));
         assert!(text.contains("warning: target changed"));
         assert!(text.contains("eta --"));
     }
@@ -652,7 +660,7 @@ mod tests {
         assert_eq!(pane.eta(), None);
         assert!(pane.warnings().contains(&ProgressWarning::InvalidEta));
 
-        let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 6)));
+        let text = crate::buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 6)));
         assert!(text.contains("warning: invalid eta"));
         assert!(text.contains("eta --"));
         assert!(text.contains("rate 0.00 updates/s"));

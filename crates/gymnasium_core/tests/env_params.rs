@@ -222,15 +222,20 @@ fn every_codec_round_trips_through_the_public_api() {
         max_lanes: 16,
     };
 
-    let mut via_values = CartParams::from_values_checked(&params.to_values()).unwrap();
+    let mut via_values = CartParams::from_values_checked(&params.to_values())
+        .expect("valid parameter values round trip");
     assert_eq!(via_values, params);
 
     via_values = CartParams::defaults();
-    via_values.apply_map(&params.to_map(), false).unwrap();
+    via_values
+        .apply_map(&params.to_map(), false)
+        .expect("valid parameter map round trip");
     assert_eq!(via_values, params);
 
     via_values = CartParams::defaults();
-    via_values.apply_text(&params.to_text(), false).unwrap();
+    via_values
+        .apply_text(&params.to_text(), false)
+        .expect("valid parameter text round trip");
     assert_eq!(via_values, params);
 }
 
@@ -302,8 +307,15 @@ fn strict_and_parameter_aware_reset_doors_differ_only_in_vocabulary() {
     use gymnasium_core::ResetOptions;
 
     let plain = ResetOptions::new().with_seed(7);
-    assert_eq!(plain.native_scalar_seed().unwrap(), Some(7));
-    let decoded = plain.native_scalar_reset().unwrap();
+    assert_eq!(
+        plain
+            .native_scalar_seed()
+            .expect("native scalar seed is available"),
+        Some(7)
+    );
+    let decoded = plain
+        .native_scalar_reset()
+        .expect("native scalar reset is available");
     assert_eq!(decoded.seed, Some(7));
     assert!(decoded.params.is_none() && decoded.initial_state.is_none() && decoded.tag.is_none());
 
@@ -329,7 +341,9 @@ fn strict_and_parameter_aware_reset_doors_differ_only_in_vocabulary() {
     // never widens what a seed-only sibling accepts.
     assert!(with_params.native_scalar_seed().is_err());
 
-    let decoded = with_params.native_scalar_reset().unwrap();
+    let decoded = with_params
+        .native_scalar_reset()
+        .expect("parameterized reset decodes successfully");
     assert_eq!(decoded.seed, Some(7));
     assert_eq!(decoded.initial_state, Some(vec![-0.5, 0.0]));
     assert_eq!(decoded.tag, Some("trial-3"));
@@ -649,11 +663,7 @@ fn sampler_admission_covers_bounds_kinds_and_rejection_without_rng_consumption()
             .unwrap();
         let mut rng = SamplerRng::seed_from_u64(23);
         let mut expected = SamplerRng::seed_from_u64(23);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sampler.sample(&base, &mut rng)
-        }));
-        assert!(result.is_ok(), "invalid distribution must return an error");
-        assert!(result.unwrap().is_err());
+        assert!(sampler.sample(&base, &mut rng).is_err());
         assert_eq!(rng.random::<u64>(), expected.random::<u64>());
     }
 

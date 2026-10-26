@@ -5,12 +5,10 @@
 //! until a reset succeeds, and a close attempt is terminal. Keeping that state machine (and the
 //! exact refusal messages it reports) in one place stops the two stacks from drifting apart.
 
-use crate::{
-    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
-    utils::error::{
-        catch_provider_call, environment_operation_error, provider_unknown, reports_unchanged,
-    },
+use crate::utils::error::{
+    catch_provider_call, environment_operation_error, provider_unknown, reports_unchanged,
 };
+use crate::{EnvironmentOperation, GymnasiumError, MutationDisposition, Result};
 
 /// Tracks a wrapper close operation.
 ///

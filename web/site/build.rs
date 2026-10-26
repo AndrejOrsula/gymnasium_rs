@@ -2,8 +2,9 @@
 mod artifact;
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+
+use artifact::ArtifactPreprocessing;
 
 fn rust_string(value: &str) -> String {
     format!("{value:?}")
@@ -41,6 +42,8 @@ fn short_name(env_id: &str, path: &Path) -> Result<&'static str, String> {
     reason = "one linear pass validates every manifest and writes the generated constants"
 )]
 fn main() {
+    use std::fmt::Write as _;
+
     let manifest_dir =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let policy_dir = manifest_dir.join("policies");
@@ -71,27 +74,31 @@ fn main() {
     );
     for (path, policy) in policies {
         let short = short_name(&policy.env_id, &path).unwrap_or_else(|error| panic!("{error}"));
-        writeln!(generated, "    PretrainedPolicy {{").unwrap();
-        writeln!(generated, "        short_name: {},", rust_string(short)).unwrap();
+        writeln!(generated, "    PretrainedPolicy {{")
+            .expect("writing generated source to String cannot fail");
+        writeln!(generated, "        short_name: {},", rust_string(short))
+            .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        env_id: {},",
             rust_string(&policy.env_id)
         )
-        .unwrap();
+        .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        family: {},",
             rust_string(&policy.family)
         )
-        .unwrap();
+        .expect("writing generated source to String cannot fail");
         let preprocessing = match policy.preprocessing {
-            artifact::ArtifactPreprocessing::Identity => "Preprocessing::Identity",
-            artifact::ArtifactPreprocessing::FlappyPixelsV1 => "Preprocessing::FlappyPixelsV1",
-            artifact::ArtifactPreprocessing::TaxiOneHotV1 => "Preprocessing::TaxiOneHotV1",
+            ArtifactPreprocessing::Identity => "Preprocessing::Identity",
+            ArtifactPreprocessing::FlappyPixelsV1 => "Preprocessing::FlappyPixelsV1",
+            ArtifactPreprocessing::TaxiOneHotV1 => "Preprocessing::TaxiOneHotV1",
         };
-        writeln!(generated, "        preprocessing: {preprocessing},").unwrap();
-        writeln!(generated, "        layers: &[").unwrap();
+        writeln!(generated, "        preprocessing: {preprocessing},")
+            .expect("writing generated source to String cannot fail");
+        writeln!(generated, "        layers: &[")
+            .expect("writing generated source to String cannot fail");
         for layer in &policy.layers {
             let activation = match layer.activation.as_str() {
                 "relu" => "Activation::Relu",
@@ -99,11 +106,12 @@ fn main() {
                 "none" => "Activation::None",
                 _ => unreachable!("validator checked activation"),
             };
-            writeln!(generated, "            DenseLayer {{ input: {}, output: {}, weights: {}, bias: {}, activation: {activation} }},", layer.input, layer.output, f32_slice(&layer.weights), f32_slice(&layer.bias)).unwrap();
+            writeln!(generated, "            DenseLayer {{ input: {}, output: {}, weights: {}, bias: {}, activation: {activation} }},", layer.input, layer.output, f32_slice(&layer.weights), f32_slice(&layer.bias)).expect("writing generated source to String cannot fail");
         }
-        writeln!(generated, "        ],").unwrap();
+        writeln!(generated, "        ],").expect("writing generated source to String cannot fail");
         match &policy.obs_norm {
-            None => writeln!(generated, "        obs_norm: None,").unwrap(),
+            None => writeln!(generated, "        obs_norm: None,")
+                .expect("writing generated source to String cannot fail"),
             Some(norm) => writeln!(
                 generated,
                 "        obs_norm: Some(ObsNorm {{ mean: {}, scale: {}, clip: {} }}),",
@@ -112,14 +120,15 @@ fn main() {
                 norm.clip
                     .map_or_else(|| "None".to_owned(), |v| format!("Some({v:?}f32)"))
             )
-            .unwrap(),
+            .expect("writing generated source to String cannot fail"),
         }
         let action = match policy.action_rule.as_str() {
             "argmax" => "ActionRule::Argmax",
             "tanh_mean" => "ActionRule::TanhMean",
             _ => unreachable!("validator checked action rule"),
         };
-        writeln!(generated, "        action_rule: {action},").unwrap();
+        writeln!(generated, "        action_rule: {action},")
+            .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        oniro_commit: {},",
@@ -129,7 +138,7 @@ fn main() {
                 .map(rust_string)
                 .map_or_else(|| "None".to_owned(), |s| format!("Some({s})"))
         )
-        .unwrap();
+        .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        gymnasium_commit: {},",
@@ -139,7 +148,7 @@ fn main() {
                 .map(rust_string)
                 .map_or_else(|| "None".to_owned(), |s| format!("Some({s})"))
         )
-        .unwrap();
+        .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        report_sha256: {},",
@@ -149,37 +158,42 @@ fn main() {
                 .map(rust_string)
                 .map_or_else(|| "None".to_owned(), |s| format!("Some({s})"))
         )
-        .unwrap();
+        .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        held_out_return: {:?},",
             policy.held_out_return
         )
-        .unwrap();
-        writeln!(generated, "        eval_seeds: &{:?},", policy.eval_seeds).unwrap();
-        writeln!(generated, "        solve_bar: {:?},", policy.solve_bar).unwrap();
-        writeln!(generated, "        note: {},", rust_string(&policy.note)).unwrap();
-        writeln!(generated, "        parameter_count: {},", policy.parameters).unwrap();
+        .expect("writing generated source to String cannot fail");
+        writeln!(generated, "        eval_seeds: &{:?},", policy.eval_seeds)
+            .expect("writing generated source to String cannot fail");
+        writeln!(generated, "        solve_bar: {:?},", policy.solve_bar)
+            .expect("writing generated source to String cannot fail");
+        writeln!(generated, "        note: {},", rust_string(&policy.note))
+            .expect("writing generated source to String cannot fail");
+        writeln!(generated, "        parameter_count: {},", policy.parameters)
+            .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        multiply_adds: {},",
             policy.multiply_adds
         )
-        .unwrap();
-        writeln!(generated, "        bytes: {},", policy.bytes).unwrap();
+        .expect("writing generated source to String cannot fail");
+        writeln!(generated, "        bytes: {},", policy.bytes)
+            .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        sha256: {},",
             rust_string(&policy.weights_sha256)
         )
-        .unwrap();
+        .expect("writing generated source to String cannot fail");
         writeln!(
             generated,
             "        info_json: {},",
             rust_string(&policy.info_json)
         )
-        .unwrap();
-        writeln!(generated, "    }},").unwrap();
+        .expect("writing generated source to String cannot fail");
+        writeln!(generated, "    }},").expect("writing generated source to String cannot fail");
     }
     generated.push_str("];\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"))

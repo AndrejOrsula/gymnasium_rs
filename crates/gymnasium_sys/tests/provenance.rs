@@ -13,7 +13,9 @@
 mod provenance;
 
 use provenance::{GeneratorLocation, ProvenanceInputs};
-use std::{fs, path::Path, path::PathBuf, process::Command};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 struct TestDir {
     path: PathBuf,
@@ -96,7 +98,8 @@ fn missing_generator_revision_pin_fails_instead_of_skipping() {
 #[test]
 fn unattributed_generator_binary_fails_instead_of_skipping() {
     let dir = TestDir::fresh("unattributed_binary");
-    fs::write(dir.path().join("pyo3_bindgen_commit.txt"), "0123abcd\n").unwrap();
+    fs::write(dir.path().join("pyo3_bindgen_commit.txt"), "0123abcd\n")
+        .expect("write the generator revision pin");
     let inputs = inputs_with(
         dir.path(),
         GeneratorLocation::PinnedBinary {
@@ -117,7 +120,8 @@ fn unattributed_generator_binary_fails_instead_of_skipping() {
 #[test]
 fn unresolvable_generator_checkout_fails_instead_of_skipping() {
     let dir = TestDir::fresh("unresolvable_checkout");
-    fs::write(dir.path().join("pyo3_bindgen_commit.txt"), "0123abcd\n").unwrap();
+    fs::write(dir.path().join("pyo3_bindgen_commit.txt"), "0123abcd\n")
+        .expect("write the generator revision pin");
     let inputs = inputs_with(
         dir.path(),
         GeneratorLocation::Checkout {
@@ -139,7 +143,7 @@ fn unresolvable_generator_checkout_fails_instead_of_skipping() {
 fn generator_revision_mismatch_fails_before_any_generation() {
     let dir = TestDir::fresh("revision_mismatch");
     let checkout = dir.path().join("checkout");
-    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&checkout).expect("create the fake generator checkout");
     git(&checkout, &["init", "--quiet"]);
     git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
     // Deliberately no Cargo.toml in the fake checkout: if the check tried to
@@ -149,7 +153,7 @@ fn generator_revision_mismatch_fails_before_any_generation() {
         dir.path().join("pyo3_bindgen_commit.txt"),
         format!("{}\n", "f".repeat(40)),
     )
-    .unwrap();
+    .expect("write the deliberately mismatched generator revision pin");
     let inputs = inputs_with(
         dir.path(),
         GeneratorLocation::Checkout {
@@ -174,14 +178,18 @@ fn generator_revision_mismatch_fails_before_any_generation() {
 fn dirty_generator_checkout_is_not_the_pinned_revision() {
     let dir = TestDir::fresh("dirty_checkout");
     let checkout = dir.path().join("checkout");
-    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&checkout).expect("create the fake generator checkout");
     git(&checkout, &["init", "--quiet"]);
     git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
     let head = Command::new("git")
-        .args(["-C", checkout.to_str().unwrap(), "rev-parse", "HEAD"])
+        .current_dir(&checkout)
+        .args(["rev-parse", "HEAD"])
         .output()
         .expect("git rev-parse should run");
-    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    let head = String::from_utf8(head.stdout)
+        .expect("git HEAD output should be UTF-8")
+        .trim()
+        .to_string();
 
     // Pin the exact clean HEAD, then dirty the checkout: ambient sibling
     // dirt must not be accepted as the pinned revision.
@@ -189,12 +197,12 @@ fn dirty_generator_checkout_is_not_the_pinned_revision() {
         dir.path().join("pyo3_bindgen_commit.txt"),
         format!("{head}\n"),
     )
-    .unwrap();
+    .expect("write the pinned generator revision");
     fs::write(
         checkout.join("uncommitted.rs"),
         "// dirty generator state\n",
     )
-    .unwrap();
+    .expect("write the dirty-checkout marker");
     let inputs = inputs_with(
         dir.path(),
         GeneratorLocation::Checkout {
@@ -215,21 +223,25 @@ fn dirty_generator_checkout_is_not_the_pinned_revision() {
 fn clean_generator_identity_is_exactly_head() {
     let dir = TestDir::fresh("clean_identity");
     let checkout = dir.path().join("checkout");
-    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&checkout).expect("create the fake generator checkout");
     git(&checkout, &["init", "--quiet"]);
     git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
     let head = Command::new("git")
-        .args(["-C", checkout.to_str().unwrap(), "rev-parse", "HEAD"])
+        .current_dir(&checkout)
+        .args(["rev-parse", "HEAD"])
         .output()
-        .unwrap();
-    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+        .expect("git rev-parse should succeed");
+    let head = String::from_utf8(head.stdout)
+        .expect("git HEAD output should be UTF-8")
+        .trim()
+        .to_string();
 
     assert_eq!(
         GeneratorLocation::Checkout {
             manifest_path: checkout.join("Cargo.toml"),
         }
         .resolve_revision()
-        .unwrap(),
+        .expect("the clean generator checkout revision should resolve"),
         head
     );
 }
@@ -238,17 +250,21 @@ fn clean_generator_identity_is_exactly_head() {
 fn dirty_untracked_content_changes_identity_at_fixed_path() {
     let dir = TestDir::fresh("untracked_content");
     let checkout = dir.path().join("checkout");
-    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&checkout).expect("create the fake generator checkout");
     git(&checkout, &["init", "--quiet"]);
     git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
     let untracked = checkout.join("local.rs");
-    fs::write(&untracked, b"first contents").unwrap();
+    fs::write(&untracked, b"first contents").expect("write the first untracked fixture");
     let generator = || GeneratorLocation::Checkout {
         manifest_path: checkout.join("Cargo.toml"),
     };
-    let first = generator().resolve_revision().unwrap();
-    fs::write(&untracked, b"other contents").unwrap();
-    let second = generator().resolve_revision().unwrap();
+    let first = generator()
+        .resolve_revision()
+        .expect("resolve the first untracked fixture identity");
+    fs::write(&untracked, b"other contents").expect("update the untracked fixture");
+    let second = generator()
+        .resolve_revision()
+        .expect("resolve the updated untracked fixture identity");
 
     assert_ne!(
         first, second,
@@ -259,34 +275,43 @@ fn dirty_untracked_content_changes_identity_at_fixed_path() {
 #[cfg(unix)]
 #[test]
 fn untracked_symlink_is_fingerprinted_without_reading_its_target() {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs as unix_fs;
 
     let dir = TestDir::fresh("untracked_symlink");
     let checkout = dir.path().join("checkout");
-    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&checkout).expect("create the fake generator checkout");
     git(&checkout, &["init", "--quiet"]);
     git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
     let first_target = dir.path().join("outside-first");
     let second_target = dir.path().join("outside-second");
-    fs::write(&first_target, b"first external contents").unwrap();
-    fs::write(&second_target, b"second external contents").unwrap();
+    fs::write(&first_target, b"first external contents")
+        .expect("write the first symlink target fixture");
+    fs::write(&second_target, b"second external contents")
+        .expect("write the second symlink target fixture");
     let link = checkout.join("external-link");
-    symlink(&first_target, &link).unwrap();
+    unix_fs::symlink(&first_target, &link).expect("create the first untracked symlink");
 
     let generator = || GeneratorLocation::Checkout {
         manifest_path: checkout.join("Cargo.toml"),
     };
-    let initial = generator().resolve_revision().unwrap();
-    fs::write(&first_target, b"changed external contents").unwrap();
-    let unchanged_link_text = generator().resolve_revision().unwrap();
+    let initial = generator()
+        .resolve_revision()
+        .expect("resolve the initial symlink identity");
+    fs::write(&first_target, b"changed external contents")
+        .expect("change the first symlink target fixture");
+    let unchanged_link_text = generator()
+        .resolve_revision()
+        .expect("resolve identity after changing symlink target contents");
     assert_eq!(
         initial, unchanged_link_text,
         "symlink target contents must not be read or fingerprinted"
     );
 
-    fs::remove_file(&link).unwrap();
-    symlink(&second_target, &link).unwrap();
-    let changed_link_text = generator().resolve_revision().unwrap();
+    fs::remove_file(&link).expect("remove the first untracked symlink");
+    unix_fs::symlink(&second_target, &link).expect("create the replacement untracked symlink");
+    let changed_link_text = generator()
+        .resolve_revision()
+        .expect("resolve identity after changing symlink target text");
     assert_ne!(
         initial, changed_link_text,
         "symlink target text must participate in the fingerprint"
@@ -300,18 +325,18 @@ fn non_utf8_untracked_name_is_fingerprinted() {
 
     let dir = TestDir::fresh("non_utf8_name");
     let checkout = dir.path().join("checkout");
-    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&checkout).expect("create the fake generator checkout");
     git(&checkout, &["init", "--quiet"]);
     git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
     let name = std::ffi::OsString::from_vec(b"local-\xff.rs".to_vec());
-    fs::write(checkout.join(name), b"byte path").unwrap();
+    fs::write(checkout.join(name), b"byte path").expect("write the non-UTF-8 filename fixture");
 
     assert!(
         GeneratorLocation::Checkout {
             manifest_path: checkout.join("Cargo.toml"),
         }
         .resolve_revision()
-        .unwrap()
+        .expect("resolve the non-UTF-8 untracked filename identity")
         .contains("-dirty-fnv1a64-")
     );
 }

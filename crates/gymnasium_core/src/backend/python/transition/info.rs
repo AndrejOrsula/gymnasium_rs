@@ -4,10 +4,8 @@
 //! step owners.
 
 use crate::{GymnasiumError, InfoValue, IntoInfo, Result};
-use pyo3::{
-    Bound, IntoPyObject, Py, PyAny, Python,
-    types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple},
-};
+use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple};
+use pyo3::{Bound, IntoPyObject, Py, PyAny, Python};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 

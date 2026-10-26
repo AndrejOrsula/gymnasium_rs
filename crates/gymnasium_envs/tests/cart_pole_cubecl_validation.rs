@@ -5,12 +5,10 @@
 #![cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 
 use gymnasium_core::{
-    Env, GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv, VectorResetOptions,
 };
-use gymnasium_envs::{
-    CartPoleConfig, CartPoleEnv, CartPoleState,
-    classic_control::cart_pole_cubecl::{CartPoleCubeVectorEnv, CartPolePhysics},
-};
+use gymnasium_envs::classic_control::cart_pole_cubecl::{CartPoleCubeVectorEnv, CartPolePhysics};
+use gymnasium_envs::{CartPoleConfig, CartPoleEnv, CartPoleState};
 
 fn assert_length_validation<P: CartPolePhysics>() {
     let two_f64 = [0.0, 0.0];
@@ -89,6 +87,8 @@ fn invalid_configs() -> Vec<CartPoleConfig> {
 }
 
 fn assert_shared_config_validation<P: CartPolePhysics>() {
+    use gymnasium_core::Env;
+
     for cfg in invalid_configs() {
         let Err(scalar_error) = CartPoleEnv::new(cfg.clone()) else {
             panic!("invalid test fixture was accepted by scalar CartPole")
@@ -115,7 +115,7 @@ fn assert_refused_masked_reset_changes_nothing<P: CartPolePhysics>() {
             2,
             VectorAutoResetMode::Disabled,
         )
-        .unwrap()
+        .expect("construct the two-lane CartPole validation fixture")
     };
     let mut env = make();
     let Err(error) = env.reset(VectorResetOptions::new().with_reset_mask(vec![true, false])) else {
@@ -133,10 +133,13 @@ fn assert_refused_masked_reset_changes_nothing<P: CartPolePhysics>() {
         "{error:?}"
     );
 
-    let after_refusal = env.reset(VectorResetOptions::new()).unwrap().observations;
+    let after_refusal = env
+        .reset(VectorResetOptions::new())
+        .expect("reset all CartPole lanes after refusal")
+        .observations;
     let fresh = make()
         .reset(VectorResetOptions::new())
-        .unwrap()
+        .expect("reset the fresh CartPole validation fixture")
         .observations;
     assert_eq!(after_refusal, fresh);
 }

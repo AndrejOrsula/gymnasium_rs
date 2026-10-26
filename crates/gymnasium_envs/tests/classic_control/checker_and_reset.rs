@@ -3,10 +3,7 @@
 //! erased, and CheckedEnv surfaces agree), and one-shot reset seeds reproduce
 //! construction-time seeding.
 
-use gymnasium_core::{
-    CheckOptions, Env, EnvExt, ResetOptions, SyncVectorEnv, VectorAutoResetMode, check_env,
-    check_env_with_factory, check_vector_env_with_factory,
-};
+use gymnasium_core::{CheckOptions, Env, EnvExt, ResetOptions, SyncVectorEnv, VectorAutoResetMode};
 use gymnasium_envs::{
     ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
@@ -14,50 +11,55 @@ use gymnasium_envs::{
     POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
 };
 
-use crate::support::{assert_reset_info_rejected, reset_info_options};
+use crate::support;
 
 #[test]
 fn checked_envs_pass_strict_checker() {
     let mut cart_pole = CartPoleEnv::new(CartPoleConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut cart_pole, CheckOptions::strict().with_seed(1)).unwrap();
-    assert!(report.is_ok());
+    let report =
+        gymnasium_core::check_env(&mut cart_pole, CheckOptions::strict().with_seed(1)).unwrap();
+    assert!(report.is_ok(), "{report:?}");
 
     let mut mountain_car = MountainCarEnv::new(MountainCarConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut mountain_car, CheckOptions::strict().with_seed(2)).unwrap();
-    assert!(report.is_ok());
+    let report =
+        gymnasium_core::check_env(&mut mountain_car, CheckOptions::strict().with_seed(2)).unwrap();
+    assert!(report.is_ok(), "{report:?}");
 
     let mut acrobot = AcrobotEnv::new(AcrobotConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut acrobot, CheckOptions::strict().with_seed(3)).unwrap();
-    assert!(report.is_ok());
+    let report =
+        gymnasium_core::check_env(&mut acrobot, CheckOptions::strict().with_seed(3)).unwrap();
+    assert!(report.is_ok(), "{report:?}");
 
     let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut pendulum, CheckOptions::strict().with_seed(4)).unwrap();
-    assert!(report.is_ok());
+    let report =
+        gymnasium_core::check_env(&mut pendulum, CheckOptions::strict().with_seed(4)).unwrap();
+    assert!(report.is_ok(), "{report:?}");
 
     let mut mountain_car_continuous =
         MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(7))
             .unwrap()
             .checked();
-    let report = check_env(
+    let report = gymnasium_core::check_env(
         &mut mountain_car_continuous,
         CheckOptions::strict().with_seed(5),
     )
     .unwrap();
-    assert!(report.is_ok());
+    assert!(report.is_ok(), "{report:?}");
 
     let mut point_mass = PointMassEnv::new(PointMassConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut point_mass, CheckOptions::strict().with_seed(6)).unwrap();
-    assert!(report.is_ok());
+    let report =
+        gymnasium_core::check_env(&mut point_mass, CheckOptions::strict().with_seed(6)).unwrap();
+    assert!(report.is_ok(), "{report:?}");
 }
 
 macro_rules! native_scalar_reset_policy_test {
@@ -68,7 +70,7 @@ macro_rules! native_scalar_reset_policy_test {
             env.reset().unwrap();
             let before = env.state();
 
-            assert_reset_info_rejected(env.reset_with(reset_info_options()));
+            support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
             assert_eq!(env.state(), before, "rejected reset must not mutate state");
 
             let mut expected = <$env>::new(<$config>::default().with_seed(7)).unwrap();
@@ -133,18 +135,18 @@ fn erased_discrete_reset_with_matches_concrete_variants() {
         let expected = match env_id {
             CART_POLE_ID => {
                 let mut env = CartPoleEnv::new(CartPoleConfig::default().with_seed(7)).unwrap();
-                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }
             MOUNTAIN_CAR_ID => {
                 let mut env =
                     MountainCarEnv::new(MountainCarConfig::default().with_seed(7)).unwrap();
-                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }
             ACROBOT_ID => {
                 let mut env = AcrobotEnv::new(AcrobotConfig::default().with_seed(7)).unwrap();
-                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }
             _ => unreachable!("unexpected discrete environment {env_id}"),
@@ -153,7 +155,7 @@ fn erased_discrete_reset_with_matches_concrete_variants() {
         let mut erased = catalog
             .make_discrete(NativeEnvConfig::new(env_id).with_seed(7))
             .unwrap();
-        assert_reset_info_rejected(erased.reset_with(reset_info_options()));
+        support::assert_reset_info_rejected(erased.reset_with(support::reset_info_options()));
         let actual = erased.reset_with(options.clone()).unwrap().observation;
         assert_eq!(actual, expected, "reset parity failed for {env_id}");
     }
@@ -168,7 +170,7 @@ fn erased_continuous_reset_with_matches_concrete_variants() {
         let expected = match env_id {
             PENDULUM_ID => {
                 let mut env = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
-                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }
             MOUNTAIN_CAR_CONTINUOUS_ID => {
@@ -176,12 +178,12 @@ fn erased_continuous_reset_with_matches_concrete_variants() {
                     MountainCarContinuousConfig::default().with_seed(7),
                 )
                 .unwrap();
-                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }
             POINT_MASS_ID => {
                 let mut env = PointMassEnv::new(PointMassConfig::default().with_seed(7)).unwrap();
-                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }
             _ => unreachable!("unexpected continuous environment {env_id}"),
@@ -190,7 +192,7 @@ fn erased_continuous_reset_with_matches_concrete_variants() {
         let mut erased = catalog
             .make_continuous(NativeEnvConfig::new(env_id).with_seed(7))
             .unwrap();
-        assert_reset_info_rejected(erased.reset_with(reset_info_options()));
+        support::assert_reset_info_rejected(erased.reset_with(support::reset_info_options()));
         let actual = erased.reset_with(options.clone()).unwrap().observation;
         assert_eq!(actual, expected, "reset parity failed for {env_id}");
     }
@@ -274,26 +276,26 @@ fn bundled_envs_pass_the_factory_determinism_and_reseed_probes() {
     }
     for seed in [0, 123] {
         for report in [
-            check_env_with_factory(
+            gymnasium_core::check_env_with_factory(
                 || CartPoleEnv::new(CartPoleConfig::default().with_seed(7)).map(EnvExt::checked),
                 strict(seed),
             ),
-            check_env_with_factory(
+            gymnasium_core::check_env_with_factory(
                 || {
                     MountainCarEnv::new(MountainCarConfig::default().with_seed(7))
                         .map(EnvExt::checked)
                 },
                 strict(seed),
             ),
-            check_env_with_factory(
+            gymnasium_core::check_env_with_factory(
                 || AcrobotEnv::new(AcrobotConfig::default().with_seed(7)).map(EnvExt::checked),
                 strict(seed),
             ),
-            check_env_with_factory(
+            gymnasium_core::check_env_with_factory(
                 || PendulumEnv::new(PendulumConfig::default().with_seed(7)).map(EnvExt::checked),
                 strict(seed),
             ),
-            check_env_with_factory(
+            gymnasium_core::check_env_with_factory(
                 || {
                     MountainCarContinuousEnv::new(
                         MountainCarContinuousConfig::default().with_seed(7),
@@ -302,12 +304,13 @@ fn bundled_envs_pass_the_factory_determinism_and_reseed_probes() {
                 },
                 strict(seed),
             ),
-            check_env_with_factory(
+            gymnasium_core::check_env_with_factory(
                 || PointMassEnv::new(PointMassConfig::default().with_seed(7)).map(EnvExt::checked),
                 strict(seed),
             ),
         ] {
-            assert!(report.unwrap().is_ok());
+            let report = report.expect("factory checker returns a report");
+            assert!(report.is_ok(), "{report:?}");
         }
 
         for mode in [
@@ -315,7 +318,7 @@ fn bundled_envs_pass_the_factory_determinism_and_reseed_probes() {
             VectorAutoResetMode::SameStep,
             VectorAutoResetMode::Disabled,
         ] {
-            let report = check_vector_env_with_factory(
+            let report = gymnasium_core::check_vector_env_with_factory(
                 || {
                     let envs = (0..3)
                         .map(|index| CartPoleEnv::new(CartPoleConfig::default().with_seed(index)))
@@ -324,7 +327,8 @@ fn bundled_envs_pass_the_factory_determinism_and_reseed_probes() {
                 },
                 strict(seed),
             );
-            assert!(report.unwrap().is_ok(), "{mode:?}");
+            let report = report.expect("vector factory checker returns a report");
+            assert!(report.is_ok(), "{mode:?}: {report:?}");
         }
     }
 }

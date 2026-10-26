@@ -17,7 +17,7 @@ use gymnasium::TrajectoryWriter;
 use gymnasium::envs::NativeRolloutChunking;
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-use crate::formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines};
+use crate::formatting;
 use crate::{CliError, CliResult};
 
 #[derive(Clone, Debug)]
@@ -25,8 +25,8 @@ use crate::{CliError, CliResult};
     not(all(feature = "envs", feature = "dataset")),
     allow(dead_code, reason = "only native recording uses this request")
 )]
-pub(super) struct RecordRolloutRequest<'a> {
-    pub(super) env_id: &'a str,
+pub(super) struct RecordRolloutRequest<'request> {
+    pub(super) env_id: &'request str,
     pub(super) steps: u64,
     pub(super) seed: u64,
     pub(super) render_mode: RenderMode,
@@ -35,11 +35,11 @@ pub(super) struct RecordRolloutRequest<'a> {
     pub(super) chunk_episodes: usize,
     pub(super) max_active_episode_transitions: usize,
     pub(super) max_active_episode_bytes: usize,
-    pub(super) record_path: Option<&'a Path>,
-    pub(super) arrow_path: Option<&'a Path>,
+    pub(super) record_path: Option<&'request Path>,
+    pub(super) arrow_path: Option<&'request Path>,
     /// Construction-time parameter overrides, unresolved: the schema that gives them meaning
     /// belongs to the environment this request names.
-    pub(super) params: &'a [crate::params::ParamAssignment],
+    pub(super) params: &'request [crate::params::ParamAssignment],
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
@@ -128,9 +128,12 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     let continuous = catalog.descriptor(request.env_id)?.action_kind()
         == gymnasium::envs::NativeActionKind::Continuous;
 
-    outln!("env_id: {}", escape_terminal_text(&canonical_id));
+    outln!(
+        "env_id: {}",
+        formatting::escape_terminal_text(&canonical_id)
+    );
     if !param_tag.is_empty() {
-        outln!("params: {}", escape_terminal_text(&param_tag));
+        outln!("params: {}", formatting::escape_terminal_text(&param_tag));
     }
     if request.num_envs > 1 {
         outln!("num_envs: {}", request.num_envs);
@@ -291,7 +294,7 @@ where
     if !step.render_text().is_empty() {
         outln!(
             "{}",
-            escape_terminal_text_preserving_newlines(step.render_text())
+            formatting::escape_terminal_text_preserving_newlines(step.render_text())
         );
     }
     Ok(())
@@ -320,7 +323,10 @@ where
     );
     for text in step.render_texts() {
         if !text.is_empty() {
-            outln!("{}", escape_terminal_text_preserving_newlines(text));
+            outln!(
+                "{}",
+                formatting::escape_terminal_text_preserving_newlines(text)
+            );
         }
     }
     Ok(())
@@ -339,7 +345,7 @@ fn print_scalar_reset(
     if !reset_render_text.is_empty() {
         outln!(
             "{}",
-            escape_terminal_text_preserving_newlines(reset_render_text)
+            formatting::escape_terminal_text_preserving_newlines(reset_render_text)
         );
     }
     Ok(())
@@ -357,7 +363,10 @@ fn print_vector_reset(
     outln!("reset: {}", summarize_tensor_record(reset_observations));
     for text in reset_render_texts {
         if !text.is_empty() {
-            outln!("{}", escape_terminal_text_preserving_newlines(text));
+            outln!(
+                "{}",
+                formatting::escape_terminal_text_preserving_newlines(text)
+            );
         }
     }
     Ok(())
@@ -505,11 +514,14 @@ fn print_published_outputs(record_path: Option<&Path>, arrow_path: Option<&Path>
     if let Some(path) = record_path {
         outln!(
             "recorded: {}",
-            escape_terminal_text(&path.to_string_lossy())
+            formatting::escape_terminal_text(&path.to_string_lossy())
         );
     }
     if let Some(path) = arrow_path {
-        outln!("arrow: {}", escape_terminal_text(&path.to_string_lossy()));
+        outln!(
+            "arrow: {}",
+            formatting::escape_terminal_text(&path.to_string_lossy())
+        );
     }
 }
 
@@ -789,7 +801,7 @@ mod tests {
     fn test_path(label: &str) -> PathBuf {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .expect("system clock must be after the Unix epoch")
             .as_nanos();
         std::env::temp_dir().join(format!(
             "gymnasium-cli-recording-{label}-{}-{timestamp}",
@@ -799,10 +811,13 @@ mod tests {
 
     fn temporary_outputs(destination: &Path) -> Vec<PathBuf> {
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = destination.file_name().unwrap().to_string_lossy();
+        let file_name = destination
+            .file_name()
+            .expect("test output path must have a file name")
+            .to_string_lossy();
         let prefix = format!(".{file_name}.gymnasium-rs-");
         fs::read_dir(parent)
-            .unwrap()
+            .expect("test output directory must be readable")
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| {
@@ -821,15 +836,18 @@ mod tests {
         let mut writer = StreamingOutputWriter::Both {
             jsonl_path: jsonl_path.clone(),
             arrow_path: arrow_path.clone(),
-            jsonl: gymnasium::JsonlTrajectoryWriter::create(&jsonl_path).unwrap(),
+            jsonl: gymnasium::JsonlTrajectoryWriter::create(&jsonl_path)
+                .expect("JSONL writer must create the test output"),
             arrow: DelayedArrowWriter::new(
                 &arrow_path,
                 gymnasium::DatasetMetadata::new("test", "rs/test"),
             ),
         };
 
-        writer.write_batch(&batch).unwrap();
-        fs::write(&arrow_path, b"replacement").unwrap();
+        writer
+            .write_batch(&batch)
+            .expect("test batch must be written before Arrow finish fails");
+        fs::write(&arrow_path, b"replacement").expect("replacement Arrow file must be written");
         let error = TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap_err();
 
         match &error {
@@ -844,11 +862,14 @@ mod tests {
             other => panic!("expected structured publication error, got {other:?}"),
         }
         assert!(jsonl_path.exists());
-        assert_eq!(fs::read(&arrow_path).unwrap(), b"replacement");
+        assert_eq!(
+            fs::read(&arrow_path).expect("replacement Arrow file must be readable"),
+            b"replacement"
+        );
         assert!(!error.to_string().contains("published paths: []"));
 
-        fs::remove_file(jsonl_path).unwrap();
-        fs::remove_file(arrow_path).unwrap();
+        fs::remove_file(jsonl_path).expect("published JSONL test file must be removable");
+        fs::remove_file(arrow_path).expect("replacement Arrow test file must be removable");
     }
 
     #[test]
@@ -861,7 +882,8 @@ mod tests {
         let mut writer = StreamingOutputWriter::Both {
             jsonl_path: jsonl_path.clone(),
             arrow_path: arrow_path.clone(),
-            jsonl: gymnasium::JsonlTrajectoryWriter::create(&jsonl_path).unwrap(),
+            jsonl: gymnasium::JsonlTrajectoryWriter::create(&jsonl_path)
+                .expect("JSONL writer must create the test output"),
             arrow: DelayedArrowWriter::new(
                 &arrow_path,
                 gymnasium::DatasetMetadata::new("test", "rs/test"),
@@ -924,7 +946,7 @@ mod tests {
             "reset": {"observation": {"shape": [1], "values": [0.0]}, "info": {"values": {}}},
             "transitions": transitions,
         }))
-        .unwrap()
+        .expect("test episode fixture must deserialize")
     }
 
     #[test]
@@ -947,7 +969,7 @@ mod tests {
             gymnasium::DatasetMetadata::new("test", "rs/test"),
             recording_writer_limits(gymnasium::DatasetLimits::DEFAULT_MAX_TRANSITIONS_PER_EPISODE),
         )
-        .unwrap();
+        .expect("default-budget JSONL writer must be created");
         let error = writer.write_batch(&batch).unwrap_err();
         assert!(
             error.to_string().contains("transitions"),
@@ -963,18 +985,28 @@ mod tests {
             gymnasium::DatasetMetadata::new("test", "rs/test"),
             recording_writer_limits(transitions),
         )
-        .unwrap();
-        writer.write_batch(&batch).unwrap();
-        writer.finish().unwrap();
+        .expect("widened-budget JSONL writer must be created");
+        writer
+            .write_batch(&batch)
+            .expect("widened-budget test batch must be written");
+        writer.finish().expect("widened-budget writer must finish");
         let mut reader = gymnasium::JsonlTrajectoryReader::open_with_limits(
             &widened_path,
             gymnasium::DatasetLimits::default().with_max_transitions_per_episode(transitions),
         )
-        .unwrap();
-        let read = reader.next_batch::<f32, usize, f32>().unwrap().unwrap();
+        .expect("widened-budget JSONL reader must open");
+        let read = reader
+            .next_batch::<f32, usize, f32>()
+            .expect("widened-budget reader must read the first batch")
+            .expect("widened-budget recording must contain the written batch");
         assert_eq!(read.len(), 1);
-        assert!(reader.next_batch::<f32, usize, f32>().unwrap().is_none());
-        fs::remove_file(widened_path).unwrap();
+        assert!(
+            reader
+                .next_batch::<f32, usize, f32>()
+                .expect("widened-budget reader must reach end of file")
+                .is_none()
+        );
+        fs::remove_file(widened_path).expect("widened-budget test file must be removable");
     }
 
     #[test]
@@ -1015,22 +1047,26 @@ mod tests {
         let mut writer = StreamingOutputWriter::Both {
             jsonl_path: jsonl_path.clone(),
             arrow_path: arrow_path.clone(),
-            jsonl: gymnasium::JsonlTrajectoryWriter::create(&jsonl_path).unwrap(),
+            jsonl: gymnasium::JsonlTrajectoryWriter::create(&jsonl_path)
+                .expect("JSONL writer must create the test output"),
             arrow: DelayedArrowWriter::new(
                 &arrow_path,
                 gymnasium::DatasetMetadata::new("test", "rs/test"),
             ),
         };
 
-        writer.write_batch(&batch).unwrap();
+        writer
+            .write_batch(&batch)
+            .expect("test batch must be written before finish publishes outputs");
         assert!(!jsonl_path.exists());
         assert!(!arrow_path.exists());
-        TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap();
+        TrajectoryWriter::<f32, usize, f32>::finish(&mut writer)
+            .expect("both test outputs must publish after finish");
 
         assert!(jsonl_path.is_file());
         assert!(arrow_path.is_file());
-        fs::remove_file(jsonl_path).unwrap();
-        fs::remove_file(arrow_path).unwrap();
+        fs::remove_file(jsonl_path).expect("published JSONL test file must be removable");
+        fs::remove_file(arrow_path).expect("published Arrow test file must be removable");
     }
 
     #[test]

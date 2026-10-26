@@ -1,19 +1,20 @@
 //! `check_vector_env` acceptance plus the `VectorResetReturn`/`VectorStepReturn` validator: malformed lengths, payloads, shapes, and per-autoreset-mode mask rules.
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace, Space, SpaceCheck, SpaceSampleUniform};
 use gymnasium_core::{
     BatchSpace, CheckOptions, EnvCheckMode, GymnasiumError, GymnasiumResult, RenderOutput,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
     check_vector_env,
-    space::{BoxSpace, DiscreteSpace, Space, SpaceCheck, SpaceSampleUniform},
 };
 use ndarray::{Array, IxDyn};
+use rand::rngs::StdRng;
 use std::cell::Cell;
 
-use crate::{Act, NativeCounterVectorEnv, Obs, actions, sync_env};
+use crate::{Act, NativeCounterVectorEnv, Obs};
 
 #[test]
 fn check_vector_env_accepts_sync_and_native_implementations() {
-    let mut sync = sync_env(10, VectorAutoResetMode::NextStep);
+    let mut sync = crate::sync_env(10, VectorAutoResetMode::NextStep);
     let sync_report = check_vector_env(&mut sync, CheckOptions::strict().with_seed(13)).unwrap();
     assert!(sync_report.is_ok());
 
@@ -25,58 +26,58 @@ fn check_vector_env_accepts_sync_and_native_implementations() {
 
 #[test]
 fn vector_return_validator_rejects_malformed_lengths_payloads_and_shapes() {
-    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env(10, VectorAutoResetMode::Disabled);
     let mut reset = env.reset(VectorResetOptions::new()).unwrap();
     reset.reset_mask = vec![false, false];
     reset.validate_for(&env).unwrap();
     reset.observations = Array::from_shape_vec(IxDyn(&[1, 2]), vec![0.0, 0.0]).unwrap();
     assert!(reset.validate_for(&env).is_err());
 
-    let mut step = env.step(actions(&[0, 1])).unwrap();
+    let mut step = env.step(crate::actions(&[0, 1])).unwrap();
     step.rewards.pop();
     assert!(step.validate_for(&env).is_err());
 
-    let mut step = env.step(actions(&[0, 1])).unwrap();
+    let mut step = env.step(crate::actions(&[0, 1])).unwrap();
     step.final_observations = Some(step.observations.clone());
     assert!(step.validate_for(&env).is_err());
 
-    let mut step = env.step(actions(&[0, 1])).unwrap();
+    let mut step = env.step(crate::actions(&[0, 1])).unwrap();
     step.observations = Array::from_shape_vec(IxDyn(&[1, 2]), vec![0.0, 0.0]).unwrap();
     assert!(step.validate_for(&env).is_err());
 
-    let mut same_step = sync_env(1, VectorAutoResetMode::SameStep);
+    let mut same_step = crate::sync_env(1, VectorAutoResetMode::SameStep);
     same_step.reset(VectorResetOptions::new()).unwrap();
-    let mut terminal = same_step.step(actions(&[0, 1])).unwrap();
+    let mut terminal = same_step.step(crate::actions(&[0, 1])).unwrap();
     terminal.final_observations = None;
     assert!(terminal.validate_for(&same_step).is_err());
 }
 
 #[test]
 fn vector_return_validator_enforces_each_autoreset_mode() {
-    let mut disabled = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut disabled = crate::sync_env(10, VectorAutoResetMode::Disabled);
     disabled.reset(VectorResetOptions::new()).unwrap();
-    let mut disabled_step = disabled.step(actions(&[0, 1])).unwrap();
+    let mut disabled_step = disabled.step(crate::actions(&[0, 1])).unwrap();
     disabled_step.auto_reset_mask[0] = true;
     assert!(disabled_step.validate_for(&disabled).is_err());
 
-    let mut next_step = sync_env(1, VectorAutoResetMode::NextStep);
+    let mut next_step = crate::sync_env(1, VectorAutoResetMode::NextStep);
     next_step.reset(VectorResetOptions::new()).unwrap();
-    let mut next_terminal = next_step.step(actions(&[0, 1])).unwrap();
+    let mut next_terminal = next_step.step(crate::actions(&[0, 1])).unwrap();
     next_terminal.auto_reset_mask[0] = true;
     assert!(next_terminal.validate_for(&next_step).is_err());
 
-    let mut same_step = sync_env(1, VectorAutoResetMode::SameStep);
+    let mut same_step = crate::sync_env(1, VectorAutoResetMode::SameStep);
     same_step.reset(VectorResetOptions::new()).unwrap();
-    let mut same_terminal = same_step.step(actions(&[0, 1])).unwrap();
+    let mut same_terminal = same_step.step(crate::actions(&[0, 1])).unwrap();
     same_terminal.auto_reset_mask[0] = false;
     assert!(same_terminal.validate_for(&same_step).is_err());
 }
 
 #[test]
 fn worker_steps_rejects_oversized_expected_width_before_reserving() {
-    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env(10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
-    let step = env.step(actions(&[0, 1])).unwrap();
+    let step = env.step(crate::actions(&[0, 1])).unwrap();
 
     let error = step
         .worker_steps(usize::MAX)
@@ -158,9 +159,9 @@ impl Space<usize, Act> for TestActionSpace {
 }
 
 impl SpaceSampleUniform<usize, Act> for TestActionSpace {
-    fn sample(&self, rng: &mut rand::rngs::StdRng) -> GymnasiumResult<Act> {
+    fn sample(&self, rng: &mut StdRng) -> GymnasiumResult<Act> {
         if self.invalid_samples {
-            Ok(actions(&[99, 99]))
+            Ok(crate::actions(&[99, 99]))
         } else {
             self.inner.sample(rng)
         }
@@ -345,7 +346,7 @@ fn checker_uses_complete_step_validation_before_rendering() {
     ] {
         let mut producer = FaultVector::new(fault, mode, terminal_at);
         producer.reset(VectorResetOptions::new()).unwrap();
-        let step = producer.step(actions(&[0, 1])).unwrap();
+        let step = producer.step(crate::actions(&[0, 1])).unwrap();
         let expected_error = step.validate_for(&producer).unwrap_err().to_string();
 
         let mut env = FaultVector::new(fault, mode, terminal_at);

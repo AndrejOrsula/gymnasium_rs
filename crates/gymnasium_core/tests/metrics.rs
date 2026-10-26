@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gymnasium_core::metrics::{
     EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MAX_EPISODE_METRIC_ACCUMULATORS,
@@ -7,8 +7,39 @@ use gymnasium_core::metrics::{
 };
 use gymnasium_core::{Info, InfoValue};
 
+#[test]
+fn info_hash_map_construction_and_borrowed_iteration_preserve_key_order() {
+    let entries = [
+        ("zeta".to_owned(), InfoValue::U64(3)),
+        ("alpha".to_owned(), InfoValue::U64(1)),
+        ("middle".to_owned(), InfoValue::U64(2)),
+    ];
+    let unordered = HashMap::from(entries.clone());
+    let info = Info::from_hash_map(unordered.clone());
+
+    assert_eq!(Info::from(unordered), info);
+    let canonical = info.into_inner();
+    assert_eq!(
+        canonical.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["alpha", "middle", "zeta"]
+    );
+
+    let info = Info::from_iter(entries);
+    let borrowed = (&info).into_iter().collect::<Vec<_>>();
+    assert_eq!(borrowed, info.iter().collect::<Vec<_>>());
+    assert_eq!(
+        borrowed
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha", "middle", "zeta"]
+    );
+    assert_eq!(info.get("middle"), Some(&InfoValue::U64(2)));
+    assert_eq!(info.iter().count(), 3);
+}
+
 fn reward(name: &str, reduction: MetricReduction) -> EpisodeMetric {
-    EpisodeMetric::new(name, MetricSource::Reward, reduction).unwrap()
+    EpisodeMetric::new(name, MetricSource::Reward, reduction).expect("valid reward metric")
 }
 
 fn from_info(
@@ -104,7 +135,10 @@ fn episode_metric_mean_rounds_subnormal_averages_after_combining_samples() {
                 .unwrap();
         }
         assert_eq!(
-            metrics.summary().values()[0].value().unwrap().to_bits(),
+            metrics.summary().values()[0]
+                .value()
+                .expect("mean metric value is present")
+                .to_bits(),
             expected.to_bits()
         );
     }

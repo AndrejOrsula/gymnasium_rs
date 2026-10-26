@@ -4,15 +4,14 @@
 //! direct buffer read for exact native `int64`/`float32` NumPy batches the
 //! generic walk would accept unchanged), and batched action tensor assembly.
 
+use gymnasium::envs::classic_control::{ContinuousAction, DiscreteAction};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyInt, PyList, PyTuple};
 
-use super::{
-    error::gymnasium_error_to_py,
-    limits::{ListOrTuple, PythonConversionBudget, PythonConversionLimits, convert_tolist},
-    numpy::is_exact_numpy_array,
-};
+use super::error;
+use super::limits::{self, ListOrTuple, PythonConversionBudget, PythonConversionLimits};
+use super::numpy;
 
 #[cfg(feature = "envs")]
 pub(crate) fn discrete_action_from_py(action: &Bound<'_, PyAny>) -> PyResult<usize> {
@@ -52,7 +51,7 @@ fn discrete_action_from_py_with_budget(
     }
 
     if action.hasattr("tolist")? {
-        return convert_tolist(
+        return limits::convert_tolist(
             action,
             "discrete action",
             budget,
@@ -77,10 +76,11 @@ fn discrete_action_from_py_with_budget(
 pub(crate) fn batched_discrete_actions(
     actions: Vec<usize>,
     num_envs: usize,
-) -> PyResult<gymnasium::envs::classic_control::DiscreteAction> {
+) -> PyResult<DiscreteAction> {
     let budget = PythonConversionBudget::default();
     budget.validate_shape(&[num_envs, 1], "vector discrete action")?;
-    gymnasium::TensorLike::from_shape_vec(&[num_envs, 1], actions).map_err(gymnasium_error_to_py)
+    gymnasium::TensorLike::from_shape_vec(&[num_envs, 1], actions)
+        .map_err(error::gymnasium_error_to_py)
 }
 
 #[cfg(feature = "envs")]
@@ -114,7 +114,7 @@ pub(crate) fn discrete_actions_from_py(
     }
 
     if actions.hasattr("tolist")? {
-        return convert_tolist(
+        return limits::convert_tolist(
             actions,
             "vector discrete action",
             &mut budget,
@@ -154,7 +154,7 @@ fn native_numpy_buffer<T: pyo3::buffer::Element>(
 ) -> Option<(Vec<usize>, Vec<T>)> {
     if actions.is_instance_of::<PyList>()
         || actions.is_instance_of::<PyTuple>()
-        || !is_exact_numpy_array(actions)
+        || !numpy::is_exact_numpy_array(actions)
     {
         return None;
     }
@@ -205,14 +205,15 @@ fn discrete_actions_from_sequence<'py>(
         )));
     }
     budget.charge_elements(len, "vector discrete action")?;
-    (0..num_envs)
-        .map(|index| {
-            let item = get_item(index)?;
-            discrete_action_from_py_with_budget(&item, budget).map_err(|err| {
-                PyValueError::new_err(format!("Invalid vector action at index {index}: {err}"))
-            })
-        })
-        .collect()
+    let mut actions = Vec::with_capacity(num_envs);
+    for index in 0..num_envs {
+        let item = get_item(index)?;
+        let action = discrete_action_from_py_with_budget(&item, budget).map_err(|err| {
+            PyValueError::new_err(format!("Invalid vector action at index {index}: {err}"))
+        })?;
+        actions.push(action);
+    }
+    Ok(actions)
 }
 
 #[cfg(feature = "envs")]
@@ -255,10 +256,10 @@ pub(crate) fn batched_continuous_actions(
     actions: Vec<f32>,
     num_envs: usize,
     action_shape: &[usize],
-) -> PyResult<gymnasium::envs::classic_control::ContinuousAction> {
+) -> PyResult<ContinuousAction> {
     let shape = batched_action_shape(num_envs, action_shape);
     PythonConversionBudget::default().validate_shape(&shape, "vector continuous action")?;
-    gymnasium::TensorLike::from_shape_vec(&shape, actions).map_err(gymnasium_error_to_py)
+    gymnasium::TensorLike::from_shape_vec(&shape, actions).map_err(error::gymnasium_error_to_py)
 }
 
 #[cfg(feature = "envs")]
@@ -389,7 +390,7 @@ fn flatten_continuous_action(
     // one-element array directly to a scalar but emits a deprecation warning and
     // will reject it in a future release.
     if action.hasattr("tolist")? {
-        return convert_tolist(
+        return limits::convert_tolist(
             action,
             "continuous action",
             budget,
@@ -457,7 +458,9 @@ mod tests {
             use pyo3::ffi::c_str;
 
             let self_cycle = PyList::empty(py);
-            self_cycle.append(self_cycle.as_any()).unwrap();
+            self_cycle
+                .append(self_cycle.as_any())
+                .expect("append the cyclic Python list entry");
             let error = continuous_action_from_py(self_cycle.as_any(), &[1])
                 .expect_err("self-cycle action must be rejected");
             assert!(error.to_string().contains("cyclic"), "{error}");
@@ -470,7 +473,7 @@ mod tests {
                     None,
                     None,
                 )
-                .unwrap();
+                .expect("evaluate the Python conversion fixture");
             let error = continuous_action_from_py(&nested, &[1])
                 .expect_err("excessive action depth must be rejected");
             assert!(error.to_string().contains("depth"), "{error}");
@@ -494,19 +497,27 @@ mod tests {
                     None,
                     None,
                 )
-                .unwrap();
+                .expect("evaluate the Python conversion fixture");
             let error = continuous_action_from_py(&object, &[1])
                 .expect_err("huge declared action shape must be rejected");
             assert!(error.to_string().contains("budget"), "{error}");
             assert_eq!(
-                object.getattr("calls").unwrap().extract::<usize>().unwrap(),
+                object
+                    .getattr("calls")
+                    .expect("read the Python tolist call count")
+                    .extract::<usize>()
+                    .expect("extract the Python tolist call count"),
                 0
             );
 
-            let child = PyList::new(py, [0.5_f32]).unwrap();
+            let child = PyList::new(py, [0.5_f32]).expect("construct the child Python list");
             let outer = PyList::empty(py);
-            outer.append(child.as_any()).unwrap();
-            outer.append(child.as_any()).unwrap();
+            outer
+                .append(child.as_any())
+                .expect("append the first repeated child");
+            outer
+                .append(child.as_any())
+                .expect("append the second repeated child");
             let values = continuous_actions_from_py(outer.as_any(), 2, &[1])
                 .expect("shared action subobjects are valid");
             assert_eq!(values, vec![0.5, 0.5]);
@@ -516,7 +527,13 @@ mod tests {
     /// Evaluates `expression` with NumPy imported as `np`.
     fn numpy_value<'py>(py: Python<'py>, expression: &str) -> Bound<'py, PyAny> {
         let locals = pyo3::types::PyDict::new(py);
-        locals.set_item("np", py.import("numpy").unwrap()).unwrap();
+        locals
+            .set_item(
+                "np",
+                py.import("numpy")
+                    .expect("import NumPy for the conversion fixture"),
+            )
+            .expect("bind NumPy in the Python fixture");
         locals
             .set_item(
                 "Sub",
@@ -525,11 +542,12 @@ mod tests {
                     None,
                     None,
                 )
-                .unwrap(),
+                .expect("evaluate the NumPy array expression"),
             )
-            .unwrap();
-        let code = std::ffi::CString::new(expression).unwrap();
-        py.eval(&code, None, Some(&locals)).unwrap()
+            .expect("evaluate the NumPy array expression");
+        let code = std::ffi::CString::new(expression).expect("build the Python expression string");
+        py.eval(&code, None, Some(&locals))
+            .expect("evaluate the Python expression")
     }
 
     #[test]

@@ -26,9 +26,7 @@ mod wgpu {
     /// Host-helper device admission against a second device selector. CubeCL CPU has exactly one
     /// device, so these cases are not observable there.
     mod external_host_helpers_device {
-        use super::suite::external_host_helpers::{
-            Continuous, Pixel, assert_metadata_error, lease,
-        };
+        use super::suite::external_host_helpers::{self, Continuous, Pixel};
         use cubecl::wgpu::WgpuDevice;
         use gymnasium_core::DeviceDType;
         use gymnasium_envs::{ResidentContinuousEnv, ResidentPixelEnv};
@@ -40,9 +38,9 @@ mod wgpu {
                 0,
                 WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::DiscreteGpu(usize::MAX)),
             )
-            .unwrap();
-            env.0.output = Some(lease(vec![2, 2], DeviceDType::F32));
-            assert_metadata_error(env.lane_observations(), "device");
+            .expect("construct continuous test environment");
+            env.0.output = Some(external_host_helpers::lease(vec![2, 2], DeviceDType::F32));
+            external_host_helpers::assert_metadata_error(env.lane_observations(), "device");
         }
         #[test]
         fn pixel_host_readback_rejects_other_device() {
@@ -51,9 +49,12 @@ mod wgpu {
                 0,
                 WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::DiscreteGpu(usize::MAX)),
             )
-            .unwrap();
-            env.0.output = Some(lease(vec![2, 1, 1, 2], DeviceDType::F32));
-            assert_metadata_error(env.render_frames(), "device");
+            .expect("construct pixel test environment");
+            env.0.output = Some(external_host_helpers::lease(
+                vec![2, 1, 1, 2],
+                DeviceDType::F32,
+            ));
+            external_host_helpers::assert_metadata_error(env.render_frames(), "device");
         }
     }
 }

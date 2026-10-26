@@ -25,7 +25,9 @@
 //! limit; kernels tile across a `CubeCount` grid, and provider memory limits still apply.
 
 use cubecl::prelude::*;
-use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
+use gymnasium_core::{
+    CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
+};
 
 use super::mountain_car_continuous_params as param_layout;
 use super::mountain_car_continuous_params::{
@@ -34,7 +36,7 @@ use super::mountain_car_continuous_params::{
 
 /// MountainCarContinuous's per-lane scene: the hill, the car, and the lane's own goal position.
 impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentMountainCarContinuous<R> {
-    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let observations = <Self as ResidentContinuousEnv<R>>::lane_observations(self)?;
         family::lane_scenes(
             &self.core,
@@ -296,6 +298,7 @@ impl<R: CubeClBackend> ResidentMountainCarContinuous<R> {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use = "retain the resident environment for subsequent operations"]
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed).unwrap_or_else(|error| {
             panic!("invalid resident MountainCarContinuous configuration: {error}")
@@ -353,6 +356,7 @@ impl<R: CubeClBackend> ResidentMountainCarContinuous<R> {
     }
 
     /// device selector used by this environment.
+    #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
@@ -450,7 +454,8 @@ impl<R: CubeClBackend> ResidentMountainCarContinuous<R> {
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
-    pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
+    #[must_use]
+    pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
     }
 

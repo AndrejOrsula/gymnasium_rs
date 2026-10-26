@@ -1,20 +1,19 @@
 use super::TrajectoryBatch;
 use crate::{GymnasiumError, GymnasiumResult};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{BufWriter, Write},
-    path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-use std::os::unix::{
-    ffi::OsStrExt,
-    fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-};
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(windows)]
-use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -229,6 +228,8 @@ fn replace_destination(temporary: &Path, destination: &Path) -> std::io::Result<
 
         let temporary = windows_wide_path(temporary)?;
         let destination = windows_wide_path(destination)?;
+        // `std::fs::rename` retries ACCESS_DENIED with a POSIX-semantics handle rename, which can
+        // replace read-only targets and change this publisher's one-shot failure behavior.
         // SAFETY: both vectors are owned, NUL-terminated UTF-16 paths and
         // remain alive for the duration of the synchronous API call.
         let replaced = unsafe {
@@ -465,6 +466,8 @@ impl PathIdentity {
 }
 
 #[cfg(windows)]
+// Windows path identity is ordinal and case-insensitive; `Path` equality does
+// not provide those comparison semantics.
 fn windows_paths_same_target(left: &Path, right: &Path) -> bool {
     use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 
@@ -489,6 +492,8 @@ fn windows_paths_same_target(left: &Path, right: &Path) -> bool {
 }
 
 #[cfg(windows)]
+// Windows filename identity is ordinal and case-insensitive; `Path` equality
+// does not provide those comparison semantics.
 fn missing_names_same_target(left: &[u16], right: &[u16]) -> bool {
     use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 
@@ -510,7 +515,7 @@ fn missing_names_same_target(left: &[u8], right: &[u8]) -> bool {
 }
 
 #[cfg(all(not(unix), not(windows)))]
-fn missing_names_same_target(left: &PathBuf, right: &PathBuf) -> bool {
+fn missing_names_same_target(left: &Path, right: &Path) -> bool {
     left == right
 }
 
@@ -635,6 +640,7 @@ fn windows_file_identity(path: &Path) -> GymnasiumResult<(u32, u64)> {
     let file = File::open(path).map_err(|error| {
         not_published_error("open existing dataset destination for identity", error)
     })?;
+    // The safe Windows MetadataExt volume and file-index accessors are unstable at MSRV 1.95.
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is valid for the lifetime of `file`, and the output
     // points to an initialized structure owned by this function.
@@ -937,6 +943,7 @@ impl<T> Transaction<T> {
         }
     }
 
+    #[must_use]
     pub(crate) const fn is_transactional(&self) -> bool {
         self.publisher.is_some()
     }
@@ -1092,13 +1099,13 @@ mod tests {
             return;
         }
 
-        let status = Command::new(std::env::current_exe().unwrap())
+        let status = Command::new(std::env::current_exe().expect("locate current test executable"))
             .arg("--exact")
             .arg(test_name)
             .arg("--nocapture")
             .env(CHILD_MARKER, "1")
             .status()
-            .unwrap();
+            .expect("run child test process");
         assert!(status.success(), "child test failed: {test_name}");
     }
 
@@ -1126,7 +1133,7 @@ mod tests {
         run_cwd_mutating_test(
             "dataset::writer::tests::relative_destination_is_pinned_before_current_directory_changes",
             || {
-                let original = std::env::current_dir().unwrap();
+                let original = std::env::current_dir().expect("read current directory before test");
                 let restore = CurrentDirGuard(original);
                 let root = std::env::temp_dir().join(format!(
                     "gymnasium-rs-writer-cwd-{}-{}",
@@ -1135,19 +1142,22 @@ mod tests {
                 ));
                 let first = root.join("first");
                 let second = root.join("second");
-                fs::create_dir_all(&first).unwrap();
-                fs::create_dir(&second).unwrap();
+                fs::create_dir_all(&first).expect("create first temporary output directory");
+                fs::create_dir(&second).expect("create second temporary output directory");
 
-                std::env::set_current_dir(&first).unwrap();
-                let (file, publisher) = AtomicFilePublisher::create("trajectory.jsonl").unwrap();
+                std::env::set_current_dir(&first)
+                    .expect("switch to first temporary output directory");
+                let (file, publisher) = AtomicFilePublisher::create("trajectory.jsonl")
+                    .expect("create relative dataset publisher");
                 drop(file);
-                std::env::set_current_dir(&second).unwrap();
-                publisher.publish().unwrap();
+                std::env::set_current_dir(&second)
+                    .expect("switch to second temporary output directory");
+                publisher.publish().expect("publish staged dataset file");
                 drop(restore);
 
                 assert!(first.join("trajectory.jsonl").is_file());
                 assert!(!second.join("trajectory.jsonl").exists());
-                fs::remove_dir_all(root).unwrap();
+                fs::remove_dir_all(root).expect("remove temporary output directories");
             },
         );
     }
@@ -1157,7 +1167,7 @@ mod tests {
         run_cwd_mutating_test(
             "dataset::writer::tests::relative_output_paths_share_one_current_directory_snapshot",
             || {
-                let original = std::env::current_dir().unwrap();
+                let original = std::env::current_dir().expect("read current directory before test");
                 let restore = CurrentDirGuard(original);
                 let root = std::env::temp_dir().join(format!(
                     "gymnasium-rs-writer-cwd-pair-{}-{}",
@@ -1166,16 +1176,18 @@ mod tests {
                 ));
                 let first = root.join("first");
                 let second = root.join("second");
-                fs::create_dir_all(&first).unwrap();
-                fs::create_dir(&second).unwrap();
+                fs::create_dir_all(&first).expect("create first temporary output directory");
+                fs::create_dir(&second).expect("create second temporary output directory");
 
-                std::env::set_current_dir(&first).unwrap();
+                std::env::set_current_dir(&first)
+                    .expect("switch to first temporary output directory");
                 let pinned = pin_output_paths(&[
                     Path::new("trajectory.jsonl"),
                     Path::new("trajectory.arrow"),
                 ])
-                .unwrap();
-                std::env::set_current_dir(&second).unwrap();
+                .expect("pin relative output paths");
+                std::env::set_current_dir(&second)
+                    .expect("switch to second temporary output directory");
 
                 assert_eq!(
                     pinned,
@@ -1185,7 +1197,7 @@ mod tests {
                     ]
                 );
                 drop(restore);
-                fs::remove_dir_all(root).unwrap();
+                fs::remove_dir_all(root).expect("remove temporary output directories");
             },
         );
     }
@@ -1197,36 +1209,58 @@ mod tests {
             std::process::id(),
             TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&parent).expect("create temporary publisher directory");
         let destination = parent.join("trajectory.jsonl");
         let publish = |contents: &[u8]| {
-            let (mut file, publisher) = AtomicFilePublisher::create(&destination).unwrap();
-            file.write_all(contents).unwrap();
+            let (mut file, publisher) =
+                AtomicFilePublisher::create(&destination).expect("create staged dataset file");
+            file.write_all(contents)
+                .expect("write staged dataset contents");
             drop(file);
-            publisher.publish().unwrap();
+            publisher.publish().expect("publish staged dataset file");
         };
-        let mode = || fs::metadata(&destination).unwrap().mode() & 0o777;
+        let mode = || {
+            fs::metadata(&destination)
+                .expect("read published dataset permissions")
+                .mode()
+                & 0o777
+        };
 
         publish(b"first");
         assert_eq!(mode(), 0o600);
-        fs::set_permissions(&destination, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o644))
+            .expect("set destination permissions to 0644");
         publish(b"second");
-        assert_eq!(fs::read(&destination).unwrap(), b"second");
+        assert_eq!(
+            fs::read(&destination).expect("read replaced dataset"),
+            b"second"
+        );
         assert_eq!(mode(), 0o644);
 
         // A read-only destination stays read-only and is still replaceable: the mode lands on
         // the already-open staging handle, not through a path reopen.
-        fs::set_permissions(&destination, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o444))
+            .expect("set destination permissions to 0444");
         publish(b"third");
-        assert_eq!(fs::read(&destination).unwrap(), b"third");
+        assert_eq!(
+            fs::read(&destination).expect("read replaced read-only dataset"),
+            b"third"
+        );
         assert_eq!(mode(), 0o444);
 
         // Only the permission bits are copied: a setuid destination does not hand its special
         // bits to replacement contents.
-        fs::set_permissions(&destination, fs::Permissions::from_mode(0o4755)).unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o4755))
+            .expect("set destination permissions to 04755");
         publish(b"fourth");
-        assert_eq!(fs::metadata(&destination).unwrap().mode() & 0o7777, 0o755);
-        fs::remove_dir_all(parent).unwrap();
+        assert_eq!(
+            fs::metadata(&destination)
+                .expect("read published dataset mode")
+                .mode()
+                & 0o7777,
+            0o755
+        );
+        fs::remove_dir_all(parent).expect("remove temporary publisher directory");
     }
 
     #[test]
@@ -1236,10 +1270,12 @@ mod tests {
             std::process::id(),
             TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&parent).expect("create temporary publisher directory");
         let destination = parent.join("trajectory.jsonl");
-        let (mut file, mut publisher) = AtomicFilePublisher::create(&destination).unwrap();
-        file.write_all(b"published contents").unwrap();
+        let (mut file, mut publisher) =
+            AtomicFilePublisher::create(&destination).expect("create staged dataset file");
+        file.write_all(b"published contents")
+            .expect("write staged dataset contents");
         drop(file);
         publisher.fail_parent_sync = true;
 
@@ -1255,7 +1291,10 @@ mod tests {
             error.to_string().contains("durability is unknown"),
             "{error}"
         );
-        assert_eq!(fs::read(&destination).unwrap(), b"published contents");
-        fs::remove_dir_all(parent).unwrap();
+        assert_eq!(
+            fs::read(&destination).expect("read published dataset after sync failure"),
+            b"published contents"
+        );
+        fs::remove_dir_all(parent).expect("remove temporary publisher directory");
     }
 }

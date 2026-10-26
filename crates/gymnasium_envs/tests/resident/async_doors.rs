@@ -2,19 +2,17 @@
 
 use super::{Rt, foreign_device};
 use cubecl_runtime::runtime::Runtime;
-use std::{
-    fmt::Debug,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll, Wake, Waker},
-    thread,
-    time::{Duration, Instant},
-};
+use std::fmt::Debug;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use cubecl::prelude::*;
 use gymnasium_core::{
     CubeClBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
-    MutationDisposition,
+    MutationDisposition, Scene,
 };
 use gymnasium_envs::{
     DeviceStep, ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentDiscreteEnv,
@@ -35,15 +33,34 @@ type PointMass = ResidentPointMass<Rt>;
 fn new_discrete_async_parity<E: ResidentDiscreteEnv<Rt>>(label: &str) {
     let mut sync = E::new(3, 801);
     let mut asynchronous = E::new(3, 801);
-    sync.try_reset_device().unwrap();
-    asynchronous.try_reset_device().unwrap();
-    let expected = sync.step_device(u32_lease(&[0, 1, 2], vec![3])).unwrap();
+    sync.try_reset_device().expect("device reset must succeed");
+    asynchronous
+        .try_reset_device()
+        .expect("device reset must succeed");
+    let expected = sync
+        .step_device(u32_lease(&[0, 1, 2], vec![3]))
+        .expect("device step must succeed");
     let (actual, _) = drive(asynchronous.step_device_async(u32_lease(&[0, 1, 2], vec![3])));
-    assert_steps_equal(&expected, &actual.unwrap(), label);
-    let before = read_f32(asynchronous.obs_packed_buffer().unwrap());
+    assert_steps_equal(
+        &expected,
+        &actual.expect("step device async result must succeed"),
+        label,
+    );
+    let before = read_f32(
+        asynchronous
+            .obs_packed_buffer()
+            .expect("observation lease access must succeed"),
+    );
     let (invalid, _) = drive(asynchronous.step_device_async(u32_lease(&[0, 3, 2], vec![3])));
     assert!(invalid.is_err(), "{label}: invalid action must fail");
-    assert_eq!(before, read_f32(asynchronous.obs_packed_buffer().unwrap()));
+    assert_eq!(
+        before,
+        read_f32(
+            asynchronous
+                .obs_packed_buffer()
+                .expect("observation lease access must succeed")
+        )
+    );
 }
 
 /// MountainCar and Acrobot keep async parity and refusal on every enabled runtime.
@@ -235,7 +252,7 @@ fn cartpole_state(env: &CartPole) -> Vec<f32> {
     )
 }
 
-fn flappy_state(env: &Flappy) -> Vec<gymnasium_core::Scene> {
+fn flappy_state(env: &Flappy) -> Vec<Scene> {
     env.lane_scenes().expect("resident Flappy scene state")
 }
 
@@ -871,7 +888,7 @@ where
         saw_pending,
         "{label}: deterministic caller suspension did not yield Pending"
     );
-    result.expect("{label}: valid step after dropped future");
+    result.unwrap_or_else(|error| panic!("{label}: valid step after dropped future: {error:?}"));
 }
 
 fn drop_before_poll_continuous<E: ResidentContinuousEnv<Rt>>(label: &str, seed: u64, lanes: usize) {
@@ -895,7 +912,7 @@ fn drop_before_poll_continuous<E: ResidentContinuousEnv<Rt>>(label: &str, seed: 
         saw_pending,
         "{label}: deterministic caller suspension did not yield Pending"
     );
-    result.expect("{label}: valid step after dropped future");
+    result.unwrap_or_else(|error| panic!("{label}: valid step after dropped future: {error:?}"));
 }
 
 #[test]

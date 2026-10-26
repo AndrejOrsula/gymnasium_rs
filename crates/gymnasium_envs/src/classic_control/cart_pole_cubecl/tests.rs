@@ -5,11 +5,10 @@ use super::{CartPoleConfig, CartPoleCubeVectorEnv, CartPolePhysics, Observation}
 use crate::classic_control::cart_pole::CartPoleState;
 use crate::classic_control::cart_pole_cubecl::CartPolePhysicsOutput;
 use crate::classic_control::cart_pole_params::CartPoleParams;
+use gymnasium_core::space::{BoxBounds, Space};
 use gymnasium_core::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv,
     VectorResetOptions,
-    space::{BoxBounds, Space},
-    split_batched_tensor,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -338,7 +337,7 @@ fn host_cartpole_observation_spaces_follow_construction_thresholds() {
         .reset(VectorResetOptions::default())
         .expect("custom initial state must reset");
     let worker_observations =
-        split_batched_tensor::<f32, Observation>(&reset.observations, 2, &[4])
+        gymnasium_core::split_batched_tensor::<f32, Observation>(&reset.observations, 2, &[4])
             .expect("custom reset must produce worker observations");
     assert!(
         env.observation_space().contains(&worker_observations[0]),
@@ -459,11 +458,9 @@ fn provider_output_beyond_the_f32_range_is_typed_before_state_commit() {
 
 #[test]
 fn default_try_step_contains_legacy_provider_panic_without_cpu_jit() {
-    let result = std::panic::catch_unwind(|| {
-        DirectPanickingPhysics.try_step(&[0.0], &[0.0], &[0.0], &[0.0], &[0])
-    })
-    .expect("default try_step must contain a recoverable provider panic");
-    let error = result.expect_err("panicking provider must return a typed error");
+    let error = DirectPanickingPhysics
+        .try_step(&[0.0], &[0.0], &[0.0], &[0.0], &[0])
+        .expect_err("panicking provider must return a typed error");
     assert!(
         error.to_string().contains("CartPole physics step panicked"),
         "unexpected direct provider panic error: {error}"

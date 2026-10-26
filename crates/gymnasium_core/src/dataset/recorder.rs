@@ -9,12 +9,11 @@ use super::{
     DatasetMetadata, Episode, RecorderOptions, ResetRecord, StepRecordRef, TensorRecord,
     TrajectoryBatch, Transition,
 };
+use crate::backend::{DType, TensorLike};
 use crate::{
     ActiveEpisodeLimit, Env, GymnasiumError, GymnasiumResult, Info, InfoValue, VectorEnv,
     VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStep,
-    backend::{DType, TensorLike},
-    split_batched_tensor,
+    VectorWorkerStep, split_batched_tensor,
 };
 use std::marker::PhantomData;
 
@@ -932,15 +931,14 @@ fn empty_episode_logical_bytes<O, A, R>(reset: &ResetRecord<O>) -> usize {
 /// queue with this value; the header keeps every charge positive, so its budget also bounds how
 /// many empty batches it holds.
 pub(super) fn batch_logical_bytes<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> usize {
-    batch
-        .episodes
-        .iter()
-        .fold(size_of::<TrajectoryBatch<O, A, R>>(), |total, episode| {
-            episode.transitions.iter().fold(
-                total.saturating_add(empty_episode_logical_bytes::<O, A, R>(&episode.reset)),
-                |total, transition| total.saturating_add(transition_logical_bytes(transition)),
-            )
-        })
+    let mut total = size_of::<TrajectoryBatch<O, A, R>>();
+    for episode in &batch.episodes {
+        total = total.saturating_add(empty_episode_logical_bytes::<O, A, R>(&episode.reset));
+        for transition in &episode.transitions {
+            total = total.saturating_add(transition_logical_bytes(transition));
+        }
+    }
+    total
 }
 
 fn transition_logical_bytes<O, A, R>(transition: &Transition<O, A, R>) -> usize {

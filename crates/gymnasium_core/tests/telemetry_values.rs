@@ -5,10 +5,8 @@
 //! data and error paths while checking that structured telemetry only carries
 //! admitted values.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{Arc, LazyLock, Mutex},
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use gymnasium_core::telemetry::FORBIDDEN_TELEMETRY_FIELDS;
 
@@ -73,7 +71,7 @@ struct CapturedSpan {
     updates: usize,
 }
 
-struct FieldMap<'a>(&'a mut BTreeMap<String, String>);
+struct FieldMap<'fields>(&'fields mut BTreeMap<String, String>);
 
 impl tracing::field::Visit for FieldMap<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
@@ -245,16 +243,24 @@ fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
     let captured = std::thread::scope(|scope| {
         let capture = scope.spawn(move || {
             CaptureSubscriber::run(|| {
-                entered_tx.send(()).unwrap();
-                reached_rx.recv().unwrap();
+                entered_tx
+                    .send(())
+                    .expect("the receiving thread remains connected");
+                reached_rx
+                    .recv()
+                    .expect("the waiting thread reports its progress");
                 reach_probe_callsite();
             })
             .0
         });
-        entered_rx.recv().unwrap();
+        entered_rx
+            .recv()
+            .expect("the capture thread reports that it is ready");
         reach_probe_callsite();
         reached_tx.send(()).unwrap();
-        capture.join().unwrap()
+        capture
+            .join()
+            .expect("the capture thread completes normally")
     });
     assert_eq!(
         captured
@@ -268,9 +274,9 @@ fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
 #[cfg(feature = "ndarray")]
 mod registration_values {
     use super::*;
+    use gymnasium_core::space::BoxSpace;
     use gymnasium_core::{
         Env, EnvConfig, EnvSpec, GymnasiumResult, Registry, ResetReturn, StepReturn,
-        space::BoxSpace,
     };
 
     type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
@@ -332,7 +338,8 @@ mod registration_values {
     #[test]
     fn registration_telemetry_omits_entry_point_values() {
         let canonical_id = "rs/telemetry/registration";
-        let spec = EnvSpec::new_rs(canonical_id, "hostile.provider::EntryPoint<opaque>").unwrap();
+        let spec = EnvSpec::new_rs(canonical_id, "hostile.provider::EntryPoint<opaque>")
+            .expect("the test registration metadata is valid");
         let mut registry = Registry::new();
         let (captured, result) = CaptureSubscriber::run(|| {
             registry
@@ -340,7 +347,7 @@ mod registration_values {
                 .unwrap();
             registry.make_raw::<TestEnv>(canonical_id, Config)
         });
-        result.unwrap();
+        result.expect("the registered test environment builds");
 
         assert_no_field(&captured, "entry_point");
         assert_payload_free(&captured);
@@ -381,7 +388,9 @@ mod dataset_values {
             let mut bytes = Vec::new();
             {
                 let mut writer = JsonlTrajectoryWriter::new(&mut bytes);
-                writer.write_batch(&batch).unwrap();
+                writer
+                    .write_batch(&batch)
+                    .expect("the valid metadata batch is written");
                 writer.finish().unwrap();
             }
             let restored = JsonlTrajectoryReader::new(bytes.as_slice())
@@ -400,11 +409,9 @@ mod dataset_values {
     #[test]
     fn arrow_metadata_round_trip_keeps_env_id_in_data_only() {
         use gymnasium_core::{ArrowIpcTrajectoryWriter, TrajectoryWriter, summarize_arrow_ipc};
-        use std::{
-            path::PathBuf,
-            sync::atomic::{AtomicU64, Ordering},
-            time::{SystemTime, UNIX_EPOCH},
-        };
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
 
         static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
         let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
@@ -443,10 +450,8 @@ mod dataset_values {
 mod python_values {
     use super::*;
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     static PYTHON_TEST_LOCK: Mutex<()> = Mutex::new(());
 

@@ -13,7 +13,8 @@
 //! lane, uploaded through the environment's own checked host-action door, so
 //! the viewer needs no device vocabulary of its own.
 
-use std::{num::NonZeroU32, time::Duration};
+use std::num::NonZeroU32;
+use std::time::Duration;
 
 use crate::args::ViewRender;
 use gymnasium::backend::CubeClBackend;
@@ -24,22 +25,16 @@ use gymnasium::envs::{
     ResidentAcrobot, ResidentCartPole, ResidentFlappy, ResidentMountainCar,
     ResidentMountainCarContinuous, ResidentPendulum, ResidentPointMass,
 };
-use gymnasium_tui::{
-    EnvGrid, EnvTile, TileVisual,
-    rendering::{Buffer, Rect, Widget},
-    runner::{RunnerMode, RunnerState, TerminalApp},
-};
-use rand::{RngExt, SeedableRng, rngs::StdRng};
+use gymnasium_tui::rendering::{Buffer, Rect, Widget};
+use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
+use gymnasium_tui::{EnvGrid, EnvTile, TileVisual};
+use rand::rngs::StdRng;
 
-use crate::{
-    CliError, CliResult,
-    picture::{color_mode, pixel_mode, rasterize_scene},
-};
+use crate::picture;
+use crate::{CliError, CliResult};
 
-use super::{
-    ViewOptions,
-    support::{render_interval, tile_seed, tile_title},
-};
+use super::ViewOptions;
+use super::support;
 
 /// Frames per second a resident view falls back to.
 ///
@@ -156,7 +151,11 @@ impl<R: CubeClBackend> ResidentEnv<R> {
         if render == Some(ViewRender::Rgb) {
             return scenes
                 .iter()
-                .map(|scene| Ok(TileVisual::Frame(Box::new(rasterize_scene(scene)?))))
+                .map(|scene| {
+                    Ok(TileVisual::Frame(Box::new(picture::rasterize_scene(
+                        scene,
+                    )?)))
+                })
                 .collect();
         }
         Ok(scenes.into_iter().map(TileVisual::Scene).collect())
@@ -199,6 +198,8 @@ impl<R: CubeClBackend> ResidentEnv<R> {
 }
 
 fn discrete_actions(rngs: &mut [StdRng], n_actions: u32) -> Vec<u32> {
+    use rand::RngExt;
+
     rngs.iter_mut()
         .map(|rng| rng.random_range(0..n_actions))
         .collect()
@@ -207,6 +208,8 @@ fn discrete_actions(rngs: &mut [StdRng], n_actions: u32) -> Vec<u32> {
 fn continuous_actions<E: ResidentContinuousEnv<R>, R: CubeClBackend>(
     rngs: &mut [StdRng],
 ) -> Vec<f32> {
+    use rand::RngExt;
+
     let mut actions = Vec::with_capacity(rngs.len() * E::ACT_DIM);
     for rng in rngs {
         for (&low, &high) in E::ACTION_LOW_PER_DIM.iter().zip(E::ACTION_HIGH_PER_DIM) {
@@ -229,13 +232,15 @@ pub(super) struct ResidentLiveApp<R: CubeClBackend> {
 }
 
 impl<R: CubeClBackend> ResidentLiveApp<R> {
-    pub(super) fn new(
+    pub(super) fn try_new(
         env_id: &str,
         lanes: usize,
         base_seed: u64,
         fallback_fps: NonZeroU32,
         options: ViewOptions,
     ) -> CliResult<Self> {
+        use rand::SeedableRng;
+
         if lanes == 0 {
             return Err(CliError::unsupported(
                 "resident view requires at least one lane",
@@ -244,17 +249,19 @@ impl<R: CubeClBackend> ResidentLiveApp<R> {
         let mut env = ResidentEnv::try_new(env_id, lanes, base_seed)?;
         env.reset()?;
         let rngs = (0..lanes)
-            .map(|index| tile_seed(base_seed, index).map(StdRng::seed_from_u64))
+            .map(|index| support::tile_seed(base_seed, index).map(StdRng::seed_from_u64))
             .collect::<CliResult<Vec<_>>>()?;
         let views = env.lane_views(options.render)?;
         Ok(Self {
-            titles: (0..lanes).map(|index| tile_title(env_id, index)).collect(),
+            titles: (0..lanes)
+                .map(|index| support::tile_title(env_id, index))
+                .collect(),
             env,
             rngs,
             views,
-            step_interval: render_interval(RESIDENT_FALLBACK_FPS, fallback_fps),
-            pixels: pixel_mode(options.pixels),
-            color: color_mode(options.color, true),
+            step_interval: support::render_interval(RESIDENT_FALLBACK_FPS, fallback_fps),
+            pixels: picture::pixel_mode(options.pixels),
+            color: picture::color_mode(options.color, true),
             render: options.render,
         })
     }
@@ -339,7 +346,7 @@ pub(super) fn render_headless_resident_view<R: CubeClBackend>(
     env.reset()?;
     let views = env.lane_views(options.render)?;
     let titles = (0..lanes)
-        .map(|index| tile_title(env_id, index))
+        .map(|index| support::tile_title(env_id, index))
         .collect::<Vec<_>>();
     let tiles = titles
         .iter()
@@ -348,8 +355,8 @@ pub(super) fn render_headless_resident_view<R: CubeClBackend>(
         .collect::<Vec<_>>();
     let grid = EnvGrid::new(&tiles)
         .focused_index(Some(focus))
-        .pixel_mode(pixel_mode(options.pixels))
-        .color_mode(color_mode(options.color, false));
+        .pixel_mode(picture::pixel_mode(options.pixels))
+        .color_mode(picture::color_mode(options.color, false));
     Ok(gymnasium_tui::headless::render_env_grid(
         &grid, width, height,
     ))

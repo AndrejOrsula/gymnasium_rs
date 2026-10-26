@@ -7,10 +7,8 @@
 //! for it. Both drivers also derive per-lane seeds from one base seed. Keeping those rules here
 //! gives each one owner instead of a copy per driver.
 
-use gymnasium_core::{
-    EnvironmentOperation, GymnasiumError, GymnasiumResult, VectorOperation,
-    utils::cleanup::{self, CleanupPolicy},
-};
+use gymnasium_core::utils::cleanup::{self, CleanupPolicy};
+use gymnasium_core::{EnvironmentOperation, GymnasiumError, GymnasiumResult, VectorOperation};
 
 /// This crate's rules for core's close-exactly-once state machine: a close failure keeps an
 /// existing scalar or vector `Close` classification, dual failures become
@@ -83,7 +81,8 @@ pub(crate) fn derive_seed(base: u64, index: usize, overflow_context: &str) -> Gy
 mod tests {
     use super::*;
     use gymnasium_core::MutationDisposition;
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     struct Resource {
         close_attempts: Rc<Cell<usize>>,

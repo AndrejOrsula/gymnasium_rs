@@ -1,9 +1,8 @@
 use crate::{BackendKind, DType, DeviceKind, GymnasiumError, Result, TensorLike};
-use pyo3::{
-    Bound, FromPyObject, IntoPyObject, IntoPyObjectExt, Py, PyAny, Python,
-    types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods},
-};
-use std::{borrow::Cow, marker::PhantomData};
+use pyo3::types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods};
+use pyo3::{Bound, FromPyObject, IntoPyObject, IntoPyObjectExt, Py, PyAny, Python};
+use std::borrow::Cow;
+use std::marker::PhantomData;
 
 use super::limits::{PythonConversionBudget, optional_shape};
 

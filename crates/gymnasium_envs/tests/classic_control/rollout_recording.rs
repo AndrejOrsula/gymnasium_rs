@@ -5,20 +5,19 @@
 #![cfg(feature = "dataset")]
 
 use gymnasium_core::{
-    GymnasiumError, GymnasiumResult, InfoValue, RenderMode, TrajectoryBatch, TrajectoryWriter,
-    VectorWorkerStepKind,
+    DatasetMetadata, GymnasiumError, GymnasiumResult, InfoValue, RenderMode, TrajectoryBatch,
+    TrajectoryWriter, VectorWorkerStepKind,
 };
 use gymnasium_envs::{
     CART_POLE_ID, NativeCapability, NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig,
     NativeRolloutRecorder, NativeVectorRolloutConfig, PENDULUM_ID,
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 #[test]
 fn native_nonfinite_reward_is_preserved_by_recorder_and_rejected_by_jsonl() {
-    use gymnasium_core::{
-        DatasetMetadata, Env, JsonlTrajectoryWriter, RecorderOptions, ScalarTrajectoryRecorder,
-    };
+    use gymnasium_core::{Env, JsonlTrajectoryWriter, RecorderOptions, ScalarTrajectoryRecorder};
     use gymnasium_envs::{MountainCarContinuousConfig, MountainCarContinuousEnv};
 
     let mut env =
@@ -64,7 +63,7 @@ fn native_nonfinite_reward_is_preserved_by_recorder_and_rejected_by_jsonl() {
 struct StreamingCapabilityWriter {
     writes: usize,
     episodes: usize,
-    metadata: Vec<gymnasium_core::DatasetMetadata>,
+    metadata: Vec<DatasetMetadata>,
     finished: bool,
 }
 
@@ -82,7 +81,7 @@ impl<A> TrajectoryWriter<f32, A, f32> for StreamingCapabilityWriter {
     }
 }
 
-fn assert_parameter_provenance(metadata: &gymnasium_core::DatasetMetadata, expected: &str) {
+fn assert_parameter_provenance(metadata: &DatasetMetadata, expected: &str) {
     assert_eq!(
         metadata.tags().get("env_params").map(String::as_str),
         Some(expected)

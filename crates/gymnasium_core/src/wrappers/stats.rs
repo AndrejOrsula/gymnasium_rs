@@ -23,7 +23,7 @@ use crate::{GymnasiumError, Result};
 /// [`GymnasiumError::ValueError`] rather than silently discarding the accumulated statistics.
 /// Every sample value must be finite. Validation happens before any dimension, count, or sample
 /// output is changed, so a rejected sample leaves the estimator unchanged.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct RunningMeanStd {
     mean: Vec<f64>,
     m2: Vec<f64>,
@@ -50,6 +50,8 @@ impl Clone for RunningMeanStd {
 
 impl RunningMeanStd {
     /// Create an empty estimator with no established dimensionality yet.
+    #[must_use]
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self {
             mean: Vec::new(),
@@ -175,16 +177,19 @@ impl RunningMeanStd {
     }
 
     /// Per-dimension running mean.
+    #[must_use]
     pub(crate) fn mean(&self) -> &[f64] {
         &self.mean
     }
 
     /// Per-dimension Welford `m2` (sum of squared differences from the running mean).
+    #[must_use]
     pub(crate) fn m2(&self) -> &[f64] {
         &self.m2
     }
 
     /// Number of samples folded into the running statistics so far.
+    #[must_use]
     pub(crate) fn count(&self) -> u64 {
         self.count
     }
@@ -249,6 +254,7 @@ impl RunningMeanStd {
     }
 
     /// The frozen transform of one widened value: `(x - mean) / sqrt(m2/count + epsilon)`.
+    #[must_use]
     pub(crate) fn frozen_value(&self, index: usize, x: f64, epsilon: f64) -> f64 {
         (x - self.mean[index]) / self.frozen_denominator(index, epsilon)
     }
@@ -431,12 +437,6 @@ fn checked_discounted_return(previous: f64, gamma: f64, reward: f64) -> Result<f
     Ok(discounted_return)
 }
 
-impl Default for RunningMeanStd {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// A live [`RunningMeanStd`] plus a spare whose buffers the next staged update reuses.
 ///
 /// The observation normalizers stage each update on a copy of the live statistics and install it
@@ -451,11 +451,13 @@ pub(crate) struct StagedEstimator {
 
 impl StagedEstimator {
     /// Create empty live and spare estimators.
+    #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// The installed statistics.
+    #[must_use]
     pub(crate) fn live(&self) -> &RunningMeanStd {
         &self.live
     }
@@ -637,16 +639,19 @@ pub(crate) struct ReturnStep {
 
 impl ReturnScaler {
     /// Running mean of the discounted return.
+    #[must_use]
     pub(crate) fn mean(&self) -> f64 {
         self.mean
     }
 
     /// Welford `m2` of the discounted return.
+    #[must_use]
     pub(crate) fn m2(&self) -> f64 {
         self.m2
     }
 
     /// Number of discounted returns folded in so far.
+    #[must_use]
     pub(crate) fn count(&self) -> u64 {
         self.count
     }

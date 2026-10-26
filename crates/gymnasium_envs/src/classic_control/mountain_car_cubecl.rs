@@ -24,7 +24,9 @@
 //! provider memory limits still apply.
 
 use cubecl::prelude::*;
-use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
+use gymnasium_core::{
+    CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
+};
 
 use super::mountain_car_params as param_layout;
 use super::mountain_car_params::{MOUNTAIN_CAR_PARAM_COUNT, MountainCarParams};
@@ -45,7 +47,7 @@ const _: () = assert!(super::mountain_car::MOUNTAIN_CAR_MAX_EPISODE_STEPS <= u32
 
 /// MountainCar's per-lane scene: the hill, the car, and the lane's own goal position.
 impl<R: CubeClBackend> ResidentSceneEnv for ResidentMountainCar<R> {
-    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let values = family::state_values(&self.core, 2, "MountainCar scene state")?;
         family::lane_scenes(
             &self.core,
@@ -253,6 +255,7 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use = "retain the resident environment for subsequent operations"]
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident MountainCar configuration: {error}"))
@@ -304,6 +307,7 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     }
 
     /// device selector used by this environment.
+    #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
@@ -401,7 +405,8 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
-    pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
+    #[must_use = "inspect the resident health before continuing"]
+    pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
     }
 

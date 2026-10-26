@@ -9,17 +9,18 @@
 
 use std::time::Duration;
 
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::env::IS_SUCCESS_KEY;
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
-    ParamMutability, ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput,
+    ParamMutability, ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode, RenderOutput,
     ResetOptions, ResetReturn, Scene, StepReturn,
-    env::IS_SUCCESS_KEY,
-    space::{BoxSpace, DiscreteSpace},
 };
-use rand::{RngExt, rngs::StdRng};
-use rapier2d_f64::{
-    math::{Pose, Vector},
-    prelude::{ColliderBuilder, ColliderHandle, ContactPair, RigidBodyBuilder, RigidBodyHandle},
+use rand::rngs::StdRng;
+use rapier2d_f64::math::{Pose, Vector};
+use rapier2d_f64::prelude::{
+    ColliderBuilder, ColliderHandle, ContactPair, RigidBodyBuilder, RigidBodyHandle,
 };
 
 use crate::classic_control::contract::{
@@ -29,8 +30,11 @@ use crate::classic_control::{RenderSize, finish_spec, render_frame, seeded_rng};
 
 use super::world::PhysicsWorld;
 
+/// Registry ID for the discrete lander task.
 pub const LANDER_ID: &str = "rs/physics/lander";
+/// Registry ID for the continuous lander task.
 pub const LANDER_CONTINUOUS_ID: &str = "rs/physics/lander_continuous";
+/// Maximum decisions in one lander episode.
 pub const LANDER_MAX_EPISODE_STEPS: u64 = 600;
 
 const NAME: &str = "Lander";
@@ -49,12 +53,21 @@ const CRASH_X: f64 = 5.0;
 const CRASH_HEIGHT: f64 = 20.0;
 const MAIN_COLLIDER_HALF: (f64, f64) = (0.25, 0.35);
 
+/// Physical parameters shared by the discrete and continuous lander tasks.
+///
+/// Accepted ranges are 1–20 m/s² for gravity, 5–40 N for main thrust, and
+/// 0.05–1 N·m for side torque. `dt` defaults to 0.02 seconds and accepts
+/// values from 0.005 to 0.05 seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LanderParams {
+    /// Downward gravitational acceleration in m/s², in `[1, 20]`.
     pub gravity: f64,
+    /// Main-engine force in newtons, in `[5, 40]`; multiplied by throttle.
     pub main_thrust: f64,
+    /// Maximum side-engine torque in newton-meters, in `[0.05, 1]`; multiplied by signed torque.
     pub side_torque: f64,
-    /// Decision interval. Static because it configures the owned Rapier solver.
+    /// Decision interval in seconds, from 0.005 to 0.05; defaults to 0.02.
+    /// Static after construction because it configures the owned Rapier solver.
     pub dt: f64,
 }
 
@@ -108,7 +121,9 @@ const LEVEL_FIELDS: &[ParamField] = &[
         .with_doc("initial angular velocity"),
 ];
 
+/// Parameter schema for lander physics; `dt` is static.
 pub const LANDER_PARAM_SCHEMA: ParamSchema = ParamSchema::new(PARAM_FIELDS);
+/// Reset-level schema, including the initial state fields.
 pub const LANDER_LEVEL_SCHEMA: ParamSchema = ParamSchema::new(LEVEL_FIELDS);
 
 impl Default for LanderParams {
@@ -159,14 +174,23 @@ impl EnvParams for LanderParams {
     }
 }
 
+/// Lander position and velocity in the planar physics world.
+///
+/// Initial states must be finite and within the environment bounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LanderState {
+    /// Horizontal position in meters; initial values are in `[-5, 5]`.
     pub x: f64,
-    /// Foot height above the pad surface; hull center is offset by `FOOT_BOTTOM`.
+    /// Foot height above the pad surface, in meters; initial values are in `[-0.5, 15]`.
+    /// The hull center is offset by `FOOT_BOTTOM`.
     pub height: f64,
+    /// Horizontal velocity in meters per second; initial values are in `[-10, 10]`.
     pub vx: f64,
+    /// Vertical velocity in meters per second; initial values are in `[-10, 10]`.
     pub vy: f64,
+    /// Hull angle in radians; initial values are in `[-π, π]`.
     pub angle: f64,
+    /// Angular velocity in radians per second; initial values are in `[-2, 2]`.
     pub omega: f64,
 }
 
@@ -240,44 +264,32 @@ impl ClassicState for LanderState {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Construction options for the discrete lander task.
+#[derive(Clone, Debug, Default)]
 pub struct LanderConfig {
+    /// Optional reset seed.
     pub seed: Option<u64>,
+    /// Requested render output.
     pub render_mode: RenderMode,
+    /// Optional initial state, checked against the lander state bounds.
     pub initial_state: Option<LanderState>,
+    /// Physics parameters.
     pub params: LanderParams,
-}
-
-impl Default for LanderConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: LanderParams::default(),
-        }
-    }
 }
 
 crate::classic_control::impl_classic_config!(LanderConfig, LanderState, LanderParams);
 
-#[derive(Clone, Debug)]
+/// Construction options for the continuous lander task.
+#[derive(Clone, Debug, Default)]
 pub struct LanderContinuousConfig {
+    /// Optional reset seed.
     pub seed: Option<u64>,
+    /// Requested render output.
     pub render_mode: RenderMode,
+    /// Optional initial state, checked against the lander state bounds.
     pub initial_state: Option<LanderState>,
+    /// Physics parameters.
     pub params: LanderParams,
-}
-
-impl Default for LanderContinuousConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: LanderParams::default(),
-        }
-    }
 }
 
 crate::classic_control::impl_classic_config!(LanderContinuousConfig, LanderState, LanderParams);
@@ -287,10 +299,7 @@ type DiscreteAction = ndarray::Array<usize, ndarray::IxDyn>;
 type ContinuousAction = ndarray::Array<f32, ndarray::IxDyn>;
 
 fn observation(values: [f64; 9]) -> GymnasiumResult<Observation> {
-    gymnasium_core::backend::TensorLike::from_shape_vec(
-        &[9],
-        values.into_iter().map(|v| v as f32).collect(),
-    )
+    TensorLike::from_shape_vec(&[9], values.into_iter().map(|v| v as f32).collect())
 }
 
 fn make_observation_space() -> GymnasiumResult<BoxSpace<f32>> {
@@ -460,6 +469,8 @@ impl LanderCore {
     }
 
     fn sample_state(rng: &mut StdRng) -> LanderState {
+        use rand::RngExt;
+
         LanderState::new(
             rng.random_range(-2.0..2.0),
             rng.random_range(3.0..6.0),
@@ -604,6 +615,7 @@ impl LanderCore {
     }
 }
 
+/// Discrete-action Rapier lander environment.
 #[derive(Debug)]
 pub struct LanderEnv {
     cfg: LanderConfig,
@@ -612,6 +624,7 @@ pub struct LanderEnv {
     core: LanderCore,
 }
 
+/// Continuous-action Rapier lander environment.
 #[derive(Debug)]
 pub struct LanderContinuousEnv {
     cfg: LanderContinuousConfig,
@@ -634,7 +647,7 @@ impl LanderEnv {
     /// one-element shape, which cannot happen for a single value. The value is not
     /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(value: usize) -> GymnasiumResult<DiscreteAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[1], vec![value])
+        TensorLike::from_shape_vec(&[1], vec![value])
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -653,6 +666,7 @@ impl LanderEnv {
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         instance_spec(spec, self.core.params)
     }
+    #[must_use]
     pub fn state(&self) -> Option<LanderState> {
         self.core.state
     }
@@ -673,7 +687,7 @@ impl LanderContinuousEnv {
     /// checked here; [`Env::step`] rejects non-finite components and clips finite
     /// ones to the action bounds.
     pub fn action(throttle: f32, torque: f32) -> GymnasiumResult<ContinuousAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![throttle, torque])
+        TensorLike::from_shape_vec(&[2], vec![throttle, torque])
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -692,6 +706,7 @@ impl LanderContinuousEnv {
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         instance_spec(spec, self.core.params)
     }
+    #[must_use]
     pub fn state(&self) -> Option<LanderState> {
         self.core.state
     }
@@ -894,7 +909,6 @@ macro_rules! impl_lander_parameterized {
             }
             fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
                 self.validate_params(&params)?;
-                validate_params_and_state::<LanderState>(&params, None)?;
                 self.core.params = params;
                 self.core.world.gravity = Vector::new(0.0, -params.gravity);
                 Ok(())
@@ -1071,25 +1085,25 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     Some(Scene {
         aspect_ratio: 1.5,
         primitives: vec![
-            gymnasium_core::Primitive::Rect {
+            Primitive::Rect {
                 x: 0.0,
                 y: project(0.0, -0.05).1,
                 width: 2.0,
                 height: ground_thickness,
                 color: [70, 75, 83, 255],
             },
-            gymnasium_core::Primitive::Rect {
+            Primitive::Rect {
                 x: project(0.0, -0.05).0,
                 y: project(0.0, -0.05).1,
                 width: (PAD_HALF_WIDTH as f32 * 2.0) / camera_half_width,
                 height: ground_thickness,
                 color: [58, 176, 112, 255],
             },
-            gymnasium_core::Primitive::Polygon {
+            Primitive::Polygon {
                 points,
                 color: [84, 123, 176, 255],
             },
-            gymnasium_core::Primitive::Polygon {
+            Primitive::Polygon {
                 points: foot_points(-FOOT_OFFSET_X as f32),
                 color: if left {
                     [55, 180, 100, 255]
@@ -1097,7 +1111,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
                     [40, 45, 53, 255]
                 },
             },
-            gymnasium_core::Primitive::Polygon {
+            Primitive::Polygon {
                 points: foot_points(FOOT_OFFSET_X as f32),
                 color: if right {
                     [55, 180, 100, 255]

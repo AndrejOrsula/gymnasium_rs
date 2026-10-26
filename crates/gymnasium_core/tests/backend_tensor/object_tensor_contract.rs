@@ -30,7 +30,7 @@ fn python_object_tensor_converts_lists_and_numpy_protocol_without_numpy_feature(
             return;
         };
 
-        let tensor = PyTensor::<f32>::from_py_any(&array).unwrap();
+        let tensor = PyTensor::<f32>::from_py_any(&array).expect("valid NumPy protocol array");
         assert_eq!(tensor.shape().as_ref(), &[2, 2]);
         assert_eq!(tensor.to_vec().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
     });
@@ -46,8 +46,13 @@ fn python_object_tensor_rejects_shape_metadata_drift_on_read() {
 
     let tensor =
         <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
-            .unwrap();
-    assert_eq!(tensor.to_vec().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+            .expect("valid tensor shape and values should construct");
+    assert_eq!(
+        tensor
+            .to_vec()
+            .expect("constructed tensor values should be readable"),
+        vec![1.0, 2.0, 3.0, 4.0]
+    );
 
     // Mutate the live Python object behind the recorded [2, 2] metadata into
     // [[1, 2, 3, 4]]: the element count still matches, but the realized structure
@@ -401,11 +406,10 @@ fn python_info_rejects_cycles_depth_and_string_budget() {
 #[cfg(feature = "python")]
 #[test]
 fn python_string_admission_rejects_info_before_utf8_cache_growth() {
-    use gymnasium_core::{IntoInfo, backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use gymnasium_core::IntoInfo;
+    use gymnasium_core::backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES;
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {
@@ -482,9 +486,8 @@ before = str.__sizeof__(text)
 #[cfg(feature = "python")]
 #[test]
 fn python_string_admission_preserves_exact_utf8_boundaries() {
-    use gymnasium_core::{
-        InfoValue, IntoInfo, backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES,
-    };
+    use gymnasium_core::backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES;
+    use gymnasium_core::{InfoValue, IntoInfo};
     use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
@@ -525,10 +528,8 @@ fn python_string_admission_preserves_exact_utf8_boundaries() {
 #[test]
 fn python_string_admission_revalidates_retained_info_after_mutation() {
     use gymnasium_core::{InfoValue, IntoInfo};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {
@@ -573,7 +574,8 @@ fn python_string_admission_revalidates_retained_info_after_mutation() {
 #[test]
 fn python_info_converts_numpy_scalars_and_arrays_within_the_budget() {
     use gymnasium_core::{InfoValue, IntoInfo};
-    use pyo3::{ffi::c_str, types::PyDict};
+    use pyo3::ffi::c_str;
+    use pyo3::types::PyDict;
 
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {

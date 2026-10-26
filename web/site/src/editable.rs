@@ -4,12 +4,10 @@
 //! deterministic tiny network when no actor ships for the environment. Inference reuses caller
 //! storage and never allocates.
 
-use std::fmt::Write as _;
-
 use gymnasium::{GymnasiumError, GymnasiumResult};
 
 use crate::pretrained::{self, ActionRule, Activation, ObsNorm, Preprocessing};
-use crate::wire::json_string;
+use crate::wire;
 
 const MIN_VALUE: f32 = -100.0;
 const MAX_VALUE: f32 = 100.0;
@@ -167,6 +165,7 @@ impl EditablePolicy {
     }
 
     /// Evaluate without allocation. Invalid shapes or non-finite intermediates return `false`.
+    #[must_use]
     pub(crate) fn act(&self, obs: &[f32], scratch: &mut [f32], action: &mut [f32]) -> bool {
         let Ok(taxi_state) = self.checked_taxi_state(obs) else {
             return false;
@@ -250,33 +249,26 @@ impl EditablePolicy {
             }
             current_slot = Some(slot);
         }
-        let last = self.layers.last().expect("non-empty policy layers");
+        let Some(last) = self.layers.last() else {
+            return false;
+        };
         let logits = if current_slot == Some(0) {
             &left[..last.output]
         } else {
             &right[..last.output]
         };
-        if self.continuous {
-            action.copy_from_slice(logits);
-        } else {
-            let mut best = 0;
-            for index in 1..logits.len() {
-                if logits[index] > logits[best] {
-                    best = index;
-                }
-            }
-            action[0] = best as f32;
-        }
-        action.iter().all(|value| value.is_finite())
+        write_action(logits, self.continuous, action)
     }
 
     fn make_info_json(&self) -> String {
+        use std::fmt::Write as _;
+
         let mut json = String::from("{\"version\":1,\"env\":");
-        json_string(&mut json, &self.env);
+        wire::json_string(&mut json, &self.env);
         json.push_str(",\"model\":");
-        json_string(&mut json, &self.model);
+        wire::json_string(&mut json, &self.model);
         json.push_str(",\"source\":");
-        json_string(&mut json, self.source);
+        wire::json_string(&mut json, self.source);
         let _ = write!(
             json,
             ",\"edited\":{},\"parameter_count\":{},\"min\":{},\"max\":{},\"raw_input_dim\":{},\"feature_input_dim\":{},\"preprocessing\":",
@@ -287,7 +279,7 @@ impl EditablePolicy {
             self.raw_input_dim,
             self.layers.first().map_or(0, |layer| layer.input)
         );
-        json_string(
+        wire::json_string(
             &mut json,
             match self.preprocessing {
                 Preprocessing::Identity => "identity",
@@ -466,6 +458,21 @@ fn value_error(message: &str) -> GymnasiumError {
     GymnasiumError::ValueError(message.to_owned())
 }
 
+fn write_action(logits: &[f32], continuous: bool, action: &mut [f32]) -> bool {
+    if continuous {
+        action.copy_from_slice(logits);
+    } else {
+        let mut best = 0;
+        for index in 1..logits.len() {
+            if logits[index] > logits[best] {
+                best = index;
+            }
+        }
+        action[0] = best as f32;
+    }
+    action.iter().all(|value| value.is_finite())
+}
+
 fn activate(value: f32, activation: Activation) -> f32 {
     match activation {
         Activation::Relu => value.max(0.0),
@@ -491,6 +498,8 @@ fn small_weight(state: &mut u64) -> f32 {
 }
 
 fn json_f32s(json: &mut String, values: &[f32]) {
+    use std::fmt::Write as _;
+
     for (index, value) in values.iter().enumerate() {
         if index != 0 {
             json.push(',');
@@ -616,14 +625,18 @@ mod tests {
             ("pendulum", true),
             ("pointmass", true),
         ] {
-            let shipped = pretrained::for_env(env).unwrap();
+            let shipped = pretrained::for_env(env).expect("catalog actor is shipped");
             let outputs = if continuous {
                 shipped.action_dim()
             } else {
-                shipped.layers.last().unwrap().output
+                shipped
+                    .layers
+                    .last()
+                    .expect("shipped actor has a final layer")
+                    .output
             };
-            let editable =
-                EditablePolicy::new(env, shipped.layers[0].input, outputs, continuous).unwrap();
+            let editable = EditablePolicy::new(env, shipped.layers[0].input, outputs, continuous)
+                .expect("editable copy of the shipped actor builds");
             assert_eq!(editable.source, "trained", "{env}");
             assert_eq!(
                 editable.model,
@@ -653,8 +666,10 @@ mod tests {
 
     #[test]
     fn fallback_is_stable_and_declares_its_normalization() {
-        let first = EditablePolicy::new("mountaincar", 2, 3, false).unwrap();
-        let second = EditablePolicy::new("mountaincar", 2, 3, false).unwrap();
+        let first = EditablePolicy::new("mountaincar", 2, 3, false)
+            .expect("MountainCar fallback policy builds");
+        let second = EditablePolicy::new("mountaincar", 2, 3, false)
+            .expect("second MountainCar fallback policy builds");
         assert_eq!(first.values(), second.values());
         assert!(first.info_json().contains("\"source\":\"untrained\""));
         assert!(
@@ -679,8 +694,11 @@ mod tests {
         }
         changed[first.weight_offset + 314 * 6 + 4] = -2.5;
         changed[first.bias_offset + 3] = -0.25;
-        editable.replace(&changed).unwrap();
-        let info: serde_json::Value = serde_json::from_str(editable.info_json()).unwrap();
+        editable
+            .replace(&changed)
+            .expect("bounded parameter changes are accepted");
+        let info: serde_json::Value =
+            serde_json::from_str(editable.info_json()).expect("editable policy info is valid JSON");
         assert_eq!(info["raw_input_dim"], 4);
         assert_eq!(info["feature_input_dim"], 500);
         assert_eq!(
@@ -755,7 +773,8 @@ mod tests {
     #[test]
     fn installed_taxi_actor_matches_dense_oracle_for_all_states() {
         let shipped = pretrained::for_env("taxi").expect("qualified Taxi actor is installed");
-        let editable = EditablePolicy::new("taxi", 4, 6, false).unwrap();
+        let editable = EditablePolicy::new("taxi", 4, 6, false)
+            .expect("Taxi editable policy builds from its shipped actor");
         assert_eq!(editable.source, "trained");
         assert_eq!(editable.preprocessing(), Preprocessing::TaxiOneHotV1);
         assert_eq!(editable.values().len(), shipped.parameter_count);
@@ -817,12 +836,14 @@ mod tests {
 
     #[test]
     fn flappy_fallback_stays_raw_and_trained_clone_keeps_feature_contract() {
-        let raw_fallback = EditablePolicy::new("flappy", 256, 2, false).unwrap();
+        let raw_fallback =
+            EditablePolicy::new("flappy", 256, 2, false).expect("Flappy fallback policy builds");
         assert_eq!(raw_fallback.source, "untrained");
         assert_eq!(raw_fallback.layers[0].input, 256);
         assert_eq!(raw_fallback.raw_input_dim(), 256);
         assert_eq!(raw_fallback.preprocessing(), Preprocessing::Identity);
-        let descriptor: serde_json::Value = serde_json::from_str(raw_fallback.info_json()).unwrap();
+        let descriptor: serde_json::Value = serde_json::from_str(raw_fallback.info_json())
+            .expect("fallback policy info is valid JSON");
         assert_eq!(descriptor["raw_input_dim"], 256);
         assert_eq!(descriptor["feature_input_dim"], 256);
         assert_eq!(descriptor["preprocessing"], "identity");
@@ -833,7 +854,8 @@ mod tests {
         if shipped.preprocessing != Preprocessing::FlappyPixelsV1 {
             return;
         }
-        let editable = EditablePolicy::new("flappy", 256, 2, false).unwrap();
+        let editable = EditablePolicy::new("flappy", 256, 2, false)
+            .expect("Flappy editable policy builds from its shipped actor");
         assert_eq!(editable.source, "trained");
         assert_eq!(editable.raw_input_dim(), 256);
         assert_eq!(editable.layers[0].input, 6);
@@ -848,7 +870,8 @@ mod tests {
             )
         );
         assert_ne!(editable.model, raw_fallback.model);
-        let descriptor: serde_json::Value = serde_json::from_str(editable.info_json()).unwrap();
+        let descriptor: serde_json::Value =
+            serde_json::from_str(editable.info_json()).expect("shipped policy info is valid JSON");
         assert_eq!(descriptor["raw_input_dim"], 256);
         assert_eq!(descriptor["feature_input_dim"], 6);
         assert_eq!(
@@ -873,11 +896,14 @@ mod tests {
 
     #[test]
     fn replace_is_atomic_and_reset_restores_defaults() {
-        let mut policy = EditablePolicy::new("taxi", 4, 6, false).unwrap();
+        let mut policy = EditablePolicy::new("taxi", 4, 6, false)
+            .expect("Taxi editable policy builds from its shipped actor");
         let defaults = policy.values().to_vec();
         let mut candidate = defaults.clone();
         candidate[0] = 1.0;
-        policy.replace(&candidate).unwrap();
+        policy
+            .replace(&candidate)
+            .expect("valid candidate parameters are accepted");
         assert!(policy.info_json().contains("\"edited\":true"));
         let edited = policy.values().to_vec();
         for bad in [
@@ -903,7 +929,8 @@ mod tests {
 
     #[test]
     fn matrix_forward_matches_independent_oracle_and_edits_change_action() {
-        let mut policy = EditablePolicy::new("mountaincar", 2, 3, false).unwrap();
+        let mut policy = EditablePolicy::new("mountaincar", 2, 3, false)
+            .expect("MountainCar fallback policy builds");
         let obs = [2.0, -1.0];
         let original = infer(&policy, &obs);
         let layer0 = policy.layers[0];
@@ -936,20 +963,25 @@ mod tests {
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap()
+            .expect("policy logits are nonempty")
             .0 as f32;
         assert_eq!(original, [expected]);
         let mut changed = policy.values().to_vec();
         changed[layer1.bias_offset + 1] = 100.0;
-        policy.replace(&changed).unwrap();
+        policy
+            .replace(&changed)
+            .expect("bounded parameter changes are accepted");
         assert_ne!(infer(&policy, &obs), original);
     }
 
     #[test]
     fn every_native_environment_accepts_its_catalog_dimensions_and_actions() {
         for (env, _) in crate::ENVIRONMENTS {
-            let swarm = crate::Swarm::new(env, 1, 41).unwrap();
-            let observation = swarm.observation(0).unwrap();
+            let swarm = crate::Swarm::new(env, 1, 41)
+                .expect("catalog environment accepts a single-lane swarm");
+            let observation = swarm
+                .observation(0)
+                .expect("single-lane swarm has an initial observation");
             let bounds = swarm.action_bounds();
             let continuous = !bounds.is_empty();
             let outputs = if continuous {
@@ -957,7 +989,8 @@ mod tests {
             } else {
                 swarm.discrete_actions()
             };
-            let policy = EditablePolicy::new(env, observation.len(), outputs, continuous).unwrap();
+            let policy = EditablePolicy::new(env, observation.len(), outputs, continuous)
+                .expect("editable policy accepts catalog observation and action dimensions");
             let action = infer(&policy, observation);
             if continuous {
                 assert_eq!(action.len(), bounds.len() / 2, "{env}");

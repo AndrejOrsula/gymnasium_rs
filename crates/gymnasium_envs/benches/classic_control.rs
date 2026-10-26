@@ -20,20 +20,16 @@
 //! read from `/proc` and sysfs are the string `"unknown"` off Linux or when unreadable. Pinning and
 //! governor policy belong to the caller.
 
-use std::{
-    collections::BTreeMap,
-    fmt::Write as _,
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::hint::black_box;
+use std::time::{Duration, Instant};
 
 use gymnasium_core::{Env, VectorAutoResetMode};
 use gymnasium_envs::{
     CART_POLE_ID, CartPoleConfig, CartPoleEnv, DiscreteAction, MOUNTAIN_CAR_ID, MountainCarConfig,
     MountainCarEnv, NativeEnvCatalog, NativeVectorEnvConfig,
 };
-use rand::{RngExt, SeedableRng};
-
 const SCHEMA: &str = "gymnasium_rs.bench/1";
 const DEFAULT_STEPS: usize = 10_000;
 const DEFAULT_SAMPLES: usize = 5;
@@ -116,6 +112,8 @@ fn env_count(name: &str, default: usize) -> usize {
 
 /// A seeded uniform trace of `len` discrete actions in `0..actions`.
 fn discrete_trace(actions: usize, len: usize) -> Vec<usize> {
+    use rand::{RngExt, SeedableRng};
+
     let mut rng = rand::rngs::StdRng::seed_from_u64(TRACE_SEED);
     (0..len).map(|_| rng.random_range(0..actions)).collect()
 }
@@ -316,11 +314,11 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 /// Parse a kernel CPU list such as `0-3,8,10-11`.
 fn parse_cpu_list(list: &str) -> Option<Vec<usize>> {
     let mut cpus = Vec::new();
-    for part in list
+    let parts = list
         .split(',')
         .map(str::trim)
-        .filter(|part| !part.is_empty())
-    {
+        .filter(|part| !part.is_empty());
+    for part in parts {
         match part.split_once('-') {
             Some((first, last)) => {
                 let (first, last): (usize, usize) = (first.parse().ok()?, last.parse().ok()?);

@@ -22,7 +22,8 @@ fn job_block(workflow: &str, name: &str) -> String {
 #[test]
 fn rust_ci_checks_gymnasium_tui_supported_profiles() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
 
     for required in [
         "TUI_LIB_PACKAGE_NAME: gymnasium_tui",
@@ -46,7 +47,8 @@ fn rust_ci_checks_gymnasium_tui_supported_profiles() {
 #[test]
 fn stable_linux_ci_runs_the_node_resident_harness_once() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
 
     for required in [
@@ -72,7 +74,8 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
 #[test]
 fn stable_linux_ci_runs_the_web_gate_unit_tests_once() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
 
     // A bare `node --test web/` resolves the directory as one module path and
@@ -96,7 +99,8 @@ fn stable_linux_ci_runs_the_web_gate_unit_tests_once() {
 #[test]
 fn wasm_ci_lints_the_wasm_only_targets_with_stable_clippy() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     let wasm = job_block(&workflow, "wasm");
 
     let msrv = wasm
@@ -128,10 +132,12 @@ fn wasm_ci_lints_the_wasm_only_targets_with_stable_clippy() {
 #[test]
 fn rust_ci_owns_every_cargo_pre_commit_hook() {
     let root = workspace_root();
-    let config = std::fs::read_to_string(root.join(".pre-commit-config.yaml")).unwrap();
-    let pre_commit =
-        std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml")).unwrap();
-    let rust = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let config = std::fs::read_to_string(root.join(".pre-commit-config.yaml"))
+        .expect(".pre-commit-config.yaml should be readable");
+    let pre_commit = std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml"))
+        .expect(".github/workflows/pre-commit.yml should be readable");
+    let rust = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
 
     // The pre-commit workflow is the non-Rust lint job: it provisions no Rust
     // toolchain, so a hook that runs Cargo there depends on whatever the
@@ -186,14 +192,17 @@ fn rust_ci_owns_every_cargo_pre_commit_hook() {
 #[test]
 fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
     let setup = cargo
         .find("name: configure software Vulkan adapter (lavapipe)")
         .expect("CI must select the software adapter, not merely enumerate devices");
     let resident = cargo
         .find("name: cargo test gymnasium_core (cubecl-wgpu all targets)")
-        .unwrap();
+        .expect(
+            "workflow should contain name: cargo test gymnasium_core (cubecl-wgpu all targets)",
+        );
     assert!(
         setup < resident,
         "software adapter admission must precede resident tests"
@@ -216,14 +225,22 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
             "missing software Vulkan isolation: {required}"
         );
     }
-    let cleanup = cargo.find("name: clean software Vulkan runtime").unwrap();
-    assert!(cleanup > cargo.find("name: stable | Generate coverage").unwrap());
+    let cleanup = cargo
+        .find("name: clean software Vulkan runtime")
+        .expect("workflow should contain name: clean software Vulkan runtime");
+    assert!(
+        cleanup
+            > cargo
+                .find("name: stable | Generate coverage")
+                .expect("workflow should contain name: stable | Generate coverage")
+    );
 }
 
 #[test]
 fn publish_job_publishes_crates_in_dependency_order() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     let propagation_script =
         std::fs::read_to_string(root.join(".github/scripts/wait-for-crate.sh"))
             .expect("registry propagation script should exist");
@@ -275,8 +292,12 @@ fn publish_job_publishes_crates_in_dependency_order() {
         let wait_index = workflow
             .find(&wait)
             .unwrap_or_else(|| panic!("publish job should wait for {current_package}"));
-        let current_index = workflow.find(pair[0]).unwrap();
-        let next_index = workflow.find(pair[1]).unwrap();
+        let current_index = workflow
+            .find(pair[0])
+            .expect("workflow should contain the current package marker");
+        let next_index = workflow
+            .find(pair[1])
+            .expect("workflow should contain the next package marker");
         assert!(
             current_index < wait_index && wait_index < next_index,
             "publish job must wait for {current_package} before publishing {}",
@@ -302,7 +323,8 @@ fn publish_job_publishes_crates_in_dependency_order() {
 #[test]
 fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
 
     for required in [
         "crates/gymnasium_sys/generated/pyo3_bindgen_commit.txt",
@@ -342,7 +364,8 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
 #[test]
 fn deny_ci_checks_locked_default_and_all_feature_graphs() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     let deny = workflow
         .split_once("\n  deny:")
         .expect("Rust workflow should define the cargo-deny job")
@@ -378,7 +401,8 @@ fn deny_ci_checks_locked_default_and_all_feature_graphs() {
 #[test]
 fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     let python_job = workflow
         .split_once("\n  gymnasium_py:")
         .expect("Rust workflow should define the gymnasium_py job")
@@ -414,12 +438,14 @@ fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
 #[test]
 fn docker_ci_runs_the_image_resolution_truth_table() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml"))
+        .expect(".github/workflows/docker.yml should be readable");
     assert!(
         workflow.contains("bash .docker/test_image_resolution.bash"),
         "Docker CI must exercise the local-or-remote image-resolution truth table"
     );
-    let run_script = std::fs::read_to_string(root.join(".docker/run.bash")).unwrap();
+    let run_script = std::fs::read_to_string(root.join(".docker/run.bash"))
+        .expect(".docker/run.bash should be readable");
     assert!(
         run_script.contains("source \"${SCRIPT_DIR}/image_resolution.bash\"")
             && run_script.contains("resolve_image_name")
@@ -431,11 +457,14 @@ fn docker_ci_runs_the_image_resolution_truth_table() {
 #[test]
 fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
     let root = workspace_root();
-    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
-    let dockerignore = std::fs::read_to_string(root.join(".dockerignore")).unwrap();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
-    let container_smoke =
-        std::fs::read_to_string(root.join(".github/scripts/container_smoke.py")).unwrap();
+    let dockerfile =
+        std::fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
+    let dockerignore = std::fs::read_to_string(root.join(".dockerignore"))
+        .expect(".dockerignore should be readable");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml"))
+        .expect(".github/workflows/docker.yml should be readable");
+    let container_smoke = std::fs::read_to_string(root.join(".github/scripts/container_smoke.py"))
+        .expect(".github/scripts/container_smoke.py should be readable");
 
     for required in [
         "python:3.10.21-bookworm@sha256:94c362db08c5b38857943d31b10558ff1856e918605c474d205d72a534929d4e",
@@ -487,9 +516,13 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
     }
     let smoke_index = workflow
         .find("Smoke container startup, CLI, installed Python, and WGPU boundary")
-        .unwrap();
-    let login_index = workflow.find("Login to GitHub container registry").unwrap();
-    let push_index = workflow.find("Push exact smoked image to GHCR").unwrap();
+        .expect("workflow should contain Smoke container startup, CLI, installed Python, and WGPU boundary");
+    let login_index = workflow
+        .find("Login to GitHub container registry")
+        .expect("workflow should contain Login to GitHub container registry");
+    let push_index = workflow
+        .find("Push exact smoked image to GHCR")
+        .expect("workflow should contain Push exact smoked image to GHCR");
     assert!(
         smoke_index < login_index && login_index < push_index,
         "container smoke must complete before registry login and mutation"
@@ -508,7 +541,8 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
     const DEFERRED_CONDITION: &str = "if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms) }}";
 
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
     let dispatch = workflow
         .split_once("\n  workflow_dispatch:\n")
         .expect("Python workflow should support manual runs")
@@ -572,7 +606,8 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
     const TOOLCHAIN: &str = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87";
 
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
     for (job, cargo_marker) in [
         ("pytest", "maturin build --release --locked"),
         ("wheels_sdist", "PyO3/maturin-action@"),
@@ -598,10 +633,10 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
 
     let sdist = job_block(&workflow, "wheels_sdist");
     assert!(
-        sdist.find(TOOLCHAIN).unwrap()
+        sdist.find(TOOLCHAIN).expect("sdist job should contain the Rust toolchain step")
             < sdist
                 .find("python .github/scripts/sdist_smoke.py --dist dist --version")
-                .unwrap(),
+                .expect("workflow should contain python .github/scripts/sdist_smoke.py --dist dist --version"),
         "wheels_sdist must provision Rust before its source-build smoke test"
     );
 }
@@ -609,7 +644,8 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
 #[test]
 fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
     let pytest = job_block(&workflow, "pytest");
 
     for required in [
@@ -691,7 +727,8 @@ fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
 #[test]
 fn linux_wheel_job_uses_private_rust_home_and_runner_owned_output_parent() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
     let linux = job_block(&workflow, "wheels_linux");
 
     let rust_home = linux
@@ -726,11 +763,12 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
     const MATURIN_ACTION_REVISION: &str = "e83996d129638aa358a18fbd1dfb82f0b0fb5d3b";
 
     let root = workspace_root();
-    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
-    let python_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
-    let docker_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
+    let python_workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
+    let docker_workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml"))
+        .expect(".github/workflows/docker.yml should be readable");
 
     for job in [
         job_block(&rust_workflow, "publish"),
@@ -854,7 +892,12 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
     let maturin_action_shas: Vec<&str> = python_workflow
         .lines()
         .filter_map(|line| line.split_once("PyO3/maturin-action@"))
-        .map(|(_, revision)| revision.split_whitespace().next().unwrap())
+        .map(|(_, revision)| {
+            revision
+                .split_whitespace()
+                .next()
+                .expect("maturin action pin should include a revision")
+        })
         .collect();
     assert_ne!(maturin_action_shas, [] as [&str; 0]);
     assert!(
@@ -953,7 +996,8 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
         );
     }
 
-    let artifact_source = std::fs::read_to_string(artifact_checker).unwrap();
+    let artifact_source = std::fs::read_to_string(artifact_checker)
+        .expect("artifact checker source should be readable");
     for required in [
         "EXPECTED_WHEEL_TARGETS",
         "linux-x86_64",
@@ -991,7 +1035,8 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
         "sdist validation must inspect untrusted archives without extracting them"
     );
 
-    let smoke_source = std::fs::read_to_string(wheel_smoke).unwrap();
+    let smoke_source =
+        std::fs::read_to_string(wheel_smoke).expect("wheel smoke source should be readable");
     for required in [
         "python",
         "venv",
@@ -1011,7 +1056,8 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
         );
     }
 
-    let cargo_source = std::fs::read_to_string(cargo_checker).unwrap();
+    let cargo_source =
+        std::fs::read_to_string(cargo_checker).expect("cargo checker source should be readable");
     for crate_name in [
         "gymnasium_sys",
         "gymnasium_core",
@@ -1025,7 +1071,8 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
             "Cargo registry checker must verify {crate_name}"
         );
     }
-    let pypi_source = std::fs::read_to_string(pypi_checker).unwrap();
+    let pypi_source =
+        std::fs::read_to_string(pypi_checker).expect("pypi checker source should be readable");
     for required in [
         "https://pypi.org/pypi/gymnasium_rs/{version}/json",
         "hashlib.sha256",
@@ -1042,7 +1089,8 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
             "PyPI registry checker must compare exact release files/version: {required}"
         );
     }
-    let version_source = std::fs::read_to_string(version_checker).unwrap();
+    let version_source = std::fs::read_to_string(version_checker)
+        .expect("version checker source should be readable");
     for required in [
         "validate_release_version",
         "workspace.package",
@@ -1067,7 +1115,8 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
             "release version checker must cross-check Cargo and pyproject metadata: {required}"
         );
     }
-    let script_test_source = std::fs::read_to_string(script_tests).unwrap();
+    let script_test_source =
+        std::fs::read_to_string(script_tests).expect("script tests source should be readable");
     for required in [
         "test_sdist_rejects_absolute_and_traversal_paths",
         "test_sdist_rejects_duplicate_and_special_members",
@@ -1098,7 +1147,8 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
 #[test]
 fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     for required in [
         "Platform support policy: Rust, dataset, and PTY evidence is claimed on",
         "Linux self-hosted only",
@@ -1117,7 +1167,8 @@ fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
 #[test]
 fn cli_feature_test_lanes_use_distinct_target_directories() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
     for (name, target_dir) in [
         (
             "watch without Arrow",
@@ -1153,9 +1204,10 @@ fn cli_feature_test_lanes_use_distinct_target_directories() {
 #[test]
 fn ci_builds_are_locked_and_runtime_tests_exclude_benchmarks() {
     let root = workspace_root();
-    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
-    let python_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
+    let python_workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
 
     for workflow in [&rust_workflow, &python_workflow] {
         for line in workflow.lines() {
@@ -1226,7 +1278,8 @@ fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries()
         ".docker/join.bash",
         ".docker/run.bash",
     ] {
-        let source = std::fs::read_to_string(root.join(path)).unwrap();
+        let source = std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
         assert!(
             source.contains("DOCKER_USE_SUDO"),
             "{path} must expose explicit sudo opt-in"
@@ -1241,8 +1294,8 @@ fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries()
         );
     }
 
-    let devcontainer =
-        std::fs::read_to_string(root.join(".devcontainer/devcontainer.json")).unwrap();
+    let devcontainer = std::fs::read_to_string(root.join(".devcontainer/devcontainer.json"))
+        .expect(".devcontainer/devcontainer.json should be readable");
     for forbidden in [
         "--network=host",
         "--ipc=host",
@@ -1258,8 +1311,8 @@ fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries()
         );
     }
 
-    let host_installer =
-        std::fs::read_to_string(root.join(".docker/host/install_docker.bash")).unwrap();
+    let host_installer = std::fs::read_to_string(root.join(".docker/host/install_docker.bash"))
+        .expect(".docker/host/install_docker.bash should be readable");
     for required in [
         "DOCKER_INSTALL_ALLOW_SUDO",
         "DOCKER_INSTALL_COMMIT=\"2b32480025b223ebfddae9a3a8bef09027680f53\"",
@@ -1285,13 +1338,16 @@ fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries()
 #[test]
 fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests() {
     let root = workspace_root();
-    let rust = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
-    let python = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
-    let docker = std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
-    let pre_commit =
-        std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml")).unwrap();
-    let dependabot =
-        std::fs::read_to_string(root.join(".github/workflows/dependabot.yml")).unwrap();
+    let rust = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
+    let python = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
+    let docker = std::fs::read_to_string(root.join(".github/workflows/docker.yml"))
+        .expect(".github/workflows/docker.yml should be readable");
+    let pre_commit = std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml"))
+        .expect(".github/workflows/pre-commit.yml should be readable");
+    let dependabot = std::fs::read_to_string(root.join(".github/workflows/dependabot.yml"))
+        .expect(".github/workflows/dependabot.yml should be readable");
 
     for (name, workflow) in [
         ("Rust", &rust),
@@ -1336,7 +1392,8 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
 #[test]
 fn dependabot_remains_read_only_until_required_checks_are_established() {
     let root = workspace_root();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/dependabot.yml")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/dependabot.yml"))
+        .expect(".github/workflows/dependabot.yml should be readable");
     let active: String = workflow
         .lines()
         .filter(|line| !line.trim_start().starts_with('#'))
@@ -1392,15 +1449,23 @@ fn workflows_write_no_actions_storage() {
     let root = workspace_root();
     let workflows = root.join(".github/workflows");
     let mut entries: Vec<_> = std::fs::read_dir(&workflows)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
+        .expect("workflow directory should be readable")
+        .map(|entry| {
+            entry
+                .expect("workflow directory entry should be readable")
+                .path()
+        })
         .filter(|path| path.extension().is_some_and(|ext| ext == "yml"))
         .collect();
     entries.sort();
     assert!(entries.len() >= 6, "every workflow should be scanned");
     for path in &entries {
-        let workflow = std::fs::read_to_string(path).unwrap();
-        let name = path.file_name().unwrap().to_string_lossy();
+        let workflow = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let name = path
+            .file_name()
+            .expect("workflow path should have a file name")
+            .to_string_lossy();
         for forbidden in [
             "actions/cache@",
             "actions/cache/",
@@ -1448,7 +1513,8 @@ fn workflows_write_no_actions_storage() {
         }
     }
 
-    let python = std::fs::read_to_string(workflows.join("python.yml")).unwrap();
+    let python = std::fs::read_to_string(workflows.join("python.yml"))
+        .expect("python.yml should be readable");
     let sdist = job_block(&python, "wheels_sdist");
     for required in [
         "      - &retain-outputs\n",

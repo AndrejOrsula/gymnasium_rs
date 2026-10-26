@@ -15,10 +15,12 @@ use std::collections::BTreeMap;
 use cubecl::config::compilation::CompilationLogLevel;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl::prelude::*;
+use cubecl::wgpu::{AutoCompiler, WgpuRuntime};
+use gymnasium_core::{CubeClBuffer, DeviceDType};
 use gymnasium_envs::{
-    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentAcrobot, WgpuResidentCartPole,
-    WgpuResidentFlappy, WgpuResidentMountainCar, WgpuResidentMountainCarContinuous,
-    WgpuResidentPendulum, WgpuResidentPointMass,
+    ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, WgpuResidentAcrobot,
+    WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCar,
+    WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
 };
 
 /// WebGPU's default `maxStorageBuffersPerShaderStage`.
@@ -69,23 +71,23 @@ fn drive_continuous<E: ResidentContinuousEnv>() {
             .expect("valid resident step");
     }
     let obs = env.obs_packed_buffer().expect("resident observations");
-    let client = cubecl::wgpu::WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(obs.device());
+    let client = WgpuRuntime::<AutoCompiler>::client(obs.device());
     client.read_one_unchecked(obs.into_handle());
 }
 
-fn drive_discrete<E: gymnasium_envs::ResidentDiscreteEnv>() {
+fn drive_discrete<E: ResidentDiscreteEnv>() {
     let mut env = E::new(LANES, 7);
     env.try_reset_device().expect("resident reset");
     for _ in 0..STEPS {
         let actions = vec![0u32; LANES];
         let device = E::device(&env).clone();
-        let client = cubecl::wgpu::WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&device);
+        let client = WgpuRuntime::<AutoCompiler>::client(&device);
         // SAFETY: upload and lease have the same device, shape and dtype.
         let action = unsafe {
-            gymnasium_core::CubeClBuffer::try_from_handle(
+            CubeClBuffer::try_from_handle(
                 client.create_from_slice(u32::as_bytes(&actions)),
                 vec![LANES],
-                gymnasium_core::DeviceDType::U32,
+                DeviceDType::U32,
                 device,
             )
         }
@@ -93,7 +95,7 @@ fn drive_discrete<E: gymnasium_envs::ResidentDiscreteEnv>() {
         env.step_device(action).expect("valid resident step");
     }
     let obs = env.obs_packed_buffer().expect("resident observations");
-    let client = cubecl::wgpu::WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(obs.device());
+    let client = WgpuRuntime::<AutoCompiler>::client(obs.device());
     client.read_one_unchecked(obs.into_handle());
 }
 

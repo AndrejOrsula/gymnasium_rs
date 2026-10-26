@@ -42,7 +42,7 @@ fn action(values: &[u32]) -> CubeClBuffer<Rt> {
             device,
         )
     }
-    .unwrap()
+    .expect("create action device lease")
 }
 
 /// Recover `[θ1, θ2, θ̇1, θ̇2]` from one observation row. `atan2` of an f32 `(sin, cos)` pair is
@@ -145,8 +145,11 @@ fn assert_obs_close(actual: &[f32], expected: [f32; 6], tolerance: f32, label: &
 fn reset_draws_all_four_components_inside_the_reset_bound() {
     let n = 8;
     let mut env = Env::new(n, 31);
-    env.try_reset_device().unwrap();
-    let obs = read_f32(env.obs_packed_buffer().unwrap());
+    env.try_reset_device().expect("reset Acrobot device state");
+    let obs = read_f32(
+        env.obs_packed_buffer()
+            .expect("access reset observation buffer"),
+    );
     assert_eq!(obs.len(), n * Env::OBS_DIM, "obs is [N, 6]");
     for (lane, row) in obs.as_chunks::<{ Env::OBS_DIM }>().0.iter().enumerate() {
         assert_reset_row(row, 0.1, &format!("lane {lane}"));
@@ -159,19 +162,42 @@ fn reset_draws_all_four_components_inside_the_reset_bound() {
 #[test]
 fn passive_trajectory_tracks_the_free_running_oracle() {
     let mut env = Env::new(1, 31);
-    env.try_reset_device().unwrap();
-    let mut state = state_from_obs(&read_f32(env.obs_packed_buffer().unwrap()));
+    env.try_reset_device().expect("reset Acrobot device state");
+    let mut state = state_from_obs(&read_f32(
+        env.obs_packed_buffer()
+            .expect("access reset observation buffer"),
+    ));
     let params = AcrobotParams::default();
     for i in 0..120 {
-        let step = env.step_device(action(&[1])).unwrap();
+        let step = env
+            .step_device(action(&[1]))
+            .expect("step Acrobot with neutral torque");
         let (next, goal) = step_oracle(state, 1, &params);
-        let actual = read_f32(step.observation_buffer().unwrap());
-        assert_eq!(actual, read_f32(env.obs_packed_buffer().unwrap()));
+        let actual = read_f32(
+            step.observation_buffer()
+                .expect("access step observation buffer"),
+        );
+        assert_eq!(
+            actual,
+            read_f32(
+                env.obs_packed_buffer()
+                    .expect("access current observation buffer")
+            )
+        );
         assert_obs_close(&actual, observe(next), 1e-4, &format!("step {i}"));
         assert!(!goal, "a passive swing never reaches the goal height");
-        assert_eq!(read_u32(step.terminated_buffer().unwrap()), [0]);
-        assert_eq!(read_u32(step.truncated_buffer().unwrap()), [0]);
-        assert_eq!(read_f32(step.reward_buffer().unwrap()), [-1.0]);
+        assert_eq!(
+            read_u32(step.terminated_buffer().expect("access termination buffer")),
+            [0]
+        );
+        assert_eq!(
+            read_u32(step.truncated_buffer().expect("access truncation buffer")),
+            [0]
+        );
+        assert_eq!(
+            read_f32(step.reward_buffer().expect("access reward buffer")),
+            [-1.0]
+        );
         state = next;
     }
 }
@@ -184,8 +210,11 @@ fn passive_trajectory_tracks_the_free_running_oracle() {
 fn torque_driven_steps_match_the_one_step_oracle_through_the_goal() {
     let params = AcrobotParams::default();
     let mut env = Env::new(1, 5);
-    env.try_reset_device().unwrap();
-    let mut obs = read_f32(env.obs_packed_buffer().unwrap());
+    env.try_reset_device().expect("reset Acrobot device state");
+    let mut obs = read_f32(
+        env.obs_packed_buffer()
+            .expect("access reset observation buffer"),
+    );
     let mut goals = 0;
     let mut used = [false; 3];
     for i in 0..500 {
@@ -198,31 +227,59 @@ fn torque_driven_steps_match_the_one_step_oracle_through_the_goal() {
             _ => 0,
         };
         used[a as usize] = true;
-        let step = env.step_device(action(&[a])).unwrap();
+        let step = env
+            .step_device(action(&[a]))
+            .expect("step Acrobot with selected torque");
         let (next, goal) = step_oracle(state, a, &params);
-        let actual = read_f32(step.observation_buffer().unwrap());
+        let actual = read_f32(
+            step.observation_buffer()
+                .expect("access step observation buffer"),
+        );
         let label = format!("step {i} action {a}");
         assert_obs_close(&actual, observe(next), ONE_STEP_TOLERANCE, &label);
         assert_eq!(
-            read_u32(step.terminated_buffer().unwrap()),
+            read_u32(step.terminated_buffer().expect("access termination buffer")),
             [u32::from(goal)],
             "{label}"
         );
         assert_eq!(
-            read_f32(step.reward_buffer().unwrap()),
+            read_f32(step.reward_buffer().expect("access reward buffer")),
             [if goal { 0.0 } else { -1.0 }],
             "{label}"
         );
-        assert_eq!(read_u32(step.first_buffer().unwrap()), [0], "{label}");
+        assert_eq!(
+            read_u32(step.first_buffer().expect("access first-step buffer")),
+            [0],
+            "{label}"
+        );
         obs = actual;
         if goal {
             goals += 1;
             // The terminal lane autoresets on the next step whatever its action.
-            let reset = env.step_device(action(&[2])).unwrap();
-            assert_eq!(read_u32(reset.first_buffer().unwrap()), [1]);
-            assert_eq!(read_f32(reset.reward_buffer().unwrap()), [0.0]);
-            assert_eq!(read_u32(reset.terminated_buffer().unwrap()), [0]);
-            obs = read_f32(reset.observation_buffer().unwrap());
+            let reset = env
+                .step_device(action(&[2]))
+                .expect("step autoreset Acrobot lane");
+            assert_eq!(
+                read_u32(reset.first_buffer().expect("access first-step buffer")),
+                [1]
+            );
+            assert_eq!(
+                read_f32(reset.reward_buffer().expect("access reward buffer")),
+                [0.0]
+            );
+            assert_eq!(
+                read_u32(
+                    reset
+                        .terminated_buffer()
+                        .expect("access termination buffer")
+                ),
+                [0]
+            );
+            obs = read_f32(
+                reset
+                    .observation_buffer()
+                    .expect("access reset observation buffer"),
+            );
             assert_reset_row(&obs, 0.1, &format!("reset after step {i}"));
             if goals == 2 {
                 break;
@@ -247,43 +304,90 @@ fn cap_truncates_and_a_goal_on_the_capped_step_reports_both_flags() {
         reset_bound: 1e-6,
         ..Default::default()
     };
-    let mut env = Env::try_new_with_params_on(1, 7, p, Dev::default()).unwrap();
-    let mut cap_only = Env::try_new_with_params_on(1, 7, p, Dev::default()).unwrap();
-    env.try_reset_device().unwrap();
-    cap_only.try_reset_device().unwrap();
+    let mut env = Env::try_new_with_params_on(1, 7, p, Dev::default())
+        .expect("construct Acrobot capped-goal environment");
+    let mut cap_only = Env::try_new_with_params_on(1, 7, p, Dev::default())
+        .expect("construct Acrobot cap-only environment");
+    env.try_reset_device().expect("reset Acrobot device state");
+    cap_only
+        .try_reset_device()
+        .expect("reset cap-only Acrobot device state");
     for i in 1..=500 {
-        let step = cap_only.step_device(action(&[1])).unwrap();
-        assert_eq!(read_u32(step.terminated_buffer().unwrap()), [0]);
+        let step = cap_only
+            .step_device(action(&[1]))
+            .expect("step cap-only Acrobot environment");
         assert_eq!(
-            read_u32(step.truncated_buffer().unwrap()),
+            read_u32(step.terminated_buffer().expect("access termination buffer")),
+            [0]
+        );
+        assert_eq!(
+            read_u32(step.truncated_buffer().expect("access truncation buffer")),
             [u32::from(i == 500)],
             "only step 500 is the TimeLimit boundary"
         );
     }
-    let reset = cap_only.step_device(action(&[1])).unwrap();
-    assert_eq!(read_u32(reset.first_buffer().unwrap()), [1]);
-    assert_eq!(read_u32(reset.truncated_buffer().unwrap()), [0]);
+    let reset = cap_only
+        .step_device(action(&[1]))
+        .expect("step cap-only Acrobot after truncation");
+    assert_eq!(
+        read_u32(reset.first_buffer().expect("access first-step buffer")),
+        [1]
+    );
+    assert_eq!(
+        read_u32(reset.truncated_buffer().expect("access truncation buffer")),
+        [0]
+    );
 
     for i in 1..500 {
-        let step = env.step_device(action(&[1])).unwrap();
-        assert_eq!(read_u32(step.terminated_buffer().unwrap()), [0], "step {i}");
-        assert_eq!(read_u32(step.truncated_buffer().unwrap()), [0], "step {i}");
+        let step = env
+            .step_device(action(&[1]))
+            .expect("step Acrobot before capped goal");
+        assert_eq!(
+            read_u32(step.terminated_buffer().expect("access termination buffer")),
+            [0],
+            "step {i}"
+        );
+        assert_eq!(
+            read_u32(step.truncated_buffer().expect("access truncation buffer")),
+            [0],
+            "step {i}"
+        );
     }
-    let state = state_from_obs(&read_f32(env.obs_packed_buffer().unwrap()));
-    let magnitude = (1..=10000)
-        .map(|v| v as f32 * 0.1)
-        .find(|&mag| {
-            p.torque_magnitude = mag as f64;
-            step_oracle(state, 2, &p).1
-        })
-        .expect("a torque reaches the goal on the capped step");
+    let state = state_from_obs(&read_f32(
+        env.obs_packed_buffer()
+            .expect("access pre-goal observation buffer"),
+    ));
+    let mut magnitude = None;
+    for v in 1..=10000 {
+        let candidate = v as f32 * 0.1;
+        p.torque_magnitude = candidate as f64;
+        if step_oracle(state, 2, &p).1 {
+            magnitude = Some(candidate);
+            break;
+        }
+    }
+    let magnitude = magnitude.expect("a torque reaches the goal on the capped step");
     p.torque_magnitude = magnitude as f64;
-    env.set_params(p).unwrap();
-    let step = env.step_device(action(&[2])).unwrap();
-    assert_eq!(read_u32(step.terminated_buffer().unwrap()), [1]);
-    assert_eq!(read_u32(step.truncated_buffer().unwrap()), [1]);
-    let reset = env.step_device(action(&[1])).unwrap();
-    assert_eq!(read_u32(reset.first_buffer().unwrap()), [1]);
+    env.set_params(p)
+        .expect("apply torque magnitude reaching capped goal");
+    let step = env
+        .step_device(action(&[2]))
+        .expect("step Acrobot to capped goal");
+    assert_eq!(
+        read_u32(step.terminated_buffer().expect("access termination buffer")),
+        [1]
+    );
+    assert_eq!(
+        read_u32(step.truncated_buffer().expect("access truncation buffer")),
+        [1]
+    );
+    let reset = env
+        .step_device(action(&[1]))
+        .expect("step autoreset after capped goal");
+    assert_eq!(
+        read_u32(reset.first_buffer().expect("access first-step buffer")),
+        [1]
+    );
 }
 
 /// 129 lanes span three 64-unit cubes. Same seed and actions reproduce every lease bit for bit,
@@ -294,43 +398,85 @@ fn deterministic_tiled_and_invalid_action() {
     let n = 129;
     let mut a = Env::new(n, 99);
     let mut b = Env::new(n, 99);
-    a.try_reset_device().unwrap();
-    b.try_reset_device().unwrap();
-    let first = read_f32(a.obs_packed_buffer().unwrap());
-    assert_eq!(first, read_f32(b.obs_packed_buffer().unwrap()));
+    a.try_reset_device()
+        .expect("reset first Acrobot device state");
+    b.try_reset_device()
+        .expect("reset second Acrobot device state");
+    let first = read_f32(
+        a.obs_packed_buffer()
+            .expect("access first reset observation buffer"),
+    );
+    assert_eq!(
+        first,
+        read_f32(
+            b.obs_packed_buffer()
+                .expect("access second reset observation buffer")
+        )
+    );
     for (lane, row) in first.as_chunks::<{ Env::OBS_DIM }>().0.iter().enumerate() {
         assert_reset_row(row, 0.1, &format!("lane {lane}"));
     }
     let actions: Vec<_> = (0..n).map(|i| (i % 3) as u32).collect();
     for _ in 0..3 {
-        let sa = a.step_device(action(&actions)).unwrap();
-        let sb = b.step_device(action(&actions)).unwrap();
+        let sa = a
+            .step_device(action(&actions))
+            .expect("step first Acrobot environment");
+        let sb = b
+            .step_device(action(&actions))
+            .expect("step second Acrobot environment");
         assert_eq!(
-            read_f32(sa.observation_buffer().unwrap()),
-            read_f32(sb.observation_buffer().unwrap())
+            read_f32(
+                sa.observation_buffer()
+                    .expect("access first observation buffer")
+            ),
+            read_f32(
+                sb.observation_buffer()
+                    .expect("access second observation buffer")
+            )
         );
         assert_eq!(
-            read_f32(sa.reward_buffer().unwrap()),
-            read_f32(sb.reward_buffer().unwrap())
+            read_f32(sa.reward_buffer().expect("access first reward buffer")),
+            read_f32(sb.reward_buffer().expect("access second reward buffer"))
         );
         assert_eq!(
-            read_u32(sa.terminated_buffer().unwrap()),
-            read_u32(sb.terminated_buffer().unwrap())
+            read_u32(
+                sa.terminated_buffer()
+                    .expect("access first termination buffer")
+            ),
+            read_u32(
+                sb.terminated_buffer()
+                    .expect("access second termination buffer")
+            )
         );
         assert_eq!(
-            read_u32(sa.truncated_buffer().unwrap()),
-            read_u32(sb.truncated_buffer().unwrap())
+            read_u32(
+                sa.truncated_buffer()
+                    .expect("access first truncation buffer")
+            ),
+            read_u32(
+                sb.truncated_buffer()
+                    .expect("access second truncation buffer")
+            )
         );
         assert_eq!(
-            read_u32(sa.first_buffer().unwrap()),
-            read_u32(sb.first_buffer().unwrap())
+            read_u32(sa.first_buffer().expect("access first first-step buffer")),
+            read_u32(sb.first_buffer().expect("access second first-step buffer"))
         );
     }
-    let before = read_f32(a.obs_packed_buffer().unwrap());
+    let before = read_f32(
+        a.obs_packed_buffer()
+            .expect("access observation buffer before invalid action"),
+    );
     let mut invalid = actions;
     invalid[64] = 3;
     assert!(a.step_device(action(&invalid)).is_err());
-    assert_eq!(before, read_f32(a.obs_packed_buffer().unwrap()));
+    assert_eq!(
+        before,
+        read_f32(
+            a.obs_packed_buffer()
+                .expect("access observation buffer after invalid action")
+        )
+    );
 }
 
 /// The inherent host-action door steps exactly like the device-lease door and refuses a short
@@ -339,18 +485,40 @@ fn deterministic_tiled_and_invalid_action() {
 fn host_action_door_matches_the_device_door() {
     let mut host = Env::new(3, 41);
     let mut device = Env::new(3, 41);
-    host.try_reset_device().unwrap();
-    device.try_reset_device().unwrap();
+    host.try_reset_device()
+        .expect("reset host-action Acrobot environment");
+    device
+        .try_reset_device()
+        .expect("reset device-action Acrobot environment");
     for actions in [[0, 1, 2], [2, 2, 0], [1, 0, 1]] {
-        let h = host.step_host_actions(&actions).unwrap();
-        let d = device.step_device(action(&actions)).unwrap();
+        let h = host
+            .step_host_actions(&actions)
+            .expect("step Acrobot with host actions");
+        let d = device
+            .step_device(action(&actions))
+            .expect("step Acrobot with device actions");
         assert_eq!(
-            read_f32(h.observation_buffer().unwrap()),
-            read_f32(d.observation_buffer().unwrap())
+            read_f32(
+                h.observation_buffer()
+                    .expect("access host-action observation buffer")
+            ),
+            read_f32(
+                d.observation_buffer()
+                    .expect("access device-action observation buffer")
+            )
         );
     }
-    let before = read_f32(host.obs_packed_buffer().unwrap());
+    let before = read_f32(
+        host.obs_packed_buffer()
+            .expect("access observation buffer before invalid host actions"),
+    );
     assert!(host.step_host_actions(&[0, 1]).is_err());
     assert!(host.step_host_actions(&[0, 3, 1]).is_err());
-    assert_eq!(before, read_f32(host.obs_packed_buffer().unwrap()));
+    assert_eq!(
+        before,
+        read_f32(
+            host.obs_packed_buffer()
+                .expect("access observation buffer after invalid host actions")
+        )
+    );
 }

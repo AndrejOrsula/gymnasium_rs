@@ -97,9 +97,10 @@ fn empty_split_rejects_excess_storage_on_borrowed_and_owned_paths() {
                 "{error}"
             );
             if workers != 0 {
-                let space = BoxSpace::new_identical_bounds(vec![0, 3], -1.0_f32, 1.0).unwrap();
+                let space = BoxSpace::new_identical_bounds(vec![0, 3], -1.0_f32, 1.0)
+                    .expect("valid empty test space");
                 let batch = gymnasium_core::BatchSpace::new::<f32, HugeShapeTensor>(space, workers)
-                    .unwrap();
+                    .expect("valid test batch space");
                 assert!(batch.check(&source).is_invalid());
             }
         }
@@ -252,9 +253,15 @@ use crate::{ArrayF32, ArrayI32};
 #[cfg(feature = "ndarray")]
 #[test]
 fn ndarray_from_vec_and_shape_errors_are_fallible() {
-    let tensor = <ArrayF32 as TensorLike<f32>>::from_vec(vec![1.0, 2.0, 3.0]).unwrap();
+    let tensor = <ArrayF32 as TensorLike<f32>>::from_vec(vec![1.0, 2.0, 3.0])
+        .expect("valid one-dimensional tensor values should construct");
     assert_eq!(tensor.shape(), &[3]);
-    assert_eq!(tensor.to_vec().unwrap(), vec![1.0, 2.0, 3.0]);
+    assert_eq!(
+        tensor
+            .to_vec()
+            .expect("constructed tensor values should be readable"),
+        vec![1.0, 2.0, 3.0]
+    );
 
     let bad_shape = <ArrayF32 as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0]);
     assert!(bad_shape.is_err());
@@ -397,14 +404,7 @@ fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
 fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
     use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
     let device = burn::tensor::Device::new(burn_ndarray::NdArrayDevice::Cpu);
-    let scalar = std::panic::catch_unwind(|| {
-        burn_tensor_from_shape_vec_on::<f32, 0>(&[], vec![1.0], &device)
-    });
-    assert!(
-        scalar
-            .expect("rank zero must be rejected before Burn panics")
-            .is_err()
-    );
+    assert!(burn_tensor_from_shape_vec_on::<f32, 0>(&[], vec![1.0], &device).is_err());
     let scalar = BurnTensor::<f32>::from_shape_vec(&[], vec![1.0]).unwrap();
     assert!(scalar.into_ranked_on::<0>(&device).is_err());
     assert!(matches!(

@@ -5,8 +5,6 @@ use gymnasium_core::{
     VectorResetOptions,
 };
 
-use crate::{actions, sync_env_n};
-
 fn assert_operation_error(
     error: GymnasiumError,
     expected_operation: VectorOperation,
@@ -34,7 +32,7 @@ fn assert_operation_error(
 #[test]
 fn sync_vector_reports_first_middle_and_final_reset_failures() {
     for failed_worker in 0..3 {
-        let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+        let mut env = crate::sync_env_n(3, 10, VectorAutoResetMode::Disabled);
         env.envs_mut()[failed_worker].fail_reset = true;
         let Err(error) = env.reset(VectorResetOptions::new()) else {
             panic!("injected reset failure unexpectedly succeeded")
@@ -48,7 +46,7 @@ fn sync_vector_reports_first_middle_and_final_reset_failures() {
             MutationDisposition::ProviderUnknown,
         );
         assert!(matches!(
-            env.step(actions(&[0, 0, 0])),
+            env.step(crate::actions(&[0, 0, 0])),
             Err(GymnasiumError::VectorOperationError {
                 disposition: MutationDisposition::Poisoned,
                 ..
@@ -60,13 +58,13 @@ fn sync_vector_reports_first_middle_and_final_reset_failures() {
 #[test]
 fn sync_vector_reports_first_middle_and_final_step_failures() {
     for failed_worker in 0..3 {
-        let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+        let mut env = crate::sync_env_n(3, 10, VectorAutoResetMode::Disabled);
         env.envs_mut()[failed_worker].fail_step = true;
         // The legacy mutable door pessimistically poisons the aggregate. Configure before the
         // full reset so that reset is the explicit recovery boundary, then inject the provider
         // failure from a healthy lifecycle state.
         env.reset(VectorResetOptions::new()).unwrap();
-        let Err(error) = env.step(actions(&[0, 0, 0])) else {
+        let Err(error) = env.step(crate::actions(&[0, 0, 0])) else {
             panic!("injected step failure unexpectedly succeeded")
         };
         let committed = (0..failed_worker).collect::<Vec<_>>();
@@ -84,13 +82,13 @@ fn sync_vector_reports_first_middle_and_final_step_failures() {
 #[test]
 fn sync_vector_catches_first_middle_and_final_worker_step_panics() {
     for panicked_worker in 0..3 {
-        let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+        let mut env = crate::sync_env_n(3, 10, VectorAutoResetMode::Disabled);
         env.envs_mut()[panicked_worker].panic_step = true;
         // The legacy mutable door poisons the aggregate. Recover before injecting the provider
         // panic so the error proves worker-call containment rather than preflight rejection.
         env.reset(VectorResetOptions::new()).unwrap();
 
-        let Err(error) = env.step(actions(&[0, 0, 0])) else {
+        let Err(error) = env.step(crate::actions(&[0, 0, 0])) else {
             panic!("injected worker panic unexpectedly succeeded")
         };
         let committed = (0..panicked_worker).collect::<Vec<_>>();
@@ -103,7 +101,7 @@ fn sync_vector_catches_first_middle_and_final_worker_step_panics() {
         );
 
         assert!(matches!(
-            env.step(actions(&[0, 0, 0])),
+            env.step(crate::actions(&[0, 0, 0])),
             Err(GymnasiumError::VectorOperationError {
                 operation: VectorOperation::Step,
                 failed_worker: None,
@@ -118,7 +116,7 @@ fn sync_vector_catches_first_middle_and_final_worker_step_panics() {
         assert_eq!(env.disposition(), MutationDisposition::Closed);
         assert!(env.envs().iter().all(|worker| worker.close_attempts == 1));
         assert!(matches!(
-            env.step(actions(&[0, 0, 0])),
+            env.step(crate::actions(&[0, 0, 0])),
             Err(GymnasiumError::VectorOperationError {
                 operation: VectorOperation::Step,
                 disposition: MutationDisposition::Closed,
@@ -132,11 +130,11 @@ fn sync_vector_catches_first_middle_and_final_worker_step_panics() {
 
 #[test]
 fn sync_vector_poisoned_after_post_mutation_batching_failure() {
-    let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env_n(3, 10, VectorAutoResetMode::Disabled);
     env.envs_mut()[1].malformed_step_observation = true;
     env.reset(VectorResetOptions::new()).unwrap();
 
-    let Err(error) = env.step(actions(&[0, 0, 0])) else {
+    let Err(error) = env.step(crate::actions(&[0, 0, 0])) else {
         panic!("malformed worker observation unexpectedly batched")
     };
     assert_operation_error(
@@ -148,7 +146,7 @@ fn sync_vector_poisoned_after_post_mutation_batching_failure() {
     );
     assert!(env.envs().iter().all(|worker| worker.state == Some(1)));
     assert!(matches!(
-        env.step(actions(&[0, 0, 0])),
+        env.step(crate::actions(&[0, 0, 0])),
         Err(GymnasiumError::VectorOperationError {
             disposition: MutationDisposition::Poisoned,
             ..
@@ -157,16 +155,16 @@ fn sync_vector_poisoned_after_post_mutation_batching_failure() {
 
     env.envs_mut()[1].malformed_step_observation = false;
     env.reset(VectorResetOptions::new()).unwrap();
-    env.step(actions(&[0, 0, 0])).unwrap();
+    env.step(crate::actions(&[0, 0, 0])).unwrap();
 }
 
 #[test]
 fn sync_vector_final_observation_batching_failure_keeps_step_unpublished() {
-    let mut env = sync_env_n(3, 1, VectorAutoResetMode::SameStep);
+    let mut env = crate::sync_env_n(3, 1, VectorAutoResetMode::SameStep);
     env.envs_mut()[1].malformed_step_observation = true;
     env.reset(VectorResetOptions::new()).unwrap();
 
-    let Err(error) = env.step(actions(&[0, 0, 0])) else {
+    let Err(error) = env.step(crate::actions(&[0, 0, 0])) else {
         panic!("a malformed final observation must fail batching")
     };
     assert_operation_error(
@@ -189,7 +187,7 @@ fn sync_vector_final_observation_batching_failure_keeps_step_unpublished() {
     env.reset(VectorResetOptions::new())
         .expect("a full reset recovers the poisoned vector");
     let step = env
-        .step(actions(&[0, 0, 0]))
+        .step(crate::actions(&[0, 0, 0]))
         .expect("final observation batching recovers after reset");
     assert_eq!(step.observations.shape(), &[3, 1]);
     assert_eq!(step.final_observation_mask, vec![true, true, true]);
@@ -198,7 +196,7 @@ fn sync_vector_final_observation_batching_failure_keeps_step_unpublished() {
 #[test]
 fn sync_vector_close_attempts_each_worker_at_most_once_and_reports_failures() {
     for failed_worker in 0..3 {
-        let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+        let mut env = crate::sync_env_n(3, 10, VectorAutoResetMode::Disabled);
         env.envs_mut()[failed_worker].fail_close = true;
         let error = env.close().unwrap_err();
         let committed = (0..3)

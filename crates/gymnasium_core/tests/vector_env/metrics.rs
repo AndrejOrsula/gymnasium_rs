@@ -1,13 +1,14 @@
-use gymnasium_core::{
-    Env, Info, InfoValue, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
-    VectorStepInfoSource,
-    metrics::{
-        EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource,
-        MissingMetric, VectorEpisodeMetrics,
-    },
+use gymnasium_core::metrics::{
+    EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource,
+    MissingMetric, VectorEpisodeMetrics,
 };
+use gymnasium_core::{
+    Env, Info, InfoValue, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo,
+    VectorResetOptions, VectorStepInfoSource, VectorStepReturn,
+};
+use ndarray::{Array, IxDyn};
 
-use crate::{CounterEnv, actions, scalar_action, split_env};
+use crate::CounterEnv;
 
 fn catalog() -> Vec<EpisodeMetric> {
     vec![
@@ -51,7 +52,7 @@ fn episode_metrics_scalar_observes_real_returns_and_requires_explicit_reset() {
     let mut metrics = EpisodeMetrics::new(catalog()).unwrap();
     env.reset().unwrap();
     for _ in 0..2 {
-        let mut step = env.step(scalar_action(0)).unwrap();
+        let mut step = env.step(crate::scalar_action(0)).unwrap();
         metrics.record_step(&mut step).unwrap();
         if step.terminated {
             assert_eq!(value(&step.info, "return"), (2, Some(3.0)));
@@ -59,7 +60,7 @@ fn episode_metrics_scalar_observes_real_returns_and_requires_explicit_reset() {
         }
     }
     env.reset().unwrap();
-    let mut step = env.step(scalar_action(0)).unwrap();
+    let mut step = env.step(crate::scalar_action(0)).unwrap();
     assert!(metrics.record_step(&mut step).is_err());
     metrics.reset();
     metrics.record_step(&mut step).unwrap();
@@ -73,13 +74,13 @@ fn episode_metrics_follow_all_autoreset_modes_and_final_info_sources() {
         VectorAutoResetMode::NextStep,
         VectorAutoResetMode::SameStep,
     ] {
-        let mut env = split_env(2, 10, mode);
+        let mut env = crate::split_env(2, 10, mode);
         let mut metrics = VectorEpisodeMetrics::new(2, catalog()).unwrap();
         let reset = env.reset(VectorResetOptions::new()).unwrap();
         metrics.record_reset(&env, &reset).unwrap();
         assert_eq!(metrics.num_envs(), 2);
         for index in 1..=2 {
-            let mut step = env.step(actions(&[0, 0])).unwrap();
+            let mut step = env.step(crate::actions(&[0, 0])).unwrap();
             metrics.record_step(&env, &mut step).unwrap();
             if index == 2 {
                 let final_info = match mode {
@@ -112,7 +113,7 @@ fn episode_metrics_follow_all_autoreset_modes_and_final_info_sources() {
                 .unwrap();
             metrics.record_reset(&env, &reset).unwrap();
         }
-        let mut step = env.step(actions(&[0, 0])).unwrap();
+        let mut step = env.step(crate::actions(&[0, 0])).unwrap();
         if mode == VectorAutoResetMode::NextStep {
             // Placeholders are not metric samples, even when they carry invalid sample values.
             step.rewards[0] = f32::NAN;
@@ -138,7 +139,7 @@ fn episode_metrics_follow_all_autoreset_modes_and_final_info_sources() {
 
 #[test]
 fn episode_metrics_partial_reset_abandons_only_selected_partial_episodes() {
-    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     let mut metrics = VectorEpisodeMetrics::new(2, catalog()).unwrap();
     let reset = env.reset(VectorResetOptions::new()).unwrap();
     metrics.record_reset(&env, &reset).unwrap();
@@ -156,15 +157,13 @@ fn episode_metrics_partial_reset_abandons_only_selected_partial_episodes() {
     assert!(metrics.summary(2).is_err());
 }
 
-fn env_step(
-    env: &mut gymnasium_core::SyncVectorEnv<CounterEnv>,
-) -> gymnasium_core::VectorStepReturn<gymnasium_core::SyncVectorEnv<CounterEnv>> {
-    env.step(actions(&[0, 0])).unwrap()
+fn env_step(env: &mut SyncVectorEnv<CounterEnv>) -> VectorStepReturn<SyncVectorEnv<CounterEnv>> {
+    env.step(crate::actions(&[0, 0])).unwrap()
 }
 
 #[test]
 fn episode_metrics_late_lane_failure_leaves_all_state_and_info_unchanged() {
-    let mut env = split_env(2, 2, VectorAutoResetMode::SameStep);
+    let mut env = crate::split_env(2, 2, VectorAutoResetMode::SameStep);
     let definitions = vec![
         EpisodeMetric::new(
             "sum",
@@ -223,7 +222,7 @@ fn episode_metrics_late_lane_failure_leaves_all_state_and_info_unchanged() {
 
 #[test]
 fn episode_metrics_late_final_info_collision_preserves_both_columns() {
-    let mut env = split_env(1, 1, VectorAutoResetMode::SameStep);
+    let mut env = crate::split_env(1, 1, VectorAutoResetMode::SameStep);
     let mut metrics = VectorEpisodeMetrics::new(2, catalog()).unwrap();
     env.reset(VectorResetOptions::new()).unwrap();
     let mut step = env_step(&mut env);
@@ -247,7 +246,7 @@ fn episode_metrics_late_final_info_collision_preserves_both_columns() {
 
 #[test]
 fn episode_metrics_reject_malformed_masks_info_width_and_mode_before_commit() {
-    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
     let mut metrics = VectorEpisodeMetrics::new(2, catalog()).unwrap();
     for invalid in 0..3 {
@@ -283,10 +282,10 @@ fn episode_metrics_reject_malformed_masks_info_width_and_mode_before_commit() {
 
 #[test]
 fn episode_metrics_leave_observation_validation_with_the_provider_adapter() {
-    let mut env = split_env(1, 1, VectorAutoResetMode::SameStep);
+    let mut env = crate::split_env(1, 1, VectorAutoResetMode::SameStep);
     env.reset(VectorResetOptions::new()).unwrap();
     let mut step = env_step(&mut env);
-    step.observations = ndarray::Array::zeros(ndarray::IxDyn(&[0]));
+    step.observations = Array::zeros(IxDyn(&[0]));
     let mut metrics = VectorEpisodeMetrics::new(2, catalog()).unwrap();
     metrics.record_step(&env, &mut step).unwrap();
     assert!(step.observations.is_empty());

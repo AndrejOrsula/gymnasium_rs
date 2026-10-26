@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::{INITIAL_STATE_KEY, PARAMS_KEY, TAG_KEY};
-use crate::{GymnasiumError, Result, env::InfoValue};
+use crate::env::InfoValue;
+use crate::{GymnasiumError, Result};
 
 /// The decoded, reserved content of a native scalar [`crate::ResetOptions`].
 ///
@@ -11,18 +12,18 @@ use crate::{GymnasiumError, Result, env::InfoValue};
 /// means "unchanged": absent `params` keeps the environment's sticky parameters, absent
 /// `initial_state` draws from the reset distribution, absent `tag` emits no provenance tag.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct NativeResetRequest<'a> {
+pub struct NativeResetRequest<'request> {
     /// Reseed the environment's RNG for this reset only.
     pub seed: Option<u64>,
     /// A partial parameter map to apply before drawing the initial state.
-    pub params: Option<&'a BTreeMap<String, InfoValue>>,
+    pub params: Option<&'request BTreeMap<String, InfoValue>>,
     /// An exact initial state to install instead of drawing one.
     pub initial_state: Option<Vec<f64>>,
     /// An opaque label echoed verbatim into the reset info.
-    pub tag: Option<&'a str>,
+    pub tag: Option<&'request str>,
 }
 
-impl<'a> NativeResetRequest<'a> {
+impl<'request> NativeResetRequest<'request> {
     /// Whether this request asks for nothing beyond the ordinary reset.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -45,7 +46,7 @@ impl<'a> NativeResetRequest<'a> {
     /// [`GymnasiumError::ValueError`] when `params` is not a map, `initial_state` is not a list
     /// of `F64`, `I64` or `U64` numbers, or `tag` is not a string. Parameter values themselves
     /// are not validated here.
-    pub fn decode(seed: Option<u64>, info: &'a BTreeMap<String, InfoValue>) -> Result<Self> {
+    pub fn decode(seed: Option<u64>, info: &'request BTreeMap<String, InfoValue>) -> Result<Self> {
         Self::decode_inner(seed, info, true)
     }
 
@@ -57,14 +58,14 @@ impl<'a> NativeResetRequest<'a> {
     /// environments still use [`Self::decode`] and reject unknown keys themselves.
     pub(crate) fn decode_reserved(
         seed: Option<u64>,
-        info: &'a BTreeMap<String, InfoValue>,
+        info: &'request BTreeMap<String, InfoValue>,
     ) -> Result<Self> {
         Self::decode_inner(seed, info, false)
     }
 
     fn decode_inner(
         seed: Option<u64>,
-        info: &'a BTreeMap<String, InfoValue>,
+        info: &'request BTreeMap<String, InfoValue>,
         reject_unknown: bool,
     ) -> Result<Self> {
         if reject_unknown {

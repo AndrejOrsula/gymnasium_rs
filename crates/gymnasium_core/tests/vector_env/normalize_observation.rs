@@ -1,18 +1,16 @@
 //! `VectorNormalizeObservation`: one shared Welford estimator across all lanes — scalar-wrapper bitwise equivalence, post-batch statistics, transform-only final observations, config rejection before mutation, and serde state round-trip.
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 #[cfg(feature = "serde")]
-use gymnasium_core::batch_tensors;
+use gymnasium_core::wrappers::normalize::NormalizeObservationState;
 use gymnasium_core::wrappers::vector::{VectorWrapper, WrappedVectorEnv};
 use gymnasium_core::{
     Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, ResetReturn, StepReturn, SyncVectorEnv,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, WrappedEnv, Wrapper,
-    space::{BoxSpace, DiscreteSpace},
 };
 use ndarray::{Array, IxDyn};
 
-use crate::{
-    Act, CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, Obs, actions, split_env, values,
-};
+use crate::{Act, CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, Obs, values};
 
 // ---------------------------------------------------------------------------
 // `VectorNormalizeObservation` — one running mean/variance estimator
@@ -29,7 +27,7 @@ use gymnasium_core::wrappers::vector_normalize::VectorNormalizeObservation;
 
 #[test]
 fn vector_normalize_observation_reset_rejects_invalid_config_before_worker_mutation() {
-    let env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     let provider_before = env.envs().iter().map(|env| env.state).collect::<Vec<_>>();
     let wrapper = VectorNormalizeObservation::new().with_epsilon(0.0);
     let mut vector = WrappedVectorEnv::new(env, wrapper);
@@ -53,14 +51,14 @@ fn vector_normalize_observation_reset_rejects_invalid_config_before_worker_mutat
 
 #[test]
 fn vector_normalize_observation_step_rejects_invalid_config_before_worker_mutation() {
-    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
     let provider_before = env.envs().iter().map(|env| env.state).collect::<Vec<_>>();
     let wrapper = VectorNormalizeObservation::new().with_epsilon(0.0);
     let mut vector = WrappedVectorEnv::new(env, wrapper);
 
     let error = vector
-        .step(actions(&[0, 0]))
+        .step(crate::actions(&[0, 0]))
         .expect_err("invalid configuration must reject step");
 
     assert!(error.to_string().contains("epsilon"), "{error}");
@@ -92,7 +90,8 @@ fn vector_normalize_observation_oracle(rows: &[Vec<f64>]) -> (Vec<f64>, Vec<f64>
     for row in rows {
         count += 1;
         let n = count as f64;
-        for ((mean, m2), &x) in mean.iter_mut().zip(m2.iter_mut()).zip(row.iter()) {
+        let dimension_stats = mean.iter_mut().zip(m2.iter_mut()).zip(row.iter());
+        for ((mean, m2), &x) in dimension_stats {
             let delta = x - *mean;
             *mean += delta / n;
             let delta2 = x - *mean;
@@ -235,7 +234,7 @@ fn vector_normalize_observation_matches_scalar_wrapper_bitwise_for_one_worker() 
             .observations,
     )];
     for action in action_sequence {
-        let step = wrapped_vector.step(actions(&[action])).unwrap();
+        let step = wrapped_vector.step(crate::actions(&[action])).unwrap();
         vector_observations.push(values(&step.observations));
     }
 
@@ -309,7 +308,7 @@ fn vector_normalize_observation_shares_statistics_across_all_workers() {
     let steps = 5_usize;
     wrapped.reset(VectorResetOptions::new()).unwrap();
     for _ in 0..steps {
-        wrapped.step(actions(&[0, 1, 0, 1])).unwrap();
+        wrapped.step(crate::actions(&[0, 1, 0, 1])).unwrap();
     }
 
     // Oracle: the interleaved row stream in worker order, reset batch first.
@@ -362,7 +361,7 @@ fn vector_normalize_observation_normalizes_final_observations_without_updating_s
     wrapped.reset(VectorResetOptions::new()).unwrap();
     let mut step = None;
     for _ in 0..terminal_at {
-        step = Some(wrapped.step(actions(&[0, 1])).unwrap());
+        step = Some(wrapped.step(crate::actions(&[0, 1])).unwrap());
     }
     let step = step.expect("at least one step");
 
@@ -429,12 +428,12 @@ fn vector_normalize_observation_state_serde_round_trip_reproduces_normalization(
     let mut original = WrappedVectorEnv::new(build(), VectorNormalizeObservation::new());
     original.reset(VectorResetOptions::new()).unwrap();
     for _ in 0..3 {
-        original.step(actions(&[0, 1])).unwrap();
+        original.step(crate::actions(&[0, 1])).unwrap();
     }
 
     let snapshot = original.wrapper.state();
     let json = serde_json::to_string(&snapshot).expect("state must serialize");
-    let restored_state: gymnasium_core::wrappers::normalize::NormalizeObservationState =
+    let restored_state: NormalizeObservationState =
         serde_json::from_str(&json).expect("state must deserialize");
     assert_eq!(
         restored_state, snapshot,
@@ -449,8 +448,10 @@ fn vector_normalize_observation_state_serde_round_trip_reproduces_normalization(
     assert_eq!(restored.state(), snapshot);
 
     // Feed both wrappers the identical next batch and compare bit for bit.
-    let probe =
-        || batch_tensors::<f32, Obs>([offset_obs(0.0, 4), offset_obs(7.5, 4)].iter()).unwrap();
+    let probe = || {
+        gymnasium_core::batch_tensors::<f32, Obs>([offset_obs(0.0, 4), offset_obs(7.5, 4)].iter())
+            .unwrap()
+    };
     let mut original_next = probe();
     let mut restored_next = probe();
     let restored_env = build();
@@ -489,7 +490,7 @@ fn vector_normalize_observation_state_serde_round_trip_reproduces_normalization(
 /// statistics as of that lane's own row.
 #[test]
 fn vector_normalize_observation_normalizes_every_lane_with_the_same_post_batch_statistics() {
-    let env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     let mut wrapper: VectorNormalizeObservation<CounterVectorEnv> =
         VectorNormalizeObservation::new();
     let mut observations = Array::from_shape_vec(IxDyn(&[2, 1]), vec![1.0_f32, 3.0]).unwrap();
@@ -530,7 +531,7 @@ fn vector_normalize_observation_normalizes_every_lane_with_the_same_post_batch_s
 #[test]
 fn vector_normalize_observation_counts_only_the_lanes_a_masked_reset_touched() {
     let mut wrapped = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeObservation::new(),
     );
     wrapped.reset(VectorResetOptions::new()).unwrap();
@@ -547,6 +548,6 @@ fn vector_normalize_observation_counts_only_the_lanes_a_masked_reset_touched() {
     assert_eq!(wrapped.wrapper.count(), 3);
 
     // A step after a masked reset counts every lane again.
-    wrapped.step(actions(&[0, 0])).unwrap();
+    wrapped.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(wrapped.wrapper.count(), 5);
 }

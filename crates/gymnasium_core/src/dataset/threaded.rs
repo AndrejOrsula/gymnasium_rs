@@ -1,14 +1,13 @@
 //! Opt-in background serialization: a [`TrajectoryWriter`] adapter that runs another writer on
 //! one worker thread behind a byte-budgeted queue.
 
-use std::{
-    collections::VecDeque,
-    fmt,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
-    thread::{self, JoinHandle},
-};
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
 
-use super::{TrajectoryBatch, TrajectoryWriter, recorder::batch_logical_bytes};
+use super::recorder::batch_logical_bytes;
+use super::{TrajectoryBatch, TrajectoryWriter};
 use crate::{GymnasiumError, GymnasiumResult};
 
 /// Runs another [`TrajectoryWriter`] on a dedicated worker thread, so a format's encoding and
@@ -338,7 +337,7 @@ enum Failure {
 
 /// Marks the worker as exited on every path, including a panic in the wrapped writer, and wakes
 /// a producer waiting for queue space.
-struct WorkerExit<'a, O, A, R>(&'a Shared<O, A, R>);
+struct WorkerExit<'shared, O, A, R>(&'shared Shared<O, A, R>);
 
 impl<O, A, R> Drop for WorkerExit<'_, O, A, R> {
     fn drop(&mut self) {
@@ -366,15 +365,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Info,
-        dataset::{AutoResetMode, DatasetMetadata, Episode, ResetRecord, TensorRecord},
-    };
-    use std::{
-        panic::AssertUnwindSafe,
-        sync::mpsc::{self, RecvTimeoutError},
-        time::Duration,
-    };
+    use crate::Info;
+    use crate::dataset::{AutoResetMode, DatasetMetadata, Episode, ResetRecord, TensorRecord};
+    use std::panic::AssertUnwindSafe;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
 
     /// How long a test waits to confirm a submission is still blocked. A correct queue never
     /// admits within it; the value only bounds how quickly a broken bound is detected.

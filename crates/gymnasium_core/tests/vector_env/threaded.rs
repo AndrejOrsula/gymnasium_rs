@@ -3,10 +3,8 @@
 //! other worker whose inner step ran added to the committed workers.
 
 use std::num::NonZeroUsize;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, ThreadId};
 
 use gymnasium_core::{
@@ -102,7 +100,7 @@ fn wrapped(
 }
 
 fn threads(count: usize) -> NonZeroUsize {
-    NonZeroUsize::new(count).unwrap()
+    NonZeroUsize::new(count).expect("thread count must be non-zero")
 }
 
 fn step_actions(lanes: usize, step: usize) -> Act {

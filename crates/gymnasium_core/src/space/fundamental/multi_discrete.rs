@@ -1,12 +1,14 @@
-use super::num_elements;
+use crate::backend::{DType, TensorLike};
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, draw_probability,
     sample_mask, try_reserve_space, validate_probability, with_checked_tensor_values,
 };
-use crate::{
-    GymnasiumError, Result,
-    backend::{DType, TensorLike},
-};
+use crate::{GymnasiumError, Result};
+use num_traits::PrimInt;
+use rand::distr::uniform::SampleUniform;
+use rand::distr::{Distribution, Uniform};
+use rand::rngs::StdRng;
+use std::fmt::{Debug, Formatter};
 
 /// Cartesian product of discrete spaces.
 ///
@@ -14,21 +16,21 @@ use crate::{
 #[derive(Clone)]
 pub struct MultiDiscreteSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform,
+    <V as SampleUniform>::Sampler: Clone,
 {
     shape: Vec<usize>,
     nvec: Vec<V>,
     start: Vec<V>,
     end: Vec<V>,
-    dist: Vec<rand::distr::Uniform<V>>,
+    dist: Vec<Uniform<V>>,
 }
 
 impl<T, V> Space<V, T> for MultiDiscreteSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PrimInt + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     fn shape(&self) -> &[usize] {
         &self.shape
@@ -78,24 +80,20 @@ where
 impl<T, V> SpaceSampleUniform<V, T> for MultiDiscreteSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PrimInt + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
-    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
+    fn sample(&self, rng: &mut StdRng) -> Result<T> {
         let mut data = try_reserve_space(self.dist.len(), "a MultiDiscrete space sample")?;
-        data.extend(
-            self.dist
-                .iter()
-                .map(|dist| rand::distr::Distribution::sample(dist, rng)),
-        );
+        data.extend(self.dist.iter().map(|dist| Distribution::sample(dist, rng)));
         T::from_shape_vec(self.shape.as_slice(), data)
     }
 }
 
 impl<V> MultiDiscreteSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PrimInt + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     /// Sample from per-component masks or probability vectors.
     ///
@@ -121,7 +119,7 @@ where
     /// [`TensorLike::from_shape_vec`], which runs after the draws.
     pub fn sample_with_mask<T>(
         &self,
-        rng: &mut rand::rngs::StdRng,
+        rng: &mut StdRng,
         mask: Option<&[bool]>,
         probability: Option<&[f64]>,
     ) -> Result<T>
@@ -138,15 +136,13 @@ where
                 GymnasiumError::SpaceError(format!("invalid MultiDiscrete count at index {index}"))
             })
         };
-        let expected = self
-            .nvec
-            .iter()
-            .enumerate()
-            .try_fold(0usize, |sum, (index, &n)| {
-                sum.checked_add(count_at(index, n)?).ok_or_else(|| {
-                    GymnasiumError::ValueError("MultiDiscrete mask length overflows usize".into())
-                })
+        let mut expected = 0usize;
+        for (index, &n) in self.nvec.iter().enumerate() {
+            let count = count_at(index, n)?;
+            expected = expected.checked_add(count).ok_or_else(|| {
+                GymnasiumError::ValueError("MultiDiscrete mask length overflows usize".into())
             })?;
+        }
         for len in [mask.map(<[bool]>::len), probability.map(<[f64]>::len)]
             .into_iter()
             .flatten()
@@ -190,7 +186,7 @@ where
                             GymnasiumError::ValueError("sample offset does not fit dtype".into())
                         })?
                 }
-                None => rand::distr::Distribution::sample(&self.dist[index], rng),
+                None => Distribution::sample(&self.dist[index], rng),
             };
             data.push(sampled);
             cursor += count;
@@ -280,7 +276,7 @@ where
         }
         let mut dist = try_reserve_space(start.len(), "MultiDiscrete sampling distributions")?;
         for (&start, &end) in start.iter().zip(&end) {
-            dist.push(rand::distr::Uniform::new(start, end).map_err(|err| {
+            dist.push(Uniform::new(start, end).map_err(|err| {
                 GymnasiumError::SpaceError(format!(
                     "MultiDiscrete space cannot create sampling distribution: {err}"
                 ))
@@ -319,9 +315,9 @@ where
 
 fn validate_space<V>(shape: &[usize], nvec: &[V], start: &[V]) -> Result<()>
 where
-    V: num_traits::PrimInt + std::fmt::Debug,
+    V: PrimInt + Debug,
 {
-    let num_elements = num_elements("MultiDiscrete", shape)?;
+    let num_elements = super::num_elements("MultiDiscrete", shape)?;
     if num_elements == 0 {
         return Err(GymnasiumError::SpaceError(
             "MultiDiscrete space must contain at least one element".to_string(),
@@ -358,12 +354,12 @@ where
     Ok(())
 }
 
-impl<V> std::fmt::Debug for MultiDiscreteSpace<V>
+impl<V> Debug for MultiDiscreteSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PrimInt + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "MultiDiscreteSpace {{ shape: {:?}, nvec: {:?}, start: {:?}, dtype: {} }}",

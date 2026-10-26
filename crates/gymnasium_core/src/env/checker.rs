@@ -1,11 +1,9 @@
-use rand::{SeedableRng, rngs::StdRng};
+use rand::rngs::StdRng;
 
 use super::{Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions};
-use crate::{
-    GymnasiumError, Result, Space,
-    backend::TensorLike,
-    space::{SpaceSampleUniform, SpaceSemantics},
-};
+use crate::backend::TensorLike;
+use crate::space::{SpaceSampleUniform, SpaceSemantics};
+use crate::{GymnasiumError, Result, Space};
 
 /// Controls whether [`check_env`] only reports issues or fails on the first completed report.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -57,12 +55,11 @@ impl Default for CheckOptions {
 #[cfg(all(test, feature = "ndarray"))]
 mod factory_determinism_tests {
     use super::*;
-    use crate::{RenderOutput, ResetReturn, StepReturn, env::EnvConfig};
+    use crate::env::EnvConfig;
+    use crate::{RenderOutput, ResetReturn, StepReturn};
     use ndarray::{Array, IxDyn};
-    use std::{
-        cell::{Cell, RefCell},
-        rc::Rc,
-    };
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     type ArrayF32 = Array<f32, IxDyn>;
 
@@ -126,14 +123,14 @@ mod factory_determinism_tests {
     }
 
     impl ProbeEnv {
-        fn new(divergent: bool) -> Result<Self> {
-            Self::with_behavior(Behavior {
+        fn try_new(divergent: bool) -> Result<Self> {
+            Self::try_new_with_behavior(Behavior {
                 divergent,
                 ..Behavior::default()
             })
         }
 
-        fn with_behavior(behavior: Behavior) -> Result<Self> {
+        fn try_new_with_behavior(behavior: Behavior) -> Result<Self> {
             Ok(Self {
                 behavior,
                 action_space: crate::space::BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
@@ -183,7 +180,7 @@ mod factory_determinism_tests {
         }
 
         fn new(_config: Self::Config) -> Result<Self> {
-            Self::new(false)
+            Self::try_new(false)
         }
 
         fn step(&mut self, _action: Self::ActionTensorLike) -> Result<StepReturn<Self>> {
@@ -294,7 +291,7 @@ mod factory_determinism_tests {
                 } else {
                     probe(id)?
                 };
-                Ok(ProbeEnv::with_behavior(behavior)?.tracked(id, &closes))
+                Ok(ProbeEnv::try_new_with_behavior(behavior)?.tracked(id, &closes))
             },
             options,
         );
@@ -305,19 +302,23 @@ mod factory_determinism_tests {
     #[test]
     fn plain_check_never_probes_and_the_factory_checker_always_probes_two_fresh_instances() {
         // `check_env` only checks conformance, so a nondeterministic environment still passes.
-        let mut env = ProbeEnv::new(true).unwrap();
-        assert!(check_env(&mut env, CheckOptions::strict()).unwrap().is_ok());
+        let mut env = ProbeEnv::try_new(true).expect("valid probe environment constructs");
+        assert!(
+            check_env(&mut env, CheckOptions::strict())
+                .expect("strict check accepts a conforming probe")
+                .is_ok()
+        );
 
         let calls = Cell::new(0);
         let report = check_env_with_factory(
             || {
                 let id = calls.get();
                 calls.set(id + 1);
-                ProbeEnv::new(false)
+                ProbeEnv::try_new(false)
             },
             CheckOptions::warning(),
         )
-        .unwrap();
+        .expect("factory checker returns its report");
         assert!(report.is_ok(), "{report:?}");
         assert_eq!(calls.get(), 3);
     }
@@ -330,7 +331,11 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        assert!(result.unwrap().is_ok());
+        assert!(
+            result
+                .expect("strict probe succeeds without issues")
+                .is_ok()
+        );
 
         let (result, _) = run_probe(CheckOptions::warning(), |id| {
             Ok(Behavior {
@@ -338,7 +343,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1);
         assert_eq!(report.issues()[0].message, "step 0 observations differ");
     }
@@ -365,9 +370,12 @@ mod factory_determinism_tests {
         assert!(!probe_rewards_equal(1.0_f64, 1.1));
         assert!(!probe_rewards_equal(f32::NAN, f32::NAN));
 
-        let left = Array::from_shape_vec(IxDyn(&[2]), vec![1.0_f32, 2.0]).unwrap();
-        let close = Array::from_shape_vec(IxDyn(&[2]), vec![1.000_005_f32, 2.0]).unwrap();
-        let reshaped = Array::from_shape_vec(IxDyn(&[1, 2]), vec![1.0_f32, 2.0]).unwrap();
+        let left = Array::from_shape_vec(IxDyn(&[2]), vec![1.0_f32, 2.0])
+            .expect("test values fit the probe tensor shape");
+        let close = Array::from_shape_vec(IxDyn(&[2]), vec![1.000_005_f32, 2.0])
+            .expect("test values fit the probe tensor shape");
+        let reshaped = Array::from_shape_vec(IxDyn(&[1, 2]), vec![1.0_f32, 2.0])
+            .expect("test values fit the probe tensor shape");
         assert_eq!(probe_tensors_equal(&left, &close), Ok(true));
         assert_eq!(probe_tensors_equal(&left, &reshaped), Ok(false));
     }
@@ -375,7 +383,11 @@ mod factory_determinism_tests {
     #[test]
     fn factory_probe_closes_every_instance_exactly_once() {
         let (result, closes) = run_probe(CheckOptions::strict(), |_| Ok(Behavior::default()));
-        assert!(result.unwrap().is_ok());
+        assert!(
+            result
+                .expect("strict probe succeeds without issues")
+                .is_ok()
+        );
         assert_eq!(closes, [1, 1, 1]);
     }
 
@@ -386,11 +398,11 @@ mod factory_determinism_tests {
             || {
                 let id = calls.get();
                 calls.set(id + 1);
-                ProbeEnv::new(id == 2)
+                ProbeEnv::try_new(id == 2)
             },
             CheckOptions::warning().with_seed(17),
         )
-        .unwrap();
+        .expect("factory checker returns its report");
         assert_eq!(report.issues().len(), 1);
         assert_eq!(report.issues()[0].check, "determinism");
         assert_eq!(report.issues()[0].message, "step 0 rewards differ");
@@ -401,7 +413,7 @@ mod factory_determinism_tests {
             || {
                 let id = calls.get();
                 calls.set(id + 1);
-                ProbeEnv::new(id == 2)
+                ProbeEnv::try_new(id == 2)
             },
             CheckOptions::strict().with_seed(17),
         )
@@ -420,7 +432,11 @@ mod factory_determinism_tests {
             ..Behavior::default()
         };
         let (result, closes) = run_probe(CheckOptions::strict(), |_| Ok(ends_on_first_step));
-        assert!(result.unwrap().is_ok());
+        assert!(
+            result
+                .expect("strict-mode probe succeeds without issues")
+                .is_ok()
+        );
         assert_eq!(closes, [1, 1, 1]);
     }
 
@@ -432,7 +448,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1);
         assert_eq!(report.issues()[0].check, "determinism");
         assert_eq!(
@@ -447,7 +463,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1);
         assert_eq!(
             report.issues()[0].message,
@@ -480,7 +496,7 @@ mod factory_determinism_tests {
                 Ok(Behavior::default())
             }
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1);
         assert_eq!(report.issues()[0].check, "determinism");
         assert!(
@@ -494,7 +510,7 @@ mod factory_determinism_tests {
         let (result, closes) = run_probe(CheckOptions::warning(), |_| {
             Err(GymnasiumError::ValueError("probe unavailable".into()))
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1);
         assert!(
             report.issues()[0]
@@ -520,7 +536,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         let messages = report
             .issues()
             .iter()
@@ -555,15 +571,20 @@ mod factory_determinism_tests {
     #[test]
     fn plain_check_never_reseeds_and_a_reseeding_env_passes_the_factory_probe() {
         for reseed in [Reseed::Ignored, Reseed::FirstObservationOnly] {
-            let mut env = ProbeEnv::with_behavior(reseeding(reseed)).unwrap();
-            assert!(check_env(&mut env, CheckOptions::strict()).unwrap().is_ok());
+            let mut env = ProbeEnv::try_new_with_behavior(reseeding(reseed))
+                .expect("valid reseed probe environment constructs");
+            assert!(
+                check_env(&mut env, CheckOptions::strict())
+                    .expect("strict check accepts a conforming reseed probe")
+                    .is_ok()
+            );
         }
 
         for seed in [0, 17, u64::MAX] {
             let (result, closes) = run_probe(CheckOptions::strict().with_seed(seed), |_| {
                 Ok(Behavior::default())
             });
-            assert!(result.unwrap().is_ok());
+            assert!(result.expect("strict seeded probe succeeds").is_ok());
             assert_eq!(closes, [1, 1, 1]);
         }
     }
@@ -575,7 +596,7 @@ mod factory_determinism_tests {
         let (result, closes) = run_probe(CheckOptions::warning().with_seed(17), |_| {
             Ok(reseeding(Reseed::Ignored))
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1, "{report:?}");
         assert_eq!(report.issues()[0].check, "determinism_reseed");
         assert_eq!(
@@ -600,7 +621,7 @@ mod factory_determinism_tests {
         let (result, closes) = run_probe(CheckOptions::warning().with_seed(17), |_| {
             Ok(reseeding(Reseed::FirstObservationOnly))
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1, "{report:?}");
         assert_eq!(report.issues()[0].check, "determinism_reseed");
         assert_eq!(
@@ -620,7 +641,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1, "{report:?}");
         assert_eq!(report.issues()[0].check, "determinism_reseed");
         assert_eq!(
@@ -636,7 +657,11 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        assert!(result.unwrap().is_ok());
+        assert!(
+            result
+                .expect("strict probe succeeds without issues")
+                .is_ok()
+        );
         assert_eq!(closes, [1, 1, 1]);
 
         let (result, closes) = run_probe(CheckOptions::warning(), |_| {
@@ -645,7 +670,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1, "{report:?}");
         assert_eq!(report.issues()[0].check, "determinism_reseed");
         assert!(
@@ -665,7 +690,7 @@ mod factory_determinism_tests {
                 ..reseeding(Reseed::Ignored)
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1, "{report:?}");
         assert_eq!(report.issues()[0].check, "determinism");
         assert_eq!(report.issues()[0].message, "step 0 rewards differ");
@@ -681,7 +706,7 @@ mod factory_determinism_tests {
                 Ok(reseeding(Reseed::Ignored))
             }
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         assert_eq!(report.issues().len(), 1, "{report:?}");
         assert_eq!(report.issues()[0].check, "determinism");
         assert_eq!(closes, [1, 1]);
@@ -695,7 +720,7 @@ mod factory_determinism_tests {
                 ..reseeding(Reseed::Ignored)
             })
         });
-        let report = result.unwrap();
+        let report = result.expect("warning-mode probe returns its report");
         let checks = report
             .issues()
             .iter()
@@ -793,6 +818,8 @@ where
     E: Env,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
+    use rand::SeedableRng;
+
     let mut report = CheckReport::default();
     let mut rng = StdRng::seed_from_u64(options.seed);
 
@@ -1170,6 +1197,8 @@ where
     E::InfoType: PartialEq,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
+    use rand::SeedableRng;
+
     let left_reset = left
         .reset_with(ResetOptions::new().with_seed(seed))
         .map_err(probe_failed("first instance reset"))?;
@@ -1483,14 +1512,10 @@ where
     let snapshot = ParameterCheckSnapshot::<E> {
         original: &current,
         values: &current_values,
-        action: (
-            env.action_space().shape().to_vec(),
-            env.action_space().semantics(),
-        ),
-        observation: (
-            env.observation_space().shape().to_vec(),
-            env.observation_space().semantics(),
-        ),
+        action_shape: env.action_space().shape().to_vec(),
+        action_semantics: env.action_space().semantics(),
+        observation_shape: env.observation_space().shape().to_vec(),
+        observation_semantics: env.observation_space().semantics(),
         render_fps: env.render_fps(),
     };
     match env.set_params(current.clone()) {
@@ -1636,11 +1661,13 @@ fn check_parameter_rejection<E: Env + ParameterizedEnv>(
     snapshot.restore_changed_params(env, report, result.err())
 }
 
-struct ParameterCheckSnapshot<'a, E: Env + ParameterizedEnv> {
-    original: &'a E::Params,
-    values: &'a [f64],
-    action: (Vec<usize>, SpaceSemantics<E::ActionDType>),
-    observation: (Vec<usize>, SpaceSemantics<E::DType>),
+struct ParameterCheckSnapshot<'snapshot, E: Env + ParameterizedEnv> {
+    original: &'snapshot E::Params,
+    values: &'snapshot [f64],
+    action_shape: Vec<usize>,
+    action_semantics: SpaceSemantics<E::ActionDType>,
+    observation_shape: Vec<usize>,
+    observation_semantics: SpaceSemantics<E::DType>,
     render_fps: Option<u32>,
 }
 
@@ -1648,16 +1675,16 @@ impl<E: Env + ParameterizedEnv> ParameterCheckSnapshot<'_, E> {
     fn check_metadata(&self, env: &E, report: &mut CheckReport) {
         for (changed, check, message) in [
             (
-                self.action.0 != env.action_space().shape()
-                    || !env.action_space().matches_semantics(&self.action.1),
+                self.action_shape != env.action_space().shape()
+                    || !env.action_space().matches_semantics(&self.action_semantics),
                 "params_space_stability",
                 "a parameter write changed the action space",
             ),
             (
-                self.observation.0 != env.observation_space().shape()
+                self.observation_shape != env.observation_space().shape()
                     || !env
                         .observation_space()
-                        .matches_semantics(&self.observation.1),
+                        .matches_semantics(&self.observation_semantics),
                 "params_space_stability",
                 "a parameter write changed the observation space",
             ),

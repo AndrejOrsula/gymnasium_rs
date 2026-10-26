@@ -153,11 +153,11 @@ pub(super) fn raster_polygon(
     }
 
     let grid = space.grid();
-    for (&start, &end) in points
+    let polygon_edges = points
         .iter()
         .zip(points.iter().cycle().skip(1))
-        .take(points.len())
-    {
+        .take(points.len());
+    for (&start, &end) in polygon_edges {
         grid.stroke_segment(start, end, 0.5, |x, y| painter.paint(x, y, color));
     }
 }

@@ -172,7 +172,7 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                 let args = vec![
                     "record",
                     id,
-                    path.to_str().unwrap(),
+                    path.to_str().expect("temporary dataset path must be UTF-8"),
                     "--num-envs",
                     num_envs,
                     "--steps",
@@ -185,7 +185,12 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                 #[cfg(feature = "arrow")]
                 let args = {
                     let mut args = args;
-                    args.extend(["--arrow", arrow_path.to_str().unwrap()]);
+                    args.extend([
+                        "--arrow",
+                        arrow_path
+                            .to_str()
+                            .expect("temporary dataset path must be UTF-8"),
+                    ]);
                     args
                 };
                 let output = gymnasium(&args);
@@ -193,11 +198,11 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                 assert!(stdout(&output).contains(&format!("params: {expected}")));
 
                 let mut reader = gymnasium::JsonlTrajectoryReader::new(std::io::BufReader::new(
-                    std::fs::File::open(&path).unwrap(),
+                    std::fs::File::open(&path).expect("failed to open recorded JSONL dataset"),
                 ));
                 let batch = reader
                     .next_batch::<f32, serde_json::Value, f32>()
-                    .unwrap()
+                    .expect("failed to read recorded JSONL batch")
                     .expect("one recorded batch");
                 assert_eq!(
                     batch
@@ -210,21 +215,22 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                 assert!(
                     reader
                         .next_batch::<f32, serde_json::Value, f32>()
-                        .unwrap()
+                        .expect("failed to read recorded JSONL batch")
                         .is_none()
                 );
                 drop(reader);
 
                 #[cfg(feature = "arrow")]
                 {
-                    let summary = gymnasium::summarize_arrow_ipc(&arrow_path).unwrap();
+                    let summary = gymnasium::summarize_arrow_ipc(&arrow_path)
+                        .expect("failed to summarize Arrow IPC dataset");
                     let metadata: gymnasium::DatasetMetadata =
                         serde_json::from_str(&summary.metadata()["gymnasium_rs.dataset_metadata"])
-                            .unwrap();
+                            .expect("failed to deserialize dataset metadata");
                     assert_eq!(&metadata, batch.metadata());
-                    std::fs::remove_file(arrow_path).unwrap();
+                    std::fs::remove_file(arrow_path).expect("failed to remove temporary dataset");
                 }
-                std::fs::remove_file(path).unwrap();
+                std::fs::remove_file(path).expect("failed to remove temporary dataset");
             }
         }
     }

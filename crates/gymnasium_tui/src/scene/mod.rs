@@ -1,7 +1,7 @@
 //! Pure Ratatui rendering for normalized [`gymnasium::Scene`] values.
 //!
-//! This module keeps the public surface — the marker/color/option types, [`SceneWidget`], and
-//! its Ratatui [`Widget`] adapter — while each private rendering concern has ONE owner below:
+//! The public scene surface is re-exported here from `scene_widget`, preserving its existing
+//! paths; each private rendering concern has ONE owner below:
 //!
 //! # Private seam map
 //!
@@ -15,7 +15,8 @@
 //!   painter pseudo-pixel space (`RasterSpace`) every draw clips against, and the rect/polygon
 //!   scan conversion (`polygon_scanline_spans`, `integer_fill_range`). Lines, circles and
 //!   polygon outlines go through the core [`gymnasium::env::RasterGrid`] (`RasterSpace::grid`),
-//!   the coverage rule [`Scene::rasterize`] also uses.
+//!   the coverage rule [`gymnasium::Scene::rasterize`] also uses.
+//! - `scene_widget` — public marker, color, options and widget API with its Ratatui adapter.
 //! - `color` — terminal color policy: straight-alpha compositing over the configured
 //!   background (`scene_color`) and truecolor, xterm-256, ANSI-16 or monochrome emission
 //!   (`terminal_color`, `nearest_xterm`, `nearest_ansi16`).
@@ -26,15 +27,19 @@
 mod color;
 mod primitives;
 mod raster;
+mod scene_widget;
 
 pub(crate) use color::terminal_color;
-use gymnasium::Scene;
-use primitives::{SceneShape, letterboxed_area};
-use raster::RasterTransform;
-use ratatui_core::{buffer::Buffer, layout::Rect, style::Style, symbols::Marker, widgets::Widget};
-use ratatui_widgets::canvas::Canvas;
+pub use scene_widget::{ColorMode, SceneMarker, SceneOptions, SceneWidget};
 
-use crate::{ImageView, ImageWidget, PixelMode, rendering::clear_area};
+#[cfg(test)]
+use gymnasium::Scene;
+#[cfg(test)]
+use ratatui_core::buffer::Buffer;
+#[cfg(test)]
+use ratatui_core::layout::Rect;
+#[cfg(test)]
+use ratatui_core::widgets::Widget;
 
 #[cfg(test)]
 use color::nearest_xterm;
@@ -45,298 +50,13 @@ use raster::{ScanlineSpan, polygon_scanline_spans};
 #[cfg(test)]
 use ratatui_core::style::Color;
 
-/// Pseudo-pixel marker used to rasterize a scene.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SceneMarker {
-    /// Widely supported 2×4 Braille pseudo-pixels.
-    #[default]
-    Braille,
-    /// One horizontal pixel and two vertical pixels per terminal cell.
-    HalfBlock,
-    /// Dense 2×4 Unicode 16 pseudo-pixels.
-    Octant,
-}
-
-impl SceneMarker {
-    const fn pseudo_pixels_per_cell(self) -> (usize, usize) {
-        match self {
-            Self::Braille | Self::Octant => (2, 4),
-            Self::HalfBlock => (1, 2),
-        }
-    }
-}
-
-impl From<SceneMarker> for Marker {
-    fn from(value: SceneMarker) -> Self {
-        match value {
-            SceneMarker::Braille => Self::Braille,
-            SceneMarker::HalfBlock => Self::HalfBlock,
-            SceneMarker::Octant => Self::Octant,
-        }
-    }
-}
-
-/// Color representation used by [`SceneWidget`].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ColorMode {
-    /// Emit 24-bit terminal colors.
-    #[default]
-    TrueColor,
-    /// Quantize colors to the fixed xterm palette entries 16–255.
-    Indexed,
-    /// Quantize colors to the sixteen basic ANSI colors.
-    Ansi16,
-    /// Emit no explicit foreground or background colors.
-    Monochrome,
-}
-
-impl ColorMode {
-    /// Detects color support from terminal environment values.
-    ///
-    /// A non-empty `NO_COLOR` takes precedence, following <https://no-color.org>;
-    /// `TERM=dumb` is also monochrome. `COLORTERM=truecolor` or `24bit` selects
-    /// truecolor; a `TERM` ending in `-direct` also selects truecolor, and a
-    /// `TERM` containing `256color` selects the indexed palette. Other set
-    /// terminals use ANSI 16; an absent or empty `TERM` uses monochrome.
-    #[must_use]
-    pub fn from_env_values(
-        colorterm: Option<&str>,
-        term: Option<&str>,
-        no_color: Option<&str>,
-    ) -> Self {
-        if no_color.is_some_and(|value| !value.is_empty()) {
-            return Self::Monochrome;
-        }
-        if term.is_some_and(|value| value.eq_ignore_ascii_case("dumb")) {
-            return Self::Monochrome;
-        }
-        if colorterm.is_some_and(|value| {
-            value.eq_ignore_ascii_case("truecolor") || value.eq_ignore_ascii_case("24bit")
-        }) || term.is_some_and(|value| value.to_ascii_lowercase().ends_with("-direct"))
-        {
-            return Self::TrueColor;
-        }
-        if term.is_some_and(|value| value.to_ascii_lowercase().contains("256color")) {
-            return Self::Indexed;
-        }
-        if term.is_some_and(|value| !value.is_empty()) {
-            Self::Ansi16
-        } else {
-            Self::Monochrome
-        }
-    }
-
-    /// Detects terminal color support from `COLORTERM`, `TERM`, and `NO_COLOR`.
-    #[must_use]
-    pub fn detect() -> Self {
-        let var = |name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
-        Self::from_env_values(
-            var("COLORTERM").as_deref(),
-            var("TERM").as_deref(),
-            var("NO_COLOR").as_deref(),
-        )
-    }
-}
-
-/// Rendering options for a [`SceneWidget`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SceneOptions {
-    /// Pseudo-pixel marker.
-    pub marker: SceneMarker,
-    /// Color representation.
-    pub color_mode: ColorMode,
-    /// RGB background used both for letterboxing and straight-alpha compositing.
-    pub background: [u8; 3],
-}
-
-impl SceneOptions {
-    /// Selects the pseudo-pixel marker.
-    #[must_use]
-    pub const fn marker(mut self, marker: SceneMarker) -> Self {
-        self.marker = marker;
-        self
-    }
-
-    /// Selects the terminal color representation.
-    #[must_use]
-    pub const fn color_mode(mut self, color_mode: ColorMode) -> Self {
-        self.color_mode = color_mode;
-        self
-    }
-
-    /// Selects the RGB compositing and letterbox background.
-    #[must_use]
-    pub const fn background(mut self, background: [u8; 3]) -> Self {
-        self.background = background;
-        self
-    }
-}
-
-impl Default for SceneOptions {
-    fn default() -> Self {
-        Self {
-            marker: SceneMarker::Braille,
-            color_mode: ColorMode::TrueColor,
-            background: [0, 0, 0],
-        }
-    }
-}
-
-/// A borrowed normalized vector scene rendered into a Ratatui buffer.
-///
-/// Partial buffer overlap preserves the full requested letterbox and
-/// marker-grid transform, then clips work to the visible cells.
-#[derive(Clone, Copy, Debug)]
-pub struct SceneWidget<'a> {
-    scene: &'a Scene,
-    options: SceneOptions,
-    pixel_mode: PixelMode,
-}
-
-impl<'a> SceneWidget<'a> {
-    /// Creates a widget with conservative Braille and truecolor defaults.
-    #[must_use]
-    pub const fn new(scene: &'a Scene) -> Self {
-        Self {
-            scene,
-            options: SceneOptions {
-                marker: SceneMarker::Braille,
-                color_mode: ColorMode::TrueColor,
-                background: [0, 0, 0],
-            },
-            pixel_mode: PixelMode::Auto,
-        }
-    }
-
-    /// Replaces all rendering options.
-    #[must_use]
-    pub const fn options(mut self, options: SceneOptions) -> Self {
-        self.options = options;
-        self
-    }
-
-    /// Selects the pseudo-pixel marker.
-    #[must_use]
-    pub const fn marker(mut self, marker: SceneMarker) -> Self {
-        self.options.marker = marker;
-        self
-    }
-
-    /// Selects the terminal color representation.
-    #[must_use]
-    pub const fn color_mode(mut self, color_mode: ColorMode) -> Self {
-        self.options.color_mode = color_mode;
-        self
-    }
-
-    /// Selects the RGB compositing and letterbox background.
-    #[must_use]
-    pub const fn background(mut self, background: [u8; 3]) -> Self {
-        self.options.background = background;
-        self
-    }
-
-    /// Selects how the scene becomes terminal pixels, as [`ImageWidget`] does for images.
-    ///
-    /// `HalfBlock` and `Braille` choose the marker; `Ascii` rasterizes the scene with
-    /// [`Scene::rasterize`] (two raster rows per cell, so the aspect ratio stays square) and
-    /// draws it with [`ImageWidget`]'s ASCII ramp; `Auto`, the default, keeps the configured
-    /// [`SceneMarker`].
-    #[must_use]
-    pub const fn pixel_mode(mut self, mode: PixelMode) -> Self {
-        self.pixel_mode = mode;
-        self
-    }
-
-    fn render_ascii(&self, area: Rect, buf: &mut Buffer) {
-        // The raster covers the whole requested area so a partial overlap keeps the full
-        // letterbox; nothing is rasterized when no cell is visible.
-        let visible = area.intersection(*buf.area());
-        if visible.is_empty() {
-            return;
-        }
-        let raster = self.scene.rasterize(
-            usize::from(area.width),
-            usize::from(area.height).saturating_mul(2),
-            self.options.background,
-        );
-        if let Some(image) = raster
-            .as_ref()
-            .ok()
-            .and_then(|frame| ImageView::try_from_render_frame(frame).ok())
-        {
-            ImageWidget::new(image)
-                .pixel_mode(PixelMode::Ascii)
-                .color_mode(self.options.color_mode)
-                .preserve_aspect(false)
-                .render(area, buf);
-        } else {
-            // An unallocatable raster leaves a blank area rather than stale cells.
-            clear_area(visible, buf);
-        }
-    }
-}
-
-impl Widget for &SceneWidget<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        if area.is_empty() {
-            return;
-        }
-        let mut options = self.options;
-        match self.pixel_mode {
-            PixelMode::HalfBlock => options.marker = SceneMarker::HalfBlock,
-            PixelMode::Braille => options.marker = SceneMarker::Braille,
-            PixelMode::Ascii => return self.render_ascii(area, buf),
-            _ => {}
-        }
-        let visible = area.intersection(*buf.area());
-        if visible.is_empty() {
-            return;
-        }
-
-        let background = terminal_color(options.background, options.color_mode);
-        clear_area(visible, buf);
-        buf.set_style(visible, Style::new().bg(background));
-        let draw_area = letterboxed_area(area, self.scene.aspect_ratio);
-        let visible_draw_area = draw_area.intersection(*buf.area());
-        if visible_draw_area.is_empty() {
-            return;
-        }
-        let raster = RasterTransform::new(draw_area, visible_draw_area, options.marker);
-
-        let scene = self.scene;
-        Canvas::default()
-            .x_bounds([-1.0, 1.0])
-            .y_bounds([-1.0, 1.0])
-            .marker(options.marker.into())
-            .background_color(background)
-            .paint(move |context| {
-                for primitive in &scene.primitives {
-                    let shape = SceneShape {
-                        primitive,
-                        options: &options,
-                        raster,
-                    };
-                    if shape.is_drawable() {
-                        context.draw(&shape);
-                        // A layer keeps each primitive's colour. Without colour, one
-                        // shared layer lets later shapes add coverage to a cell
-                        // instead of replacing its earlier dots or half blocks.
-                        if options.color_mode != ColorMode::Monochrome {
-                            context.layer();
-                        }
-                    }
-                }
-            })
-            .render(visible_draw_area, buf);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::primitives::letterboxed_area;
     use super::*;
+    use crate::PixelMode;
     use ratatui_core::style::Modifier;
+    use ratatui_core::style::Style;
 
     fn scene(primitives: Vec<Primitive>, aspect_ratio: f32) -> Scene {
         Scene {
@@ -1269,14 +989,12 @@ mod tests {
     #[cfg(feature = "envs")]
     #[test]
     fn scene_snapshots_cover_all_classic_control_scenes_at_two_sizes() {
-        use gymnasium::{
-            Env,
-            backend::TensorLike,
-            envs::classic_control::{
-                AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
-                MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv,
-                PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
-            },
+        use gymnasium::Env;
+        use gymnasium::backend::TensorLike;
+        use gymnasium::envs::classic_control::{
+            AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
+            MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, PendulumConfig,
+            PendulumEnv, PointMassConfig, PointMassEnv,
         };
 
         macro_rules! snapshot_seeded_reset {

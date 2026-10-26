@@ -1,10 +1,9 @@
 //! The ordered field set and the flat-vector, map, and text codecs derived from it.
 
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
-
 use super::{INIT_PREFIX, ParamField, ParamKind, SplitLevel};
-use crate::{GymnasiumError, Result, env::InfoValue};
+use crate::env::InfoValue;
+use crate::{GymnasiumError, Result};
+use std::collections::BTreeMap;
 
 /// An ordered, `const`-constructible set of [`ParamField`] descriptors.
 ///
@@ -361,6 +360,8 @@ impl ParamSchema {
     /// Render a validated flat vector as `name=value` pairs joined by `,`, in schema order.
     #[must_use]
     pub fn values_to_text(&self, values: &[f64]) -> String {
+        use std::fmt::Write as _;
+
         let mut text = String::new();
         for (index, (field, value)) in self.fields.iter().zip(values).enumerate() {
             if index > 0 {
@@ -391,11 +392,11 @@ impl ParamSchema {
             )));
         }
         let mut staged = values.to_vec();
-        for item in text
+        let assignments = text
             .split([',', ' ', '\t', '\n'])
             .map(str::trim)
-            .filter(|item| !item.is_empty())
-        {
+            .filter(|item| !item.is_empty());
+        for item in assignments {
             let (name, literal) = item.split_once('=').ok_or_else(|| {
                 GymnasiumError::ValueError(format!(
                     "parameter assignment `{item}` is not in `name=value` form"

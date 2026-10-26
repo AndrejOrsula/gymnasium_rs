@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use gymnasium::GymnasiumResult;
 
-use super::Swarm;
+use super::swarm::Swarm;
 use crate::lane::Lane;
 
 /// Completed-episode returns retained for the page's statistics.
@@ -35,21 +35,23 @@ pub(super) struct Tally {
 }
 
 /// One step's signals, lane by lane.
-pub(super) struct Signals<'a> {
-    pub(super) rewards: &'a [f32],
-    pub(super) terminated: &'a [bool],
-    pub(super) truncated: &'a [bool],
-    pub(super) success: &'a [Option<bool>],
+pub(super) struct Signals<'signals> {
+    pub(super) rewards: &'signals [f32],
+    pub(super) terminated: &'signals [bool],
+    pub(super) truncated: &'signals [bool],
+    pub(super) success: &'signals [Option<bool>],
     /// Lanes the step reset instead of stepping (resident `NextStep` autoreset); `None` when the
     /// simulator resets in the step that ends an episode.
-    pub(super) reset: Option<&'a [bool]>,
+    pub(super) reset: Option<&'signals [bool]>,
 }
 
 impl Swarm {
+    #[must_use]
     pub fn total_steps(&self) -> u64 {
         self.tally.total_steps
     }
 
+    #[must_use]
     pub fn episodes(&self) -> u64 {
         self.tally.episodes
     }
@@ -58,11 +60,13 @@ impl Swarm {
         self.tally.recent_returns.iter().copied()
     }
 
+    #[must_use]
     pub fn episode_return(&self, lane: usize) -> Option<f32> {
         self.lanes.get(lane).map(|lane| lane.episode_return)
     }
 
     /// `lane`'s most recent step, if it has stepped since construction or the last reset.
+    #[must_use]
     pub fn last_transition(&self, lane: usize) -> Option<&Transition> {
         self.lanes.get(lane)?.last.as_ref()
     }
@@ -202,10 +206,16 @@ mod tests {
 
     #[test]
     fn last_transition_reports_each_lanes_step_through_its_reset() {
-        let mut swarm = Swarm::new("cartpole", 2, 4).unwrap();
+        let mut swarm =
+            Swarm::new("cartpole", 2, 4).expect("CartPole swarm construction should succeed");
         assert!(swarm.last_transition(0).is_none());
-        swarm.step(&Policy::Manual(vec![1.0])).unwrap();
-        let first = swarm.last_transition(0).unwrap().clone();
+        swarm
+            .step(&Policy::Manual(vec![1.0]))
+            .expect("valid CartPole manual step should succeed");
+        let first = swarm
+            .last_transition(0)
+            .expect("first CartPole step should record a transition")
+            .clone();
         assert_eq!(first.action, vec![1.0]);
         assert_eq!(first.reward.to_bits(), 1.0_f32.to_bits());
         assert_eq!(first.episode_step, 1);
@@ -213,18 +223,37 @@ mod tests {
         // Pushing one way until the pole falls ends the episode; the transition still says so
         // after the lane has reset.
         let mut steps = 1;
-        while !swarm.last_transition(0).unwrap().terminated {
-            swarm.step(&Policy::Manual(vec![1.0])).unwrap();
+        while !swarm
+            .last_transition(0)
+            .expect("stepped CartPole lane should have a transition")
+            .terminated
+        {
+            swarm
+                .step(&Policy::Manual(vec![1.0]))
+                .expect("valid CartPole manual step should succeed");
             steps += 1;
             assert!(steps < 500, "the pole never fell");
         }
-        let fell = swarm.last_transition(0).unwrap();
+        let fell = swarm
+            .last_transition(0)
+            .expect("terminating CartPole step should record a transition");
         assert_eq!(fell.episode_step, steps);
-        assert!(swarm.fresh(0).unwrap(), "the lane reset after terminating");
-        swarm.step(&Policy::Manual(vec![0.0])).unwrap();
-        assert_eq!(swarm.last_transition(0).unwrap().episode_step, 1);
+        assert!(
+            swarm.fresh(0).expect("CartPole lane should exist"),
+            "the lane reset after terminating"
+        );
+        swarm
+            .step(&Policy::Manual(vec![0.0]))
+            .expect("valid CartPole manual step after reset should succeed");
+        assert_eq!(
+            swarm
+                .last_transition(0)
+                .expect("post-reset CartPole step should record a transition")
+                .episode_step,
+            1
+        );
         assert!(swarm.last_transition(2).is_none());
-        swarm.reset().unwrap();
+        swarm.reset().expect("CartPole swarm reset should succeed");
         assert!(swarm.last_transition(0).is_none());
     }
 
@@ -236,25 +265,49 @@ mod tests {
             } else {
                 Policy::Random
             };
-            let mut cleared = Swarm::new(env, 2, 91).unwrap();
-            let mut control = Swarm::new(env, 2, 91).unwrap();
+            let mut cleared = Swarm::new(env, 2, 91)
+                .expect("supported environment should construct cleared swarm");
+            let mut control = Swarm::new(env, 2, 91)
+                .expect("supported environment should construct control swarm");
             for _ in 0..7 {
-                cleared.step(&policy).unwrap();
-                control.step(&policy).unwrap();
+                cleared
+                    .step(&policy)
+                    .expect("cleared swarm step should succeed");
+                control
+                    .step(&policy)
+                    .expect("control swarm step should succeed");
             }
             let observations = (0..2)
-                .map(|lane| cleared.observation(lane).unwrap().to_vec())
+                .map(|lane| {
+                    cleared
+                        .observation(lane)
+                        .expect("constructed lane should have an observation")
+                        .to_vec()
+                })
                 .collect::<Vec<_>>();
             let returns = (0..2)
-                .map(|lane| cleared.episode_return(lane).unwrap())
+                .map(|lane| {
+                    cleared
+                        .episode_return(lane)
+                        .expect("stepped lane should have an episode return")
+                })
                 .collect::<Vec<_>>();
             let last = (0..2)
-                .map(|lane| cleared.last_transition(lane).unwrap().clone())
+                .map(|lane| {
+                    cleared
+                        .last_transition(lane)
+                        .expect("stepped lane should have a last transition")
+                        .clone()
+                })
                 .collect::<Vec<_>>();
             let (total_steps, episodes) = (cleared.total_steps(), cleared.episodes());
 
-            cleared.clear_policy_returns().unwrap();
-            cleared.clear_policy_returns().unwrap();
+            cleared
+                .clear_policy_returns()
+                .expect("first policy-return clear should succeed");
+            cleared
+                .clear_policy_returns()
+                .expect("repeated policy-return clear should succeed");
             assert_eq!(cleared.total_steps(), total_steps);
             assert_eq!(cleared.episodes(), episodes);
             assert_eq!(cleared.recent_returns().len(), 0);
@@ -262,7 +315,9 @@ mod tests {
             assert!(cleared.lane_mean_returns().all(|mean| mean.is_none()));
             for lane in 0..2 {
                 assert_eq!(
-                    cleared.observation(lane).unwrap(),
+                    cleared
+                        .observation(lane)
+                        .expect("cleared lane should retain its observation"),
                     observations[lane].as_slice()
                 );
                 assert_eq!(cleared.episode_return(lane), Some(returns[lane]));
@@ -271,8 +326,12 @@ mod tests {
             }
 
             for _ in 0..200 {
-                cleared.step(&policy).unwrap();
-                control.step(&policy).unwrap();
+                cleared
+                    .step(&policy)
+                    .expect("cleared swarm step should succeed");
+                control
+                    .step(&policy)
+                    .expect("control swarm step should succeed");
                 assert_eq!(cleared.total_steps(), control.total_steps(), "{env}");
                 assert_eq!(cleared.episodes(), control.episodes(), "{env}");
                 for lane in 0..2 {
@@ -298,24 +357,33 @@ mod tests {
 
     #[test]
     fn clearing_policy_returns_skips_mixed_episode_then_records_next_whole_episode() {
-        let mut swarm = Swarm::new("mountaincar", 1, 37).unwrap();
+        let mut swarm = Swarm::new("mountaincar", 1, 37)
+            .expect("MountainCar swarm construction should succeed");
         for _ in 0..25 {
-            swarm.step(&Policy::Random).unwrap();
+            swarm
+                .step(&Policy::Random)
+                .expect("MountainCar random step should succeed");
         }
         let lifetime_steps = swarm.total_steps();
-        swarm.clear_policy_returns().unwrap();
+        swarm
+            .clear_policy_returns()
+            .expect("policy-return clear should succeed");
         assert_eq!(swarm.lanes[0].episode_steps, 25);
         assert!(swarm.lanes[0].straddles_write);
 
         while swarm.episodes() == 0 {
-            swarm.step(&Policy::Random).unwrap();
+            swarm
+                .step(&Policy::Random)
+                .expect("MountainCar random step should succeed until completion");
         }
         assert_eq!(swarm.total_steps(), lifetime_steps + 175);
         assert_eq!(swarm.recent_returns().len(), 0);
         assert_eq!(swarm.lane_episodes().next(), Some(0));
 
         for _ in 0..200 {
-            swarm.step(&Policy::Random).unwrap();
+            swarm
+                .step(&Policy::Random)
+                .expect("MountainCar random step should succeed");
         }
         assert_eq!(swarm.episodes(), 2);
         assert_eq!(swarm.recent_returns().len(), 1);
@@ -324,33 +392,45 @@ mod tests {
 
     #[test]
     fn clearing_policy_returns_keeps_fresh_and_ended_lanes_eligible() {
-        let mut fresh = Swarm::new("mountaincar", 2, 41).unwrap();
-        fresh.clear_policy_returns().unwrap();
+        let mut fresh = Swarm::new("mountaincar", 2, 41)
+            .expect("fresh MountainCar swarm construction should succeed");
+        fresh
+            .clear_policy_returns()
+            .expect("fresh swarm policy-return clear should succeed");
         assert!((0..2).all(|lane| !fresh.lanes[lane].straddles_write));
         for _ in 0..200 {
-            fresh.step(&Policy::Random).unwrap();
+            fresh
+                .step(&Policy::Random)
+                .expect("fresh MountainCar random step should succeed");
         }
         assert_eq!(fresh.episodes(), 2);
         assert_eq!(fresh.lane_episodes().collect::<Vec<_>>(), [1, 1]);
         assert_eq!(fresh.recent_returns().len(), 2);
 
         // A lane that has just ended has already begun a fresh episode for bookkeeping.
-        let mut ended = Swarm::new("mountaincar", 1, 43).unwrap();
+        let mut ended = Swarm::new("mountaincar", 1, 43)
+            .expect("ended MountainCar swarm construction should succeed");
         for _ in 0..200 {
-            ended.step(&Policy::Random).unwrap();
+            ended
+                .step(&Policy::Random)
+                .expect("ended MountainCar random step should succeed");
         }
         assert_eq!(ended.episodes(), 1);
         assert_eq!(ended.lane_episodes().next(), Some(1));
         assert_eq!(ended.recent_returns().len(), 1);
         assert_eq!(ended.lanes[0].episode_steps, 0);
-        assert!(ended.fresh(0).unwrap());
-        ended.clear_policy_returns().unwrap();
+        assert!(ended.fresh(0).expect("ended MountainCar lane should exist"));
+        ended
+            .clear_policy_returns()
+            .expect("ended swarm policy-return clear should succeed");
         assert_eq!(ended.episodes(), 1);
         assert_eq!(ended.lane_episodes().next(), Some(0));
         assert_eq!(ended.recent_returns().len(), 0);
         assert!(!ended.lanes[0].straddles_write);
         for _ in 0..200 {
-            ended.step(&Policy::Random).unwrap();
+            ended
+                .step(&Policy::Random)
+                .expect("reset MountainCar random step should succeed");
         }
         assert_eq!(ended.episodes(), 2);
         assert_eq!(ended.lane_episodes().next(), Some(1));

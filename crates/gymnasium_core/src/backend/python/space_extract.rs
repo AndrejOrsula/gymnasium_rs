@@ -1,17 +1,13 @@
-use crate::{
-    GymnasiumError, PythonSpaceKind, Result,
-    backend::common::num_elements,
-    space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
+use crate::backend::common;
+use crate::space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace};
+use crate::{DType, GymnasiumError, PythonSpaceKind, Result};
+use pyo3::exceptions::PyAttributeError;
+use pyo3::types::{
+    PyAnyMethods, PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
 };
-use pyo3::{
-    Bound, PyAny,
-    exceptions::PyAttributeError,
-    types::{
-        PyAnyMethods, PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
-    },
-};
+use pyo3::{Bound, PyAny};
 
-use super::limits::{PythonConversionBudget, extract_shape, optional_shape};
+use super::limits::{self, PythonConversionBudget};
 
 pub(crate) struct PythonSpaceClass {
     pub(crate) name: String,
@@ -204,7 +200,7 @@ pub(crate) fn extract_box_space<T, F>(
     extract_bounds: F,
 ) -> Result<BoxSpace<T>>
 where
-    T: crate::DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
+    T: DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     F: FnOnce(&Bound<'_, PyAny>, &Bound<'_, PyAny>) -> Result<(Vec<T>, Vec<T>)>,
 {
@@ -247,7 +243,7 @@ fn extract_python_box_shape(
     budget: &PythonConversionBudget,
 ) -> Result<Vec<usize>> {
     let shape = get_python_box_attr(space, space_label, "shape")?;
-    extract_shape(&shape, &format!("{space_label}.Box"), budget).map_err(|err| {
+    limits::extract_shape(&shape, &format!("{space_label}.Box"), budget).map_err(|err| {
         GymnasiumError::SpaceError(format!("{space_label}.Box.shape is invalid: {err}"))
     })
 }
@@ -326,7 +322,7 @@ pub(crate) fn box_space_from_bounds<T>(
     high_values: Vec<T>,
 ) -> Result<BoxSpace<T>>
 where
-    T: crate::DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
+    T: DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     if low_values.is_empty() || high_values.is_empty() {
@@ -343,7 +339,7 @@ where
         )));
     }
 
-    let expected_elements = num_elements(&shape)?;
+    let expected_elements = common::num_elements(&shape)?;
     if low_values.len() != 1 && low_values.len() != expected_elements {
         return Err(GymnasiumError::SpaceError(format!(
             "Box.low and Box.high element count must be 1 or match Box.shape {shape:?} \
@@ -404,7 +400,7 @@ struct PythonUsizeArray {
 
 fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonUsizeArray> {
     let shape_budget = PythonConversionBudget::default();
-    let declared_shape = optional_shape(object, label, &shape_budget)?;
+    let declared_shape = limits::optional_shape(object, label, &shape_budget)?;
     let has_declared_shape = declared_shape.is_some();
     let converted = if object.hasattr("tolist").map_err(|err| {
         GymnasiumError::TypeError(format!("{label}.tolist availability check failed: {err}"))
@@ -425,7 +421,7 @@ fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonU
     let mut values = Vec::new();
     let mut budget = PythonConversionBudget::default();
     flatten_usize_values(&converted, label, &mut values, &mut budget)?;
-    let expected = num_elements(&shape)?;
+    let expected = common::num_elements(&shape)?;
     if values.len() != expected {
         return Err(GymnasiumError::TypeError(format!(
             "{label} shape {shape:?} implies {expected} elements but conversion found {}",

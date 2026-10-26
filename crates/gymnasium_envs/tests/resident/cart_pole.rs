@@ -7,7 +7,8 @@ use super::Rt;
 use cubecl::server::Handle;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
-    BackendKind, CubeClBackend, CubeClBuffer, DeviceDType, DeviceKind, VectorAutoResetMode,
+    BackendKind, CubeClBackend, CubeClBuffer, DeviceDType, DeviceKind, GymnasiumResult,
+    VectorAutoResetMode,
 };
 use gymnasium_envs::{ResidentCartPole, ResidentPixelEnv};
 
@@ -31,7 +32,7 @@ fn render_handle(env: &CartPole) -> Handle {
 }
 
 /// A typed `[N]` `u32` action lease over a handle allocated by the default client.
-fn action_lease(handle: Handle, shape: Vec<usize>) -> gymnasium_core::GymnasiumResult<Lease> {
+fn action_lease(handle: Handle, shape: Vec<usize>) -> GymnasiumResult<Lease> {
     // SAFETY: every caller below allocates `handle` from the default client, which is the
     // client whose selector is `Dev::default()`.
     unsafe { Lease::try_from_handle(handle, shape, DeviceDType::U32, Dev::default()) }
@@ -381,13 +382,40 @@ fn resident_typed_pixel_buffers_preserve_transport_metadata() {
     assert_eq!(step.device(), env.device());
     assert_eq!(step.num_envs(), n);
     assert_eq!(step.auto_reset_mode(), VectorAutoResetMode::NextStep);
-    assert_eq!(step.reward_buffer().unwrap().shape(), &[n]);
-    assert_eq!(step.reward_buffer().unwrap().dtype(), DeviceDType::F32);
-    assert_eq!(step.terminated_buffer().unwrap().dtype(), DeviceDType::U32);
-    assert_eq!(step.truncated_buffer().unwrap().dtype(), DeviceDType::U32);
-    assert_eq!(step.first_buffer().unwrap().dtype(), DeviceDType::U32);
     assert_eq!(
-        step.observation_buffer().unwrap().shape(),
+        step.reward_buffer()
+            .expect("reward lease access must succeed")
+            .shape(),
+        &[n]
+    );
+    assert_eq!(
+        step.reward_buffer()
+            .expect("reward lease access must succeed")
+            .dtype(),
+        DeviceDType::F32
+    );
+    assert_eq!(
+        step.terminated_buffer()
+            .expect("termination lease access must succeed")
+            .dtype(),
+        DeviceDType::U32
+    );
+    assert_eq!(
+        step.truncated_buffer()
+            .expect("truncation lease access must succeed")
+            .dtype(),
+        DeviceDType::U32
+    );
+    assert_eq!(
+        step.first_buffer()
+            .expect("first-step lease access must succeed")
+            .dtype(),
+        DeviceDType::U32
+    );
+    assert_eq!(
+        step.observation_buffer()
+            .expect("observation lease access must succeed")
+            .shape(),
         &[
             n,
             CartPole::RENDER_C,
@@ -396,8 +424,12 @@ fn resident_typed_pixel_buffers_preserve_transport_metadata() {
         ]
     );
     assert_eq!(
-        step.final_observation_buffer().unwrap().shape(),
-        step.observation_buffer().unwrap().shape()
+        step.final_observation_buffer()
+            .expect("final-observation lease access must succeed")
+            .shape(),
+        step.observation_buffer()
+            .expect("observation lease access must succeed")
+            .shape()
     );
     assert_eq!(step.infos().num_envs(), n);
     assert!(step.infos().is_empty());
@@ -448,7 +480,7 @@ fn resident_render_encodes_cart_position() {
     let n = 4usize;
     let (c, h, w) = (CartPole::RENDER_C, CartPole::RENDER_H, CartPole::RENDER_W);
     let mut env = CartPole::new(n, 1);
-    env.reset();
+    let _ = env.reset();
     let client = Rt::client(&Dev::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
 
@@ -499,7 +531,7 @@ fn resident_render_2d_grid_covers_all_lanes() {
     let n = 9000usize; // num_cubes = n*C*H*W/64 > 65535 -> 2D cube grid
     let (c, h, w) = (CartPole::RENDER_C, CartPole::RENDER_H, CartPole::RENDER_W);
     let mut env = CartPole::new(n, 2);
-    env.reset();
+    let _ = env.reset();
     let client = Rt::client(&Dev::default());
     let img = f32::from_bytes(&client.read_one_unchecked(render_handle(&env))).to_vec();
 
@@ -531,7 +563,7 @@ fn resident_signal_lease_shares_the_step_handle_until_the_step_drops() {
     use cubecl::prelude::*;
 
     let mut env = CartPole::new(3, 7);
-    env.reset();
+    let _ = env.reset();
     let client = Rt::client(&Dev::default());
     let action = action_lease(
         client.create_from_slice(u32::as_bytes(&[1u32, 0, 1])),

@@ -4,12 +4,10 @@
 //! constructors. Every vector implementation proves its reset/step returns
 //! through this one rule set.
 
+use crate::backend::{DType, TensorLike};
 use crate::env::ResetOptions;
-use crate::{
-    GymnasiumError, MutationDisposition, Result, Space, VectorOperation,
-    backend::{DType, TensorLike},
-    space::{SpaceCheck, try_reserve_space},
-};
+use crate::space::{SpaceCheck, try_reserve_space};
+use crate::{GymnasiumError, MutationDisposition, Result, Space, VectorOperation};
 
 use super::{
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetPlan, VectorResetReturn,

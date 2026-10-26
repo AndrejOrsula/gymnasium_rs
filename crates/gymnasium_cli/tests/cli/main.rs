@@ -16,13 +16,11 @@
 //! Shared helpers (CLI invocation, output decoding, fixture/temp paths, Python
 //! module scaffolding) live here at the crate root; submodules import them.
 
-use std::{
-    ffi::OsStr,
-    fs,
-    path::{Path, PathBuf},
-    process::{Command, Output},
-    time::SystemTime,
-};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::SystemTime;
 
 mod dataset_inspect;
 mod help;
@@ -447,7 +445,8 @@ fn cli_subprocesses_do_not_spawn_shared_cargo_binary_path() {
 
 #[test]
 fn binary_selection_fails_closed_without_a_completed_artifact() {
-    let error = select_newest_binary(Vec::new(), &[], Path::new("profile")).unwrap_err();
+    let error = select_newest_binary(Vec::new(), &[], Path::new("profile"))
+        .expect_err("expected missing-artifact error");
     assert!(error.contains("no completed hashed gymnasium executable"));
 }
 
@@ -464,7 +463,8 @@ fn binary_selection_fails_closed_on_a_newest_timestamp_tie() {
             modified,
         },
     ];
-    let error = select_newest_binary(candidates, &[], Path::new("profile")).unwrap_err();
+    let error = select_newest_binary(candidates, &[], Path::new("profile"))
+        .expect_err("expected timestamp-tie error");
     assert!(error.contains("ambiguous newest hashed gymnasium executables"));
 }
 
@@ -688,7 +688,7 @@ fn python_gymnasium_available() -> bool {
 fn unique_python_module_name(prefix: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .expect("system clock should be after the Unix epoch")
         .as_nanos();
     format!("{prefix}_{}_{}", std::process::id(), nanos)
 }
@@ -696,6 +696,7 @@ fn unique_python_module_name(prefix: &str) -> String {
 #[cfg(feature = "python")]
 fn write_python_module(module_name: &str, source: &str) -> TestTempDir {
     let dir = TestTempDir::fresh(module_name);
-    fs::write(dir.path().join(format!("{module_name}.py")), source).unwrap();
+    fs::write(dir.path().join(format!("{module_name}.py")), source)
+        .expect("failed to write temporary Python module");
     dir
 }

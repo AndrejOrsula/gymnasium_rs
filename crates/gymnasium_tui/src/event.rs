@@ -1,13 +1,9 @@
 //! Bounded, best-effort viewer telemetry and latest-state slots.
 
-use std::{
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError},
-    },
-    time::{Duration, Instant},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -25,6 +21,7 @@ pub enum DrainState {
 }
 
 /// Result of one bounded receiver drain.
+#[must_use]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DrainReport {
     pub drained: usize,
@@ -32,6 +29,7 @@ pub struct DrainReport {
 }
 
 /// Result of a non-blocking telemetry publication.
+#[must_use]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PublishOutcome {
     Enqueued,
@@ -40,6 +38,7 @@ pub enum PublishOutcome {
 }
 
 /// Error returned while constructing a viewer channel.
+#[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum ViewerChannelError {
     #[error("viewer channel capacity must be non-zero")]
@@ -114,7 +113,6 @@ pub struct ViewerSink {
 
 impl ViewerSink {
     /// Attempts to publish without ever waiting for the receiver.
-    #[must_use]
     pub fn publish(&self, event: ViewerEvent) -> PublishOutcome {
         match self.sender.try_send(event) {
             Ok(()) => PublishOutcome::Enqueued,
@@ -347,13 +345,9 @@ pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::{
-            Weak,
-            atomic::{AtomicBool, AtomicUsize},
-        },
-        thread,
-    };
+    use std::sync::Weak;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::thread;
 
     use super::*;
 

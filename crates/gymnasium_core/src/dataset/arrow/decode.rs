@@ -1,17 +1,17 @@
 //! Row-by-row validation of decoded Arrow record batches.
 
-use super::json_scan::{JsonBudget, scan_json_payload};
+use super::ArrowIpcSummary;
+use super::json_scan::{self, JsonBudget};
+use super::schema;
 use super::schema::{
     ACTION_SHAPE, ACTION_VALUES, AUTO_RESET_MODE, COLUMNS, ColumnRole, ColumnType, EPISODE_INDEX,
     FINAL_OBSERVATION_SHAPE, FINAL_OBSERVATION_VALUES, INFO, OBSERVATION_SHAPE, OBSERVATION_VALUES,
     RESET_INFO, RESET_OBSERVATION_SHAPE, RESET_OBSERVATION_VALUES, REWARD, ROW_TYPE, STEP_INDEX,
-    TERMINATED, TRUNCATED, WORKER_INDEX, column_name,
+    TERMINATED, TRUNCATED, WORKER_INDEX,
 };
-use super::{ArrowIpcSummary, arrow_limit_error};
-use crate::dataset::{
-    AutoResetMode, DatasetLimits, EpisodeContinuity, limits::to_u64_saturating,
-    validate_final_observation_rule, validate_tensor_element_count,
-};
+use crate::dataset;
+use crate::dataset::limits;
+use crate::dataset::{AutoResetMode, DatasetLimits, EpisodeContinuity};
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult, Info};
 use arrow_array::{Array, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array};
 
@@ -24,7 +24,7 @@ fn arrow_column<T: 'static>(batch: &RecordBatch, index: usize) -> GymnasiumResul
         .ok_or_else(|| {
             GymnasiumError::ValueError(format!(
                 "Arrow column `{}` has an unexpected physical type",
-                column_name(index)
+                schema::column_name(index)
             ))
         })
 }
@@ -88,7 +88,7 @@ fn parse_json_column<T>(
 where
     T: serde::de::DeserializeOwned,
 {
-    scan_json_payload(
+    json_scan::scan_json_payload(
         payload,
         limits,
         batch_index,
@@ -112,11 +112,11 @@ where
 /// Parses and count-validates one shape/values column pair through the
 /// dataset-domain tensor rule.
 #[derive(Clone, Copy)]
-struct ArrowRowContext<'a> {
+struct ArrowRowContext<'context> {
     batch_index: usize,
     row_index: usize,
-    row_type: &'a str,
-    limits: &'a DatasetLimits,
+    row_type: &'context str,
+    limits: &'context DatasetLimits,
 }
 
 fn parse_tensor_columns(
@@ -157,7 +157,7 @@ fn parse_tensor_columns(
         true,
         json_budget,
     )?;
-    validate_tensor_element_count(&shape, values.0).map_err(|error| {
+    dataset::validate_tensor_element_count(&shape, values.0).map_err(|error| {
         GymnasiumError::ValueError(format!(
             "Arrow {} row {}: {error}",
             context.row_type, context.row_index
@@ -240,18 +240,18 @@ fn check_arrow_string_columns(
             let value = column.value(row_index);
             let string_bytes = value.len();
             if bounded_string && string_bytes > limits.max_string_bytes() {
-                return Err(arrow_limit_error(
+                return Err(super::arrow_limit_error(
                     DatasetLimit::StringBytes,
-                    to_u64_saturating(limits.max_string_bytes()),
-                    to_u64_saturating(string_bytes),
+                    limits::to_u64_saturating(limits.max_string_bytes()),
+                    limits::to_u64_saturating(string_bytes),
                     Some(batch_index),
                     Some(row_index),
                 ));
             }
             row_bytes = row_bytes.checked_add(string_bytes).ok_or_else(|| {
-                arrow_limit_error(
+                super::arrow_limit_error(
                     DatasetLimit::RecordBytes,
-                    to_u64_saturating(limits.max_record_bytes()),
+                    limits::to_u64_saturating(limits.max_record_bytes()),
                     u64::MAX,
                     Some(batch_index),
                     Some(row_index),
@@ -259,10 +259,10 @@ fn check_arrow_string_columns(
             })?;
         }
         if row_bytes > limits.max_record_bytes() {
-            return Err(arrow_limit_error(
+            return Err(super::arrow_limit_error(
                 DatasetLimit::RecordBytes,
-                to_u64_saturating(limits.max_record_bytes()),
-                to_u64_saturating(row_bytes),
+                limits::to_u64_saturating(limits.max_record_bytes()),
+                limits::to_u64_saturating(row_bytes),
                 Some(batch_index),
                 Some(row_index),
             ));
@@ -272,10 +272,10 @@ fn check_arrow_string_columns(
 }
 
 /// Per-episode scan state for the Arrow row validator.
-struct EpisodeRowScan<'a> {
+struct EpisodeRowScan<'scan> {
     episode_index: u64,
     worker_index: Option<u64>,
-    auto_reset_mode: &'a str,
+    auto_reset_mode: &'scan str,
     continuity: EpisodeContinuity,
     next_step_index: u64,
 }
@@ -310,9 +310,9 @@ pub(super) fn count_rows(
 
     check_arrow_string_columns(batch, limits, batch_index)?;
     summary.num_batches = summary.num_batches.checked_add(1).ok_or_else(|| {
-        arrow_limit_error(
+        super::arrow_limit_error(
             DatasetLimit::Batches,
-            to_u64_saturating(limits.max_batches()),
+            limits::to_u64_saturating(limits.max_batches()),
             u64::MAX,
             Some(batch_index),
             None,
@@ -322,9 +322,9 @@ pub(super) fn count_rows(
         .num_rows
         .checked_add(batch.num_rows())
         .ok_or_else(|| {
-            arrow_limit_error(
+            super::arrow_limit_error(
                 DatasetLimit::Rows,
-                to_u64_saturating(limits.max_rows()),
+                limits::to_u64_saturating(limits.max_rows()),
                 u64::MAX,
                 Some(batch_index),
                 None,
@@ -377,10 +377,10 @@ pub(super) fn count_rows(
                     )));
                 }
                 if summary.num_reset_rows >= limits.max_episodes() {
-                    return Err(arrow_limit_error(
+                    return Err(super::arrow_limit_error(
                         DatasetLimit::Episodes,
-                        to_u64_saturating(limits.max_episodes()),
-                        to_u64_saturating(summary.num_reset_rows).saturating_add(1),
+                        limits::to_u64_saturating(limits.max_episodes()),
+                        limits::to_u64_saturating(summary.num_reset_rows).saturating_add(1),
                         Some(batch_index),
                         Some(row_index),
                     ));
@@ -429,9 +429,9 @@ pub(super) fn count_rows(
                 })?;
                 summary.num_reset_rows =
                     summary.num_reset_rows.checked_add(1).ok_or_else(|| {
-                        arrow_limit_error(
+                        super::arrow_limit_error(
                             DatasetLimit::Episodes,
-                            to_u64_saturating(limits.max_episodes()),
+                            limits::to_u64_saturating(limits.max_episodes()),
                             u64::MAX,
                             Some(batch_index),
                             Some(row_index),
@@ -480,10 +480,10 @@ pub(super) fn count_rows(
                     )));
                 }
                 if step_index_usize >= limits.max_transitions_per_episode() {
-                    return Err(arrow_limit_error(
+                    return Err(super::arrow_limit_error(
                         DatasetLimit::TransitionsPerEpisode,
-                        to_u64_saturating(limits.max_transitions_per_episode()),
-                        to_u64_saturating(step_index_usize).saturating_add(1),
+                        limits::to_u64_saturating(limits.max_transitions_per_episode()),
+                        limits::to_u64_saturating(step_index_usize).saturating_add(1),
                         Some(batch_index),
                         Some(row_index),
                     ));
@@ -497,7 +497,7 @@ pub(super) fn count_rows(
                 )?;
                 for index in [REWARD, TERMINATED, TRUNCATED] {
                     if batch.column(index).is_null(row_index) {
-                        let name = column_name(index);
+                        let name = schema::column_name(index);
                         return Err(GymnasiumError::ValueError(format!(
                             "Arrow batch {batch_index} transition row {row_index}: column `{name}` must not be null"
                         )));
@@ -555,7 +555,7 @@ pub(super) fn count_rows(
                         )));
                     }
                 };
-                validate_final_observation_rule(
+                dataset::validate_final_observation_rule(
                     terminated,
                     truncated,
                     &observation_shape,
@@ -593,9 +593,9 @@ pub(super) fn count_rows(
                 })?;
                 summary.num_transition_rows =
                     summary.num_transition_rows.checked_add(1).ok_or_else(|| {
-                        arrow_limit_error(
+                        super::arrow_limit_error(
                             DatasetLimit::Rows,
-                            to_u64_saturating(limits.max_rows()),
+                            limits::to_u64_saturating(limits.max_rows()),
                             u64::MAX,
                             Some(batch_index),
                             Some(row_index),

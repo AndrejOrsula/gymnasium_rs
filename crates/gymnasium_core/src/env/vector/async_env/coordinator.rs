@@ -1,6 +1,7 @@
 //! Dispatch, resumable collection, and publication through the existing autoreset owner.
 
-use super::worker::receive;
+use super::super::autoreset::step::WorkerStep;
+use super::worker;
 use super::{
     AsyncVectorEnv, Duration, Env, Info, Instant, Pending, Result, VectorAutoResetMode, VectorEnv,
     VectorResetOptions, VectorResetReturn, VectorStepReturn, WorkerState,
@@ -98,10 +99,10 @@ where
             .envs
             .iter_mut()
             .map(|worker| {
-                worker.step.take().map_or(
-                    super::super::autoreset::step::WorkerStep::NotRun,
-                    super::super::autoreset::step::WorkerStep::Ran,
-                )
+                worker
+                    .step
+                    .take()
+                    .map_or(WorkerStep::NotRun, WorkerStep::Ran)
             })
             .collect::<Vec<_>>();
         let result = self.inner.step_workers(
@@ -191,12 +192,12 @@ where
     fn collect(&mut self, deadline: Option<Instant>) -> Result<()> {
         for worker in &mut self.inner.envs {
             if let Some(rx) = &worker.step_reply {
-                let reply = receive(rx, deadline)?;
+                let reply = worker::receive(rx, deadline)?;
                 worker.step = Some(reply);
                 worker.step_reply = None;
             }
             if let Some(rx) = &worker.reset_reply {
-                let reply = receive(rx, deadline)?;
+                let reply = worker::receive(rx, deadline)?;
                 worker.reset = Some(reply);
                 worker.reset_reply = None;
             }

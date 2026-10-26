@@ -17,22 +17,20 @@
 //! applied by `make`; the resident kernel has no step counter, so a resident episode runs until
 //! a collision, as resident CartPole does.
 
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumResult, Info, Registry, RenderMode, RenderOutput, ResetOptions,
     ResetReturn, Scene, StepReturn,
-    backend::TensorLike,
-    space::{BoxBounds, BoxSpace, DiscreteSpace},
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use super::contract::{
-    ClassicState, MAGNITUDE_MAX, decode_reset_request, reset_info, validate_params_and_state,
-};
+use super::contract::{self, ClassicState, MAGNITUDE_MAX};
 use super::flappy_params::{
     BIRD_COLUMN, BIRD_HALF_EXTENT, FlappyParams, PIPE_HALF_WIDTH, PIPE_RESPAWN_X, SPAWN_Y,
     STEP_REWARD, WORLD_HEIGHT,
 };
-use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
+use super::lanes::{LaneDynamics, LaneStep};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, impl_classic_parameterized, needs_reset_text, render_frame,
@@ -40,6 +38,7 @@ use super::{
 };
 
 pub use super::FLAPPY_ID;
+/// Episode limit applied by the registry wrapper; the bare environment does not truncate.
 pub const FLAPPY_MAX_EPISODE_STEPS: u64 = 500;
 
 /// Edge of the square observation frame, in pixels; one pixel per world unit.
@@ -97,13 +96,13 @@ impl FlappyState {
     fn pixels_into(self, params: &FlappyParams, frame: &mut [f32]) {
         // Each test reads only its pixel's row or only its column, so evaluate the column tests
         // once per frame, as one bit per column, and the row tests once per row.
-        let column_mask = |hit: &dyn Fn(f64) -> bool| {
+        fn column_mask(hit: impl Fn(f64) -> bool) -> u32 {
             (0..FRAME).fold(0_u32, |mask, col| {
                 mask | (u32::from(hit(col as f64)) << col)
             })
-        };
-        let bird_cols = column_mask(&|col| (col - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT);
-        let pipe_cols = column_mask(&|col| (col - self.pipe_x).abs() < PIPE_HALF_WIDTH);
+        }
+        let bird_cols = column_mask(|col| (col - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT);
+        let pipe_cols = column_mask(|col| (col - self.pipe_x).abs() < PIPE_HALF_WIDTH);
         for (row, line) in frame.as_chunks_mut::<FRAME>().0.iter_mut().enumerate() {
             let r = row as f64;
             let in_gap = r >= self.gap_y - params.gap_half_height
@@ -154,24 +153,17 @@ impl ClassicState for FlappyState {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Seed, rendering and initial-state choices for [`FlappyEnv`].
+#[derive(Clone, Debug, Default)]
 pub struct FlappyConfig {
+    /// Seed for the environment's reproducible host reset and respawn draws.
     pub seed: Option<u64>,
+    /// Output mode used by [`Env::render`].
     pub render_mode: RenderMode,
+    /// Optional state used on construction and ordinary reset.
     pub initial_state: Option<FlappyState>,
     /// Physics and level distribution, owned by [`FlappyParams`].
     pub params: FlappyParams,
-}
-
-impl Default for FlappyConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: FlappyParams::default(),
-        }
-    }
 }
 
 impl FlappyConfig {
@@ -185,6 +177,7 @@ impl FlappyConfig {
 
 impl_classic_config!(FlappyConfig, FlappyState, FlappyParams);
 
+/// Host-executed Flappy environment with a single-frame pixel observation.
 #[derive(Debug)]
 pub struct FlappyEnv {
     cfg: FlappyConfig,
@@ -195,6 +188,7 @@ pub struct FlappyEnv {
 }
 
 impl FlappyEnv {
+    /// Copy of the current state, or `None` before the first successful reset.
     #[must_use]
     pub const fn state(&self) -> Option<FlappyState> {
         self.state
@@ -241,7 +235,7 @@ impl FlappyEnv {
 
         Ok(ResetReturn {
             observation: state.observation(&self.cfg.params)?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -289,7 +283,7 @@ impl Env for FlappyEnv {
     where
         Self: Sized,
     {
-        validate_params_and_state(&cfg.params, cfg.initial_state)?;
+        contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
 
         Ok(Self {
             rng: seeded_rng(cfg.seed),
@@ -337,7 +331,7 @@ impl Env for FlappyEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let (pinned, tag) = decode_reset_request::<Self, FlappyState>(self, &options)?
+        let (pinned, tag) = contract::decode_reset_request::<Self, FlappyState>(self, &options)?
             .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
@@ -368,6 +362,8 @@ impl_classic_parameterized! {
 /// One uniform gap centre in `[low, low + span)`, the kernel's `hash_draw` range. A zero span
 /// is a fixed gap, which `random_range` would refuse as an empty range.
 fn draw_gap(params: &FlappyParams, rng: &mut StdRng) -> f64 {
+    use rand::RngExt;
+
     params.gap_draw_low + params.gap_draw_span * rng.random::<f64>()
 }
 
@@ -389,11 +385,11 @@ impl LaneDynamics for FlappyEnv {
     const LANE_STEP_NS: u64 = 57;
 
     fn validate_construction(params: &FlappyParams) -> GymnasiumResult<()> {
-        validate_params_and_state::<FlappyState>(params, None)
+        contract::validate_params_and_state::<FlappyState>(params, None)
     }
 
     fn admit_action(_params: &FlappyParams, action: &[usize]) -> GymnasiumResult<()> {
-        admit_discrete("Flappy", 2, action)
+        super::lanes::admit_discrete("Flappy", 2, action)
     }
 
     fn sample_state(params: &FlappyParams, rng: &mut StdRng) -> FlappyState {
@@ -463,6 +459,8 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use gymnasium_core::Space;
+
     use super::*;
 
     fn env(state: FlappyState) -> FlappyEnv {
@@ -471,13 +469,14 @@ mod tests {
                 .with_seed(7)
                 .with_initial_state(state),
         )
-        .unwrap();
-        env.reset().unwrap();
+        .expect("valid Flappy test state");
+        env.reset().expect("Flappy test environment reset");
         env
     }
 
     fn step(env: &mut FlappyEnv, action: usize) -> StepReturn<FlappyEnv> {
-        env.step(FlappyEnv::action(action).unwrap()).unwrap()
+        env.step(FlappyEnv::action(action).expect("valid discrete Flappy action"))
+            .expect("Flappy test step succeeds")
     }
 
     #[test]
@@ -493,7 +492,7 @@ mod tests {
     fn the_pipe_respawns_at_the_right_edge_with_a_gap_in_the_draw_range() {
         let mut env = env(FlappyState::new(8.0, 0.0, 0.5, 8.0));
         let out = step(&mut env, 1);
-        let state = env.state().unwrap();
+        let state = env.state().expect("Flappy state exists after a step");
         assert_eq!(state.pipe_x, PIPE_RESPAWN_X);
         assert!((3.0..13.0).contains(&state.gap_y), "{}", state.gap_y);
         assert!(!out.terminated);
@@ -515,7 +514,7 @@ mod tests {
     #[test]
     fn the_observation_is_one_frame_of_the_bird_and_the_pipe() {
         let env = env(FlappyState::new(8.0, 0.0, 12.0, 8.0));
-        let state = env.state().unwrap();
+        let state = env.state().expect("Flappy state exists after reset");
         let frame = state.pixels(&FlappyParams::default());
         let at = |row: usize, col: usize| frame[row * FRAME + col];
         // Bird: columns 3..=5, rows 7..=9.
@@ -528,10 +527,12 @@ mod tests {
         assert_eq!(at(8, 12), 0.0);
         assert_eq!(at(15, 13), 1.0);
         assert_eq!(at(0, 14), 0.0);
-        let obs = state.observation(&FlappyParams::default()).unwrap();
+        let obs = state
+            .observation(&FlappyParams::default())
+            .expect("valid Flappy state produces an observation");
         assert_eq!(obs.shape(), &[1, FRAME, FRAME]);
         assert!(
-            gymnasium_core::Space::check(env.observation_space(), &obs).is_valid(),
+            Space::check(env.observation_space(), &obs).is_valid(),
             "observation leaves the declared space"
         );
     }
@@ -543,18 +544,22 @@ mod tests {
             gap_draw_span: 0.0,
             ..FlappyParams::default()
         };
-        let mut env =
-            FlappyEnv::new(FlappyConfig::default().with_seed(1).with_params(params)).unwrap();
-        env.reset().unwrap();
-        assert_eq!(env.state().unwrap().gap_y, 6.0);
+        let mut env = FlappyEnv::new(FlappyConfig::default().with_seed(1).with_params(params))
+            .expect("valid fixed-gap Flappy parameters");
+        env.reset().expect("Flappy reset succeeds with a fixed gap");
+        assert_eq!(
+            env.state().expect("Flappy state exists after reset").gap_y,
+            6.0
+        );
     }
 
     #[test]
     fn seeded_resets_are_reproducible() {
         let draw = |seed| {
-            let mut env = FlappyEnv::new(FlappyConfig::default().with_seed(seed)).unwrap();
-            env.reset().unwrap();
-            env.state().unwrap()
+            let mut env = FlappyEnv::new(FlappyConfig::default().with_seed(seed))
+                .expect("valid seeded Flappy configuration");
+            env.reset().expect("seeded Flappy reset succeeds");
+            env.state().expect("Flappy state exists after reset")
         };
         assert_eq!(draw(3), draw(3));
         assert_ne!(draw(3), draw(4));
@@ -574,6 +579,7 @@ mod tests {
 
     #[test]
     fn the_frame_lights_exactly_the_pixels_the_kernel_tests_light() {
+        use rand::RngExt;
         use rand::SeedableRng;
         // `render_flappy`'s per-pixel test, written out pixel by pixel.
         let reference = |state: FlappyState, params: &FlappyParams| -> Vec<f32> {

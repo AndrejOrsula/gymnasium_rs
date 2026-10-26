@@ -1,19 +1,29 @@
-use std::{
-    sync::{
-        Barrier,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc,
-    },
-    thread,
-    time::Instant,
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gymnasium::Scene;
+use gymnasium::envs::CART_POLE_ID;
+use ratatui_core::style::Color;
+
+use super::super::{RunnerMode, RunnerState, TerminalApp};
+use super::dashboard_app::SERVICE_LIMIT;
+use super::producer::ProducedStep;
+use super::producer::{
+    EnvironmentFactory, PRODUCER_JOIN_TIMEOUT, Producer, ProducerConfig, ProducerEnvironment,
 };
-
-use gymnasium::envs::{CART_POLE_ID, scene_from_obs};
-
-use super::{producer::ProducedStep, *};
+use super::{
+    DashboardApp, DashboardError, DashboardFrame, EPISODE_CAPACITY, SPARKLINE_CAPACITY,
+    TELEMETRY_CAPACITY, WORKER,
+};
+use crate::rendering::{Buffer, Rect};
+use crate::runner::RunnerAction;
 use crate::{
-    EpisodeOutcome, ProgressSnapshot, PublishOutcome, SeriesKey, ViewerSink, buffer_to_string,
-    runner::RunnerAction,
+    EpisodeLog, EpisodeOutcome, FrameSlot, ProgressSlot, ProgressSnapshot, PublishOutcome,
+    SeriesKey, SparklineStrip, TileStatus, ViewerEvent, ViewerSink,
 };
 
 #[derive(Clone, Copy)]
@@ -88,7 +98,7 @@ impl ProducerEnvironment for MockEnvironment {
 }
 
 fn fixture_scene(offset: f32) -> Scene {
-    scene_from_obs(CART_POLE_ID, &[offset, 0.02, -0.03, 0.04])
+    gymnasium::envs::scene_from_obs(CART_POLE_ID, &[offset, 0.02, -0.03, 0.04])
         .expect("valid CartPole fixture observation")
 }
 
@@ -122,7 +132,7 @@ fn fixture_app(
     FrameSlot<DashboardFrame>,
     ProgressSlot,
 ) {
-    let (sink, receiver) = viewer_channel(capacity).expect("valid fixture channel");
+    let (sink, receiver) = crate::viewer_channel(capacity).expect("valid fixture channel");
     let frames = FrameSlot::new();
     let progress_slot = ProgressSlot::new();
     let mut sparklines = SparklineStrip::new(SPARKLINE_CAPACITY).expect("valid sparkline capacity");
@@ -236,7 +246,7 @@ fn deterministic_fixture_renders_complete_dashboard_snapshot() {
     let first = render(&app, 120, 30);
     let second = render(&app, 120, 30);
     assert_eq!(first, second);
-    insta::assert_snapshot!("dashboard_fixture_120x30", buffer_to_string(&first));
+    insta::assert_snapshot!("dashboard_fixture_120x30", crate::buffer_to_string(&first));
 }
 
 #[test]
@@ -259,7 +269,7 @@ fn overflow_warning_is_permanent_visible_and_yellow() {
     assert!(app.service().expect("service telemetry"));
 
     let buffer = render(&app, 40, 8);
-    assert!(buffer_to_string(&buffer).contains("telemetry dropped=1"));
+    assert!(crate::buffer_to_string(&buffer).contains("telemetry dropped=1"));
     for x in 0..u16::try_from("telemetry dropped=1".len()).expect("banner width") {
         let cell = &buffer[(x, 0)];
         if cell.symbol() != " " {
@@ -742,7 +752,7 @@ fn production_prefill_guarantees_a_visible_drop_before_spawn() {
     wait_for_worker(&app);
     assert!(app.service().expect("service telemetry"));
     assert_eq!(app.dropped, 1);
-    assert!(buffer_to_string(&render(&app, 40, 8)).contains("telemetry dropped=1"));
+    assert!(crate::buffer_to_string(&render(&app, 40, 8)).contains("telemetry dropped=1"));
     app.close().expect("close prefilled producer");
 }
 

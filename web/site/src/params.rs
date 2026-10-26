@@ -6,6 +6,7 @@ use gymnasium::{GymnasiumError, GymnasiumResult, InfoValue, ParamKind, ParamSche
 use crate::SweepAxis;
 
 /// Centre of `cell` out of `cells` cells along `axis`.
+#[must_use]
 pub(crate) fn axis_value(axis: &SweepAxis<'_>, log: bool, cell: usize, cells: usize) -> f64 {
     let t = (cell as f64 + 0.5) / cells as f64;
     if log {
@@ -68,15 +69,12 @@ pub(crate) fn write_lanes_all_or_nothing<T: ?Sized, S>(
     for lane in 0..lanes {
         let before = snapshot(target, lane)?;
         if let Err(error) = write(target, lane) {
-            let stuck: Vec<String> = previous
-                .iter()
-                .enumerate()
-                .filter_map(|(prior, before)| {
-                    restore(target, prior, before)
-                        .err()
-                        .map(|rollback| format!("lane {prior}: {rollback}"))
-                })
-                .collect();
+            let mut stuck = Vec::new();
+            for (prior, before) in previous.iter().enumerate() {
+                if let Err(rollback) = restore(target, prior, before) {
+                    stuck.push(format!("lane {prior}: {rollback}"));
+                }
+            }
             if stuck.is_empty() {
                 return Err(error);
             }

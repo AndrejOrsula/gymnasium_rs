@@ -9,10 +9,8 @@
 use gymnasium::{RenderFrame, RenderOutput, Scene};
 use thiserror::Error;
 
-use crate::{
-    Gray8Image, ImageViewError, TileContent, TileStatus,
-    text::escape_terminal_text_preserving_newlines,
-};
+use crate::text;
+use crate::{Gray8Image, ImageView, ImageViewError, TileContent, TileStatus};
 
 /// Episode counters behind one tile's [`TileStatus`] footer.
 ///
@@ -95,14 +93,14 @@ impl TileVisual {
         width: usize,
         height: usize,
     ) -> Result<Self, ImageViewError> {
-        Ok(Self::Gray8(crate::ImageView::gray8_from_f32(
+        Ok(Self::Gray8(ImageView::gray8_from_f32(
             values, width, height,
         )?))
     }
     /// Lowers an environment render result into tile content.
     ///
     /// Render text is environment-controlled, so it is made terminal-safe with
-    /// [`escape_terminal_text_preserving_newlines`]; construct
+    /// [`text::escape_terminal_text_preserving_newlines`]; construct
     /// [`Self::Text`] directly to keep text verbatim. RGB bytes are carried
     /// unvalidated, matching [`TileContent::Frame`]: a malformed frame renders
     /// as a blank tile rather than failing the view.
@@ -113,9 +111,9 @@ impl TileVisual {
     pub fn from_render_output(output: RenderOutput) -> Result<Self, TileVisualError> {
         match output {
             RenderOutput::Scene(scene) => Ok(Self::Scene(scene)),
-            RenderOutput::Text(text) => {
-                Ok(Self::Text(escape_terminal_text_preserving_newlines(&text)))
-            }
+            RenderOutput::Text(text) => Ok(Self::Text(
+                text::escape_terminal_text_preserving_newlines(&text),
+            )),
             RenderOutput::RgbArray {
                 data,
                 width,
@@ -146,7 +144,8 @@ impl TileVisual {
 }
 
 /// A render result that [`TileVisual::from_render_output`] cannot draw.
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum TileVisualError {
     /// The environment produced no render output.
@@ -220,7 +219,7 @@ mod tests {
             width: 1,
             height: 1,
         })
-        .unwrap();
+        .expect("a valid one-pixel RGB output should convert to a frame");
         assert_eq!(
             frame,
             TileVisual::Frame(Box::new(RenderFrame::RgbArray {

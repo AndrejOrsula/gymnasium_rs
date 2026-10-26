@@ -1,8 +1,6 @@
 use super::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
-use crate::{
-    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
-    utils::error::{catch_provider_call, environment_operation_error, reports_unchanged},
-};
+use crate::utils::error;
+use crate::{EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result};
 
 /// Public lifecycle state tracked by [`CheckedEnv`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,7 +106,7 @@ impl<E: Env> CheckedEnv<E> {
     /// [`MutationDisposition::Closed`] once close has been attempted.
     pub fn try_inner_mut(&mut self) -> Result<&mut E> {
         if self.close_attempted {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::InnerMut,
                 MutationDisposition::Closed,
                 GymnasiumError::EnvLifecycleError(
@@ -145,7 +143,7 @@ impl<E: Env> CheckedEnv<E> {
             ));
         }
         if !matches!(self.disposition, MutationDisposition::Unchanged) {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::Step,
                 self.disposition,
                 GymnasiumError::EnvLifecycleError(
@@ -222,13 +220,15 @@ impl<E: Env> Env for CheckedEnv<E> {
     {
         self.ensure_can_step()?;
 
-        let step = match catch_provider_call(EnvironmentOperation::Step, || self.env.step(action)) {
+        let step = match error::catch_provider_call(EnvironmentOperation::Step, || {
+            self.env.step(action)
+        }) {
             Ok(step) => step,
             // The environment refused the step and says nothing changed: the episode goes on.
-            Err(source) if reports_unchanged(&source) => return Err(source),
+            Err(source) if error::reports_unchanged(&source) => return Err(source),
             Err(source) => {
                 self.poison();
-                return Err(environment_operation_error(
+                return Err(error::environment_operation_error(
                     EnvironmentOperation::Step,
                     MutationDisposition::ProviderUnknown,
                     source,
@@ -259,18 +259,19 @@ impl<E: Env> Env for CheckedEnv<E> {
     {
         self.ensure_not_closed("reset")?;
 
-        let reset = match catch_provider_call(EnvironmentOperation::Reset, || self.env.reset()) {
-            Ok(reset) => reset,
-            Err(source) if reports_unchanged(&source) => return Err(source),
-            Err(source) => {
-                self.poison();
-                return Err(environment_operation_error(
-                    EnvironmentOperation::Reset,
-                    MutationDisposition::ProviderUnknown,
-                    source,
-                ));
-            }
-        };
+        let reset =
+            match error::catch_provider_call(EnvironmentOperation::Reset, || self.env.reset()) {
+                Ok(reset) => reset,
+                Err(source) if error::reports_unchanged(&source) => return Err(source),
+                Err(source) => {
+                    self.poison();
+                    return Err(error::environment_operation_error(
+                        EnvironmentOperation::Reset,
+                        MutationDisposition::ProviderUnknown,
+                        source,
+                    ));
+                }
+            };
         self.reset_succeeded();
 
         Ok(ResetReturn {
@@ -285,20 +286,20 @@ impl<E: Env> Env for CheckedEnv<E> {
     {
         self.ensure_not_closed("reset")?;
 
-        let reset =
-            match catch_provider_call(EnvironmentOperation::Reset, || self.env.reset_with(options))
-            {
-                Ok(reset) => reset,
-                Err(source) if reports_unchanged(&source) => return Err(source),
-                Err(source) => {
-                    self.poison();
-                    return Err(environment_operation_error(
-                        EnvironmentOperation::Reset,
-                        MutationDisposition::ProviderUnknown,
-                        source,
-                    ));
-                }
-            };
+        let reset = match error::catch_provider_call(EnvironmentOperation::Reset, || {
+            self.env.reset_with(options)
+        }) {
+            Ok(reset) => reset,
+            Err(source) if error::reports_unchanged(&source) => return Err(source),
+            Err(source) => {
+                self.poison();
+                return Err(error::environment_operation_error(
+                    EnvironmentOperation::Reset,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ));
+            }
+        };
         self.reset_succeeded();
 
         Ok(ResetReturn {
@@ -315,7 +316,7 @@ impl<E: Env> Env for CheckedEnv<E> {
     fn render(&mut self) -> Result<RenderOutput> {
         self.ensure_not_closed("render")?;
         if !matches!(self.disposition, MutationDisposition::Unchanged) {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::Render,
                 self.disposition,
                 GymnasiumError::EnvLifecycleError(
@@ -324,11 +325,11 @@ impl<E: Env> Env for CheckedEnv<E> {
                 ),
             ));
         }
-        match catch_provider_call(EnvironmentOperation::Render, || self.env.render()) {
+        match error::catch_provider_call(EnvironmentOperation::Render, || self.env.render()) {
             Ok(render) => Ok(render),
             Err(source) => {
                 self.poison();
-                Err(environment_operation_error(
+                Err(error::environment_operation_error(
                     EnvironmentOperation::Render,
                     MutationDisposition::ProviderUnknown,
                     source,
@@ -344,7 +345,7 @@ impl<E: Env> Env for CheckedEnv<E> {
     fn close(&mut self) -> Result<()> {
         if self.close_attempted {
             if self.close_failed {
-                return Err(environment_operation_error(
+                return Err(error::environment_operation_error(
                     EnvironmentOperation::Close,
                     MutationDisposition::Closed,
                     GymnasiumError::EnvLifecycleError(
@@ -362,11 +363,11 @@ impl<E: Env> Env for CheckedEnv<E> {
         self.state = EnvLifecycleState::Closed;
         self.disposition = MutationDisposition::Closed;
 
-        match catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
+        match error::catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
             Ok(()) => Ok(()),
             Err(source) => {
                 self.close_failed = true;
-                Err(environment_operation_error(
+                Err(error::environment_operation_error(
                     EnvironmentOperation::Close,
                     MutationDisposition::ProviderUnknown,
                     source,
@@ -392,7 +393,7 @@ impl<E: Env> EnvExt for E {}
 /// its reset-before-step obligation, so [`CheckedEnv`] forwards it without consulting or
 /// advancing [`EnvLifecycleState`]. Doing otherwise would make a randomizer's write look like a
 /// misuse of the environment.
-impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for CheckedEnv<E> {
+impl<E: Env + ParameterizedEnv> ParameterizedEnv for CheckedEnv<E> {
     type Params = E::Params;
 
     fn params(&self) -> &Self::Params {

@@ -1,7 +1,7 @@
 //! Multi-format publication of one trajectory batch.
 
-use super::writer::{TrajectoryWriter, preflight_output_paths};
-use super::{TrajectoryBatch, validate_dataset_metadata_version};
+use super::TrajectoryBatch;
+use super::writer;
 use crate::backend::DType;
 use crate::{GymnasiumError, GymnasiumResult};
 use std::path::{Path, PathBuf};
@@ -39,7 +39,9 @@ where
     where
         R: serde::Serialize,
     {
-        validate_dataset_metadata_version(self.metadata(), None)?;
+        use super::writer::TrajectoryWriter;
+
+        super::metadata::validate_dataset_metadata_version(self.metadata(), None)?;
         let requested_paths = jsonl_path.into_iter().chain(arrow_path).collect::<Vec<_>>();
         let pinned_paths = super::pin_output_paths(&requested_paths)
             .map_err(|source| aggregate_dataset_publication_error(Vec::new(), None, source))?;
@@ -47,7 +49,7 @@ where
             .iter()
             .map(PathBuf::as_path)
             .collect::<Vec<_>>();
-        preflight_output_paths(&pinned_path_refs)
+        writer::preflight_output_paths(&pinned_path_refs)
             .map_err(|source| aggregate_dataset_publication_error(Vec::new(), None, source))?;
         let mut pinned_paths = pinned_paths.into_iter();
         let pinned_jsonl_path = if jsonl_path.is_some() {

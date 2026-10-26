@@ -4,10 +4,8 @@
 #[test]
 fn python_numpy_env_reports_render_output_context() {
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -46,9 +44,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-render-output-context".to_string(),
@@ -80,10 +82,8 @@ fn python_step_errors_distinguish_preflight_from_post_provider_conversion() {
         Env, EnvironmentOperation, GymnasiumError, MutationDisposition, PythonEnv, PythonEnvConfig,
         RenderMode, TensorLike,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
 
@@ -125,9 +125,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let mut env = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "provider-mutation-disposition".to_string(),
@@ -186,10 +190,8 @@ env = Env()
 #[test]
 fn python_numpy_discrete_action_env_rejects_negative_start() {
     use gymnasium_core::{PythonDiscreteActionEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -225,9 +227,13 @@ env.close = close
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let Err(err) = PythonDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "negative-start-discrete".to_string(),
@@ -268,10 +274,8 @@ env.close = close
 #[test]
 fn python_numpy_multidiscrete_action_env_reports_nvec_attr_context() {
     use gymnasium_core::{PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -312,9 +316,13 @@ bad_start_env = BadStartEnv()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-multidiscrete-missing-nvec-context".to_string(),
@@ -336,7 +344,11 @@ bad_start_env = BadStartEnv()
             "unexpected error: {message}"
         );
 
-        let bad_start_env = locals.get_item("bad_start_env").unwrap().unwrap().unbind();
+        let bad_start_env = locals
+            .get_item("bad_start_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines bad_start_env")
+            .unbind();
         let Err(err) = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-multidiscrete-bad-start-context".to_string(),
@@ -366,10 +378,8 @@ fn python_numpy_integer_action_envs_reject_failing_start_accessors() {
     use gymnasium_core::{
         PythonDiscreteActionEnv, PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -414,9 +424,13 @@ multidiscrete_env = MultiDiscreteEnv()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let discrete_env = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+        let discrete_env = locals
+            .get_item("discrete_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines discrete_env")
+            .unbind();
         let Err(err) = PythonDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-discrete-failing-start-context".to_string(),
@@ -478,10 +492,8 @@ fn python_numpy_integer_action_envs_report_missing_action_attr_context() {
     use gymnasium_core::{
         PythonDiscreteActionEnv, PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -524,9 +536,13 @@ multibinary_env = MultiBinaryEnv()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let discrete_env = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+        let discrete_env = locals
+            .get_item("discrete_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines discrete_env")
+            .unbind();
         let Err(err) = PythonDiscreteActionEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-discrete-missing-n-context".to_string(),
@@ -578,10 +594,8 @@ multibinary_env = MultiBinaryEnv()
 #[test]
 fn python_numpy_multibinary_array_dimensions_enforce_conversion_budget() {
     use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -612,7 +626,7 @@ max_env = Env(np.array([usize_max], dtype=np.uint64))
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
         let assert_rejected = |env_name: &str, env: pyo3::Py<pyo3::types::PyAny>| {
             let Err(error) = PythonMultiBinaryActionEnv::<f32>::from_py_env(
@@ -634,10 +648,18 @@ max_env = Env(np.array([usize_max], dtype=np.uint64))
             assert!(message.contains("budget"), "unexpected error: {message}");
         };
 
-        let million_env = locals.get_item("million_env").unwrap().unwrap().unbind();
+        let million_env = locals
+            .get_item("million_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines million_env")
+            .unbind();
         assert_rejected("million", million_env);
 
-        let max_env = locals.get_item("max_env").unwrap().unwrap().unbind();
+        let max_env = locals
+            .get_item("max_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines max_env")
+            .unbind();
         assert_rejected("max", max_env);
     });
 }
@@ -648,10 +670,8 @@ fn python_numpy_integer_action_envs_report_tolist_failure_context() {
     use gymnasium_core::{
         PythonEnvConfig, PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -705,7 +725,7 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
         let multibinary_env = locals
             .get_item("multibinary_env")
@@ -800,10 +820,8 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
 #[test]
 fn python_numpy_env_reports_box_bound_conversion_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -833,9 +851,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-box-bound-context".to_string(),
@@ -863,10 +885,8 @@ env = Env()
 #[test]
 fn python_numpy_env_rejects_box_bounds_that_do_not_match_shape() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -896,9 +916,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-box-bound-shape-mismatch".to_string(),
@@ -923,10 +947,8 @@ env = Env()
 #[test]
 fn python_numpy_env_reports_observation_box_shape_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -956,9 +978,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-observation-box-shape-context".to_string(),
@@ -983,10 +1009,8 @@ env = Env()
 #[test]
 fn python_numpy_env_reports_observation_box_low_attr_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1015,9 +1039,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-observation-box-low-attr-context".to_string(),
@@ -1042,10 +1070,8 @@ env = Env()
 #[test]
 fn python_numpy_env_reports_missing_observation_space_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1071,9 +1097,13 @@ env = Env()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env_object = locals
+            .get_item("env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines env")
+            .unbind();
         let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-missing-observation-space-context".to_string(),
@@ -1101,10 +1131,8 @@ env = Env()
 #[test]
 fn python_numpy_env_reports_space_classification_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1154,9 +1182,13 @@ bad_observation_env = BadObservationEnv()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
-        let bad_action_env = locals.get_item("bad_action_env").unwrap().unwrap().unbind();
+        let bad_action_env = locals
+            .get_item("bad_action_env")
+            .expect("Python locals lookup succeeds")
+            .expect("Python fixture defines bad_action_env")
+            .unbind();
         let Err(err) = PythonEnv::<f32>::from_py_env(
             PythonEnvConfig {
                 env_id: "numpy-action-space-classification-context".to_string(),
@@ -1208,10 +1240,8 @@ bad_observation_env = BadObservationEnv()
 #[test]
 fn python_numpy_env_reports_typed_integer_action_adapter_for_multibinary_and_multidiscrete() {
     use gymnasium_core::{GymnasiumError, PythonEnv, PythonEnvConfig, PythonSpaceKind, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1256,7 +1286,7 @@ multidiscrete_env = MultiDiscreteEnv()
             Some(&locals),
             Some(&locals),
         )
-        .unwrap();
+        .expect("Python fixture source executes");
 
         let multibinary_env = locals
             .get_item("multibinary_env")

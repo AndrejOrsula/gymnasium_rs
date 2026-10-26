@@ -38,11 +38,6 @@ impl std::fmt::Debug for PhysicsWorld {
 impl PhysicsWorld {
     /// Create an isolated physics world with a fixed, finite, positive timestep.
     pub(super) fn new(gravity: Vector, dt: f64) -> Self {
-        assert!(
-            dt.is_finite() && dt > 0.0,
-            "physics timestep must be finite and positive"
-        );
-
         Self::with_integration_parameters(
             gravity,
             IntegrationParameters {

@@ -5,24 +5,28 @@
 //! mass-matrix equations. The fixed integration interval is part of the spec; no parameter update
 //! can silently change the published frame rate.
 
-use std::{f64::consts::PI, time::Duration};
+use std::f64::consts::PI;
+use std::time::Duration;
 
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
     ParamMutability, ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput,
-    ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
+    ResetOptions, ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
-use super::lanes::{LaneDynamics, LaneStep, admit_finite};
+use super::contract::{self, ClassicState};
+use super::lanes::{LaneDynamics, LaneStep};
 use super::{
-    ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
-    impl_classic_config, needs_reset_text, observation, render_frame, scene_before_reset,
-    seeded_rng, step_before_reset, validate_state_field, write_f64_observation,
+    ContinuousAction, Observation, extract_continuous_action, finish_spec, impl_classic_config,
+    needs_reset_text, observation, render_frame, scene_before_reset, seeded_rng, step_before_reset,
+    write_f64_observation,
 };
 
+/// Canonical registry ID for the cart-pole swing-up environment.
 pub const CART_POLE_SWING_UP_ID: &str = "rs/classic_control/cart_pole_swing_up";
+/// Episode limit applied by the registry wrapper; the bare environment does not truncate.
 pub const CART_POLE_SWING_UP_MAX_EPISODE_STEPS: u64 = 500;
 
 const DEFAULT_GRAVITY: f64 = 9.8;
@@ -94,19 +98,28 @@ const PARAM_FIELDS: &[ParamField] = &[
     .with_doc("pole angular-velocity clamp and observation-space bound"),
 ];
 
-/// The bounded physical and reset parameters for [`CartPoleSwingUpEnv`].
+/// Physical parameters and observation limits for [`CartPoleSwingUpEnv`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CartPoleSwingUpParams {
+    /// Gravitational acceleration, in world units per second squared.
     pub gravity: f64,
+    /// Cart mass, in kilograms.
     pub mass_cart: f64,
+    /// Pole mass, in kilograms.
     pub mass_pole: f64,
+    /// Distance from the pivot to the pole center of mass, in meters.
     pub length: f64,
+    /// Force magnitude applied by unit-magnitude actions, in newtons.
     pub force_mag: f64,
+    /// Half-width of the position and angle perturbations around hanging rest.
     pub reset_perturbation: f64,
     /// Fixed at 0.02 seconds because it determines the public decision interval and solver stability.
     pub dt: f64,
+    /// Track half-width, in meters; crossing it terminates the episode.
     pub x_threshold: f64,
+    /// Cart speed clamp and observation bound, in meters per second.
     pub max_cart_speed: f64,
+    /// Pole angular-speed clamp and observation bound, in radians per second.
     pub max_angular_speed: f64,
 }
 
@@ -177,17 +190,26 @@ impl EnvParams for CartPoleSwingUpParams {
     }
 }
 
+/// Physical cart and pole state; angles are in radians and positions in meters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CartPoleSwingUpState {
+    /// Cart position along the track, in meters.
     pub x: f64,
+    /// Cart velocity, in meters per second.
     pub x_dot: f64,
     /// Pole angle from upright. Reset states accept the inclusive `[-pi, pi]` range; steps wrap
     /// to `[-pi, pi)`.
     pub theta: f64,
+    /// Pole angular velocity, in radians per second.
     pub theta_dot: f64,
 }
 
 impl CartPoleSwingUpState {
+    /// Store a state without validating its values. The environment accepts cart positions in
+    /// `[-x_threshold, x_threshold]`, cart velocities in `[-max_cart_speed, max_cart_speed]`,
+    /// angles in `[-pi, pi]`, and angular velocities in
+    /// `[-max_angular_speed, max_angular_speed]`; it validates a state when the environment
+    /// admits it.
     #[must_use]
     pub const fn new(x: f64, x_dot: f64, theta: f64, theta_dot: f64) -> Self {
         Self {
@@ -230,20 +252,20 @@ impl ClassicState for CartPoleSwingUpState {
     }
 
     fn validate(&self, params: &CartPoleSwingUpParams) -> GymnasiumResult<()> {
-        validate_state_field(
+        super::validate_state_field(
             "CartPoleSwingUp",
             "x",
             self.x,
             -params.x_threshold..=params.x_threshold,
         )?;
-        validate_state_field(
+        super::validate_state_field(
             "CartPoleSwingUp",
             "x_dot",
             self.x_dot,
             -params.max_cart_speed..=params.max_cart_speed,
         )?;
-        validate_state_field("CartPoleSwingUp", "theta", self.theta, -PI..=PI)?;
-        validate_state_field(
+        super::validate_state_field("CartPoleSwingUp", "theta", self.theta, -PI..=PI)?;
+        super::validate_state_field(
             "CartPoleSwingUp",
             "theta_dot",
             self.theta_dot,
@@ -252,26 +274,21 @@ impl ClassicState for CartPoleSwingUpState {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Seed, rendering and initial-state choices for [`CartPoleSwingUpEnv`].
+#[derive(Clone, Debug, Default)]
 pub struct CartPoleSwingUpConfig {
+    /// Seed for the environment's reproducible reset stream.
     pub seed: Option<u64>,
+    /// Output mode used by [`Env::render`].
     pub render_mode: RenderMode,
+    /// Optional state used on construction and ordinary reset.
     pub initial_state: Option<CartPoleSwingUpState>,
+    /// Physical parameters and state domains for this environment.
     pub params: CartPoleSwingUpParams,
 }
 
-impl Default for CartPoleSwingUpConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: CartPoleSwingUpParams::default(),
-        }
-    }
-}
-
 impl CartPoleSwingUpConfig {
+    /// Replace the configured physical parameters.
     #[must_use]
     pub fn with_params(mut self, params: CartPoleSwingUpParams) -> Self {
         self.params = params;
@@ -285,6 +302,7 @@ impl_classic_config!(
     CartPoleSwingUpParams
 );
 
+/// Continuous-action cart-pole swing-up environment.
 #[derive(Debug)]
 pub struct CartPoleSwingUpEnv {
     cfg: CartPoleSwingUpConfig,
@@ -295,6 +313,7 @@ pub struct CartPoleSwingUpEnv {
 }
 
 impl CartPoleSwingUpEnv {
+    /// Copy of the current state, or `None` before the first successful reset.
     #[must_use]
     pub const fn state(&self) -> Option<CartPoleSwingUpState> {
         self.state
@@ -309,7 +328,7 @@ impl CartPoleSwingUpEnv {
     /// the shape is always `[1]`, so this does not fail in practice. `force_fraction` is not
     /// checked here; [`Env::step`] refuses a non-finite value and clips one outside the bounds.
     pub fn action(force_fraction: f32) -> GymnasiumResult<ContinuousAction> {
-        continuous_action(force_fraction)
+        super::continuous_action(force_fraction)
     }
 
     /// The registration spec: canonical ID, episode limit and declared metadata.
@@ -352,7 +371,7 @@ impl CartPoleSwingUpEnv {
         self.state = Some(state);
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -393,7 +412,7 @@ impl Env for CartPoleSwingUpEnv {
     }
 
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
-        validate_params_and_state(&cfg.params, cfg.initial_state)?;
+        contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let params = cfg.params;
         Ok(Self {
             rng: seeded_rng(cfg.seed),
@@ -443,12 +462,13 @@ impl Env for CartPoleSwingUpEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_reset_request::<Self, CartPoleSwingUpState>(self, options).map(|_| ())
+        contract::decode_reset_request::<Self, CartPoleSwingUpState>(self, options).map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let (pinned, tag) = decode_reset_request::<Self, CartPoleSwingUpState>(self, &options)?
-            .commit(&mut self.rng, &mut self.cfg.params);
+        let (pinned, tag) =
+            contract::decode_reset_request::<Self, CartPoleSwingUpState>(self, &options)?
+                .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
@@ -517,11 +537,11 @@ impl LaneDynamics for CartPoleSwingUpEnv {
     const LANE_STEP_NS: u64 = 380;
 
     fn validate_construction(params: &CartPoleSwingUpParams) -> GymnasiumResult<()> {
-        validate_params_and_state::<CartPoleSwingUpState>(params, None)
+        contract::validate_params_and_state::<CartPoleSwingUpState>(params, None)
     }
 
     fn admit_action(_params: &CartPoleSwingUpParams, action: &[f32]) -> GymnasiumResult<()> {
-        admit_finite("CartPoleSwingUp", 1, action)
+        super::lanes::admit_finite("CartPoleSwingUp", 1, action)
     }
 
     fn sample_state(params: &CartPoleSwingUpParams, rng: &mut StdRng) -> CartPoleSwingUpState {
@@ -613,6 +633,8 @@ impl CartPoleSwingUpState {
 }
 
 fn draw_symmetric(rng: &mut StdRng, bound: f64) -> f64 {
+    use rand::RngExt;
+
     if bound == 0.0 {
         0.0
     } else {
@@ -818,26 +840,25 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use rand::SeedableRng;
-
     use super::*;
 
     fn env(state: CartPoleSwingUpState) -> CartPoleSwingUpEnv {
-        CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_initial_state(state)).unwrap()
+        CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_initial_state(state))
+            .expect("valid CartPoleSwingUp test state")
     }
 
     #[test]
     fn reset_starts_near_downward_rest_and_is_seeded() {
-        let first =
-            CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_seed(81)).unwrap();
-        let second =
-            CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_seed(81)).unwrap();
+        let first = CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_seed(81))
+            .expect("first seeded CartPoleSwingUp environment");
+        let second = CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_seed(81))
+            .expect("second seeded CartPoleSwingUp environment");
         let mut first = first;
         let mut second = second;
-        let a = first.reset().unwrap();
-        let b = second.reset().unwrap();
+        let a = first.reset().expect("first seeded CartPoleSwingUp reset");
+        let b = second.reset().expect("second seeded CartPoleSwingUp reset");
         assert_eq!(a.observation, b.observation);
-        let state = first.state().unwrap();
+        let state = first.state().expect("state after seeded reset");
         assert!((state.theta.abs() - PI).abs() <= DEFAULT_RESET_PERTURBATION);
         assert!(state.x.abs() <= DEFAULT_RESET_PERTURBATION);
         assert!(state.x_dot.abs() <= DEFAULT_RESET_PERTURBATION);
@@ -853,7 +874,7 @@ mod tests {
                 .with_seed(17)
                 .with_initial_state(configured),
         )
-        .unwrap();
+        .expect("valid configured initial state");
 
         env.reset_with(ResetOptions::default().with_initial_state(vec![
             requested.x,
@@ -861,10 +882,10 @@ mod tests {
             requested.theta,
             requested.theta_dot,
         ]))
-        .unwrap();
+        .expect("valid requested initial state");
         assert_eq!(env.state(), Some(requested));
 
-        env.reset().unwrap();
+        env.reset().expect("reset to configured initial state");
         assert_eq!(env.state(), Some(configured));
     }
 
@@ -873,20 +894,22 @@ mod tests {
         let state = CartPoleSwingUpState::new(0.0, 0.0, PI, 0.0);
         let mut positive = env(state);
         let mut negative = env(state);
-        positive.reset().unwrap();
-        negative.reset().unwrap();
+        positive.reset().expect("reset positive-force fixture");
+        negative.reset().expect("reset negative-force fixture");
         positive
-            .step(CartPoleSwingUpEnv::action(1.0).unwrap())
-            .unwrap();
+            .step(CartPoleSwingUpEnv::action(1.0).expect("valid positive-force action"))
+            .expect("step positive-force fixture");
         negative
-            .step(CartPoleSwingUpEnv::action(-1.0).unwrap())
-            .unwrap();
-        assert!(positive.state().unwrap().x > 0.0);
-        assert!(negative.state().unwrap().x < 0.0);
+            .step(CartPoleSwingUpEnv::action(-1.0).expect("valid negative-force action"))
+            .expect("step negative-force fixture");
+        assert!(positive.state().expect("positive-force state").x > 0.0);
+        assert!(negative.state().expect("negative-force state").x < 0.0);
     }
 
     #[test]
     fn speed_and_position_bounds_hold_and_track_exit_terminates() {
+        use rand::SeedableRng;
+
         let params = CartPoleSwingUpParams::default();
         let mut lane_rng = StdRng::seed_from_u64(2);
         let mut state = CartPoleSwingUpState::new(2.39, 10.0, 0.0, 15.0);
@@ -897,7 +920,7 @@ mod tests {
             &[1.0],
             &mut lane_rng,
         )
-        .unwrap();
+        .expect("valid bounded dynamics step");
         state = result.state;
         assert!(result.terminated);
         assert!(state.x.abs() <= 2.0 * params.x_threshold);
@@ -920,10 +943,11 @@ mod tests {
     #[test]
     fn invalid_action_and_reset_leave_state_and_parameters_unchanged() {
         let mut env = env(CartPoleSwingUpState::new(0.0, 0.0, PI, 0.0));
-        env.reset().unwrap();
+        env.reset().expect("reset invalid-action fixture");
         let before_state = env.state();
         let before_params = *env.params();
-        let bad_action = continuous_action(f32::NAN).unwrap();
+        let bad_action = super::super::actions::continuous_action(f32::NAN)
+            .expect("construct the intentionally non-finite action fixture");
         assert!(matches!(
             env.step(bad_action),
             Err(GymnasiumError::ValueError(_))

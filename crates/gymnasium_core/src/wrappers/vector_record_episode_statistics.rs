@@ -3,14 +3,10 @@
 
 use core::marker::PhantomData;
 
-use crate::{
-    GymnasiumError, Result,
-    env::{Info, VectorEnv, VectorResetReturn, VectorStepReturn, VectorWorkerStepKind},
-    wrappers::{
-        record_episode_statistics_shared::{Recorder, accumulated, episode_info},
-        vector::{VectorWrapper, check_lane_width, check_restored_lane_width},
-    },
-};
+use crate::env::{Info, VectorEnv, VectorResetReturn, VectorStepReturn, VectorWorkerStepKind};
+use crate::wrappers::record_episode_statistics_shared::{self, Recorder};
+use crate::wrappers::vector::{self, VectorWrapper};
+use crate::{GymnasiumError, Result};
 
 const WRAPPER: &str = "VectorRecordEpisodeStatistics";
 
@@ -171,7 +167,7 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
                 state.episode_lengths.len()
             )));
         }
-        check_restored_lane_width(
+        vector::check_restored_lane_width(
             WRAPPER,
             self.episode_returns.len(),
             state.episode_returns.len(),
@@ -186,7 +182,7 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
     /// Reject a provider whose declared worker count drifted after this wrapper established
     /// per-lane counters. Pre-operation hooks call this before the provider can mutate.
     fn validate_num_envs(&self, num_envs: usize) -> Result<()> {
-        check_lane_width(WRAPPER, self.episode_returns.len(), num_envs)
+        vector::check_lane_width(WRAPPER, self.episode_returns.len(), num_envs)
     }
 
     /// Lazily size the per-lane counters to `num_envs` on first use, rejecting a later width change
@@ -262,16 +258,20 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
             // Mirrors the scalar wrapper's `to_f64().unwrap_or(0.0)`, including its treatment of a
             // NaN reward: it is folded in as-is rather than skipped, so a NaN reward surfaces in
             // the reported return instead of being silently dropped.
-            self.episode_returns[index] =
-                accumulated(self.episode_returns[index], &step_return.rewards[index]);
+            self.episode_returns[index] = record_episode_statistics_shared::accumulated(
+                self.episode_returns[index],
+                &step_return.rewards[index],
+            );
             self.episode_lengths[index] =
                 Recorder::Lanes.next_length(self.episode_lengths[index], index)?;
 
             if worker.done() {
                 // Exactly the nested-`Info` shape the scalar wrapper builds: `"r"` as `f64`,
                 // `"l"` as `u64`, both under a single `"episode"` key.
-                let episode_info =
-                    episode_info(self.episode_returns[index], self.episode_lengths[index]);
+                let episode_info = record_episode_statistics_shared::episode_info(
+                    self.episode_returns[index],
+                    self.episode_lengths[index],
+                );
                 let mut worker_info = Info::new();
                 worker_info.insert("episode", episode_info);
                 step_return.infos.insert_worker_info(index, worker_info)?;

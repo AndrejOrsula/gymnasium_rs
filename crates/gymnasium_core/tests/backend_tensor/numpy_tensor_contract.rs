@@ -9,7 +9,8 @@ fn numpy_contiguous_repair_stays_a_noop_under_a_mutable_borrow() {
     use numpy::PyArrayMethods;
     type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
     pyo3::Python::initialize();
-    let mut tensor = <PyArrayF32 as TensorLike<f32>>::from_vec(vec![1.0, 2.0]).unwrap();
+    let mut tensor = <PyArrayF32 as TensorLike<f32>>::from_vec(vec![1.0, 2.0])
+        .expect("contiguous NumPy tensor fixture constructs");
     pyo3::Python::attach(|py| {
         let alias = tensor.clone_ref(py);
         let guard = alias.bind(py).try_readwrite().unwrap();
@@ -25,7 +26,8 @@ fn numpy_contiguous_repair_stays_a_noop_under_a_mutable_borrow() {
 #[test]
 fn numpy_owned_repacking_preserves_readonly_and_unaligned_strided_support() {
     use numpy::{PyArrayMethods, PyUntypedArrayMethods};
-    use pyo3::{ffi::c_str, types::PyAnyMethods};
+    use pyo3::ffi::c_str;
+    use pyo3::types::PyAnyMethods;
     type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
 
     pyo3::Python::initialize();
@@ -70,7 +72,6 @@ fn numpy_owned_repacking_preserves_readonly_and_unaligned_strided_support() {
 fn numpy_owned_export_refuses_mutable_borrows_before_any_copy() {
     use numpy::PyArrayMethods;
     use pyo3::ffi::c_str;
-    use std::panic::AssertUnwindSafe;
     type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
 
     pyo3::Python::initialize();
@@ -106,9 +107,8 @@ fn numpy_owned_export_refuses_mutable_borrows_before_any_copy() {
                 .bind(py)
                 .try_readwrite()
                 .expect("fixture mutable borrow");
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| tensor.to_vec()));
-            let error = result
-                .expect("owned export must return a typed borrow error")
+            let error = tensor
+                .to_vec()
                 .expect_err("owned export must not copy around a mutable borrow");
             assert!(matches!(
                 error,
@@ -129,7 +129,6 @@ fn numpy_owned_export_refuses_mutable_borrows_before_any_copy() {
 fn numpy_contiguity_repair_refuses_mutable_source_borrow_without_rebinding() {
     use numpy::PyArrayMethods;
     use pyo3::ffi::c_str;
-    use std::panic::AssertUnwindSafe;
     type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
 
     pyo3::Python::initialize();
@@ -162,9 +161,8 @@ fn numpy_contiguity_repair_refuses_mutable_source_borrow_without_rebinding() {
                 .bind(py)
                 .try_readwrite()
                 .expect("fixture mutable borrow");
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| tensor.ensure_contiguous()));
-            let error = result
-                .expect("repacking must return a typed borrow error")
+            let error = tensor
+                .ensure_contiguous()
                 .expect_err("repacking must not copy around a mutable borrow");
             assert!(matches!(
                 error,

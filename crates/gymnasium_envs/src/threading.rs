@@ -32,6 +32,7 @@ pub(crate) const MIN_SPLIT_WORKERS: usize = 4;
 /// Workers for a step of `lanes` lanes that each take about `lane_step_ns` nanoseconds serially:
 /// `sqrt(lanes · lane_step_ns / SPAWN_NS)`, at most the available parallelism, and 1 below
 /// [`MIN_SPLIT_WORKERS`] or on targets without threads.
+#[must_use]
 pub(crate) fn split_workers(lanes: usize, lane_step_ns: u64) -> usize {
     if cfg!(target_family = "wasm") {
         return 1;
@@ -48,6 +49,7 @@ pub(crate) fn split_workers(lanes: usize, lane_step_ns: u64) -> usize {
 }
 
 /// The host's available parallelism, read once per process.
+#[must_use]
 pub(crate) fn available_threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, NonZeroUsize::get))

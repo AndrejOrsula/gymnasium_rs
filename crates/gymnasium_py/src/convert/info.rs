@@ -11,8 +11,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use super::limits::PythonConversionBudget;
-use super::transition::{observation_to_py, split_batched_observations};
-use crate::{ClassicObservation, gymnasium_error_to_py, numpy_array_bool, numpy_array_object};
+use super::transition;
+use crate::ClassicObservation;
 
 pub(super) fn info_to_py(py: Python<'_>, info: Info) -> PyResult<Py<PyAny>> {
     let mut budget = PythonConversionBudget::default();
@@ -66,10 +66,10 @@ fn vector_info_dict<'py>(
                     mask.push(false);
                 }
             }
-            dict.set_item(key, numpy_array_object(py, column)?)?;
+            dict.set_item(key, crate::numpy_array_object(py, column)?)?;
             dict.set_item(
                 format!("_{key}"),
-                numpy_array_bool(py, &[infos.num_envs()], &mask)?,
+                crate::numpy_array_bool(py, &[infos.num_envs()], &mask)?,
             )?;
         }
         Ok(dict)
@@ -119,7 +119,7 @@ where
 {
     let worker_steps = step
         .worker_steps(expected_num_envs)
-        .map_err(gymnasium_error_to_py)?;
+        .map_err(crate::gymnasium_error_to_py)?;
 
     let mut budget = PythonConversionBudget::default();
     let dict = vector_info_dict(py, &step.infos, "vector step info", true, &mut budget)?;
@@ -134,7 +134,7 @@ where
                 "same-step autoreset produced final observations mask without final observations",
             )
         })?;
-        let worker_observations = split_batched_observations(final_observations)?;
+        let worker_observations = transition::split_batched_observations(final_observations)?;
         // The mask and the split observations must describe the same workers.
         // Producers guarantee this, but the pairing below moves each observation
         // out, so prove the widths agree rather than letting a short split
@@ -154,34 +154,38 @@ where
             .zip(same_step_final_mask.iter().copied())
         {
             if is_final {
-                values.push(observation_to_py(py, observation)?);
+                values.push(transition::observation_to_py(py, observation)?);
             } else {
                 values.push(py.None());
             }
         }
-        dict.set_item("final_obs", numpy_array_object(py, values)?)?;
+        dict.set_item("final_obs", crate::numpy_array_object(py, values)?)?;
         dict.set_item(
             "_final_obs",
-            numpy_array_bool(py, &[expected_num_envs], &same_step_final_mask)?,
+            crate::numpy_array_bool(py, &[expected_num_envs], &same_step_final_mask)?,
         )?;
 
-        let final_worker_infos = (0..expected_num_envs)
-            .map(|worker_index| {
-                same_step_final_mask[worker_index]
-                    .then(|| step.final_infos.worker_info(worker_index))
-                    .transpose()
-            })
-            .collect::<gymnasium::GymnasiumResult<Vec<_>>>()
-            .map_err(gymnasium_error_to_py)?;
+        let mut final_worker_infos = Vec::with_capacity(expected_num_envs);
+        for (worker_index, is_final) in same_step_final_mask.iter().copied().enumerate() {
+            if is_final {
+                final_worker_infos.push(Some(
+                    step.final_infos
+                        .worker_info(worker_index)
+                        .map_err(crate::gymnasium_error_to_py)?,
+                ));
+            } else {
+                final_worker_infos.push(None);
+            }
+        }
         let final_infos = VectorInfo::from_optional_infos(expected_num_envs, final_worker_infos)
-            .map_err(gymnasium_error_to_py)?;
+            .map_err(crate::gymnasium_error_to_py)?;
         dict.set_item(
             "final_info",
             vector_info_dict(py, &final_infos, "vector final info", false, &mut budget)?,
         )?;
         dict.set_item(
             "_final_info",
-            numpy_array_bool(py, &[expected_num_envs], &same_step_final_mask)?,
+            crate::numpy_array_bool(py, &[expected_num_envs], &same_step_final_mask)?,
         )?;
     }
 
@@ -221,11 +225,11 @@ fn info_value_to_py(
         }
         InfoValue::List(values) => budget.with_depth("info", |budget| {
             budget.charge_elements(values.len(), "info")?;
-            let values = values
-                .iter()
-                .map(|value| info_value_to_py(py, value, budget))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok(PyList::new(py, values)?.into_any().unbind())
+            let mut converted = Vec::with_capacity(values.len());
+            for value in values {
+                converted.push(info_value_to_py(py, value, budget)?);
+            }
+            Ok(PyList::new(py, converted)?.into_any().unbind())
         }),
         InfoValue::Map(values) => budget.with_depth("info", |budget| {
             budget.charge_elements(values.len(), "info")?;
@@ -248,7 +252,7 @@ mod tests {
         for key in keys {
             infos
                 .insert_column((*key).to_owned(), vec![Some(InfoValue::U64(1))])
-                .unwrap();
+                .expect("insert vector info column");
         }
         infos
     }
@@ -288,11 +292,12 @@ mod tests {
                     InfoValue::List(vec![InfoValue::String("kept".to_owned())]),
                 )])))],
             )
-            .unwrap();
+            .expect("insert nested vector info column");
 
-        validate_vector_info_namespace(&infos, "vector step info", true).unwrap();
+        validate_vector_info_namespace(&infos, "vector step info", true)
+            .expect("validate accepted vector info namespace");
         assert!(matches!(
-            infos.get("details").unwrap()[0],
+            infos.get("details").expect("read converted nested details")[0],
             Some(InfoValue::Map(_))
         ));
     }

@@ -4,21 +4,20 @@
 //! each hand's current soft-ace bit and whether its original two-card deal was a natural. Render
 //! paths accept only the observation, so the dealer's hidden hand is never exposed.
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
-    ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn,
-    Scene, StepReturn,
-    space::{BoxSpace, DiscreteSpace},
+    ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use crate::classic_control::contract::{ClassicState, decode_reset_request, reset_info};
-use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
-use crate::classic_control::{
-    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation,
-    scene_before_reset, seeded_rng, step_before_reset,
-};
+use crate::classic_control;
+use crate::classic_control::DiscreteAction;
+use crate::classic_control::Observation;
+use crate::classic_control::contract::{self, ClassicState};
+use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
+use crate::classic_control::{impl_classic_config, impl_classic_parameterized};
 
 pub const BLACKJACK_ID: &str = "rs/toy_text/blackjack";
 pub const BLACKJACK_MAX_EPISODE_STEPS: u64 = 100;
@@ -114,7 +113,7 @@ impl BlackjackState {
     /// rank-1 shape, which always equals the value count, so this does not fail in
     /// practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([
+        classic_control::observation([
             f64::from(self.player_sum),
             f64::from(self.dealer_upcard),
             if self.player_usable_ace { 1.0 } else { 0.0 },
@@ -185,11 +184,13 @@ impl ClassicState for BlackjackState {
     }
 }
 
+#[must_use]
 fn integer(value: f64) -> Option<u8> {
     (value.is_finite() && value.fract() == 0.0 && (0.0..=255.0).contains(&value))
         .then_some(value as u8)
 }
 
+#[must_use]
 fn boolean(value: f64) -> Option<bool> {
     if value == 0.0 {
         Some(false)
@@ -200,6 +201,7 @@ fn boolean(value: f64) -> Option<bool> {
     }
 }
 
+#[must_use]
 fn effective_hand(cards: [u8; 2]) -> (u8, bool, bool) {
     let raw = cards[0] + cards[1];
     let ace = cards.contains(&1);
@@ -211,6 +213,7 @@ fn effective_hand(cards: [u8; 2]) -> (u8, bool, bool) {
     )
 }
 
+#[must_use]
 fn realizable_two_card_hand(sum: u8, usable: bool, natural: bool, upcard: Option<u8>) -> bool {
     (1..=10).any(|first| {
         if upcard.is_some_and(|up| up != first) {
@@ -225,23 +228,12 @@ fn realizable_two_card_hand(sum: u8, usable: bool, natural: bool, upcard: Option
 }
 
 /// Configuration for a native Blackjack environment.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct BlackjackConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<BlackjackState>,
     pub params: BlackjackParams,
-}
-
-impl Default for BlackjackConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: BlackjackParams::default(),
-        }
-    }
 }
 
 impl BlackjackConfig {
@@ -289,7 +281,7 @@ impl BlackjackEnv {
     /// one-element shape, which cannot happen for a single value. The value is not
     /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
-        discrete_action(action)
+        classic_control::discrete_action(action)
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -303,7 +295,7 @@ impl BlackjackEnv {
         EnvSpec::new_rs(BLACKJACK_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(BLACKJACK_MAX_EPISODE_STEPS)?
             .with_reward_range(Some(-1.0), Some(1.5))
-            .map(finish_spec)
+            .map(classic_control::finish_spec)
     }
 
     fn reset_core_with(
@@ -321,10 +313,11 @@ impl BlackjackEnv {
         self.state = Some(state);
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
+    #[must_use]
     fn render_text(&self) -> String {
         match self.state {
             Some(state) => format!(
@@ -333,7 +326,7 @@ impl BlackjackEnv {
                 state.dealer_upcard,
                 u8::from(state.player_usable_ace)
             ),
-            None => needs_reset_text("Blackjack"),
+            None => classic_control::needs_reset_text("Blackjack"),
         }
     }
 }
@@ -363,7 +356,7 @@ impl Env for BlackjackEnv {
             state.validate(&cfg.params)?;
         }
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: classic_control::seeded_rng(cfg.seed),
             cfg,
             action_space: DiscreteSpace::new(2)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -375,8 +368,11 @@ impl Env for BlackjackEnv {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_discrete_action(&self.action_space, &action, "Blackjack")?;
-        let state = self.state.ok_or_else(|| step_before_reset("Blackjack"))?;
+        let action =
+            classic_control::extract_discrete_action(&self.action_space, &action, "Blackjack")?;
+        let state = self
+            .state
+            .ok_or_else(|| classic_control::step_before_reset("Blackjack"))?;
         let step = <Self as LaneDynamics>::step_lane(
             &self.cfg.params,
             state,
@@ -408,14 +404,14 @@ impl Env for BlackjackEnv {
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let candidate = decode_reset_request::<Self, BlackjackState>(self, &options)?;
+        let candidate = contract::decode_reset_request::<Self, BlackjackState>(self, &options)?;
         let (pinned, tag) = candidate.commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        use crate::classic_control::{RenderSize, render_frame};
-        render_frame(
+        use crate::classic_control::RenderSize;
+        classic_control::render_frame(
             &self.cfg.render_mode,
             "Blackjack",
             RenderSize::Fixed {
@@ -424,7 +420,9 @@ impl Env for BlackjackEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset("Blackjack"))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| classic_control::scene_before_reset("Blackjack"))?;
                 scene_from_observation(&observation_values(state), None).ok_or_else(|| {
                     GymnasiumError::EnvLifecycleError(
                         "Blackjack scene could not be built".to_string(),
@@ -439,6 +437,7 @@ impl Env for BlackjackEnv {
     }
 }
 
+#[must_use]
 fn observation_values(state: BlackjackState) -> [f32; 3] {
     [
         f32::from(state.player_sum),
@@ -468,7 +467,7 @@ impl LaneDynamics for BlackjackEnv {
     }
 
     fn admit_action(_params: &Self::Params, action: &[usize]) -> GymnasiumResult<()> {
-        admit_discrete("Blackjack", 2, action)
+        lanes::admit_discrete("Blackjack", 2, action)
     }
 
     fn sample_state(_params: &Self::Params, rng: &mut StdRng) -> Self::State {
@@ -546,10 +545,13 @@ impl LaneDynamics for BlackjackEnv {
 }
 
 fn draw_card(rng: &mut StdRng) -> u8 {
+    use rand::RngExt;
+
     let card = rng.random_range(1..=13);
     card.min(10)
 }
 
+#[must_use]
 fn state_from_cards(player: [u8; 2], dealer: [u8; 2]) -> BlackjackState {
     let (player_sum, player_usable_ace, player_natural) = effective_hand(player);
     let (dealer_sum, dealer_usable_ace, dealer_natural) = effective_hand(dealer);
@@ -600,12 +602,13 @@ pub(crate) fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Opt
 
 /// Draw the scene of an observation `scene_from_observation` accepts; a live state's
 /// observation always qualifies.
+#[must_use]
 fn draw_scene([player_sum, dealer_upcard, usable_ace]: [f32; 3]) -> Scene {
     let green = [7, 99, 36, 255];
     let white = [255, 255, 255, 255];
     let red = [190, 45, 45, 255];
     let mut primitives = vec![
-        gymnasium_core::Primitive::Rect {
+        Primitive::Rect {
             x: 0.0,
             y: 0.0,
             width: 2.0,
@@ -613,14 +616,14 @@ fn draw_scene([player_sum, dealer_upcard, usable_ace]: [f32; 3]) -> Scene {
             color: green,
         },
         // Public dealer card face and a card back; no hidden value is drawn.
-        gymnasium_core::Primitive::Rect {
+        Primitive::Rect {
             x: -0.28,
             y: 0.38,
             width: 0.34,
             height: 0.52,
             color: white,
         },
-        gymnasium_core::Primitive::Rect {
+        Primitive::Rect {
             x: 0.25,
             y: 0.38,
             width: 0.34,
@@ -628,7 +631,7 @@ fn draw_scene([player_sum, dealer_upcard, usable_ace]: [f32; 3]) -> Scene {
             color: red,
         },
         // Player hand is represented by a public total and usable-ace indicator as bars.
-        gymnasium_core::Primitive::Rect {
+        Primitive::Rect {
             x: 0.0,
             y: -0.48,
             width: (player_sum / 32.0).max(0.03) * 1.2,
@@ -637,7 +640,7 @@ fn draw_scene([player_sum, dealer_upcard, usable_ace]: [f32; 3]) -> Scene {
         },
     ];
     let pip_count = (dealer_upcard as u8).min(10);
-    primitives.push(gymnasium_core::Primitive::Circle {
+    primitives.push(Primitive::Circle {
         // This status belongs to the player hand; keep it below the player's total bar.
         x: 0.0,
         y: -0.76,
@@ -649,7 +652,7 @@ fn draw_scene([player_sum, dealer_upcard, usable_ace]: [f32; 3]) -> Scene {
         },
     });
     for pip in 0..pip_count {
-        primitives.push(gymnasium_core::Primitive::Circle {
+        primitives.push(Primitive::Circle {
             x: -0.42 + f32::from(pip % 5) * 0.07,
             y: 0.28 - f32::from(pip / 5) * 0.18,
             radius: 0.025,

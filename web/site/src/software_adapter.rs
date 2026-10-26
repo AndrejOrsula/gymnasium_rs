@@ -18,6 +18,7 @@ const SOFTWARE_NAMES: [&str; 6] = [
 
 /// Whether an adapter described by `label` (its info fields joined by spaces) with the browser's
 /// `fallback` flag is a software implementation.
+#[must_use]
 pub(crate) fn is_software_adapter(label: &str, fallback: bool) -> bool {
     if fallback {
         return true;

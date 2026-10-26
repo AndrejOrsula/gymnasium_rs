@@ -1,14 +1,12 @@
 //! Frame composition onto the terminal: the shared footer/help overlay drawn
 //! around the app's own rendering, and the loop's one terminal-draw door.
 
-use ratatui::{
-    Terminal,
-    backend::Backend,
-    buffer::Buffer,
-    layout::Rect,
-    style::{Color, Style},
-    widgets::{Block, Borders, Clear, Paragraph, Widget},
-};
+use ratatui::Terminal;
+use ratatui::backend::Backend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget};
 
 use super::{RunnerState, TerminalApp};
 
@@ -84,13 +82,9 @@ where
 mod tests {
     use std::time::Duration;
 
-    use super::{
-        super::{
-            RunnerAction,
-            test_support::{FakeApp, ManualClock},
-        },
-        *,
-    };
+    use super::super::RunnerAction;
+    use super::super::test_support::{FakeApp, ManualClock};
+    use super::*;
     use crate::buffer_to_string;
 
     #[test]

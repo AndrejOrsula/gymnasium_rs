@@ -1,15 +1,15 @@
 //! Backend failures after worker mutation must leave the aggregate unusable until full reset.
 
-use std::{borrow::Cow, cell::Cell, panic::AssertUnwindSafe};
-
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, GymnasiumError, GymnasiumResult, Info, MutationDisposition, ResetReturn, StepReturn,
     SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorOperation, VectorResetOptions,
-    backend::TensorLike,
-    space::{BoxSpace, DiscreteSpace},
 };
+use std::borrow::Cow;
+use std::cell::Cell;
 
-use crate::{Act, CounterConfig, CounterEnv, actions};
+use crate::{Act, CounterConfig, CounterEnv};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
@@ -156,12 +156,8 @@ fn vector(mode: VectorAutoResetMode, terminal_at: usize) -> SyncVectorEnv<FaultE
     .unwrap()
 }
 
-fn assert_failure<T>(
-    result: std::thread::Result<GymnasiumResult<T>>,
-    operation: VectorOperation,
-    committed: &[usize],
-) {
-    let Err(error) = result.expect("backend unwind must become a typed operation error") else {
+fn assert_failure<T>(result: GymnasiumResult<T>, operation: VectorOperation, committed: &[usize]) {
+    let Err(error) = result else {
         panic!("injected backend failure unexpectedly succeeded")
     };
     match error {
@@ -190,7 +186,7 @@ fn assert_recovery(env: &mut SyncVectorEnv<FaultEnv>) {
     assert_eq!(FAULT.get(), None, "the intended backend fault was reached");
     assert_eq!(env.disposition(), MutationDisposition::Poisoned);
     let states = worker_states(env);
-    assert!(env.step(actions(&[0, 0, 0])).is_err());
+    assert!(env.step(crate::actions(&[0, 0, 0])).is_err());
     assert!(
         env.reset(VectorResetOptions::new().with_reset_mask([true, false, true]))
             .is_err()
@@ -201,7 +197,8 @@ fn assert_recovery(env: &mut SyncVectorEnv<FaultEnv>) {
         .expect("full reset recovers");
     assert_eq!(reset.observations.to_vec().unwrap(), [0.0; 3]);
     assert_eq!(env.disposition(), MutationDisposition::Unchanged);
-    env.step(actions(&[0, 0, 0])).expect("step after recovery");
+    env.step(crate::actions(&[0, 0, 0]))
+        .expect("step after recovery");
 }
 
 #[test]
@@ -210,11 +207,9 @@ fn reset_backend_unwinds_report_all_committed_workers_and_require_full_recovery(
         for mask in [[true; 3], [true, false, true]] {
             let mut env = vector(VectorAutoResetMode::Disabled, 10);
             env.reset(VectorResetOptions::new()).unwrap();
-            env.step(actions(&[0, 0, 0])).unwrap();
+            env.step(crate::actions(&[0, 0, 0])).unwrap();
             FAULT.set(Some((stage, 0.0)));
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                env.reset(VectorResetOptions::new().with_reset_mask(mask))
-            }));
+            let result = env.reset(VectorResetOptions::new().with_reset_mask(mask));
             for (worker, reset) in env.envs().iter().zip(mask) {
                 assert_eq!(worker.0.state, Some(usize::from(!reset)));
             }
@@ -235,7 +230,7 @@ fn primary_step_backend_unwinds_require_full_recovery() {
         let mut env = vector(VectorAutoResetMode::Disabled, 10);
         env.reset(VectorResetOptions::new()).unwrap();
         FAULT.set(Some((stage, 1.0)));
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| env.step(actions(&[0, 0, 0]))));
+        let result = env.step(crate::actions(&[0, 0, 0]));
         assert_eq!(worker_states(&env), [Some(1); 3]);
         assert_failure(result, VectorOperation::Step, &[0, 1, 2]);
         assert_recovery(&mut env);
@@ -249,7 +244,7 @@ fn same_step_final_backend_unwinds_keep_the_committed_reset_unpublished() {
         env.reset(VectorResetOptions::new()).unwrap();
         // Primary reset observations are zero. Only final observations carry one.
         FAULT.set(Some((stage, 1.0)));
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| env.step(actions(&[0, 0, 0]))));
+        let result = env.step(crate::actions(&[0, 0, 0]));
         assert_eq!(worker_states(&env), [Some(0); 3]);
         assert_failure(result, VectorOperation::Step, &[0, 1, 2]);
         assert_eq!(env.autoreset_last_step(), [false; 3]);
@@ -262,9 +257,9 @@ fn next_step_reset_backend_unwinds_require_full_recovery() {
     for stage in STAGES {
         let mut env = vector(VectorAutoResetMode::NextStep, 1);
         env.reset(VectorResetOptions::new()).unwrap();
-        env.step(actions(&[0, 0, 0])).unwrap();
+        env.step(crate::actions(&[0, 0, 0])).unwrap();
         FAULT.set(Some((stage, 0.0)));
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| env.step(actions(&[0, 0, 0]))));
+        let result = env.step(crate::actions(&[0, 0, 0]));
         assert_eq!(worker_states(&env), [Some(0); 3]);
         assert_failure(result, VectorOperation::Step, &[0, 1, 2]);
         assert_recovery(&mut env);

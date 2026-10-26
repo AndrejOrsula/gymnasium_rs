@@ -3,12 +3,10 @@
 //! output-shape rule and reward/terminated/truncated/info metadata extraction.
 
 use crate::{GymnasiumError, Result};
-use pyo3::{
-    Bound, Py, PyAny,
-    types::{PyAnyMethods, PyDict, PyTuple},
-};
+use pyo3::types::{PyAnyMethods, PyDict, PyTuple};
+use pyo3::{Bound, Py, PyAny};
 
-use super::info::extract_info;
+use super::info;
 
 pub(crate) fn expect_step_output(output: Bound<'_, PyAny>) -> Result<Bound<'_, PyTuple>> {
     let output = output.cast_into::<PyTuple>().map_err(|err| {
@@ -33,7 +31,7 @@ pub(crate) fn extract_step_metadata(
     let reward = output.get_item(1)?.extract()?;
     let terminated = output.get_item(2)?.extract()?;
     let truncated = output.get_item(3)?.extract()?;
-    let info = extract_info(output, 4, "step")?;
+    let info = info::extract_info(output, 4, "step")?;
 
     Ok((reward, terminated, truncated, info))
 }

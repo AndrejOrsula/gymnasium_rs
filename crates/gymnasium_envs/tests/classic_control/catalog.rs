@@ -6,13 +6,15 @@ use gymnasium_core::{
     Env, GymnasiumError, InfoValue, Registry, RenderMode, RenderOutput, TensorLike, VectorEnv,
     VectorResetOptions,
 };
+use gymnasium_envs::classic_control::{self, DiscreteAction};
 use gymnasium_envs::{
-    CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, NativeActionKind, NativeEnvCatalog,
-    NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
-    NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID, classic_control::register_all,
+    CART_POLE_ID, ContinuousAction, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, NativeActionKind,
+    NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
+    NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID,
 };
-use rand::SeedableRng;
-use std::{collections::BTreeMap, time::Duration};
+use rand::rngs::StdRng;
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 #[test]
 fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
@@ -45,11 +47,8 @@ fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
         .unwrap();
     let reset = vector.reset(VectorResetOptions::new()).unwrap();
     assert_eq!(reset.observations.shape(), &[2, 3]);
-    let actions = <gymnasium_envs::ContinuousAction as TensorLike<f32>>::from_shape_vec(
-        &[2, 1],
-        vec![0.0, 0.5],
-    )
-    .unwrap();
+    let actions =
+        <ContinuousAction as TensorLike<f32>>::from_shape_vec(&[2, 1], vec![0.0, 0.5]).unwrap();
     assert_eq!(vector.step(actions).unwrap().rewards.len(), 2);
 }
 
@@ -194,7 +193,7 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
 #[test]
 fn classic_control_register_all_uses_the_catalog_registration_owner() {
     let mut registry = Registry::new();
-    register_all(&mut registry).unwrap();
+    classic_control::register_all(&mut registry).unwrap();
     let catalog = NativeEnvCatalog::new().unwrap();
 
     // The compatibility registration door must be exactly the catalog table,
@@ -278,11 +277,8 @@ fn native_catalog_builds_vector_envs_and_text_frames_without_callers_matching_en
     assert_eq!(reset.observations.shape(), &[3, 2]);
 
     let action =
-        <gymnasium_envs::classic_control::DiscreteAction as TensorLike<usize>>::from_shape_vec(
-            &[3, 1],
-            vec![0_usize, 1, 2],
-        )
-        .unwrap();
+        <DiscreteAction as TensorLike<usize>>::from_shape_vec(&[3, 1], vec![0_usize, 1, 2])
+            .unwrap();
     let step = env.step(action).unwrap();
     assert_eq!(step.observations.shape(), &[3, 2]);
     assert_eq!(step.rewards, vec![-1.0; 3]);
@@ -389,6 +385,9 @@ fn native_text_preview_covers_every_catalog_family() {
 
 #[test]
 fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
+    use gymnasium_core::space::SpaceSampleUniform;
+    use rand::SeedableRng;
+
     let catalog = NativeEnvCatalog::new().unwrap();
     for descriptor in catalog.host_descriptors().unwrap() {
         let id = descriptor.id();
@@ -415,7 +414,7 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
             reset.observation.shape(),
             descriptor.observation_schema().shape()
         );
-        let mut rng = rand::rngs::StdRng::seed_from_u64(9);
+        let mut rng = StdRng::seed_from_u64(9);
         let step = env.step_sampled(&mut rng).unwrap();
         assert_eq!(
             step.observation.shape(),
@@ -431,18 +430,15 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
 
         // The family driver draws from the same seeded stream as the typed
         // family, so both observe the same transition.
-        let mut typed_rng = rand::rngs::StdRng::seed_from_u64(9);
+        let mut typed_rng = StdRng::seed_from_u64(9);
         let typed_observation = match descriptor.action_kind() {
             NativeActionKind::Discrete => {
                 let mut typed = catalog
                     .make_discrete(NativeEnvConfig::new(id).with_seed(3))
                     .unwrap();
                 typed.reset().unwrap();
-                let action = gymnasium_core::space::SpaceSampleUniform::sample(
-                    typed.action_space(),
-                    &mut typed_rng,
-                )
-                .unwrap();
+                let action =
+                    SpaceSampleUniform::sample(typed.action_space(), &mut typed_rng).unwrap();
                 typed.step(action).unwrap().observation
             }
             NativeActionKind::Continuous => {
@@ -450,11 +446,8 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
                     .make_continuous(NativeEnvConfig::new(id).with_seed(3))
                     .unwrap();
                 typed.reset().unwrap();
-                let action = gymnasium_core::space::SpaceSampleUniform::sample(
-                    typed.action_space(),
-                    &mut typed_rng,
-                )
-                .unwrap();
+                let action =
+                    SpaceSampleUniform::sample(typed.action_space(), &mut typed_rng).unwrap();
                 typed.step(action).unwrap().observation
             }
             _ => panic!("{id} uses an unknown action family"),
@@ -482,16 +475,13 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
         assert_eq!(reset.reset_mask(), &[true, true]);
         assert_eq!(reset.observations().shape()[0], 2);
 
-        let mut too_few = [rand::rngs::StdRng::seed_from_u64(1)];
+        let mut too_few = [StdRng::seed_from_u64(1)];
         let error = vector
             .step_sampled_per_worker(too_few.iter_mut())
             .expect_err("one RNG for two workers must be rejected");
         assert!(error.to_string().contains("one RNG per worker"), "{error}");
 
-        let mut rngs = [
-            rand::rngs::StdRng::seed_from_u64(1),
-            rand::rngs::StdRng::seed_from_u64(2),
-        ];
+        let mut rngs = [StdRng::seed_from_u64(1), StdRng::seed_from_u64(2)];
         let step = vector.step_sampled_per_worker(rngs.iter_mut()).unwrap();
         assert_eq!(step.rewards().len(), 2);
         assert_eq!(step.terminations().len(), 2);

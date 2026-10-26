@@ -185,7 +185,7 @@ mod tests {
                 "rs/classic_control/cart_pole",
                 None,
                 RenderMode::Other("holographic".to_owned()),
-                &std::collections::BTreeMap::new(),
+                std::collections::BTreeMap::new(),
                 true,
             ) else {
                 panic!("undeclared render mode must fail before construction");
@@ -207,7 +207,7 @@ mod tests {
                 None,
                 RenderMode::Other("holographic".to_owned()),
                 VectorAutoResetMode::NextStep,
-                &std::collections::BTreeMap::new(),
+                std::collections::BTreeMap::new(),
                 "sync",
             ) else {
                 panic!("undeclared vector render mode must fail before construction");

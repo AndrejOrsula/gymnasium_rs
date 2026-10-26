@@ -4,23 +4,17 @@
 //! scan before typed deserialization. The scanner stays CLI-local on purpose: sharing it through
 //! the core crate would add a public parsing surface.
 
-use std::{collections::BTreeMap, io::BufRead};
+use std::collections::BTreeMap;
+use std::io::BufRead;
 
-use gymnasium_tui::{
-    PushOutcome, ScalarSeries, SeriesKey, TrendChart,
-    rendering::{Buffer, Rect, Widget},
-    runner::RunnerState,
-};
+use gymnasium_tui::rendering::{Buffer, Rect, Widget};
+use gymnasium_tui::runner::RunnerState;
+use gymnasium_tui::{PushOutcome, ScalarSeries, SeriesKey, TrendChart};
 
-use super::{
-    clear_area, content_below,
-    limits::{
-        BoundedLineRead, MetricsLimits, WatchLimit, line_limit_with_total, read_bounded_line,
-        total_bytes_error, watch_limit_error,
-    },
-    write_line,
-};
-use crate::{CliError, CliResult, formatting::escape_terminal_text};
+use super::limits::{self, BoundedLineRead, MetricsLimits, WatchLimit};
+use super::rendering;
+use crate::formatting;
+use crate::{CliError, CliResult};
 
 #[derive(Debug, serde::Deserialize)]
 struct OniroMetricRow {
@@ -46,7 +40,7 @@ impl MetricsWatch {
     where
         B: BufRead,
     {
-        Self::from_reader_with_limits(reader, super::limits::WatchLimits::default().metrics)
+        Self::from_reader_with_limits(reader, limits::WatchLimits::default().metrics)
     }
 
     pub(super) fn from_reader_with_limits<B>(
@@ -67,8 +61,8 @@ impl MetricsWatch {
         loop {
             let total_remaining = limits.max_total_bytes.saturating_sub(total_bytes);
             let (line_limit, total_limited) =
-                line_limit_with_total(limits.max_record_bytes, total_remaining);
-            let byte_len = match read_bounded_line(&mut reader, &mut line, line_limit)? {
+                limits::line_limit_with_total(limits.max_record_bytes, total_remaining);
+            let byte_len = match limits::read_bounded_line(&mut reader, &mut line, line_limit)? {
                 BoundedLineRead::Eof => break,
                 BoundedLineRead::Complete { byte_len } => {
                     line_number = line_number.saturating_add(1);
@@ -79,7 +73,10 @@ impl MetricsWatch {
                     if total_limited {
                         let observed_total =
                             total_bytes.saturating_add(u64::try_from(observed).unwrap_or(u64::MAX));
-                        return Err(total_bytes_error(limits.max_total_bytes, observed_total));
+                        return Err(limits::total_bytes_error(
+                            limits.max_total_bytes,
+                            observed_total,
+                        ));
                     }
                     return Err(CliError::unsupported(format!(
                         "metrics JSONL row at line {line_number} exceeds the \
@@ -90,15 +87,18 @@ impl MetricsWatch {
             };
             total_bytes = total_bytes
                 .checked_add(u64::try_from(byte_len).unwrap_or(u64::MAX))
-                .ok_or_else(|| total_bytes_error(limits.max_total_bytes, u64::MAX))?;
+                .ok_or_else(|| limits::total_bytes_error(limits.max_total_bytes, u64::MAX))?;
             if total_bytes > limits.max_total_bytes {
-                return Err(total_bytes_error(limits.max_total_bytes, total_bytes));
+                return Err(limits::total_bytes_error(
+                    limits.max_total_bytes,
+                    total_bytes,
+                ));
             }
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
             if rows >= limits.max_records {
-                return Err(watch_limit_error(
+                return Err(limits::watch_limit_error(
                     WatchLimit::MetricRecords,
                     limits.max_records,
                     rows.saturating_add(1),
@@ -138,7 +138,7 @@ impl MetricsWatch {
                 }
                 let points = series_points.get(&key).copied().unwrap_or(0);
                 if points >= limits.max_points_per_series {
-                    return Err(watch_limit_error(
+                    return Err(limits::watch_limit_error(
                         WatchLimit::MetricPointsPerSeries,
                         limits.max_points_per_series,
                         points.saturating_add(1),
@@ -146,7 +146,7 @@ impl MetricsWatch {
                     ));
                 }
                 if total_points >= limits.max_total_points {
-                    return Err(watch_limit_error(
+                    return Err(limits::watch_limit_error(
                         WatchLimit::MetricTotalPoints,
                         limits.max_total_points,
                         total_points.saturating_add(1),
@@ -158,8 +158,10 @@ impl MetricsWatch {
                 // built inside the closure because only a newly inserted series
                 // consumes it.
                 let scalar = series.entry(key.clone()).or_insert_with(|| {
-                    let label =
-                        escape_terminal_text(&format!("{}/{}/{}", row.phase, row.name, value_key));
+                    let label = formatting::escape_terminal_text(&format!(
+                        "{}/{}/{}",
+                        row.phase, row.name, value_key
+                    ));
                     ScalarSeries::new(key.clone(), label)
                 });
                 let outcome = scalar.push(row.step, value);
@@ -192,12 +194,12 @@ impl MetricsWatch {
     }
 
     pub(super) fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
-        clear_area(area, buffer);
+        rendering::clear_area(area, buffer);
         if area.is_empty() {
             return;
         }
         let selected = state.focus().min(self.series.len().saturating_sub(1));
-        write_line(
+        rendering::write_line(
             buffer,
             area,
             0,
@@ -208,7 +210,7 @@ impl MetricsWatch {
                 self.series[selected].label()
             ),
         );
-        let chart_area = content_below(area, 1);
+        let chart_area = rendering::content_below(area, 1);
         if !chart_area.is_empty() {
             TrendChart::new(self.series.iter()).render(chart_area, buffer);
         }
@@ -241,11 +243,11 @@ pub(super) fn scan_metrics_json(
     Ok(())
 }
 
-struct MetricsJsonScanner<'a> {
-    bytes: &'a [u8],
+struct MetricsJsonScanner<'line> {
+    bytes: &'line [u8],
     position: usize,
     elements: usize,
-    limits: &'a MetricsLimits,
+    limits: &'line MetricsLimits,
     line_number: usize,
 }
 
@@ -258,7 +260,7 @@ impl MetricsJsonScanner<'_> {
         match byte {
             b'{' => {
                 let depth = parent_depth.checked_add(1).ok_or_else(|| {
-                    watch_limit_error(
+                    limits::watch_limit_error(
                         WatchLimit::MetricJsonDepth,
                         self.limits.max_json_depth,
                         usize::MAX,
@@ -269,7 +271,7 @@ impl MetricsJsonScanner<'_> {
             }
             b'[' => {
                 let depth = parent_depth.checked_add(1).ok_or_else(|| {
-                    watch_limit_error(
+                    limits::watch_limit_error(
                         WatchLimit::MetricJsonDepth,
                         self.limits.max_json_depth,
                         usize::MAX,
@@ -365,7 +367,7 @@ impl MetricsJsonScanner<'_> {
                             )
                         })?;
                     if value.len() > self.limits.max_string_bytes {
-                        return Err(watch_limit_error(
+                        return Err(limits::watch_limit_error(
                             WatchLimit::MetricStringBytes,
                             self.limits.max_string_bytes,
                             value.len(),
@@ -424,7 +426,7 @@ impl MetricsJsonScanner<'_> {
 
     fn check_depth(&self, depth: usize) -> CliResult<()> {
         if depth > self.limits.max_json_depth {
-            return Err(watch_limit_error(
+            return Err(limits::watch_limit_error(
                 WatchLimit::MetricJsonDepth,
                 self.limits.max_json_depth,
                 depth,
@@ -436,7 +438,7 @@ impl MetricsJsonScanner<'_> {
 
     fn bump_elements(&mut self) -> CliResult<()> {
         self.elements = self.elements.checked_add(1).ok_or_else(|| {
-            watch_limit_error(
+            limits::watch_limit_error(
                 WatchLimit::MetricJsonElements,
                 self.limits.max_json_elements,
                 usize::MAX,
@@ -444,7 +446,7 @@ impl MetricsJsonScanner<'_> {
             )
         })?;
         if self.elements > self.limits.max_json_elements {
-            return Err(watch_limit_error(
+            return Err(limits::watch_limit_error(
                 WatchLimit::MetricJsonElements,
                 self.limits.max_json_elements,
                 self.elements,
@@ -484,12 +486,9 @@ impl MetricsJsonScanner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::watch::{
-        limits::WatchLimits,
-        test_support::{METRICS_FIXTURE, assert_buffer_symbols_are_control_free},
-    };
+    use crate::watch::limits::WatchLimits;
+    use crate::watch::test_support::{METRICS_FIXTURE, assert_buffer_symbols_are_control_free};
     use gymnasium_tui::buffer_to_string;
-    use std::fmt::Write as _;
     use std::io::Cursor;
 
     /// Default upper bound on distinct metric series (phase/name/value-key triples).
@@ -497,7 +496,8 @@ mod tests {
 
     #[test]
     fn watch_metrics_fixture_maps_every_value_to_structural_series_keys() {
-        let metrics = MetricsWatch::from_reader(Cursor::new(METRICS_FIXTURE)).unwrap();
+        let metrics = MetricsWatch::from_reader(Cursor::new(METRICS_FIXTURE))
+            .expect("metrics fixture must load into series");
         assert_eq!(metrics.rows, 3);
         assert_eq!(metrics.series.len(), 3);
 
@@ -515,14 +515,14 @@ mod tests {
         assert_eq!(
             by_key[&vec!["train".into(), "loss".into(), "critic".into()]]
                 .latest()
-                .unwrap()
+                .expect("critic series must have a latest sample")
                 .value,
             2.0
         );
         assert_eq!(
             by_key[&vec!["eval".into(), "return".into(), "mean".into()]]
                 .latest()
-                .unwrap()
+                .expect("evaluation series must have a latest sample")
                 .value,
             42.0
         );
@@ -539,11 +539,12 @@ mod tests {
         let value_key = "actor\u{85}";
         let input = format!(
             "{{\"step\":1,\"phase\":{},\"name\":{},\"values\":{{{}:1.0}}}}\n",
-            serde_json::to_string(phase).unwrap(),
-            serde_json::to_string(name).unwrap(),
-            serde_json::to_string(value_key).unwrap(),
+            serde_json::to_string(phase).expect("phase string must serialize as JSON"),
+            serde_json::to_string(name).expect("metric name must serialize as JSON"),
+            serde_json::to_string(value_key).expect("value key must serialize as JSON"),
         );
-        let metrics = MetricsWatch::from_reader(Cursor::new(input)).unwrap();
+        let metrics = MetricsWatch::from_reader(Cursor::new(input))
+            .expect("escaped-label metrics fixture must load");
         let expected_label = r"train\u{1b}[31m/loss\nInjected/actor\u{85}";
         assert_eq!(metrics.series[0].label(), expected_label);
 
@@ -566,22 +567,26 @@ mod tests {
 
     #[test]
     fn watch_metrics_rejects_series_cardinality_above_the_limit_before_allocation() {
+        use std::fmt::Write as _;
+
         let mut at_limit = String::new();
         for index in 0..METRIC_SERIES_LIMIT {
             writeln!(
                 at_limit,
                 "{{\"step\":1,\"phase\":\"train\",\"name\":\"metric{index}\",\"values\":{{\"v\":1.0}}}}"
             )
-            .unwrap();
+            .expect("metrics series fixture line must be formatted");
         }
-        let metrics = MetricsWatch::from_reader(Cursor::new(at_limit.clone())).unwrap();
+        let metrics = MetricsWatch::from_reader(Cursor::new(at_limit.clone()))
+            .expect("metrics at the series limit must load");
         assert_eq!(metrics.series.len(), METRIC_SERIES_LIMIT);
 
         let mut above_limit = at_limit;
         above_limit.push_str(
             "{\"step\":1,\"phase\":\"train\",\"name\":\"overflow\",\"values\":{\"v\":1.0}}\n",
         );
-        let error = MetricsWatch::from_reader(Cursor::new(above_limit)).unwrap_err();
+        let error = MetricsWatch::from_reader(Cursor::new(above_limit))
+            .expect_err("series above the configured cardinality limit must be rejected");
         assert!(error.to_string().contains("cardinality limit"), "{error}");
         assert!(
             error
@@ -599,25 +604,29 @@ mod tests {
             "{{\"step\":1,\"phase\":\"train\",\"name\":\"{oversized_name}\",\"values\":{{\"v\":1.0}}}}\n"
         );
 
-        let error = MetricsWatch::from_reader(Cursor::new(input)).unwrap_err();
+        let error = MetricsWatch::from_reader(Cursor::new(input))
+            .expect_err("row above the ingress byte limit must be rejected");
         assert!(error.to_string().contains("line 1"), "{error}");
         assert!(error.to_string().contains("1048576-byte"), "{error}");
     }
 
     #[test]
     fn watch_metrics_rejects_one_oversized_values_map_before_materializing_it() {
+        use std::fmt::Write as _;
+
         let mut values = String::new();
         for index in 0..=METRIC_SERIES_LIMIT {
             if index != 0 {
                 values.push(',');
             }
-            write!(values, "\"v{index}\":1.0").unwrap();
+            write!(values, "\"v{index}\":1.0").expect("metrics value fixture must format");
         }
         let input = format!(
             "{{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{{{values}}}}}\n"
         );
 
-        let error = MetricsWatch::from_reader(Cursor::new(input)).unwrap_err();
+        let error = MetricsWatch::from_reader(Cursor::new(input))
+            .expect_err("values map above the allocation limit must be rejected");
         assert!(error.to_string().contains("line 1"), "{error}");
         assert!(
             error
@@ -633,7 +642,8 @@ mod tests {
             "{\"step\":2,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"actor\":1.0}}\n",
             "{\"step\":2,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"actor\":0.5}}\n",
         );
-        let error = MetricsWatch::from_reader(Cursor::new(input)).unwrap_err();
+        let error = MetricsWatch::from_reader(Cursor::new(input))
+            .expect_err("nonmonotone metric samples must be rejected");
         assert!(error.to_string().contains("line 2"), "{error}");
         assert!(error.to_string().contains("train/loss/actor"), "{error}");
     }
@@ -644,7 +654,12 @@ mod tests {
             "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"actor\":1.0}}\n",
             "{\"step\":2,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"actor\":2.0}}\n",
         );
-        let first_line_bytes = input.lines().next().unwrap().len() + 1;
+        let first_line_bytes = input
+            .lines()
+            .next()
+            .expect("metrics fixture must contain a first row")
+            .len()
+            + 1;
         let args = crate::WatchLimitArgs {
             max_total_bytes: first_line_bytes as u64,
             ..Default::default()
@@ -653,7 +668,7 @@ mod tests {
             Cursor::new(input),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("metrics above the total byte limit must be rejected");
         assert!(
             error.to_string().contains("total bytes limit exceeded"),
             "{error}"
@@ -667,7 +682,7 @@ mod tests {
             Cursor::new(input),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("metrics above the record count limit must be rejected");
         assert!(
             error
                 .to_string()
@@ -688,7 +703,7 @@ mod tests {
             Cursor::new(input),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("row above the configured physical byte limit must be rejected");
         assert!(
             error
                 .to_string()
@@ -708,7 +723,7 @@ mod tests {
             Cursor::new(METRICS_FIXTURE),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("series above the configured point limit must be rejected");
         assert!(
             error
                 .to_string()
@@ -725,7 +740,7 @@ mod tests {
             Cursor::new(METRICS_FIXTURE),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("metrics above the configured total point limit must be rejected");
         assert!(
             error
                 .to_string()
@@ -741,7 +756,7 @@ mod tests {
             Cursor::new(METRICS_FIXTURE),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("metric strings above the configured byte limit must be rejected");
         assert!(
             error.to_string().contains("metrics JSON string bytes"),
             "{error}"
@@ -763,7 +778,7 @@ mod tests {
             Cursor::new(nested),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("JSON above the configured nesting depth must be rejected");
         assert!(
             error
                 .to_string()
@@ -779,7 +794,7 @@ mod tests {
             Cursor::new(METRICS_FIXTURE),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("JSON above the configured element limit must be rejected");
         assert!(
             error
                 .to_string()
@@ -799,7 +814,7 @@ mod tests {
             Cursor::new(values),
             WatchLimits::from_args(&args).metrics,
         )
-        .unwrap_err();
+        .expect_err("values map above the configured per-row limit must be rejected");
         assert!(
             error
                 .to_string()

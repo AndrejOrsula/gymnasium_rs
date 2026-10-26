@@ -5,21 +5,19 @@
 
 use std::time::Duration;
 
+use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
     ParamSchema, Primitive, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, Scene,
     StepReturn,
-    space::{BoxBounds, BoxSpace, DiscreteSpace},
 };
 use rand::rngs::StdRng;
 
+use crate::classic_control;
+use crate::classic_control::contract::{self, ClassicState};
+use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
 use crate::classic_control::{
-    DiscreteAction, Observation,
-    contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state},
-    discrete_action, extract_discrete_action, finish_spec, impl_classic_config,
-    impl_classic_parameterized,
-    lanes::{LaneDynamics, LaneStep, admit_discrete},
-    needs_reset_text, observation, render_frame, scene_before_reset, seeded_rng, step_before_reset,
+    DiscreteAction, Observation, RenderSize, impl_classic_config, impl_classic_parameterized,
 };
 
 pub const CLIFF_WALKING_ID: &str = "rs/toy_text/cliff_walking";
@@ -100,7 +98,7 @@ impl CliffWalkingState {
     /// rank-1 shape, which always equals the value count, so this does not fail in
     /// practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([self.position as f64])
+        classic_control::observation([self.position as f64])
     }
 
     #[must_use]
@@ -133,23 +131,12 @@ impl ClassicState for CliffWalkingState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CliffWalkingConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<CliffWalkingState>,
     pub params: CliffWalkingParams,
-}
-
-impl Default for CliffWalkingConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: CliffWalkingParams::default(),
-        }
-    }
 }
 
 impl CliffWalkingConfig {
@@ -163,13 +150,15 @@ impl CliffWalkingConfig {
 impl_classic_config!(CliffWalkingConfig, CliffWalkingState, CliffWalkingParams);
 
 fn validate_config(cfg: &CliffWalkingConfig) -> GymnasiumResult<()> {
-    validate_params_and_state(&cfg.params, cfg.initial_state)
+    contract::validate_params_and_state(&cfg.params, cfg.initial_state)
 }
 
+#[must_use]
 fn is_goal(position: usize) -> bool {
     position == CLIFF_WALKING_GOAL
 }
 
+#[must_use]
 fn transition(position: usize, action: usize) -> usize {
     let row = position / COLS;
     let col = position % COLS;
@@ -198,6 +187,7 @@ pub fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Option<Sce
     Some(scene(state, &params))
 }
 
+#[must_use]
 fn scene(state: CliffWalkingState, _params: &CliffWalkingParams) -> Scene {
     let mut primitives = Vec::with_capacity(CLIFF_WALKING_CELLS + 3);
     let width = 2.0 / COLS as f32;
@@ -263,7 +253,7 @@ impl CliffWalkingEnv {
     /// one-element shape, which cannot happen for a single value. The value is not
     /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
-        discrete_action(action)
+        classic_control::discrete_action(action)
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -278,7 +268,7 @@ impl CliffWalkingEnv {
             .with_max_episode_steps(CLIFF_WALKING_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(250))?
             .with_reward_range(Some(-1000.0), Some(0.0))
-            .map(finish_spec)
+            .map(classic_control::finish_spec)
     }
 
     fn reset_state(&mut self) -> CliffWalkingState {
@@ -302,13 +292,14 @@ impl CliffWalkingEnv {
         self.state = Some(state);
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
+    #[must_use]
     fn render_text(&self) -> String {
         let Some(state) = self.state else {
-            return needs_reset_text("CliffWalking");
+            return classic_control::needs_reset_text("CliffWalking");
         };
         let mut out = String::from("CliffWalking\n");
         for row in 0..ROWS {
@@ -357,7 +348,7 @@ impl Env for CliffWalkingEnv {
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
         validate_config(&cfg)?;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: classic_control::seeded_rng(cfg.seed),
             cfg,
             action_space: DiscreteSpace::new(ACTION_COUNT)?,
             observation_space: BoxSpace::new(vec![1], BoxBounds::Identical((0.0, 47.0)))?,
@@ -366,10 +357,11 @@ impl Env for CliffWalkingEnv {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_discrete_action(&self.action_space, &action, "CliffWalking")?;
+        let action =
+            classic_control::extract_discrete_action(&self.action_space, &action, "CliffWalking")?;
         let state = self
             .state
-            .ok_or_else(|| step_before_reset("CliffWalking"))?;
+            .ok_or_else(|| classic_control::step_before_reset("CliffWalking"))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -386,25 +378,26 @@ impl Env for CliffWalkingEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_reset_request::<Self, CliffWalkingState>(self, options).map(|_| ())
+        contract::decode_reset_request::<Self, CliffWalkingState>(self, options).map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let (pinned, tag) = decode_reset_request::<Self, CliffWalkingState>(self, &options)?
-            .commit(&mut self.rng, &mut self.cfg.params);
+        let (pinned, tag) =
+            contract::decode_reset_request::<Self, CliffWalkingState>(self, &options)?
+                .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        classic_control::render_frame(
             &self.cfg.render_mode,
             "CliffWalking",
-            crate::classic_control::RenderSize::AspectAtHeight { height: 400 },
+            RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
                 let state = self
                     .state
-                    .ok_or_else(|| scene_before_reset("CliffWalking"))?;
+                    .ok_or_else(|| classic_control::scene_before_reset("CliffWalking"))?;
                 Ok(scene(state, &self.cfg.params))
             },
         )
@@ -436,7 +429,7 @@ impl LaneDynamics for CliffWalkingEnv {
     }
 
     fn admit_action(_params: &Self::Params, action: &[usize]) -> GymnasiumResult<()> {
-        admit_discrete("CliffWalking", ACTION_COUNT, action)
+        lanes::admit_discrete("CliffWalking", ACTION_COUNT, action)
     }
 
     fn sample_state(_params: &Self::Params, _rng: &mut StdRng) -> Self::State {
@@ -450,7 +443,7 @@ impl LaneDynamics for CliffWalkingEnv {
         action: &[usize],
         _rng: &mut StdRng,
     ) -> GymnasiumResult<LaneStep<Self::State>> {
-        admit_discrete("CliffWalking", ACTION_COUNT, action)?;
+        lanes::admit_discrete("CliffWalking", ACTION_COUNT, action)?;
         let next = transition(state.position, action[0]);
         if CliffWalkingState::is_cliff(next) {
             Ok(LaneStep {

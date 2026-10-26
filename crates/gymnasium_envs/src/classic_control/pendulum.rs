@@ -1,10 +1,12 @@
-use std::{f64::consts::PI, time::Duration};
+use std::f64::consts::PI;
+use std::time::Duration;
 
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumResult, Info, Registry, RenderMode, RenderOutput, ResetOptions,
-    ResetReturn, Scene, StepReturn, space::BoxSpace,
+    ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
 use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
 use super::lanes::{LaneDynamics, LaneStep, admit_finite};
@@ -81,24 +83,13 @@ impl ClassicState for PendulumState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PendulumConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<PendulumState>,
     /// Physics, reset distribution, and declared bounds, owned by [`PendulumParams`].
     pub params: PendulumParams,
-}
-
-impl Default for PendulumConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: PendulumParams::default(),
-        }
-    }
 }
 
 impl PendulumConfig {
@@ -351,6 +342,8 @@ impl_classic_parameterized! {
 }
 
 fn sample_initial_state(params: &PendulumParams, rng: &mut StdRng) -> PendulumState {
+    use rand::RngExt;
+
     let theta_bound = params.reset_theta_bound;
     let thetadot_bound = params.reset_thetadot_bound;
     PendulumState::new(

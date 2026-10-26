@@ -1,17 +1,18 @@
 //! The canonical Arrow column table, schema construction, and schema and
 //! metadata validation.
 
-use super::json_scan::{JsonBudget, scan_json_payload};
-use super::{ArrowColumnSummary, arrow_limit_error};
+use super::ArrowColumnSummary;
+use super::json_scan::{self, JsonBudget};
+use crate::dataset::limits;
 use crate::dataset::{
-    DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, TrajectoryBatch,
-    limits::to_u64_saturating, validate_dataset_metadata_version,
+    self, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, TrajectoryBatch,
 };
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
+use arrow_ipc::{Endianness, KeyValue, Precision, Type};
 use arrow_schema::{DataType, Field, Metadata, Schema};
 
 pub(super) fn arrow_schema<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<Schema> {
-    validate_dataset_metadata_version(batch.metadata(), None)?;
+    dataset::validate_dataset_metadata_version(batch.metadata(), None)?;
     Ok(Schema::new_with_metadata(
         COLUMNS
             .iter()
@@ -169,7 +170,7 @@ pub(super) fn validate_ipc_schema(
     schema: &arrow_ipc::Schema<'_>,
     limits: &DatasetLimits,
 ) -> GymnasiumResult<()> {
-    if schema.endianness() != arrow_ipc::Endianness::Little {
+    if schema.endianness() != Endianness::Little {
         return Err(GymnasiumError::ValueError(
             "Arrow IPC schema has unsupported endianness".to_string(),
         ));
@@ -255,15 +256,12 @@ pub(super) fn validate_ipc_schema(
                 let Some(int) = field.type_as_int() else {
                     return Err(type_error());
                 };
-                if field.type_type() != arrow_ipc::Type::Int
-                    || int.bitWidth() != 64
-                    || int.is_signed()
-                {
+                if field.type_type() != Type::Int || int.bitWidth() != 64 || int.is_signed() {
                     return Err(type_error());
                 }
             }
             ColumnType::Utf8 => {
-                if field.type_type() != arrow_ipc::Type::Utf8 || field.type_as_utf_8().is_none() {
+                if field.type_type() != Type::Utf8 || field.type_as_utf_8().is_none() {
                     return Err(type_error());
                 }
             }
@@ -271,14 +269,14 @@ pub(super) fn validate_ipc_schema(
                 let Some(float) = field.type_as_floating_point() else {
                     return Err(type_error());
                 };
-                if field.type_type() != arrow_ipc::Type::FloatingPoint
-                    || float.precision() != arrow_ipc::Precision::DOUBLE
+                if field.type_type() != Type::FloatingPoint
+                    || float.precision() != Precision::DOUBLE
                 {
                     return Err(type_error());
                 }
             }
             ColumnType::Boolean => {
-                if field.type_type() != arrow_ipc::Type::Bool || field.type_as_bool().is_none() {
+                if field.type_type() != Type::Bool || field.type_as_bool().is_none() {
                     return Err(type_error());
                 }
             }
@@ -295,7 +293,7 @@ pub(super) fn validate_ipc_metadata_entries<'a, I>(
     batch_index: Option<usize>,
 ) -> GymnasiumResult<()>
 where
-    I: IntoIterator<Item = arrow_ipc::KeyValue<'a>>,
+    I: IntoIterator<Item = KeyValue<'a>>,
 {
     let Some(entries) = entries else {
         if require_exact {
@@ -308,19 +306,19 @@ where
     let mut seen = 0_u8;
     for (index, entry) in entries.into_iter().enumerate() {
         let entry_count = index.checked_add(1).ok_or_else(|| {
-            arrow_limit_error(
+            super::arrow_limit_error(
                 DatasetLimit::JsonElements,
-                to_u64_saturating(limits.max_json_elements()),
+                limits::to_u64_saturating(limits.max_json_elements()),
                 u64::MAX,
                 batch_index,
                 None,
             )
         })?;
         if entry_count > limits.max_json_elements() {
-            return Err(arrow_limit_error(
+            return Err(super::arrow_limit_error(
                 DatasetLimit::JsonElements,
-                to_u64_saturating(limits.max_json_elements()),
-                to_u64_saturating(entry_count),
+                limits::to_u64_saturating(limits.max_json_elements()),
+                limits::to_u64_saturating(entry_count),
                 batch_index,
                 None,
             ));
@@ -332,10 +330,10 @@ where
         })?;
         let key_bytes = key.len();
         if key_bytes > limits.max_string_bytes() {
-            return Err(arrow_limit_error(
+            return Err(super::arrow_limit_error(
                 DatasetLimit::StringBytes,
-                to_u64_saturating(limits.max_string_bytes()),
-                to_u64_saturating(key_bytes),
+                limits::to_u64_saturating(limits.max_string_bytes()),
+                limits::to_u64_saturating(key_bytes),
                 batch_index,
                 None,
             ));
@@ -356,7 +354,7 @@ where
         let value_bytes = value.len();
         if key == "gymnasium_rs.dataset_metadata" {
             let mut json_budget = JsonBudget::default();
-            scan_json_payload(
+            json_scan::scan_json_payload(
                 value,
                 limits,
                 batch_index,
@@ -366,10 +364,10 @@ where
                 &mut json_budget,
             )?;
         } else if value_bytes > limits.max_string_bytes() {
-            return Err(arrow_limit_error(
+            return Err(super::arrow_limit_error(
                 DatasetLimit::StringBytes,
-                to_u64_saturating(limits.max_string_bytes()),
-                to_u64_saturating(value_bytes),
+                limits::to_u64_saturating(limits.max_string_bytes()),
+                limits::to_u64_saturating(value_bytes),
                 batch_index,
                 None,
             ));
@@ -427,7 +425,7 @@ pub(super) fn validate_arrow_metadata_consistency(
             )
         })?;
     let mut json_budget = JsonBudget::default();
-    scan_json_payload(
+    json_scan::scan_json_payload(
         complete,
         limits,
         batch_index,
@@ -587,7 +585,7 @@ pub(super) const fn column_name(index: usize) -> &'static str {
 pub(super) fn arrow_metadata<O, A, R>(
     batch: &TrajectoryBatch<O, A, R>,
 ) -> GymnasiumResult<Metadata> {
-    validate_dataset_metadata_version(batch.metadata(), None)?;
+    dataset::validate_dataset_metadata_version(batch.metadata(), None)?;
     let complete_metadata = serde_json::to_string(batch.metadata()).map_err(|err| {
         GymnasiumError::ValueError(format!("Failed to serialize Arrow metadata: {err}"))
     })?;

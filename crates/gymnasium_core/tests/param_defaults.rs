@@ -33,7 +33,10 @@ impl EnvParams for IntegerParams {
 
 fn compare_choices(field: ParamField, choices: Vec<f64>) {
     let default = ParamSampler::<IntegerParams>::new()
-        .with("value", ParamDistribution::try_from_field(&field).unwrap())
+        .with(
+            "value",
+            ParamDistribution::try_from_field(&field).expect("valid default distribution"),
+        )
         .unwrap();
     let explicit = ParamSampler::<IntegerParams>::new()
         .with("value", ParamDistribution::Choice(choices))
@@ -114,7 +117,7 @@ fn wide_sparse_integer_defaults_match_independently_enumerated_float_neighbors()
             .collect::<Vec<_>>();
         assert!(values.iter().all(|value| value.fract() == 0.0));
         compare_choices(
-            FIELDS[0].with_default_range(first, *values.last().unwrap()),
+            FIELDS[0].with_default_range(first, *values.last().expect("test values are non-empty")),
             values,
         );
     }
@@ -122,7 +125,8 @@ fn wide_sparse_integer_defaults_match_independently_enumerated_float_neighbors()
 
 #[test]
 fn full_i64_default_range_constructs_and_samples_without_enumerating_its_values() {
-    let sampler = ParamSampler::<IntegerParams>::over_default_ranges().unwrap();
+    let sampler = ParamSampler::<IntegerParams>::over_default_ranges()
+        .expect("valid default parameter ranges");
     let mut rng = SamplerRng::seed_from_u64(123);
     let mut negative = false;
     let mut positive = false;

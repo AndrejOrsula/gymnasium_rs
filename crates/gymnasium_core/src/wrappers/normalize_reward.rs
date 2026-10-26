@@ -1,12 +1,13 @@
 //! Reward-normalization [`Wrapper`].
 
-use core::{marker::PhantomData, slice};
+use core::marker::PhantomData;
+use core::slice;
 
-use crate::{
-    Result,
-    env::Env,
-    wrappers::{Wrapper, normalize_reward_shared::RewardNormalizer, stats::RewardSite},
-};
+use crate::Result;
+use crate::env::Env;
+use crate::wrappers::Wrapper;
+use crate::wrappers::normalize_reward_shared::RewardNormalizer;
+use crate::wrappers::stats::RewardSite;
 
 /// A [`Wrapper`] that rescales each reward by the running standard deviation of the
 /// **discounted return**, not the raw reward. The analogue of Gymnasium's `NormalizeReward`.
@@ -586,11 +587,13 @@ mod tests {
     #[cfg(feature = "ndarray")]
     #[test]
     fn frozen_reward_keeps_fixed_scale_and_starts_a_new_training_segment() {
-        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let env = TestEnv::new(TestEnvConfig).expect("test environment construction must succeed");
         let mut wrapper = NormalizeReward::<TestEnv>::new().with_gamma(0.5);
         assert!(wrapper.update_running_mean());
         for mut reward in [2.0, 4.0] {
-            wrapper.wrap_reward(&env, &mut reward).unwrap();
+            wrapper
+                .wrap_reward(&env, &mut reward)
+                .expect("training reward must normalize successfully");
         }
         let training = wrapper.state();
         assert_eq!(training.discounted_return, 5.0);
@@ -609,14 +612,18 @@ mod tests {
         assert_eq!(wrapper.state(), frozen);
         for raw in [2.0_f32, 4.0, -3.0] {
             let mut reward = raw;
-            wrapper.wrap_reward(&env, &mut reward).unwrap();
+            wrapper
+                .wrap_reward(&env, &mut reward)
+                .expect("frozen reward must normalize successfully");
             let expected = (f64::from(raw) / (2.25_f64 + 1e-8).sqrt()) as f32;
             assert_eq!(reward.to_bits(), expected.to_bits());
             assert_eq!(wrapper.state(), frozen);
         }
         wrapper.set_update_running_mean(true);
         let mut reward = 10.0;
-        wrapper.wrap_reward(&env, &mut reward).unwrap();
+        wrapper
+            .wrap_reward(&env, &mut reward)
+            .expect("resumed training reward must normalize successfully");
         assert_eq!(
             wrapper.state().discounted_return,
             10.0,
@@ -628,17 +635,21 @@ mod tests {
     #[cfg(feature = "ndarray")]
     #[test]
     fn frozen_reward_fresh_identity_and_restore_keep_zero_count_coherent() {
-        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let env = TestEnv::new(TestEnvConfig).expect("test environment construction must succeed");
         let mut wrapper = NormalizeReward::<TestEnv>::new();
         wrapper.set_update_running_mean(false);
         let before = wrapper.state();
         for raw in [0.0_f32, -0.0, -2.0, f32::MAX] {
             let mut reward = raw;
-            wrapper.wrap_reward(&env, &mut reward).unwrap();
+            wrapper
+                .wrap_reward(&env, &mut reward)
+                .expect("frozen identity reward must normalize successfully");
             assert_eq!(reward.to_bits(), raw.to_bits());
             assert_eq!(wrapper.state(), before);
         }
-        wrapper.set_state(before).unwrap();
+        wrapper
+            .set_state(before)
+            .expect("restoring the frozen reward state must succeed");
         assert!(
             !wrapper.update_running_mean(),
             "restore must not enable updates"
@@ -650,7 +661,7 @@ mod tests {
                 m2: 4.0,
                 count: 2,
             })
-            .unwrap();
+            .expect("restoring the seeded reward statistics must succeed");
         let restored = wrapper.state();
         wrapper.set_update_running_mean(false);
         assert_eq!(
@@ -659,9 +670,13 @@ mod tests {
             "repeated mode selection is idempotent"
         );
         let mut reward = 2.0;
-        wrapper.wrap_reward(&env, &mut reward).unwrap();
+        wrapper
+            .wrap_reward(&env, &mut reward)
+            .expect("restored reward must normalize successfully");
         assert_eq!(wrapper.state(), restored);
-        wrapper.post_reset(&env).unwrap();
+        wrapper
+            .post_reset(&env)
+            .expect("reward reset hook must succeed");
         assert_eq!(
             wrapper.state(),
             NormalizeRewardState {
@@ -674,7 +689,7 @@ mod tests {
     #[cfg(feature = "ndarray")]
     #[test]
     fn frozen_reward_rejections_preserve_input_and_statistics() {
-        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let env = TestEnv::new(TestEnvConfig).expect("test environment construction must succeed");
         let mut wrapper = NormalizeReward::<TestEnv>::new().with_epsilon(1e-12);
         wrapper
             .set_state(NormalizeRewardState {
@@ -683,7 +698,7 @@ mod tests {
                 m2: 0.0,
                 count: 2,
             })
-            .unwrap();
+            .expect("restoring the frozen reward state must succeed");
         wrapper.set_update_running_mean(false);
         let before = wrapper.state();
         for raw in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
@@ -708,7 +723,7 @@ mod tests {
     #[cfg(feature = "ndarray")]
     #[test]
     fn frozen_reward_does_not_advance_saturated_counts() {
-        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let env = TestEnv::new(TestEnvConfig).expect("test environment construction must succeed");
         let mut wrapper = NormalizeReward::<TestEnv>::new();
         wrapper
             .set_state(NormalizeRewardState {
@@ -717,11 +732,13 @@ mod tests {
                 m2: 0.0,
                 count: u64::MAX,
             })
-            .unwrap();
+            .expect("restoring saturated reward statistics must succeed");
         wrapper.set_update_running_mean(false);
         let before = wrapper.state();
         let mut reward = 1.0;
-        wrapper.wrap_reward(&env, &mut reward).unwrap();
+        wrapper
+            .wrap_reward(&env, &mut reward)
+            .expect("frozen saturated reward must normalize successfully");
         assert_eq!(reward, 10_000.0);
         assert_eq!(wrapper.state(), before);
         wrapper.set_update_running_mean(true);

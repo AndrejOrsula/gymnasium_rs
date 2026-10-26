@@ -1,7 +1,8 @@
 //! Per-field descriptors: value kind, mutability class, search scale, and the scalar codecs
 //! every schema-level codec is built from.
 
-use crate::{GymnasiumError, Result, env::InfoValue};
+use crate::env::InfoValue;
+use crate::{GymnasiumError, Result};
 
 /// How an optimiser should traverse a field's range.
 ///
@@ -382,6 +383,7 @@ impl ParamField {
 /// Compare the original decimal to the admitted integer, without another floating-point
 /// rounding. The caller has already checked the float grammar and the i64 range. Canonical
 /// significant digits and decimal exponents preserve integral decimal/scientific syntax.
+#[must_use]
 fn decimal_matches_i64(text: &str, value: i64) -> bool {
     let negative = text.starts_with('-');
     let unsigned = text.trim_start_matches(['+', '-']);
@@ -415,6 +417,7 @@ fn decimal_matches_i64(text: &str, value: i64) -> bool {
 }
 
 /// Render an `f64` so that parsing the result yields the same value.
+#[must_use]
 fn format_f64(value: f64) -> String {
     let mut rendered = format!("{value}");
     if rendered.parse::<f64>() != Ok(value) {

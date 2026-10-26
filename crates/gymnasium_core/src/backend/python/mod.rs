@@ -23,4 +23,8 @@ pub use env::{
 };
 pub use tensor::PyTensor;
 
-pub type PyObject = pyo3::Py<pyo3::types::PyAny>;
+use pyo3::Py;
+use pyo3::types::PyAny;
+
+/// An owned handle to a Python `Any` object.
+pub type PyObject = Py<PyAny>;

@@ -1,9 +1,9 @@
 #![cfg(feature = "ndarray")]
 
+use gymnasium_core::space::{BoxSpace, Space, SpaceCheck, SpaceSampleUniform};
 use gymnasium_core::{
     CheckOptions, CheckReport, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState,
     GymnasiumError, GymnasiumResult, RenderOutput, ResetReturn, StepReturn, check_env,
-    space::{BoxSpace, Space, SpaceCheck, SpaceSampleUniform},
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -168,7 +168,9 @@ impl Env for LooseTerminalEnv {
 }
 
 fn action(env: &LooseTerminalEnv) -> ArrayF32 {
-    env.action_space().sample_seeded(7).unwrap()
+    env.action_space()
+        .sample_seeded(7)
+        .expect("seeded test action should sample")
 }
 
 fn has_issue(report: &CheckReport, check: &str) -> bool {
@@ -184,13 +186,14 @@ fn error_string<T>(result: GymnasiumResult<T>) -> String {
 
 #[test]
 fn checked_env_reports_explicit_lifecycle_errors() {
-    let env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
+    let env = LooseTerminalEnv::new(LooseTerminalConfig).expect("valid test environment");
     let mut env = env.checked();
 
     assert_eq!(env.state(), EnvLifecycleState::NeedsReset);
     assert!(error_string(env.step(array(vec![0.0]))).contains("step called before reset"));
 
-    env.reset().unwrap();
+    env.reset()
+        .expect("checked environment should reset before lifecycle assertions");
     assert_eq!(env.state(), EnvLifecycleState::Ready);
 
     let step = env.step(array(vec![0.0])).unwrap();

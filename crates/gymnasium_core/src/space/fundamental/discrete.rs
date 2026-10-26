@@ -1,13 +1,18 @@
+use crate::backend::TensorLike;
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, sample_mask,
     sample_probability, with_checked_tensor_values,
 };
-use crate::{GymnasiumError, Result, backend::TensorLike};
+use crate::{GymnasiumError, Result};
+use rand::distr::{Distribution, Uniform};
+use rand::rngs::StdRng;
+use std::fmt::{Debug, Formatter};
+use std::ops::Range;
 
 #[derive(Clone)]
 pub struct DiscreteSpace {
-    range: std::ops::Range<usize>,
-    dist: rand::distr::Uniform<usize>,
+    range: Range<usize>,
+    dist: Uniform<usize>,
 }
 
 impl<T> Space<usize, T> for DiscreteSpace
@@ -62,8 +67,8 @@ impl<T> SpaceSampleUniform<usize, T> for DiscreteSpace
 where
     T: TensorLike<usize>,
 {
-    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let value = rand::distr::Distribution::sample(&self.dist, rng);
+    fn sample(&self, rng: &mut StdRng) -> Result<T> {
+        let value = Distribution::sample(&self.dist, rng);
         T::from_vec(vec![value])
     }
 }
@@ -89,7 +94,7 @@ impl DiscreteSpace {
     /// [`TensorLike::from_vec`].
     pub fn sample_with_mask<T>(
         &self,
-        rng: &mut rand::rngs::StdRng,
+        rng: &mut StdRng,
         mask: Option<&[bool]>,
         probability: Option<&[f64]>,
     ) -> Result<T>
@@ -113,7 +118,7 @@ impl DiscreteSpace {
         } else if let Some(probability) = probability {
             sample_probability(probability, self.range.end - self.range.start, rng)?
         } else {
-            rand::distr::Distribution::sample(&self.dist, rng) - self.range.start
+            Distribution::sample(&self.dist, rng) - self.range.start
         };
         T::from_vec(vec![self.range.start + offset])
     }
@@ -170,7 +175,7 @@ impl DiscreteSpace {
 
         let end = start + n;
         Ok(Self {
-            range: std::ops::Range { start, end },
+            range: Range { start, end },
             dist: make_uniform(start, end)?,
         })
     }
@@ -181,7 +186,7 @@ impl DiscreteSpace {
     ///
     /// Returns [`GymnasiumError::SpaceError`] if `start >= end`.
     pub fn from_bounds(start: usize, end: usize) -> Result<Self> {
-        Self::from_range(std::ops::Range { start, end })
+        Self::from_range(Range { start, end })
     }
 
     /// Creates the space covering the half-open `range`.
@@ -189,7 +194,7 @@ impl DiscreteSpace {
     /// # Errors
     ///
     /// Returns [`GymnasiumError::SpaceError`] if `range.start >= range.end`.
-    pub fn from_range(range: std::ops::Range<usize>) -> Result<Self> {
+    pub fn from_range(range: Range<usize>) -> Result<Self> {
         if range.start >= range.end {
             return Err(GymnasiumError::SpaceError(format!(
                 "Discrete space must have a valid range \
@@ -202,10 +207,12 @@ impl DiscreteSpace {
         Ok(Self { range, dist })
     }
 
+    #[must_use]
     pub const fn start(&self) -> usize {
         self.range.start
     }
 
+    #[must_use]
     pub const fn end(&self) -> usize {
         self.range.end
     }
@@ -216,23 +223,23 @@ impl DiscreteSpace {
     }
 }
 
-fn make_uniform(start: usize, end: usize) -> Result<rand::distr::Uniform<usize>> {
-    rand::distr::Uniform::new(start, end).map_err(|err| {
+fn make_uniform(start: usize, end: usize) -> Result<Uniform<usize>> {
+    Uniform::new(start, end).map_err(|err| {
         GymnasiumError::SpaceError(format!(
             "Discrete space cannot create sampling distribution: {err}"
         ))
     })
 }
 
-impl TryFrom<std::ops::Range<usize>> for DiscreteSpace {
+impl TryFrom<Range<usize>> for DiscreteSpace {
     type Error = GymnasiumError;
-    fn try_from(range: std::ops::Range<usize>) -> Result<Self> {
+    fn try_from(range: Range<usize>) -> Result<Self> {
         Self::from_range(range)
     }
 }
 
-impl std::fmt::Debug for DiscreteSpace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for DiscreteSpace {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "DiscreteSpace {{ start: {:?}, end: {:?}, dtype: {} }}",

@@ -2,24 +2,28 @@
 
 use core::cmp::Ordering;
 
-use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::widgets::Widget;
 
-use crate::{ColorMode, EnvTile, PixelMode, rendering::clear_area, tile::tile_content_area};
+use crate::rendering;
+use crate::tile;
+use crate::{ColorMode, EnvTile, PixelMode};
 
 /// A reusable grid of borrowed environment tiles.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EnvGrid<'a> {
-    tiles: &'a [EnvTile<'a>],
+pub struct EnvGrid<'tiles> {
+    tiles: &'tiles [EnvTile<'tiles>],
     focused_index: Option<usize>,
     zoom_to_focused: bool,
     pixel_mode: Option<PixelMode>,
     color_mode: Option<ColorMode>,
 }
 
-impl<'a> EnvGrid<'a> {
+impl<'tiles> EnvGrid<'tiles> {
     /// Borrows tiles for deterministic, allocation-free repeated rendering.
     #[must_use]
-    pub const fn new(tiles: &'a [EnvTile<'a>]) -> Self {
+    pub const fn new(tiles: &'tiles [EnvTile<'tiles>]) -> Self {
         Self {
             tiles,
             focused_index: None,
@@ -62,7 +66,7 @@ impl<'a> EnvGrid<'a> {
 
     /// Returns all tiles without consuming them.
     #[must_use]
-    pub fn tiles(&self) -> &[EnvTile<'a>] {
+    pub fn tiles(&self) -> &[EnvTile<'tiles>] {
         self.tiles
     }
 
@@ -92,7 +96,7 @@ impl Widget for &EnvGrid<'_> {
         if area.is_empty() {
             return;
         }
-        clear_area(area, buf);
+        rendering::clear_area(area, buf);
 
         let effective_focus = self.effective_focus();
         if self.zoom_to_focused
@@ -295,7 +299,7 @@ fn layout_aspect_error(area: Rect, shape: GridShape, tiles: &[EnvTile<'_>]) -> f
             1.0
         };
         let cell = grid_cell(area, shape, index % shape.columns, index / shape.columns);
-        let content = tile_content_area(cell, tile.tile_status().is_some());
+        let content = tile::tile_content_area(cell, tile.tile_status().is_some());
         let content_width = content.width;
         let content_height = content.height;
         total += if content_width == 0 || content_height == 0 {
@@ -681,8 +685,8 @@ mod tests {
             layout_aspect_error(too_narrow, shape, &status)
         );
         assert_eq!(
-            tile_content_area(too_narrow, false),
-            tile_content_area(too_narrow, true)
+            tile::tile_content_area(too_narrow, false),
+            tile::tile_content_area(too_narrow, true)
         );
     }
 

@@ -109,7 +109,12 @@ fn watch_rejects_ambiguous_and_unknown_fixtures_before_terminal_setup() {
         ("watch_ambiguous.jsonl", "ambiguous watch format at line 1"),
         ("watch_unknown.jsonl", "unknown watch format at line 1"),
     ] {
-        let output = gymnasium(&["watch", fixture_path(fixture).to_str().unwrap()]);
+        let output = gymnasium(&[
+            "watch",
+            fixture_path(fixture)
+                .to_str()
+                .expect("temporary watch path must be UTF-8"),
+        ]);
         assert!(!output.status.success(), "stdout: {}", stdout(&output));
         let error = stderr(&output);
         assert!(error.contains(expected), "stderr: {error}");
@@ -150,7 +155,9 @@ fn watch_rejects_invalid_trajectory_scenes_before_terminal_setup() {
     ] {
         let output = gymnasium(&[
             "watch",
-            fixture_path(fixture).to_str().unwrap(),
+            fixture_path(fixture)
+                .to_str()
+                .expect("temporary watch path must be UTF-8"),
             "--format",
             "trajectory",
         ]);
@@ -176,7 +183,7 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
     let record = gymnasium(&[
         "record",
         "rs/classic_control/flappy",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary watch path must be UTF-8"),
         "--steps",
         "24",
         "--seed",
@@ -188,14 +195,19 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
         recorded.contains("reset: shape=[1, 16, 16]"),
         "stdout: {recorded}"
     );
-    let contents = std::fs::read_to_string(&path).unwrap();
+    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
     assert!(
         contents.contains("rs/classic_control/flappy"),
         "recording lacks the env ID: {contents}"
     );
 
-    let watch = gymnasium(&["watch", path.to_str().unwrap(), "--format", "trajectory"]);
-    std::fs::remove_file(&path).unwrap();
+    let watch = gymnasium(&[
+        "watch",
+        path.to_str().expect("temporary watch path must be UTF-8"),
+        "--format",
+        "trajectory",
+    ]);
+    std::fs::remove_file(&path).expect("failed to remove temporary watch dataset");
 
     assert!(!watch.status.success(), "stdout: {}", stdout(&watch));
     let error = stderr(&watch);
@@ -221,12 +233,19 @@ fn watch_arrow_is_summary_only_without_replay_affordances() {
         "--seed",
         "4",
         "--arrow",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary watch path must be UTF-8"),
     ]);
     assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
 
-    let watch = gymnasium(&["watch", path.to_str().unwrap()]);
-    let inspect = gymnasium(&["dataset", "inspect", path.to_str().unwrap()]);
+    let watch = gymnasium(&[
+        "watch",
+        path.to_str().expect("temporary watch path must be UTF-8"),
+    ]);
+    let inspect = gymnasium(&[
+        "dataset",
+        "inspect",
+        path.to_str().expect("temporary watch path must be UTF-8"),
+    ]);
 
     assert!(watch.status.success(), "stderr: {}", stderr(&watch));
     assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
@@ -246,7 +265,7 @@ fn watch_arrow_is_summary_only_without_replay_affordances() {
     assert!(!output.contains("[.] step"), "stdout: {output}");
     assert!(!output.contains("scrub"), "stdout: {output}");
 
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]

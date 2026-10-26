@@ -35,12 +35,11 @@ mod threaded;
 mod wrapper_seam;
 mod wrapper_stack;
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace, Space};
 use gymnasium_core::{
     BatchSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, InfoValue, RenderOutput,
     ResetOptions, ResetReturn, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
-    VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn, batch_tensors,
-    space::{BoxSpace, DiscreteSpace, Space},
-    split_batched_tensor,
+    VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 use ndarray::{Array, IxDyn};
 
@@ -354,7 +353,7 @@ impl VectorEnv for NativeCounterVectorEnv {
         }
 
         Ok(VectorResetReturn {
-            observations: batch_tensors::<f32, Obs>(observations.iter())?,
+            observations: gymnasium_core::batch_tensors::<f32, Obs>(observations.iter())?,
             infos: VectorInfo::from_optional_infos(self.num_envs(), infos)?,
             reset_mask,
         })
@@ -368,7 +367,7 @@ impl VectorEnv for NativeCounterVectorEnv {
         Self: Sized,
     {
         self.ensure_open("step")?;
-        let actions = split_batched_tensor::<usize, Act>(
+        let actions = gymnasium_core::split_batched_tensor::<usize, Act>(
             &actions,
             self.num_envs(),
             self.action_space.shape(),
@@ -450,7 +449,7 @@ impl VectorEnv for NativeCounterVectorEnv {
         }
 
         Ok(VectorStepReturn {
-            observations: batch_tensors::<f32, Obs>(observations.iter())?,
+            observations: gymnasium_core::batch_tensors::<f32, Obs>(observations.iter())?,
             rewards,
             terminations,
             truncations,
@@ -460,7 +459,7 @@ impl VectorEnv for NativeCounterVectorEnv {
             final_observations: final_observation_mask
                 .iter()
                 .any(|value| *value)
-                .then(|| batch_tensors::<f32, Obs>(final_observations.iter()))
+                .then(|| gymnasium_core::batch_tensors::<f32, Obs>(final_observations.iter()))
                 .transpose()?,
             final_infos: VectorInfo::from_optional_infos(self.num_envs(), final_infos)?,
         })

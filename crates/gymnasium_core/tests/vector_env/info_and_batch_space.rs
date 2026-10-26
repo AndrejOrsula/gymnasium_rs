@@ -1,16 +1,16 @@
 //! Cross-worker data model: `VectorInfo` dict-of-arrays <-> list-of-dicts round-trip, `BatchSpace` sampling/validation (including zero-element tensors and unbatchable spaces), and semantic space compatibility at construction.
 
+use gymnasium_core::backend::{DType, TensorLike};
+use gymnasium_core::space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform, TextSpace};
 use gymnasium_core::{
     BatchSpace, ELAPSED_STEPS_KEY, GymnasiumError, GymnasiumResult, Info, InfoValue,
-    SpaceCheckIssue, SyncVectorEnv, VectorAutoResetMode, VectorInfo,
-    backend::TensorLike,
-    space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform, TextSpace},
-    split_batched_tensor,
+    SpaceCheckIssue, SyncVectorEnv, VectorAutoResetMode, VectorInfo, split_batched_tensor,
 };
 use ndarray::{Array, IxDyn};
-use std::{borrow::Cow, cell::Cell};
+use std::borrow::Cow;
+use std::cell::Cell;
 
-use crate::{Act, CounterEnv, Obs, actions};
+use crate::{Act, CounterEnv, Obs};
 
 #[derive(Clone, Copy)]
 enum BorrowMode {
@@ -172,7 +172,7 @@ fn batched_space_samples_and_rejects_wrong_worker_values() {
     let sample: Act = batched.sample_seeded(4).unwrap();
     assert_eq!(sample.shape(), &[2, 1]);
 
-    let invalid = actions(&[0, 7]);
+    let invalid = crate::actions(&[0, 7]);
     assert!(batched.check(&invalid).is_invalid());
 }
 
@@ -330,7 +330,7 @@ fn batch_space_unbounded_like_delegates_to_the_single_space() {
 /// its tensor check on both runs.
 fn assert_batched_lanes<A, S>(single: S, valid: &[A], invalid: &[A])
 where
-    A: gymnasium_core::backend::DType + Clone,
+    A: DType + Clone,
     Array<A, IxDyn>: TensorLike<A>,
     S: Space<A, Array<A, IxDyn>>,
 {

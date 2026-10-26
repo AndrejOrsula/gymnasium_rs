@@ -1,6 +1,7 @@
 //! Admission budgets shared by every watch reader, and the bounded physical line reader that
 //! applies the row and total-byte budgets before a byte can reach a parser.
 
+use std::fmt::{Display, Formatter};
 use std::io::BufRead;
 
 use gymnasium::DatasetLimits;
@@ -32,6 +33,7 @@ pub(super) struct WatchLimits {
 }
 
 impl WatchLimits {
+    #[must_use]
     pub(super) fn from_args(args: &crate::args::WatchLimitArgs) -> Self {
         let trajectory = DatasetLimits::default()
             .with_max_record_bytes(args.max_record_bytes)
@@ -86,8 +88,8 @@ pub(super) enum WatchLimit {
     TotalBytes,
 }
 
-impl std::fmt::Display for WatchLimit {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for WatchLimit {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::CacheBytes => "cache bytes",
             Self::IndexedEpisodes => "indexed episode count",
@@ -103,6 +105,7 @@ impl std::fmt::Display for WatchLimit {
     }
 }
 
+#[must_use]
 pub(super) fn watch_limit_error(
     resource: WatchLimit,
     limit: usize,
@@ -115,6 +118,7 @@ pub(super) fn watch_limit_error(
     ))
 }
 
+#[must_use]
 pub(super) fn total_bytes_error(limit: u64, observed: u64) -> CliError {
     CliError::unsupported(format!(
         "watch {} limit exceeded: observed {observed}, limit {limit}",
@@ -128,6 +132,7 @@ pub(super) fn total_bytes_error(limit: u64, observed: u64) -> CliError {
 /// stable resource name when a row exceeds both budgets. The reader receives
 /// the smaller bound and therefore never copies the byte that proves the
 /// total-byte rejection into its staging buffer.
+#[must_use]
 pub(super) fn line_limit_with_total(row_limit: usize, total_remaining: u64) -> (usize, bool) {
     let row_limit_u64 = u64::try_from(row_limit).unwrap_or(u64::MAX);
     let total_limited = total_remaining < row_limit_u64;
@@ -195,7 +200,8 @@ mod tests {
 
         let mut reader = Cursor::new("xxxxxxxxxxxxxxxxxxxxxxxx\n");
         let mut line = Vec::new();
-        let result = read_bounded_line(&mut reader, &mut line, line_limit).unwrap();
+        let result = read_bounded_line(&mut reader, &mut line, line_limit)
+            .expect("bounded reader must read the test line");
         assert!(matches!(result, BoundedLineRead::TooLong { observed } if observed > 7));
         assert!(line.len() <= 7, "staging exceeded remaining total budget");
     }

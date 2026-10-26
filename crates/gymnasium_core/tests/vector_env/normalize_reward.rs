@@ -11,24 +11,21 @@ use gymnasium_core::{
 };
 use ndarray::{Array, IxDyn};
 
-use crate::{
-    CounterEnv, NativeCounterVectorEnv, actions, error_string, scalar_action, single_worker_env,
-    split_env,
-};
+use crate::{CounterEnv, NativeCounterVectorEnv};
 
 #[test]
 fn malformed_reward_steps_preserve_fresh_and_restored_state_in_both_modes() {
     for update in [false, true] {
         for restored in [false, true] {
             for defect in 0..3 {
-                let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+                let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
                 env.reset(VectorResetOptions::new()).unwrap();
-                let mut step = env.step(actions(&[0, 0])).unwrap();
+                let mut step = env.step(crate::actions(&[0, 0])).unwrap();
                 match defect {
                     0 => {
-                        let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                        let mut other = crate::single_worker_env(10, VectorAutoResetMode::Disabled);
                         other.reset(VectorResetOptions::new()).unwrap();
-                        step = other.step(actions(&[0])).unwrap();
+                        step = other.step(crate::actions(&[0])).unwrap();
                     }
                     1 => {
                         step.auto_reset_mask[1] = true;
@@ -70,14 +67,14 @@ fn malformed_reward_resets_preserve_fresh_and_restored_state_in_both_modes() {
     for update in [false, true] {
         for restored in [false, true] {
             for defect in 0..2 {
-                let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+                let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
                 let mut reset = env.reset(VectorResetOptions::new()).unwrap();
                 match defect {
                     0 => {
                         reset.infos = VectorInfo::new(1);
                     }
                     1 => {
-                        let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                        let mut other = crate::single_worker_env(10, VectorAutoResetMode::Disabled);
                         reset = other.reset(VectorResetOptions::new()).unwrap();
                     }
                     _ => unreachable!(),
@@ -110,10 +107,10 @@ fn malformed_reward_resets_preserve_fresh_and_restored_state_in_both_modes() {
 #[test]
 fn next_step_reset_clears_restored_reward_accumulator_only_after_batch_admission() {
     for update in [false, true] {
-        let mut env = split_env(1, 10, VectorAutoResetMode::NextStep);
+        let mut env = crate::split_env(1, 10, VectorAutoResetMode::NextStep);
         env.reset(VectorResetOptions::new()).unwrap();
-        env.step(actions(&[0, 0])).unwrap();
-        let mut step = env.step(actions(&[0, 0])).unwrap();
+        env.step(crate::actions(&[0, 0])).unwrap();
+        let mut step = env.step(crate::actions(&[0, 0])).unwrap();
         assert_eq!(step.auto_reset_mask, vec![true, false]);
         step.rewards = vec![9.0, f32::NAN];
 
@@ -177,7 +174,7 @@ fn frozen_vector_reward_matches_scalar_scale_across_all_autoreset_modes() {
         normalizer.set_update_running_mean(false);
         let frozen = normalizer.state();
         assert_eq!(frozen.discounted_returns, vec![0.0; 2]);
-        let mut vector = WrappedVectorEnv::new(split_env(2, 10, mode), normalizer);
+        let mut vector = WrappedVectorEnv::new(crate::split_env(2, 10, mode), normalizer);
         let scalar_env = CounterEnv::with(0, 10).unwrap();
         let mut scalar = NormalizeReward::<CounterEnv>::new().with_epsilon(1.0);
         scalar
@@ -196,7 +193,7 @@ fn frozen_vector_reward_matches_scalar_scale_across_all_autoreset_modes() {
                     .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
                     .unwrap();
             }
-            let step = vector.step(actions(&[0, 0])).unwrap();
+            let step = vector.step(crate::actions(&[0, 0])).unwrap();
             let first_raw = if index < 3 {
                 index as f32
             } else if mode == VectorAutoResetMode::NextStep {
@@ -212,7 +209,7 @@ fn frozen_vector_reward_matches_scalar_scale_across_all_autoreset_modes() {
             assert!(!vector.wrapper.update_running_mean());
         }
         vector.wrapper.set_update_running_mean(true);
-        let step = vector.step(actions(&[0, 0])).unwrap();
+        let step = vector.step(crate::actions(&[0, 0])).unwrap();
         assert!(step.rewards.iter().all(|value| value.is_finite()));
         assert_eq!(vector.wrapper.count(), 4);
         assert_eq!(
@@ -226,7 +223,7 @@ fn frozen_vector_reward_matches_scalar_scale_across_all_autoreset_modes() {
 #[test]
 fn frozen_vector_reward_partial_resets_clear_only_selected_restored_accumulators() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
@@ -249,7 +246,7 @@ fn frozen_vector_reward_partial_resets_clear_only_selected_restored_accumulators
         ..state
     };
     assert_eq!(vector.wrapper.state(), expected);
-    let mut step = vector.env.step(actions(&[0, 0])).unwrap();
+    let mut step = vector.env.step(crate::actions(&[0, 0])).unwrap();
     step.truncations[1] = true;
     vector
         .wrapper
@@ -266,11 +263,11 @@ fn frozen_vector_reward_partial_resets_clear_only_selected_restored_accumulators
 
 #[test]
 fn frozen_vector_reward_fresh_identity_preserves_restorable_state_and_width() {
-    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
     let mut normalizer = VectorNormalizeReward::new();
     normalizer.set_update_running_mean(false);
-    let mut step = env.step(actions(&[0, 0])).unwrap();
+    let mut step = env.step(crate::actions(&[0, 0])).unwrap();
     step.rewards = vec![f32::MAX, -0.0];
     normalizer.wrap_step_return(&env, &mut step).unwrap();
     assert_eq!(step.rewards[0], f32::MAX);
@@ -291,7 +288,7 @@ fn frozen_vector_reward_fresh_identity_preserves_restorable_state_and_width() {
 
 #[test]
 fn frozen_vector_reward_late_input_or_cast_failure_preserves_entire_batch() {
-    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
     let mut normalizer = VectorNormalizeReward::new().with_epsilon(1e-12);
     normalizer
@@ -305,7 +302,7 @@ fn frozen_vector_reward_late_input_or_cast_failure_preserves_entire_batch() {
     normalizer.set_update_running_mean(false);
     let before = normalizer.state();
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
-        let mut step = env.step(actions(&[0, 0])).unwrap();
+        let mut step = env.step(crate::actions(&[0, 0])).unwrap();
         step.rewards = vec![1.0, invalid];
         assert!(normalizer.wrap_step_return(&env, &mut step).is_err());
         assert_eq!(step.rewards[0], 1.0);
@@ -316,7 +313,7 @@ fn frozen_vector_reward_late_input_or_cast_failure_preserves_entire_batch() {
 
 #[test]
 fn frozen_vector_reward_skips_synthetic_rows_without_reading_or_counting_them() {
-    let mut env = single_worker_env(1, VectorAutoResetMode::NextStep);
+    let mut env = crate::single_worker_env(1, VectorAutoResetMode::NextStep);
     env.reset(VectorResetOptions::new()).unwrap();
     let mut normalizer = VectorNormalizeReward::new();
     normalizer
@@ -328,11 +325,11 @@ fn frozen_vector_reward_skips_synthetic_rows_without_reading_or_counting_them() 
         })
         .unwrap();
     normalizer.set_update_running_mean(false);
-    let mut terminal = env.step(actions(&[0])).unwrap();
+    let mut terminal = env.step(crate::actions(&[0])).unwrap();
     normalizer.wrap_step_return(&env, &mut terminal).unwrap();
     assert_eq!(terminal.rewards, vec![10_000.0]);
     let before = normalizer.state();
-    let mut synthetic = env.step(actions(&[0])).unwrap();
+    let mut synthetic = env.step(crate::actions(&[0])).unwrap();
     assert_eq!(synthetic.auto_reset_mask, vec![true]);
     synthetic.rewards[0] = f32::NAN;
     normalizer
@@ -352,10 +349,10 @@ fn frozen_vector_reward_skips_synthetic_rows_without_reading_or_counting_them() 
 #[test]
 fn next_step_autoreset_rows_skip_non_finite_placeholder_rewards() {
     let synthetic_step = |placeholder: f32| {
-        let mut env = split_env(1, 10, VectorAutoResetMode::NextStep);
+        let mut env = crate::split_env(1, 10, VectorAutoResetMode::NextStep);
         env.reset(VectorResetOptions::new()).unwrap();
-        env.step(actions(&[0, 0])).unwrap();
-        let mut step = env.step(actions(&[0, 0])).unwrap();
+        env.step(crate::actions(&[0, 0])).unwrap();
+        let mut step = env.step(crate::actions(&[0, 0])).unwrap();
         assert_eq!(step.auto_reset_mask, vec![true, false]);
         step.rewards[0] = placeholder;
         (env, step)
@@ -400,7 +397,7 @@ fn vector_normalize_reward_matches_the_scalar_wrapper_for_a_single_worker() {
     // A one-lane vector env is exactly the scalar case, so `VectorNormalizeReward` must reproduce
     // `NormalizeReward` bit for bit — including the running statistics it accumulates.
     let mut vector = WrappedVectorEnv::new(
-        single_worker_env(20, VectorAutoResetMode::Disabled),
+        crate::single_worker_env(20, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new().with_gamma(0.5),
     );
     let mut scalar = WrappedEnv::new(CounterEnv::with(0, 20).unwrap())
@@ -410,8 +407,8 @@ fn vector_normalize_reward_matches_the_scalar_wrapper_for_a_single_worker() {
     scalar.reset().unwrap();
 
     for step_index in 0..6 {
-        let vector_step = vector.step(actions(&[0])).unwrap();
-        let scalar_step = scalar.step(scalar_action(0)).unwrap();
+        let vector_step = vector.step(crate::actions(&[0])).unwrap();
+        let scalar_step = scalar.step(crate::scalar_action(0)).unwrap();
 
         assert_eq!(
             vector_step.rewards[0].to_bits(),
@@ -449,12 +446,12 @@ fn vector_normalize_reward_shares_statistics_and_restarts_only_the_ended_lane() 
     // Lane 0 terminates on step 2, lane 1 keeps going. Under `NextStep` autoreset lane 0 then
     // contributes a synthetic reset entry on step 3, which must be skipped entirely.
     let mut vector = WrappedVectorEnv::new(
-        split_env(2, 10, VectorAutoResetMode::NextStep),
+        crate::split_env(2, 10, VectorAutoResetMode::NextStep),
         VectorNormalizeReward::new().with_gamma(0.5),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
 
-    let step = vector.step(actions(&[0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(step.terminations, vec![false, false]);
     assert_eq!(
         vector.wrapper.count(),
@@ -467,7 +464,7 @@ fn vector_normalize_reward_shares_statistics_and_restarts_only_the_ended_lane() 
         "both lanes accumulated reward 1"
     );
 
-    let step = vector.step(actions(&[0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(
         step.terminations,
         vec![true, false],
@@ -484,7 +481,7 @@ fn vector_normalize_reward_shares_statistics_and_restarts_only_the_ended_lane() 
         "the ended lane restarts; the running lane keeps accumulating (1 * 0.5 + 2)"
     );
 
-    let step = vector.step(actions(&[0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(
         step.auto_reset_mask,
         vec![true, false],
@@ -513,12 +510,12 @@ fn vector_normalize_reward_shares_statistics_and_restarts_only_the_ended_lane() 
 #[test]
 fn vector_normalize_reward_zeroes_only_the_lanes_a_partial_reset_touched() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new().with_gamma(0.5),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
-    vector.step(actions(&[0, 0])).unwrap();
-    vector.step(actions(&[0, 0])).unwrap();
+    vector.step(crate::actions(&[0, 0])).unwrap();
+    vector.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(vector.wrapper.discounted_returns(), &[2.5, 2.5]);
 
     let count_before = vector.wrapper.count();
@@ -563,8 +560,10 @@ fn vector_normalize_reward_reset_rejects_invalid_configuration_before_wrapper_mu
                 count: 2,
             })
             .unwrap();
-        let mut vector =
-            WrappedVectorEnv::new(split_env(10, 10, VectorAutoResetMode::Disabled), wrapper);
+        let mut vector = WrappedVectorEnv::new(
+            crate::split_env(10, 10, VectorAutoResetMode::Disabled),
+            wrapper,
+        );
         let before = vector.wrapper.state();
         let provider_before = vector
             .env
@@ -598,14 +597,14 @@ fn vector_normalize_reward_step_rejects_invalid_configuration_before_worker_muta
         VectorNormalizeReward::new().with_gamma(1.0),
         VectorNormalizeReward::new().with_epsilon(0.0),
     ] {
-        let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+        let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
         env.reset(VectorResetOptions::new()).unwrap();
         let provider_before = env.envs().iter().map(|env| env.state).collect::<Vec<_>>();
         let mut vector = WrappedVectorEnv::new(env, wrapper);
         let wrapper_before = vector.wrapper.state();
 
         let error = vector
-            .step(actions(&[0, 0]))
+            .step(crate::actions(&[0, 0]))
             .expect_err("invalid configuration must reject step");
 
         assert!(error.to_string().contains("must be"), "{error}");
@@ -638,7 +637,7 @@ fn vector_normalize_reward_rejects_gamma_outside_the_unit_interval() {
     // A lenient builder value outside [0, 1) is rejected by the next wrapper
     // operation before any wrapper state changes.
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new().with_gamma(1.0),
     );
     let before = vector.wrapper.state();
@@ -652,22 +651,22 @@ fn vector_normalize_reward_rejects_gamma_outside_the_unit_interval() {
 #[test]
 fn vector_normalize_reward_state_round_trip_reproduces_bit_identical_normalization() {
     let mut original = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new().with_gamma(0.9),
     );
     original.reset(VectorResetOptions::new()).unwrap();
     for _ in 0..3 {
-        original.step(actions(&[0, 0])).unwrap();
+        original.step(crate::actions(&[0, 0])).unwrap();
     }
 
     let snapshot = original.wrapper.state();
     let mut restored = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new().with_gamma(0.9),
     );
     restored.reset(VectorResetOptions::new()).unwrap();
     for _ in 0..3 {
-        restored.env.step(actions(&[0, 0])).unwrap();
+        restored.env.step(crate::actions(&[0, 0])).unwrap();
     }
     restored
         .wrapper
@@ -679,8 +678,8 @@ fn vector_normalize_reward_state_round_trip_reproduces_bit_identical_normalizati
         "state() immediately after set_state() must equal the snapshot"
     );
 
-    let original_step = original.step(actions(&[0, 0])).unwrap();
-    let restored_step = restored.step(actions(&[0, 0])).unwrap();
+    let original_step = original.step(crate::actions(&[0, 0])).unwrap();
+    let restored_step = restored.step(crate::actions(&[0, 0])).unwrap();
     for lane in 0..2 {
         assert_eq!(
             original_step.rewards[lane].to_bits(),
@@ -694,7 +693,7 @@ fn vector_normalize_reward_state_round_trip_reproduces_bit_identical_normalizati
 #[test]
 fn vector_normalize_reward_set_state_rejects_a_vector_width_mismatch() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
@@ -703,7 +702,7 @@ fn vector_normalize_reward_set_state_rejects_a_vector_width_mismatch() {
     assert_eq!(snapshot.discounted_returns.len(), 2);
     snapshot.discounted_returns.push(0.0);
 
-    let message = error_string(vector.wrapper.set_state(snapshot));
+    let message = crate::error_string(vector.wrapper.set_state(snapshot));
     assert!(
         message.contains("3 discounted return(s)") && message.contains("2 vector worker(s)"),
         "unexpected error message: {message}"
@@ -722,7 +721,7 @@ fn vector_normalize_reward_rejects_established_width_drift_before_provider_step(
     vector.env.done.pop();
     let provider_before = vector.env.states.clone();
 
-    let message = error_string(vector.step(actions(&[0])));
+    let message = crate::error_string(vector.step(crate::actions(&[0])));
     assert!(
         message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
         "unexpected error message: {message}"
@@ -740,13 +739,13 @@ fn vector_normalize_reward_rejects_established_width_drift_before_provider_reset
         VectorNormalizeReward::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
-    vector.step(actions(&[0, 0])).unwrap();
+    vector.step(crate::actions(&[0, 0])).unwrap();
 
     vector.env.states.pop();
     vector.env.done.pop();
     let provider_before = vector.env.states.clone();
 
-    let message = error_string(vector.reset(VectorResetOptions::new()));
+    let message = crate::error_string(vector.reset(VectorResetOptions::new()));
     assert!(
         message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
         "unexpected error message: {message}"
@@ -767,17 +766,17 @@ fn vector_normalize_reward_counts_the_real_terminal_reward_of_a_same_step_autore
     // `NextStepAutoReset`-only skip against the literal `auto_reset_mask` reading, which would
     // silently discard this reward and never restart the lane.
     let mut vector = WrappedVectorEnv::new(
-        split_env(2, 10, VectorAutoResetMode::SameStep),
+        crate::split_env(2, 10, VectorAutoResetMode::SameStep),
         VectorNormalizeReward::new().with_gamma(0.5),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
 
-    let step = vector.step(actions(&[0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(step.terminations, vec![false, false]);
     assert_eq!(vector.wrapper.count(), 2);
     assert_eq!(vector.wrapper.discounted_returns(), &[1.0, 1.0]);
 
-    let step = vector.step(actions(&[0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(
         step.terminations,
         vec![true, false],
@@ -837,7 +836,7 @@ fn vector_normalize_reward_state_fields_track_the_scalar_wrapper_across_a_termin
     // arm zeroes its accumulator via `post_reset` exactly where the vector arm zeroes on
     // `terminated`, so the scalar wrapper is a bitwise oracle for the zeroing placement too.
     let mut vector = WrappedVectorEnv::new(
-        single_worker_env(3, VectorAutoResetMode::NextStep),
+        crate::single_worker_env(3, VectorAutoResetMode::NextStep),
         VectorNormalizeReward::new().with_gamma(0.5),
     );
     let mut scalar = NormalizeReward::<CounterEnv>::new().with_gamma(0.5);
@@ -851,7 +850,7 @@ fn vector_normalize_reward_state_fields_track_the_scalar_wrapper_across_a_termin
     let mut processed = 0_usize;
     let mut skipped = 0_usize;
     for step_index in 0..6 {
-        let vector_step = vector.step(actions(&[0])).unwrap();
+        let vector_step = vector.step(crate::actions(&[0])).unwrap();
 
         if vector_step.auto_reset_mask[0] {
             // NextStep synthetic entry: a scalar wrapper never observes this transition at all.
@@ -860,7 +859,7 @@ fn vector_normalize_reward_state_fields_track_the_scalar_wrapper_across_a_termin
         }
         processed += 1;
 
-        let raw = raw_env.step(scalar_action(0)).unwrap();
+        let raw = raw_env.step(crate::scalar_action(0)).unwrap();
         assert_eq!(
             vector_step.terminations[0], raw.terminated,
             "step {step_index}: the twin env must stay in lockstep with the vector lane"
@@ -918,7 +917,7 @@ fn vector_normalize_reward_state_fields_track_the_scalar_wrapper_across_a_termin
 #[test]
 fn vector_normalize_reward_rejects_a_step_return_whose_lane_count_changed() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new(),
     );
     // Establishes num_envs = 2.
@@ -940,7 +939,7 @@ fn vector_normalize_reward_rejects_a_step_return_whose_lane_count_changed() {
         final_infos: VectorInfo::new(3),
     };
 
-    let message = error_string(VectorWrapper::wrap_step_return(
+    let message = crate::error_string(VectorWrapper::wrap_step_return(
         &mut vector.wrapper,
         &vector.env,
         &mut mismatched,
@@ -964,13 +963,13 @@ fn vector_normalize_reward_rejects_a_step_return_whose_lane_count_changed() {
 #[test]
 fn vector_normalize_reward_rejects_non_finite_rewards_before_mutation() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
     let state_before = vector.wrapper.state();
 
-    let mut step = vector.env.step(actions(&[0, 0])).unwrap();
+    let mut step = vector.env.step(crate::actions(&[0, 0])).unwrap();
     step.rewards[1] = f32::NAN;
     let error = VectorWrapper::wrap_step_return(&mut vector.wrapper, &vector.env, &mut step)
         .expect_err("a non-finite reward must be rejected");
@@ -984,7 +983,7 @@ fn vector_normalize_reward_rejects_non_finite_rewards_before_mutation() {
 #[test]
 fn vector_normalize_reward_rejects_non_finite_restored_state_before_mutation() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
@@ -1004,7 +1003,7 @@ fn vector_normalize_reward_rejects_non_finite_restored_state_before_mutation() {
 #[test]
 fn vector_normalize_reward_rejects_non_finite_restored_discounted_return_without_mutation() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorNormalizeReward::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
@@ -1038,10 +1037,10 @@ fn vector_normalize_reward_rejects_non_finite_restored_discounted_return_without
 
 #[test]
 fn vector_normalize_reward_all_synthetic_next_step_batch_preserves_zero_statistics() {
-    let mut fresh_env = split_env(1, 1, VectorAutoResetMode::NextStep);
+    let mut fresh_env = crate::split_env(1, 1, VectorAutoResetMode::NextStep);
     fresh_env.reset(VectorResetOptions::new()).unwrap();
-    fresh_env.step(actions(&[0, 0])).unwrap();
-    let mut fresh_synthetic = fresh_env.step(actions(&[0, 0])).unwrap();
+    fresh_env.step(crate::actions(&[0, 0])).unwrap();
+    let mut fresh_synthetic = fresh_env.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(fresh_synthetic.auto_reset_mask, vec![true, true]);
     let fresh_rewards = fresh_synthetic.rewards.clone();
 
@@ -1061,10 +1060,10 @@ fn vector_normalize_reward_all_synthetic_next_step_batch_preserves_zero_statisti
         }
     );
 
-    let mut restored_env = single_worker_env(1, VectorAutoResetMode::NextStep);
+    let mut restored_env = crate::single_worker_env(1, VectorAutoResetMode::NextStep);
     restored_env.reset(VectorResetOptions::new()).unwrap();
-    restored_env.step(actions(&[0])).unwrap();
-    let mut restored_synthetic = restored_env.step(actions(&[0])).unwrap();
+    restored_env.step(crate::actions(&[0])).unwrap();
+    let mut restored_synthetic = restored_env.step(crate::actions(&[0])).unwrap();
     assert_eq!(restored_synthetic.auto_reset_mask, vec![true]);
     let restored_rewards = restored_synthetic.rewards.clone();
 

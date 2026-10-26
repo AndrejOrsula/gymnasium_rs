@@ -1,14 +1,17 @@
 use crate::{BackendKind, DType, DeviceKind, GymnasiumError, Result, TensorLike};
 use ::std::borrow::Cow;
-use numpy::{PyArrayMethods, PyUntypedArrayMethods};
+use numpy::{
+    BorrowError, Element, IxDyn, PyArray, PyArrayMethods, PyReadonlyArray, PyUntypedArrayMethods,
+};
 use pyo3::types::PyAnyMethods;
+use pyo3::{Bound, Py, Python};
 
-type DynArray<T> = numpy::PyArray<T, numpy::IxDyn>;
+type DynArray<T> = PyArray<T, IxDyn>;
 
 /// Acquire NumPy's read guard on `array`, reporting a detected borrow conflict as an error.
-fn read_guard<'py, T: numpy::Element>(
-    array: &pyo3::Bound<'py, DynArray<T>>,
-) -> Result<numpy::PyReadonlyArray<'py, T, numpy::IxDyn>> {
+fn read_guard<'py, T: Element>(
+    array: &Bound<'py, DynArray<T>>,
+) -> Result<PyReadonlyArray<'py, T, IxDyn>> {
     PyArrayMethods::try_readonly(array).map_err(|err| {
         GymnasiumError::ValueError(format!("NumPy array cannot be borrowed for reading: {err}"))
     })
@@ -16,10 +19,10 @@ fn read_guard<'py, T: numpy::Element>(
 
 /// Repack `array` into a C-contiguous NumPy array. The caller holds the source's read guard so
 /// the Python copy obeys outstanding Rust borrows of the source too.
-fn ascontiguousarray<'py, T: numpy::Element>(
-    py: pyo3::Python<'py>,
-    array: &pyo3::Bound<'py, DynArray<T>>,
-) -> Result<pyo3::Bound<'py, DynArray<T>>> {
+fn ascontiguousarray<'py, T: Element>(
+    py: Python<'py>,
+    array: &Bound<'py, DynArray<T>>,
+) -> Result<Bound<'py, DynArray<T>>> {
     numpy::get_array_module(py)?
         .call_method1("ascontiguousarray", (array,))?
         .cast_into()
@@ -30,9 +33,9 @@ fn ascontiguousarray<'py, T: numpy::Element>(
         })
 }
 
-impl<T> TensorLike<T> for pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>
+impl<T> TensorLike<T> for Py<PyArray<T, IxDyn>>
 where
-    T: DType + numpy::Element,
+    T: DType + Element,
 {
     fn backend(&self) -> BackendKind {
         BackendKind::NumPy
@@ -43,9 +46,7 @@ where
     }
 
     fn shape(&self) -> Cow<'_, [usize]> {
-        pyo3::Python::attach(|py| {
-            Cow::Owned(PyUntypedArrayMethods::shape(self.bind(py)).to_owned())
-        })
+        Python::attach(|py| Cow::Owned(PyUntypedArrayMethods::shape(self.bind(py)).to_owned()))
     }
 
     fn from_shape_vec(shape: &[usize], data: Vec<T>) -> Result<Self>
@@ -53,8 +54,8 @@ where
         Self: Sized,
         T: Clone,
     {
-        pyo3::Python::attach(|py| {
-            let array = numpy::PyArray::from_vec(py, data);
+        Python::attach(|py| {
+            let array = PyArray::from_vec(py, data);
             let array = PyArrayMethods::reshape(&array, shape)?;
             Ok(array.to_dyn().to_owned().unbind())
         })
@@ -64,19 +65,19 @@ where
     where
         Self: Sized,
     {
-        Ok(pyo3::Python::attach(|py| {
-            let array = numpy::PyArray::from_vec(py, data);
+        Ok(Python::attach(|py| {
+            let array = PyArray::from_vec(py, data);
             let array = PyArrayMethods::to_dyn(&array).to_owned();
             array.unbind()
         }))
     }
 
     fn is_contiguous(&self) -> bool {
-        pyo3::Python::attach(|py| PyUntypedArrayMethods::is_c_contiguous(self.bind(py)))
+        Python::attach(|py| PyUntypedArrayMethods::is_c_contiguous(self.bind(py)))
     }
 
     fn ensure_contiguous(&mut self) -> Result<()> {
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let slf = self.bind(py);
             if !PyUntypedArrayMethods::is_c_contiguous(slf) {
                 // The Python copy must obey outstanding Rust borrows of its source too.
@@ -101,7 +102,7 @@ where
     /// capability probe on an empty tensor: borrow conflicts and writeability
     /// are never probed there.
     fn with_host_read<R>(&self, f: impl FnOnce(&[T]) -> R) -> Result<Option<R>> {
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let slf = self.bind(py);
             if !PyUntypedArrayMethods::is_c_contiguous(slf) {
                 return Ok(None);
@@ -122,10 +123,10 @@ where
     /// Non-C-contiguous arrays return `Ok(None)`. NumPy's two borrow-checker
     /// outcomes are split deliberately:
     ///
-    /// - [`numpy::BorrowError::AlreadyBorrowed`] is a DETECTED aliasing
+    /// - [`BorrowError::AlreadyBorrowed`] is a DETECTED aliasing
     ///   conflict — an outstanding borrow on this array — and is reported as
     ///   [`GymnasiumError::ValueError`]; it must never degrade into a copy.
-    /// - [`numpy::BorrowError::NotWriteable`] is a permanent capability
+    /// - [`BorrowError::NotWriteable`] is a permanent capability
     ///   absence — a read-only array has no sound borrowed write path at all —
     ///   and returns `Ok(None)`, so the caller falls back to the owned,
     ///   rebinding [`TensorLike::replace_from_vec`] path.
@@ -134,7 +135,7 @@ where
     /// to `f(&mut [])` without acquiring a guard, so neither writeability nor
     /// an outstanding borrow is probed on an empty tensor.
     fn with_host_write<R>(&mut self, f: impl FnOnce(&mut [T]) -> R) -> Result<Option<R>> {
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let slf = self.bind(py);
             if !PyUntypedArrayMethods::is_c_contiguous(slf) {
                 return Ok(None);
@@ -145,7 +146,7 @@ where
             let mut guard = match PyArrayMethods::try_readwrite(slf) {
                 Ok(guard) => guard,
                 // A read-only array has no borrowed write path at all.
-                Err(numpy::BorrowError::NotWriteable) => return Ok(None),
+                Err(BorrowError::NotWriteable) => return Ok(None),
                 Err(err) => {
                     return Err(GymnasiumError::ValueError(format!(
                         "NumPy array cannot be borrowed for writing: {err}"
@@ -157,7 +158,7 @@ where
     }
 
     fn to_vec(&self) -> Result<Vec<T>> {
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let slf = self.bind(py);
             // Retain admission on the original storage through both direct export and
             // Python repacking. Acquiring only the copy's guard bypasses source conflicts.

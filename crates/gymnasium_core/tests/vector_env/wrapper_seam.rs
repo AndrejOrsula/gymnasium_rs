@@ -9,9 +9,11 @@
 //! NaN values are recorded by class (`nan`), never by bits: arithmetic NaN has an unspecified
 //! sign and payload.
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::wrappers::domain_randomization::DomainRandomization;
 use gymnasium_core::wrappers::normalize::{NormalizeObservation, NormalizeObservationState};
 use gymnasium_core::wrappers::normalize_reward::{NormalizeReward, NormalizeRewardState};
@@ -32,7 +34,6 @@ use gymnasium_core::{
     Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue, ParamField,
     ParamKind, ParamSchema, ParameterizedEnv, ResetOptions, ResetReturn, StepReturn, SyncVectorEnv,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorStepReturn, Wrapper,
-    space::{BoxSpace, DiscreteSpace},
 };
 use ndarray::{Array, IxDyn};
 

@@ -6,12 +6,10 @@ use gymnasium_core::dataset::{
     DatasetMetadata, Episode, JsonlTrajectoryReader, JsonlTrajectoryWriter, TrajectoryBatch,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 struct FailingValue;

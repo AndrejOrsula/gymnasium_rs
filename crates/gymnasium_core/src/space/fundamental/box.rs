@@ -1,19 +1,22 @@
 use super::num_elements;
+use crate::backend::{DType, TensorLike};
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
     with_checked_tensor_values,
 };
-use crate::{
-    GymnasiumError, Result,
-    backend::{DType, TensorLike},
-};
+use crate::{GymnasiumError, Result};
+use num_traits::ConstZero;
+use rand::distr::uniform::SampleUniform;
+use rand::distr::{Distribution, Uniform};
+use rand::rngs::StdRng;
 use std::any::Any;
+use std::fmt::{Debug, Formatter};
 
 #[derive(Clone)]
 pub struct BoxSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform,
+    <V as SampleUniform>::Sampler: Clone,
 {
     shape: Vec<usize>,
     /// Element count of `shape`, computed once at construction. `shape` is
@@ -26,8 +29,8 @@ where
 
 impl<V> BoxSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd,
+    <V as SampleUniform>::Sampler: Clone,
 {
     /// Value-only membership test shared by [`Space::check`] and
     /// [`Space::check_batched_values`]: the caller has already proven the shape and
@@ -72,8 +75,8 @@ where
 impl<T, V> Space<V, T> for BoxSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     fn shape(&self) -> &[usize] {
         &self.shape
@@ -162,10 +165,10 @@ fn infinite_float_pair<V: DType>() -> Option<(V, V)> {
 impl<T, V> SpaceSampleUniform<V, T> for BoxSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
-    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
+    fn sample(&self, rng: &mut StdRng) -> Result<T> {
         let num_elements = self.num_elements;
         match &self.dist {
             BoxDistribution::Identical(sampler) => {
@@ -177,9 +180,7 @@ where
                     }
                     BoundSampler::Uniform(dist) => {
                         let mut data = try_reserve_space(num_elements, "a Box space sample")?;
-                        data.extend(
-                            (0..num_elements).map(|_| rand::distr::Distribution::sample(dist, rng)),
-                        );
+                        data.extend((0..num_elements).map(|_| Distribution::sample(dist, rng)));
                         data
                     }
                     BoundSampler::Unsampleable(err) => {
@@ -195,7 +196,7 @@ where
                 for sampler in samplers {
                     let value = match sampler {
                         BoundSampler::Singleton(value) => value.clone(),
-                        BoundSampler::Uniform(dist) => rand::distr::Distribution::sample(dist, rng),
+                        BoundSampler::Uniform(dist) => Distribution::sample(dist, rng),
                         BoundSampler::Unsampleable(err) => {
                             return Err(GymnasiumError::SpaceError(format!(
                                 "Box space cannot be sampled: {err}"
@@ -212,8 +213,8 @@ where
 
 impl<V> BoxSpace<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug + Copy,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + Debug + Copy,
+    <V as SampleUniform>::Sampler: Clone,
 {
     /// Create a Box space from validated bounds.
     ///
@@ -317,8 +318,8 @@ where
 /// stay byte-identical.
 fn make_bound_sampler<V>(low: V, high: V) -> BoundSampler<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     if has_non_finite_float_bound(&low, &high) {
         return BoundSampler::Unsampleable(format!("bounds {low:?}..{high:?} are not finite"));
@@ -329,12 +330,12 @@ where
     }
 
     let uniform = if is_primitive_integer_value(&low) {
-        rand::distr::Uniform::new_inclusive(low, high)
+        Uniform::new_inclusive(low, high)
     } else {
         // Preserve the earlier half-open stream for floats and every
         // externally implementable `SampleUniform` dtype. Only the primitive
         // integer families have an unambiguous inclusive membership contract here.
-        rand::distr::Uniform::new(low, high)
+        Uniform::new(low, high)
     };
     match uniform {
         Ok(dist) => BoundSampler::Uniform(dist),
@@ -434,7 +435,7 @@ impl<V> BoxBounds<V> {
 
     fn validate(&self) -> Result<()>
     where
-        V: DType + std::fmt::Debug + PartialOrd,
+        V: DType + Debug + PartialOrd,
     {
         match self {
             Self::Identical((low, high)) => {
@@ -446,18 +447,14 @@ impl<V> BoxBounds<V> {
                 }
             }
             Self::Independent(bounds) => {
-                bounds
-                    .iter()
-                    .enumerate()
-                    .try_for_each(|(i, (low, high))| -> Result<()> {
-                        if low > high || has_nan_float_bound(low, high) {
-                            return Err(GymnasiumError::SpaceError(format!(
-                                "Box space must have valid bounds \
-                                    ({low:?} [low] > {high:?} [high] or NaN @ index {i})",
-                            )));
-                        }
-                        Ok(())
-                    })?;
+                for (i, (low, high)) in bounds.iter().enumerate() {
+                    if low > high || has_nan_float_bound(low, high) {
+                        return Err(GymnasiumError::SpaceError(format!(
+                            "Box space must have valid bounds \
+                                ({low:?} [low] > {high:?} [high] or NaN @ index {i})",
+                        )));
+                    }
+                }
             }
         }
 
@@ -468,8 +465,8 @@ impl<V> BoxBounds<V> {
 #[derive(Clone)]
 enum BoxDistribution<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform,
+    <V as SampleUniform>::Sampler: Clone,
 {
     Identical(BoundSampler<V>),
     Independent(Vec<BoundSampler<V>>),
@@ -479,29 +476,25 @@ where
 #[derive(Clone)]
 enum BoundSampler<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform,
+    <V as SampleUniform>::Sampler: Clone,
 {
     /// `low == high`: the single member value, returned without consuming the RNG.
     Singleton(V),
     /// `low < high`: primitive integers draw over `[low, high]`; floats and
     /// external `SampleUniform` dtypes preserve the legacy `[low, high)` stream.
-    Uniform(rand::distr::Uniform<V>),
+    Uniform(Uniform<V>),
     /// Valid for membership but not uniformly sampleable (e.g. infinite float
     /// bounds); sampling reports this reason as a typed error.
     Unsampleable(String),
 }
 
-impl<V> std::fmt::Debug for BoxSpace<V>
+impl<V> Debug for BoxSpace<V>
 where
-    V: DType
-        + rand::distr::uniform::SampleUniform
-        + PartialOrd
-        + num_traits::ConstZero
-        + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + ConstZero + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "BoxSpace {{ shape: {:?}, bounds: {:?} dtype: {} }}",
@@ -590,8 +583,10 @@ mod tests {
         let value = F32Tensor::from_shape_vec(ndarray::IxDyn(&[2]), vec![-1e38, 1e38])
             .expect("valid tensor");
         assert!(wide.contains(&value), "membership still holds");
-        SpaceSampleUniform::<f32, F32Tensor>::sample_seeded(&wide, 0)
-            .expect_err("a span that overflows f32 cannot be sampled uniformly");
+        drop(
+            SpaceSampleUniform::<f32, F32Tensor>::sample_seeded(&wide, 0)
+                .expect_err("a span that overflows f32 cannot be sampled uniformly"),
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ use gymnasium_envs::{
     NativeEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig, PusherConfig, PusherEnv,
     PusherParams, PusherState, TaxiConfig, TaxiEnv, TaxiState, VectorizationMode,
 };
+use ndarray::{Array, IxDyn};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 const NEW_IDS: [&str; 10] = [
@@ -50,8 +51,12 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
             NativeSpaceSchema::Discrete { start, n, .. } => {
                 let a = left.as_mut().expect("discrete catalog construction");
                 let b = right.as_mut().expect("discrete twin construction");
-                let reset_a = a.reset_with(ResetOptions::new().with_seed(seed)).unwrap();
-                let reset_b = b.reset_with(ResetOptions::new().with_seed(seed)).unwrap();
+                let reset_a = a
+                    .reset_with(ResetOptions::new().with_seed(seed))
+                    .expect("seeded reset succeeds");
+                let reset_b = b
+                    .reset_with(ResetOptions::new().with_seed(seed))
+                    .expect("seeded reset succeeds");
                 assert_eq!(reset_a.observation, reset_b.observation, "{id} reset twin");
                 assert!(
                     a.observation_space().contains(&reset_a.observation),
@@ -61,10 +66,12 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
                 let mut observation_b = reset_b.observation;
 
                 for index in 0..12 {
-                    let action = a.discrete_action(start + index % n).unwrap();
+                    let action = a
+                        .discrete_action(start + index % n)
+                        .expect("discrete_action succeeds");
                     assert!(a.action_space().contains(&action), "{id} action space");
-                    let step_a = a.step(action.clone()).unwrap();
-                    let step_b = b.step(action).unwrap();
+                    let step_a = a.step(action.clone()).expect("step succeeds");
+                    let step_b = b.step(action).expect("step succeeds");
                     assert_eq!(
                         step_a.observation, step_b.observation,
                         "{id} observation twin"
@@ -100,20 +107,23 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
                 let b = right_continuous
                     .as_mut()
                     .expect("continuous twin construction");
-                let reset_a = a.reset_with(ResetOptions::new().with_seed(seed)).unwrap();
-                let reset_b = b.reset_with(ResetOptions::new().with_seed(seed)).unwrap();
+                let reset_a = a
+                    .reset_with(ResetOptions::new().with_seed(seed))
+                    .expect("seeded reset succeeds");
+                let reset_b = b
+                    .reset_with(ResetOptions::new().with_seed(seed))
+                    .expect("seeded reset succeeds");
                 assert_eq!(reset_a.observation, reset_b.observation, "{id} reset twin");
                 assert!(
                     a.observation_space().contains(&reset_a.observation),
                     "{id} reset space"
                 );
-                let action = ndarray::Array::zeros(ndarray::IxDyn(shape));
-                let action: ContinuousAction = action;
+                let action: ContinuousAction = Array::zeros(IxDyn(shape));
                 assert!(a.action_space().contains(&action), "{id} action space");
 
                 for _ in 0..12 {
-                    let step_a = a.step(action.clone()).unwrap();
-                    let step_b = b.step(action.clone()).unwrap();
+                    let step_a = a.step(action.clone()).expect("step succeeds");
+                    let step_b = b.step(action.clone()).expect("step succeeds");
                     assert_eq!(
                         step_a.observation, step_b.observation,
                         "{id} observation twin"
@@ -157,7 +167,7 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
 
 #[wasm_bindgen_test]
 fn asynchronous_vectors_are_refused_on_wasm32() {
-    let catalog = NativeEnvCatalog::new().unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
     for id in ["rs/toy_text/frozen_lake", "rs/physics/lander_continuous"] {
         let cfg =
             NativeVectorEnvConfig::new(id, 2).with_vectorization_mode(VectorizationMode::Async);
@@ -184,18 +194,23 @@ fn deterministic_toy_and_swing_up_terminal_paths_report_expected_results() {
         initial_state: Some(FrozenLakeState::new(14)),
         ..FrozenLakeConfig::default()
     })
-    .unwrap();
-    lake.reset().unwrap();
-    let goal = lake.step(FrozenLakeEnv::action(2).unwrap()).unwrap();
+    .expect("environment construction succeeds");
+    lake.reset().expect("reset succeeds");
+    let goal = lake
+        .step(FrozenLakeEnv::action(2).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(goal.terminated);
     assert!(!goal.truncated);
     assert_eq!(goal.reward, 1.0);
     assert_eq!(lake.state(), Some(FrozenLakeState::new(15)));
 
     let mut taxi =
-        TaxiEnv::new(TaxiConfig::default().with_initial_state(TaxiState::new(4, 3, 4, 3))).unwrap();
-    taxi.reset().unwrap();
-    let delivered = taxi.step(TaxiEnv::action(5).unwrap()).unwrap();
+        TaxiEnv::new(TaxiConfig::default().with_initial_state(TaxiState::new(4, 3, 4, 3)))
+            .expect("environment construction succeeds");
+    taxi.reset().expect("reset succeeds");
+    let delivered = taxi
+        .step(TaxiEnv::action(5).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(delivered.terminated);
     assert!(!delivered.truncated);
     assert_eq!(delivered.reward, 20.0);
@@ -204,11 +219,11 @@ fn deterministic_toy_and_swing_up_terminal_paths_report_expected_results() {
     let start = CartPoleSwingUpState::new(2.39, 10.0, 0.0, 0.0);
     let mut swing =
         CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_initial_state(start))
-            .unwrap();
-    swing.reset().unwrap();
+            .expect("environment construction with initial state succeeds");
+    swing.reset().expect("reset succeeds");
     let terminal = swing
-        .step(CartPoleSwingUpEnv::action(1.0).unwrap())
-        .unwrap();
+        .step(CartPoleSwingUpEnv::action(1.0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(terminal.terminated);
     assert!(!terminal.truncated);
     assert!(terminal.observation[0] > 2.4);
@@ -218,18 +233,20 @@ fn deterministic_toy_and_swing_up_terminal_paths_report_expected_results() {
 fn lander_touchdown_threshold_and_hard_impact_match_both_action_families() {
     for (speed, expected_reason, success) in [(2.0, "landed", true), (2.0001, "impact", false)] {
         let initial = LanderState::new(0.0, 0.0, 0.0, -speed, 0.0, 0.0);
-        let mut discrete =
-            LanderEnv::new(LanderConfig::default().with_initial_state(initial)).unwrap();
+        let mut discrete = LanderEnv::new(LanderConfig::default().with_initial_state(initial))
+            .expect("environment construction with initial state succeeds");
         let mut continuous =
             LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(initial))
-                .unwrap();
-        discrete.reset().unwrap();
-        continuous.reset().unwrap();
+                .expect("environment construction with initial state succeeds");
+        discrete.reset().expect("reset succeeds");
+        continuous.reset().expect("reset succeeds");
 
-        let mut discrete_step = discrete.step(LanderEnv::action(0).unwrap()).unwrap();
+        let mut discrete_step = discrete
+            .step(LanderEnv::action(0).expect("action succeeds"))
+            .expect("step succeeds");
         let mut continuous_step = continuous
-            .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-            .unwrap();
+            .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+            .expect("step succeeds");
         if !success {
             assert!(discrete_step.terminated, "discrete speed {speed}");
             assert!(continuous_step.terminated, "continuous speed {speed}");
@@ -248,12 +265,14 @@ fn lander_touchdown_threshold_and_hard_impact_match_both_action_families() {
         if success {
             for _ in 0..3 {
                 if !discrete_step.terminated {
-                    discrete_step = discrete.step(LanderEnv::action(0).unwrap()).unwrap();
+                    discrete_step = discrete
+                        .step(LanderEnv::action(0).expect("action succeeds"))
+                        .expect("step succeeds");
                 }
                 if !continuous_step.terminated {
                     continuous_step = continuous
-                        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-                        .unwrap();
+                        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+                        .expect("step succeeds");
                 }
             }
             assert!(
@@ -283,17 +302,19 @@ fn lander_touchdown_threshold_and_hard_impact_match_both_action_families() {
     }
 
     let hard_impact = LanderState::new(0.0, 0.1, 0.0, -10.0, 0.0, 0.0);
-    let mut discrete =
-        LanderEnv::new(LanderConfig::default().with_initial_state(hard_impact)).unwrap();
+    let mut discrete = LanderEnv::new(LanderConfig::default().with_initial_state(hard_impact))
+        .expect("environment construction with initial state succeeds");
     let mut continuous =
         LanderContinuousEnv::new(LanderContinuousConfig::default().with_initial_state(hard_impact))
-            .unwrap();
-    discrete.reset().unwrap();
-    continuous.reset().unwrap();
-    let discrete_step = discrete.step(LanderEnv::action(0).unwrap()).unwrap();
+            .expect("environment construction with initial state succeeds");
+    discrete.reset().expect("reset succeeds");
+    continuous.reset().expect("reset succeeds");
+    let discrete_step = discrete
+        .step(LanderEnv::action(0).expect("action succeeds"))
+        .expect("step succeeds");
     let continuous_step = continuous
-        .step(LanderContinuousEnv::action(0.0, 0.0).unwrap())
-        .unwrap();
+        .step(LanderContinuousEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     for info in [&discrete_step.info, &continuous_step.info] {
         assert_eq!(
             info.get("termination_reason"),
@@ -322,13 +343,15 @@ fn run_pusher_wall_fixture(
         initial_state: Some(initial_state),
         ..PusherConfig::default()
     })
-    .unwrap();
-    env.reset().unwrap();
+    .expect("environment construction succeeds");
+    env.reset().expect("reset succeeds");
     let mut actual_decisions = 0;
 
     for (index, &(x, y)) in actions.iter().cycle().take(expected_decisions).enumerate() {
-        let step = env.step(PusherEnv::action(x, y).unwrap()).unwrap();
-        let state = env.state().unwrap();
+        let step = env
+            .step(PusherEnv::action(x, y).expect("action succeeds"))
+            .expect("step succeeds");
+        let state = env.state().expect("state succeeds");
         assert!(
             step.reward.is_finite() && step.observation.iter().all(|value| value.is_finite()),
             "{label} decision {index}: non-finite reward or observation"
@@ -367,14 +390,19 @@ fn pusher_force_coast_wall_corners_and_goal_work_on_native_cpu() {
         initial_state: Some(initial),
         ..PusherConfig::default()
     })
-    .unwrap();
-    env.reset().unwrap();
-    env.step(PusherEnv::action(1.0, 0.0).unwrap()).unwrap();
-    let pulse = env.state().unwrap();
+    .expect("environment construction succeeds");
+    env.reset().expect("reset succeeds");
+    env.step(PusherEnv::action(1.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
+    let pulse = env.state().expect("state succeeds");
     let expected_velocity = params.thrust / params.pusher_mass * 0.02;
     assert!((pulse.pusher_vx - expected_velocity).abs() <= 1.0e-12);
-    env.step(PusherEnv::action(0.0, 0.0).unwrap()).unwrap();
-    assert_eq!(env.state().unwrap().pusher_vx, pulse.pusher_vx);
+    env.step(PusherEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
+    assert_eq!(
+        env.state().expect("state succeeds").pusher_vx,
+        pulse.pusher_vx
+    );
 
     let corner_start = pusher_state([-4.5, -4.5, -2.0, -2.0, -3.35, -3.35, -2.0, -2.0, 4.5, 4.5]);
     let corner_actions = [
@@ -417,9 +445,11 @@ fn pusher_force_coast_wall_corners_and_goal_work_on_native_cpu() {
     let mut goal = PusherEnv::new(PusherConfig::default().with_initial_state(pusher_state([
         -2.0, 2.0, 0.0, 0.0, 0.46, 0.0, -2.0, 0.0, 0.0, 0.0,
     ])))
-    .unwrap();
-    goal.reset().unwrap();
-    let success = goal.step(PusherEnv::action(0.0, 0.0).unwrap()).unwrap();
+    .expect("environment construction with initial state succeeds");
+    goal.reset().expect("reset succeeds");
+    let success = goal
+        .step(PusherEnv::action(0.0, 0.0).expect("action succeeds"))
+        .expect("step succeeds");
     assert!(success.terminated);
     assert!(!success.truncated);
     assert_eq!(success.info.get("is_success"), Some(&InfoValue::Bool(true)));

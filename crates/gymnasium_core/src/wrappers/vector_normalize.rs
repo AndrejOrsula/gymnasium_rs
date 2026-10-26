@@ -7,16 +7,17 @@ use num_traits::Float;
 
 // Named by the docs and, through `use super::*`, by the unit tests.
 #[cfg(any(doc, all(test, feature = "ndarray")))]
-use crate::{GymnasiumError, backend::TensorLike, space::Space};
-use crate::{
-    Result,
-    env::{VectorEnv, VectorResetReturn},
-    wrappers::{
-        normalize::NormalizeObservationState,
-        normalize_shared::{Layout, ObservationNormalizer, Pass, unbounded},
-        vector::VectorWrapper,
-    },
-};
+use crate::GymnasiumError;
+use crate::Result;
+#[cfg(any(doc, all(test, feature = "ndarray")))]
+use crate::backend::TensorLike;
+use crate::env::{VectorEnv, VectorResetReturn};
+#[cfg(any(doc, all(test, feature = "ndarray")))]
+use crate::space::Space;
+use crate::wrappers::normalize::NormalizeObservationState;
+use crate::wrappers::normalize_shared;
+use crate::wrappers::normalize_shared::{Layout, ObservationNormalizer, Pass};
+use crate::wrappers::vector::VectorWrapper;
 
 /// A [`VectorWrapper`] that rescales batched observations to (approximately) zero mean and unit
 /// variance with **one** per-dimension running mean/variance estimator shared across *all*
@@ -271,7 +272,7 @@ where
     where
         V::ObservationSpace: Clone,
     {
-        unbounded(space)
+        normalize_shared::unbounded(space)
     }
 
     /// Batched counterpart of the [`VectorWrapper::observation_space`] override above.
@@ -283,7 +284,7 @@ where
     where
         V::BatchedObservationSpace: Clone,
     {
-        unbounded(space)
+        normalize_shared::unbounded(space)
     }
 }
 
@@ -572,9 +573,14 @@ mod tests {
         for (step, values) in inputs.into_iter().enumerate() {
             if step == 1 {
                 let state_before = interrupted.state();
-                interrupted
-                    .wrap_batched_observation(&env, &mut batch(2, vec![5.0, 1.0, f32::NAN, 2.0]))
-                    .expect_err("a non-finite batch must be rejected");
+                drop(
+                    interrupted
+                        .wrap_batched_observation(
+                            &env,
+                            &mut batch(2, vec![5.0, 1.0, f32::NAN, 2.0]),
+                        )
+                        .expect_err("a non-finite batch must be rejected"),
+                );
                 interrupted
                     .wrap_final_observations(
                         &env,
@@ -803,7 +809,9 @@ mod tests {
                     };
                     for values in [vec![], vec![1.0, 2.0]] {
                         let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
-                        wrapper.set_state(state.clone()).unwrap();
+                        wrapper
+                            .set_state(state.clone())
+                            .expect("two-dimensional observation state is valid");
                         wrapper.set_update_running_mean(update);
                         let mut observations = batch(2, values.clone());
                         let before = observations.clone();
@@ -812,7 +820,8 @@ mod tests {
                         } else {
                             wrapper.wrap_batched_observation(&env, &mut observations)
                         };
-                        let error = result.unwrap_err();
+                        let error =
+                            result.expect_err("short row must fail dimensionality validation");
                         assert!(error.to_string().contains("dimensionality"), "{error}");
                         assert_eq!(wrapper.state(), state);
                         assert_eq!(observations, before);
@@ -821,7 +830,9 @@ mod tests {
                         let mut wrapper = VectorNormalizeObservation::<
                             ProbeVectorEnv<RejectingReplacementTensor>,
                         >::new();
-                        wrapper.set_state(state.clone()).unwrap();
+                        wrapper
+                            .set_state(state.clone())
+                            .expect("two-dimensional observation state is valid");
                         wrapper.set_update_running_mean(update);
                         let mut observations = RejectingReplacementTensor {
                             shape: vec![2, values.len() / 2],
@@ -832,7 +843,8 @@ mod tests {
                         } else {
                             wrapper.wrap_batched_observation(&env, &mut observations)
                         };
-                        let error = result.unwrap_err();
+                        let error =
+                            result.expect_err("short row must fail dimensionality validation");
                         assert!(error.to_string().contains("dimensionality"), "{error}");
                         assert_eq!(wrapper.state(), state);
                         assert_eq!(observations.values, values);
@@ -851,14 +863,14 @@ mod tests {
             let before = wrapper.state();
             wrapper
                 .wrap_batched_observation(&env, &mut batch(2, vec![]))
-                .unwrap();
+                .expect("empty batched observations are accepted");
             wrapper
                 .wrap_final_observations(&env, &mut batch(2, vec![]), &[true, false])
-                .unwrap();
+                .expect("empty final observations are accepted");
             assert_eq!(wrapper.state(), before);
             wrapper
                 .wrap_batched_observation(&env, &mut batch(2, vec![1.0, 2.0, 3.0, 4.0]))
-                .unwrap();
+                .expect("matching rows normalize successfully");
             assert_eq!(wrapper.count(), if update { 2 } else { 0 });
         }
 
@@ -870,7 +882,9 @@ mod tests {
             m2: vec![0.0; 2],
             count: 0,
         };
-        wrapper.set_state(state.clone()).unwrap();
+        wrapper
+            .set_state(state.clone())
+            .expect("zero-count two-dimensional observation state is valid");
         wrapper.set_update_running_mean(false);
         let values = vec![1.0, 2.0, 3.0, 4.0];
         let mut observations = RejectingReplacementTensor {
@@ -879,10 +893,10 @@ mod tests {
         };
         wrapper
             .wrap_batched_observation(&env, &mut observations)
-            .unwrap();
+            .expect("matching batch passes through frozen zero-count state");
         wrapper
             .wrap_final_observations(&env, &mut observations, &[true, false])
-            .unwrap();
+            .expect("matching final observations pass through frozen zero-count state");
         assert_eq!(observations.values, values);
         assert_eq!(wrapper.state(), state);
     }

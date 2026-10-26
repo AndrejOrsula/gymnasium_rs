@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::ParamSchema;
-use crate::{GymnasiumError, Result, env::InfoValue};
+use crate::env::InfoValue;
+use crate::{GymnasiumError, Result};
 
 /// A typed environment parameter set.
 ///
@@ -13,12 +14,15 @@ use crate::{GymnasiumError, Result, env::InfoValue};
 /// `reset_low < reset_high`, which no per-field domain can express.
 pub trait EnvParams: Clone + Sized {
     /// The declared schema; identical for every instance of this type.
+    #[must_use]
     fn schema() -> ParamSchema;
 
     /// The Gymnasium-parity defaults.
+    #[must_use]
     fn defaults() -> Self;
 
     /// This instance as a flat `f64` vector in schema order.
+    #[must_use]
     fn to_values(&self) -> Vec<f64>;
 
     /// Rebuild from a flat `f64` vector in schema order.
@@ -52,6 +56,7 @@ pub trait EnvParams: Clone + Sized {
     /// parameter schema alone, which is right for an environment whose initial state is not
     /// worth designing; an environment that publishes initial-state fields names them with the
     /// [`INIT_PREFIX`](super::INIT_PREFIX) and lists them after the parameters.
+    #[must_use]
     fn level_schema() -> ParamSchema {
         Self::schema()
     }
@@ -75,6 +80,7 @@ pub trait EnvParams: Clone + Sized {
     /// Host parameters are `f64` for parity with the scalar environments, and this is the single
     /// narrowing point: a resident environment uploads exactly these values and nothing else
     /// converts on the way.
+    #[must_use]
     fn to_f32_values(&self) -> Vec<f32> {
         self.to_values()
             .into_iter()
@@ -83,6 +89,7 @@ pub trait EnvParams: Clone + Sized {
     }
 
     /// Whether every field equals its schema default.
+    #[must_use]
     fn is_default(&self) -> bool {
         let values = self.to_values();
         let fields = Self::schema().fields();
@@ -94,6 +101,7 @@ pub trait EnvParams: Clone + Sized {
     }
 
     /// This instance as a full map, one entry per field.
+    #[must_use]
     fn to_map(&self) -> BTreeMap<String, InfoValue> {
         Self::schema().values_to_map(&self.to_values())
     }
@@ -101,6 +109,7 @@ pub trait EnvParams: Clone + Sized {
     /// Only the entries that differ from the schema default.
     ///
     /// This is the reset-provenance form: an environment left at its defaults emits nothing.
+    #[must_use]
     fn to_non_default_map(&self) -> BTreeMap<String, InfoValue> {
         Self::schema().values_to_non_default_map(&self.to_values())
     }
@@ -125,6 +134,7 @@ pub trait EnvParams: Clone + Sized {
     }
 
     /// This instance as `name=value` text in schema order.
+    #[must_use]
     fn to_text(&self) -> String {
         Self::schema().values_to_text(&self.to_values())
     }
@@ -171,6 +181,7 @@ pub trait ParameterizedEnv {
     type Params: EnvParams;
 
     /// The environment's current parameters.
+    #[must_use]
     fn params(&self) -> &Self::Params;
 
     /// Validate without changing parameters, state, spaces, or randomness.
@@ -235,6 +246,7 @@ pub trait ParameterizedEnv {
     fn set_params(&mut self, params: Self::Params) -> Result<()>;
 
     /// The declared schema, available without an instance in hand.
+    #[must_use]
     fn params_schema() -> ParamSchema
     where
         Self: Sized,
@@ -243,6 +255,7 @@ pub trait ParameterizedEnv {
     }
 
     /// The current parameters as a full map.
+    #[must_use]
     fn params_map(&self) -> BTreeMap<String, InfoValue> {
         self.params().to_map()
     }
@@ -290,6 +303,7 @@ pub trait ParameterizedEnv {
     }
 
     /// The level schema this environment publishes.
+    #[must_use]
     fn level_schema() -> ParamSchema
     where
         Self: Sized,

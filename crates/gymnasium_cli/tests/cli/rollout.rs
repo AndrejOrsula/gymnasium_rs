@@ -120,7 +120,7 @@ fn rollout_writes_arrow_ipc_dataset() {
         "--seed",
         "4",
         "--arrow",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
     ]);
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
@@ -129,9 +129,9 @@ fn rollout_writes_arrow_ipc_dataset() {
         "stdout: {}",
         stdout(&output)
     );
-    let bytes = std::fs::read(&path).unwrap();
+    let bytes = std::fs::read(&path).expect("failed to read recorded dataset");
     assert!(bytes.starts_with(b"ARROW1"));
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -145,9 +145,13 @@ fn rollout_writes_both_recording_outputs_with_default_bounds() {
         "--steps",
         "1",
         "--record",
-        jsonl_path.to_str().unwrap(),
+        jsonl_path
+            .to_str()
+            .expect("temporary dataset path must be UTF-8"),
         "--arrow",
-        arrow_path.to_str().unwrap(),
+        arrow_path
+            .to_str()
+            .expect("temporary dataset path must be UTF-8"),
     ]);
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
@@ -158,28 +162,32 @@ fn rollout_writes_both_recording_outputs_with_default_bounds() {
     assert!(arrow_path.exists());
     assert!(
         std::fs::read_to_string(&jsonl_path)
-            .unwrap()
+            .expect("failed to read recorded dataset")
             .contains("\"type\":\"metadata\"")
     );
-    assert!(std::fs::read(&arrow_path).unwrap().starts_with(b"ARROW1"));
-    std::fs::remove_file(jsonl_path).unwrap();
-    std::fs::remove_file(arrow_path).unwrap();
+    assert!(
+        std::fs::read(&arrow_path)
+            .expect("failed to read recorded dataset")
+            .starts_with(b"ARROW1")
+    );
+    std::fs::remove_file(jsonl_path).expect("failed to remove temporary dataset");
+    std::fs::remove_file(arrow_path).expect("failed to remove temporary dataset");
 }
 
 #[test]
 #[cfg(feature = "arrow")]
 fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
     let path = temp_path("gymnasium-rollout-alias", "data");
-    std::fs::write(&path, b"existing destination").unwrap();
+    std::fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
     let output = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
         "1",
         "--record",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--arrow",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
     ]);
 
     assert!(!output.status.success(), "stdout: {}", stdout(&output));
@@ -189,29 +197,37 @@ fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
         diagnostic.contains("published paths: []"),
         "stderr: {diagnostic}"
     );
-    assert_eq!(std::fs::read(&path).unwrap(), b"existing destination");
-    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        std::fs::read(&path).expect("failed to read recorded dataset"),
+        b"existing destination"
+    );
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
 #[cfg(all(feature = "arrow", unix))]
 fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
     let path = temp_path("gymnasium-rollout-normalized-alias", "data");
-    std::fs::write(&path, b"existing destination").unwrap();
+    std::fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
     let alternate = path
         .parent()
-        .unwrap()
+        .expect("temporary destination must have a parent directory")
         .join(".")
-        .join(path.file_name().unwrap());
+        .join(
+            path.file_name()
+                .expect("temporary destination must have a file name"),
+        );
     let output = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
         "1",
         "--record",
-        path.to_str().unwrap(),
+        path.to_str().expect("temporary dataset path must be UTF-8"),
         "--arrow",
-        alternate.to_str().unwrap(),
+        alternate
+            .to_str()
+            .expect("temporary dataset path must be UTF-8"),
     ]);
 
     assert!(!output.status.success(), "stdout: {}", stdout(&output));
@@ -221,6 +237,9 @@ fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
         diagnostic.contains("published paths: []"),
         "stderr: {diagnostic}"
     );
-    assert_eq!(std::fs::read(&path).unwrap(), b"existing destination");
-    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        std::fs::read(&path).expect("failed to read recorded dataset"),
+        b"existing destination"
+    );
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }

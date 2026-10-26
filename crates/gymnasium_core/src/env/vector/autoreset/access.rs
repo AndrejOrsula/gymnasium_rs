@@ -1,8 +1,9 @@
 //! Observing and mutable doors: worker borrows, the aggregate disposition, cached-space refresh,
 //! and the autoreset bookkeeping a caller can inspect.
 
+use super::super::validation;
+use super::SyncVectorEnv;
 use super::construction::WorkerSpaces;
-use super::{SyncVectorEnv, vector_operation_error};
 use crate::env::Env;
 use crate::{GymnasiumError, MutationDisposition, Result, VectorOperation};
 
@@ -34,7 +35,7 @@ where
 
     fn ensure_mutable_access_allowed(&self) -> Result<()> {
         if self.close_started {
-            Err(vector_operation_error(
+            Err(validation::vector_operation_error(
                 VectorOperation::Reset,
                 None,
                 Vec::new(),
@@ -107,7 +108,7 @@ where
         self.poisoned = true;
         let result = mutate(&mut self.envs);
         self.refresh_spaces_inner().map_err(|source| {
-            vector_operation_error(
+            validation::vector_operation_error(
                 VectorOperation::Reset,
                 None,
                 Vec::new(),
@@ -140,7 +141,7 @@ where
         self.ensure_mutable_access_allowed()?;
         self.poisoned = true;
         self.refresh_spaces_inner().map_err(|source| {
-            vector_operation_error(
+            validation::vector_operation_error(
                 VectorOperation::Reset,
                 None,
                 Vec::new(),

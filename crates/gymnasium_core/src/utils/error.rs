@@ -150,6 +150,7 @@ pub enum PythonSpaceKind {
 
 impl PythonSpaceKind {
     /// Return Gymnasium's canonical class name for this space family.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Box => "Box",
@@ -283,6 +284,7 @@ impl std::fmt::Display for DatasetLimit {
 }
 
 /// Error type for `gymnasium` operations.
+#[must_use]
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum GymnasiumError {
@@ -430,7 +432,6 @@ impl GymnasiumError {
     ///
     /// This builds [`GymnasiumError::EnvironmentOperationError`]; every crate that classifies a
     /// scalar operation failure uses it so the boxing of `source` has one owner.
-    #[must_use]
     pub fn environment_operation(
         operation: EnvironmentOperation,
         disposition: MutationDisposition,
@@ -446,7 +447,6 @@ impl GymnasiumError {
     /// Wrap `source` as a failed scalar environment `operation` after which nothing is known
     /// about the provider's state: [`Self::environment_operation`] with
     /// [`MutationDisposition::ProviderUnknown`].
-    #[must_use]
     pub fn provider_unknown(operation: EnvironmentOperation, source: Self) -> Self {
         Self::environment_operation(operation, MutationDisposition::ProviderUnknown, source)
     }

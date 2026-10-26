@@ -31,33 +31,33 @@
 //! with a length guard) so the cubecl-cpu thread count stays bounded regardless
 //! of `num_envs` and the kernel stays valid on capped-block GPU backends.
 
-mod host_vector;
+mod cart_pole_cube_vector_env;
+mod cart_pole_physics;
 mod kernels;
-mod physics;
 #[cfg(all(test, any(feature = "cubecl-cpu", feature = "cubecl-wgpu")))]
 mod render_tests;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
-mod resident;
+mod resident_cart_pole;
 
-pub use host_vector::CartPoleCubeVectorEnv;
+pub use cart_pole_cube_vector_env::CartPoleCubeVectorEnv;
 #[cfg(feature = "cubecl-cpu")]
-pub use host_vector::{CpuHostCartPoleVectorEnv, CubeCartPoleVectorEnv};
+pub use cart_pole_cube_vector_env::{CpuHostCartPoleVectorEnv, CubeCartPoleVectorEnv};
 #[cfg(feature = "cubecl-wgpu")]
 #[expect(
     deprecated,
     reason = "the deprecated host aliases stay exported for compatibility"
 )]
-pub use host_vector::{WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv};
+pub use cart_pole_cube_vector_env::{WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv};
 #[cfg(feature = "cubecl-cpu")]
-pub use physics::CpuPhysics;
+pub use cart_pole_physics::CpuPhysics;
 #[cfg(feature = "cubecl-wgpu")]
-pub use physics::WgpuPhysics;
-pub use physics::{CartPolePhysics, CartPolePhysicsOutput};
+pub use cart_pole_physics::WgpuPhysics;
+pub use cart_pole_physics::{CartPolePhysics, CartPolePhysicsOutput};
 #[cfg(feature = "cubecl-cpu")]
-pub use resident::CpuResidentCartPole;
+pub use resident_cart_pole::CpuResidentCartPole;
 #[cfg(feature = "cubecl-wgpu")]
-pub use resident::WgpuResidentCartPole;
-pub use resident::{ResidentCartPole, ResidentRollout};
+pub use resident_cart_pole::WgpuResidentCartPole;
+pub use resident_cart_pole::{ResidentCartPole, ResidentRollout};
 
 /// The per-transition device signals from the resident CartPole's
 /// [`ResidentPixelEnv::step_device`](super::resident::ResidentPixelEnv::step_device) — moved to

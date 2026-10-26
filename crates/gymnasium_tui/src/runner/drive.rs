@@ -2,34 +2,28 @@
 //! pacing) and the run entries/finishers that order setup → loop → restore →
 //! app close so the primary error always outranks cleanup errors.
 
-use std::{
-    io::{self, BufWriter, IsTerminal, Write},
-    panic::{self, AssertUnwindSafe},
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::any::Any;
+use std::io::{self, BufWriter, IsTerminal, Write};
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use ratatui::{
-    Terminal,
-    backend::Backend,
-    crossterm::event::{self, Event},
-};
+use ratatui::Terminal;
+use ratatui::backend::Backend;
+use ratatui::crossterm::event::{self, Event};
 #[cfg(feature = "graphics")]
 use ratatui_image::picker::Picker;
 
+use crate::Pacer;
 #[cfg(feature = "graphics")]
 use crate::graphics::GraphicsSession;
-use crate::{Pacer, event::lock_recover};
 
-use super::{
-    RunnerConfig, RunnerError, RunnerState, TerminalApp, action_for_event, apply_action,
-    render::draw_terminal,
-    session::{
-        FailureInjection, FailureStage, OutputTarget, RealTerminalOps, SESSION_LOCK, TerminalOps,
-        TerminalSession, install_panic_hook, install_termination_signal_handler, setup_terminal,
-        validate_terminal_matrix,
-    },
+use super::session::{
+    FailureInjection, FailureStage, OutputTarget, RealTerminalOps, SESSION_LOCK, TerminalOps,
+    TerminalSession,
 };
+use super::{RunnerConfig, RunnerError, RunnerState, TerminalApp};
+use super::{input, render, session};
 
 pub(super) trait Clock {
     fn now(&self) -> Instant;
@@ -57,7 +51,7 @@ where
 {
     let config = config.normalized();
     let mut state = RunnerState::new(app.tile_count(), config.focus);
-    draw_terminal(terminal, app, &state)?;
+    render::draw_terminal(terminal, app, &state)?;
     failure.fail(FailureStage::AfterFirstDraw)?;
     failure.panic_if_requested(FailureStage::PanicAfterFirstDraw);
 
@@ -87,14 +81,14 @@ where
                     .read()
                     .map_err(|error| format!("terminal input read: {error}"))?;
                 processed += 1;
-                if !quit_requested && let Some(action) = action_for_event(event) {
-                    let effect = apply_action(app, &mut state, action)
+                if !quit_requested && let Some(action) = input::action_for_event(event) {
+                    let effect = input::apply_action(app, &mut state, action)
                         .map_err(|error| format!("application action: {error}"))?;
                     if effect.should_reschedule() {
                         reanchor_pacer(&mut pacer, &mut pending_deadline, app, &state, clock.now());
                     }
                     if effect.should_step() {
-                        draw_terminal(terminal, app, &state)?;
+                        render::draw_terminal(terminal, app, &state)?;
                         redraw = false;
                     } else if effect.should_redraw() {
                         redraw = true;
@@ -137,7 +131,7 @@ where
         }
 
         if redraw {
-            draw_terminal(terminal, app, &state)?;
+            render::draw_terminal(terminal, app, &state)?;
         }
     }
 }
@@ -359,15 +353,15 @@ where
         }
     };
     if let Err(error) =
-        validate_terminal_matrix(stdin_is_terminal, output_is_terminal, target.as_str())
+        session::validate_terminal_matrix(stdin_is_terminal, output_is_terminal, target.as_str())
     {
         tracing::warn!(error = %error, "terminal contract validation failed");
         return finish_before_session(app, error.primary);
     }
 
-    let _session_guard = lock_recover(&SESSION_LOCK);
-    install_panic_hook();
-    if let Err(primary) = install_termination_signal_handler() {
+    let _session_guard = crate::event::lock_recover(&SESSION_LOCK);
+    session::install_panic_hook();
+    if let Err(primary) = session::install_termination_signal_handler() {
         tracing::warn!(error = %primary, "terminal termination signal handling setup failed");
         return finish_before_session(app, primary);
     }
@@ -380,7 +374,7 @@ where
         }
     };
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut terminal = setup_terminal(writer, &session.state, failure)?;
+        let mut terminal = session::setup_terminal(writer, &session.state, failure)?;
         // ratatui-image requires stdio detection after alternate-screen setup
         // and before the first draw or terminal-event read.
         #[cfg(feature = "graphics")]
@@ -440,7 +434,7 @@ fn record_terminal_result(result: &Result<(), RunnerError>) {
 fn resume_original_panic_after_close<A: TerminalApp>(
     app: &mut A,
     cleanup: Vec<String>,
-    payload: Box<dyn std::any::Any + Send>,
+    payload: Box<dyn Any + Send>,
 ) -> ! {
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = finish_after_restore(app, None, cleanup);
@@ -480,28 +474,28 @@ fn finish_result(primary: Option<String>, cleanup: Vec<String>) -> Result<(), Ru
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fmt, sync::Mutex};
+    use std::collections::BTreeMap;
+    use std::fmt;
+    use std::sync::Mutex;
 
     use ratatui::backend::TestBackend;
 
-    use super::{
-        super::{
-            session::perform_setup,
-            test_support::{
-                FakeApp, FakeTerminalOps, ManualClock, RestoreAwareApp, ScriptedEvents, key,
-                restore_session, run_script, timed,
-            },
-        },
-        *,
+    use super::super::session::perform_setup;
+    use super::super::test_support;
+    use super::super::test_support::{
+        FakeApp, FakeTerminalOps, ManualClock, RestoreAwareApp, ScriptedEvents,
     };
+    use super::*;
 
     #[test]
     fn loop_draws_before_step_and_polls_before_reading() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events = ScriptedEvents::new(clock, [timed(0, key('q'))]);
+        let mut events =
+            ScriptedEvents::new(clock, [test_support::timed(0, test_support::key('q'))]);
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner loop completes successfully");
 
         assert_eq!(app.renders.get(), 1);
         assert_eq!(app.steps, 0);
@@ -513,9 +507,16 @@ mod tests {
     fn quit_drains_bounded_input_and_suppresses_later_actions() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events = ScriptedEvents::new(clock, [timed(10, key('q')), timed(10, key('+'))]);
+        let mut events = ScriptedEvents::new(
+            clock,
+            [
+                test_support::timed(10, test_support::key('q')),
+                test_support::timed(10, test_support::key('+')),
+            ],
+        );
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
 
         assert!(events.events.is_empty());
         assert_eq!(events.calls, ["poll", "read", "poll", "read", "poll"]);
@@ -533,10 +534,15 @@ mod tests {
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
         let mut events = ScriptedEvents::new(
             clock,
-            [timed(0, key(' ')), timed(0, key('q')), timed(0, key('.'))],
+            [
+                test_support::timed(0, test_support::key(' ')),
+                test_support::timed(0, test_support::key('q')),
+                test_support::timed(0, test_support::key('.')),
+            ],
         );
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
 
         assert!(events.events.is_empty());
         assert_eq!(
@@ -554,13 +560,20 @@ mod tests {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
         app.service_redraws = [false, true, false].into();
-        let mut events = ScriptedEvents::new(clock, [timed(0, key(' ')), timed(25, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock,
+            [
+                test_support::timed(0, test_support::key(' ')),
+                test_support::timed(25, test_support::key('q')),
+            ],
+        );
         let config = RunnerConfig {
             max_poll: Duration::from_millis(10),
             ..RunnerConfig::default()
         };
 
-        run_script(&mut app, &mut events, config).unwrap();
+        test_support::run_script(&mut app, &mut events, config)
+            .expect("scripted runner completes successfully");
 
         assert_eq!(
             app.service_times,
@@ -580,9 +593,16 @@ mod tests {
     fn service_runs_after_ready_input_and_before_a_due_step() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events = ScriptedEvents::new(clock, [timed(10, key('+')), timed(11, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock,
+            [
+                test_support::timed(10, test_support::key('+')),
+                test_support::timed(11, test_support::key('q')),
+            ],
+        );
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
 
         assert_eq!(app.calls, ["add", "service", "step", "service"]);
         assert_eq!(
@@ -599,10 +619,10 @@ mod tests {
         let mut events = ScriptedEvents::new(
             clock,
             [
-                timed(0, Event::FocusGained),
-                timed(0, Event::FocusGained),
-                timed(0, Event::FocusGained),
-                timed(1, key('q')),
+                test_support::timed(0, Event::FocusGained),
+                test_support::timed(0, Event::FocusGained),
+                test_support::timed(0, Event::FocusGained),
+                test_support::timed(1, test_support::key('q')),
             ],
         );
         let config = RunnerConfig {
@@ -610,7 +630,8 @@ mod tests {
             ..RunnerConfig::default()
         };
 
-        run_script(&mut app, &mut events, config).unwrap();
+        test_support::run_script(&mut app, &mut events, config)
+            .expect("scripted runner completes successfully");
 
         assert_eq!(app.services, 2);
         assert_eq!(app.calls, ["service", "service"]);
@@ -620,13 +641,15 @@ mod tests {
     fn service_redraw_false_does_not_add_a_draw() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::MAX);
-        let mut events = ScriptedEvents::new(clock, [timed(2, key('q'))]);
+        let mut events =
+            ScriptedEvents::new(clock, [test_support::timed(2, test_support::key('q'))]);
         let config = RunnerConfig {
             max_poll: Duration::from_millis(1),
             ..RunnerConfig::default()
         };
 
-        run_script(&mut app, &mut events, config).unwrap();
+        test_support::run_script(&mut app, &mut events, config)
+            .expect("scripted runner completes successfully");
 
         assert_eq!(app.services, 2);
         assert_eq!(app.renders.get(), 1);
@@ -636,10 +659,16 @@ mod tests {
     fn predeadline_input_does_not_advance_absolute_deadline() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events =
-            ScriptedEvents::new(clock, [timed(5, Event::FocusGained), timed(21, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock,
+            [
+                test_support::timed(5, Event::FocusGained),
+                test_support::timed(21, test_support::key('q')),
+            ],
+        );
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
 
         assert_eq!(
             app.step_times,
@@ -653,10 +682,15 @@ mod tests {
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
         let mut events = ScriptedEvents::new(
             clock,
-            [timed(0, key(' ')), timed(20, key('.')), timed(40, key('q'))],
+            [
+                test_support::timed(0, test_support::key(' ')),
+                test_support::timed(20, test_support::key('.')),
+                test_support::timed(40, test_support::key('q')),
+            ],
         );
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
 
         assert_eq!(app.step_times, [Duration::from_millis(20)]);
         assert_eq!(app.renders.get(), 3);
@@ -668,16 +702,27 @@ mod tests {
         let mut resumed = FakeApp::new(clock.clone(), Duration::from_millis(10));
         let mut resume_events = ScriptedEvents::new(
             clock,
-            [timed(5, key(' ')), timed(50, key(' ')), timed(61, key('q'))],
+            [
+                test_support::timed(5, test_support::key(' ')),
+                test_support::timed(50, test_support::key(' ')),
+                test_support::timed(61, test_support::key('q')),
+            ],
         );
-        run_script(&mut resumed, &mut resume_events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut resumed, &mut resume_events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
         assert_eq!(resumed.step_times, [Duration::from_millis(60)]);
 
         let clock = ManualClock::new();
         let mut faster = FakeApp::new(clock.clone(), Duration::from_millis(20));
-        let mut speed_events =
-            ScriptedEvents::new(clock, [timed(5, key(']')), timed(16, key('q'))]);
-        run_script(&mut faster, &mut speed_events, RunnerConfig::default()).unwrap();
+        let mut speed_events = ScriptedEvents::new(
+            clock,
+            [
+                test_support::timed(5, test_support::key(']')),
+                test_support::timed(16, test_support::key('q')),
+            ],
+        );
+        test_support::run_script(&mut faster, &mut speed_events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
         assert_eq!(faster.step_times, [Duration::from_millis(15)]);
     }
 
@@ -685,10 +730,16 @@ mod tests {
     fn resize_redraws_without_stepping() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events =
-            ScriptedEvents::new(clock, [timed(0, Event::Resize(90, 30)), timed(1, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock,
+            [
+                test_support::timed(0, Event::Resize(90, 30)),
+                test_support::timed(1, test_support::key('q')),
+            ],
+        );
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
 
         assert_eq!(app.renders.get(), 2);
         assert_eq!(app.steps, 0);
@@ -700,9 +751,9 @@ mod tests {
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
         let mut script = Vec::new();
         for _ in 0..100 {
-            script.push(timed(0, Event::FocusGained));
+            script.push(test_support::timed(0, Event::FocusGained));
         }
-        script.push(timed(100, key('q')));
+        script.push(test_support::timed(100, test_support::key('q')));
         let mut events = ScriptedEvents::new(clock, script);
         events.read_cost = Duration::from_millis(1);
         let config = RunnerConfig {
@@ -710,7 +761,8 @@ mod tests {
             ..RunnerConfig::default()
         };
 
-        run_script(&mut app, &mut events, config).unwrap();
+        test_support::run_script(&mut app, &mut events, config)
+            .expect("scripted runner completes successfully");
 
         assert_eq!(app.step_times.first(), Some(&Duration::from_millis(64)));
     }
@@ -721,9 +773,9 @@ mod tests {
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(40));
         let mut script = Vec::new();
         for _ in 0..100 {
-            script.push(timed(0, key(']')));
+            script.push(test_support::timed(0, test_support::key(']')));
         }
-        script.push(timed(100, key('q')));
+        script.push(test_support::timed(100, test_support::key('q')));
         let mut events = ScriptedEvents::new(clock, script);
         events.read_cost = Duration::from_millis(1);
         let config = RunnerConfig {
@@ -731,7 +783,8 @@ mod tests {
             ..RunnerConfig::default()
         };
 
-        run_script(&mut app, &mut events, config).unwrap();
+        test_support::run_script(&mut app, &mut events, config)
+            .expect("scripted runner completes successfully");
 
         assert_eq!(app.step_times, [Duration::from_millis(64)]);
     }
@@ -741,9 +794,11 @@ mod tests {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
         app.step_work = Duration::from_millis(15);
-        let mut events = ScriptedEvents::new(clock, [timed(51, key('q'))]);
+        let mut events =
+            ScriptedEvents::new(clock, [test_support::timed(51, test_support::key('q'))]);
 
-        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+        test_support::run_script(&mut app, &mut events, RunnerConfig::default())
+            .expect("scripted runner completes successfully");
 
         assert_eq!(
             app.step_times,
@@ -758,25 +813,27 @@ mod tests {
         let mut events = ScriptedEvents::new(clock, []);
         events.fail_poll = Some("poll broke".to_string());
         assert_eq!(
-            run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
+            test_support::run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
             "terminal input poll: poll broke"
         );
 
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events = ScriptedEvents::new(clock, [timed(0, key('q'))]);
+        let mut events =
+            ScriptedEvents::new(clock, [test_support::timed(0, test_support::key('q'))]);
         events.fail_read = Some("read broke".to_string());
         assert_eq!(
-            run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
+            test_support::run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
             "terminal input read: read broke"
         );
 
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
         app.fail_step = Some("step broke".to_string());
-        let mut events = ScriptedEvents::new(clock, [timed(11, key('q'))]);
+        let mut events =
+            ScriptedEvents::new(clock, [test_support::timed(11, test_support::key('q'))]);
         assert_eq!(
-            run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
+            test_support::run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
             "application step: step broke"
         );
     }
@@ -785,9 +842,12 @@ mod tests {
     fn post_draw_failure_and_panic_stages_fire_before_event_polling() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock.clone(),
+            [test_support::timed(0, test_support::key('q'))],
+        );
         let backend = TestBackend::new(80, 8);
-        let mut terminal = Terminal::new(backend).unwrap();
+        let mut terminal = Terminal::new(backend).expect("test terminal backend initializes");
         assert_eq!(
             run_loop(
                 &mut terminal,
@@ -807,9 +867,12 @@ mod tests {
 
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
-        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock.clone(),
+            [test_support::timed(0, test_support::key('q'))],
+        );
         let backend = TestBackend::new(80, 8);
-        let mut terminal = Terminal::new(backend).unwrap();
+        let mut terminal = Terminal::new(backend).expect("test terminal is created successfully");
         let caught = panic::catch_unwind(AssertUnwindSafe(|| {
             run_loop(
                 &mut terminal,
@@ -830,13 +893,18 @@ mod tests {
     #[test]
     fn post_draw_error_and_panic_restore_before_closing_application() {
         let ops = Arc::new(FakeTerminalOps::default());
-        let session = restore_session(OutputTarget::Stdout, &ops);
-        perform_setup(&session, FailureInjection::default()).unwrap();
+        let session = test_support::restore_session(OutputTarget::Stdout, &ops);
+        perform_setup(&session, FailureInjection::default())
+            .expect("test terminal session setup succeeds");
         ops.clear_calls();
         let clock = ManualClock::new();
-        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock.clone(),
+            [test_support::timed(0, test_support::key('q'))],
+        );
         let mut app = RestoreAwareApp::new(Arc::clone(&ops));
-        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 8)).expect("test terminal is created successfully");
 
         let primary = run_loop(
             &mut terminal,
@@ -859,13 +927,18 @@ mod tests {
         assert_eq!(app.closes, 1);
 
         let ops = Arc::new(FakeTerminalOps::default());
-        let session = restore_session(OutputTarget::Stdout, &ops);
-        perform_setup(&session, FailureInjection::default()).unwrap();
+        let session = test_support::restore_session(OutputTarget::Stdout, &ops);
+        perform_setup(&session, FailureInjection::default())
+            .expect("test terminal setup completes successfully");
         ops.clear_calls();
         let clock = ManualClock::new();
-        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let mut events = ScriptedEvents::new(
+            clock.clone(),
+            [test_support::timed(0, test_support::key('q'))],
+        );
         let mut app = RestoreAwareApp::new(Arc::clone(&ops));
-        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 8)).expect("test terminal is created successfully");
         let execution = panic::catch_unwind(AssertUnwindSafe(|| {
             run_loop(
                 &mut terminal,
@@ -891,8 +964,9 @@ mod tests {
     #[test]
     fn service_error_restores_before_close_and_preserves_primary_and_cleanup() {
         let ops = Arc::new(FakeTerminalOps::default());
-        let session = restore_session(OutputTarget::Stdout, &ops);
-        perform_setup(&session, FailureInjection::default()).unwrap();
+        let session = test_support::restore_session(OutputTarget::Stdout, &ops);
+        perform_setup(&session, FailureInjection::default())
+            .expect("test terminal setup completes successfully");
         ops.clear_calls();
         let clock = ManualClock::new();
         let mut events = ScriptedEvents::new(clock.clone(), []);
@@ -900,7 +974,8 @@ mod tests {
         app.close_ops = Some(Arc::clone(&ops));
         app.fail_service = Some("service broke".to_string());
         app.fail_close = Some("close broke".to_string());
-        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 8)).expect("test terminal is created successfully");
 
         let primary = run_loop(
             &mut terminal,
@@ -933,22 +1008,24 @@ mod tests {
     fn zero_config_limits_normalize_to_progress_safe_minimums() {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::MAX);
-        let mut events = ScriptedEvents::new(clock, [timed(1, key('q'))]);
+        let mut events =
+            ScriptedEvents::new(clock, [test_support::timed(1, test_support::key('q'))]);
         let config = RunnerConfig {
             max_poll: Duration::ZERO,
             max_immediate_events: 0,
             ..RunnerConfig::default()
         };
 
-        run_script(&mut app, &mut events, config).unwrap();
+        test_support::run_script(&mut app, &mut events, config)
+            .expect("scripted runner completes successfully");
 
         assert_eq!(events.timeouts.first(), Some(&Duration::from_millis(1)));
         assert_eq!(app.steps, 0);
     }
 
     #[cfg(feature = "graphics")]
-    struct SentinelGraphicsDetector<'a> {
-        stdout: &'a mut Vec<u8>,
+    struct SentinelGraphicsDetector<'output> {
+        stdout: &'output mut Vec<u8>,
         succeeds: bool,
     }
 
@@ -973,7 +1050,8 @@ mod tests {
             succeeds: true,
         };
 
-        let session = configure_graphics(&mut app, OutputTarget::Stdout, &mut detector).unwrap();
+        let session = configure_graphics(&mut app, OutputTarget::Stdout, &mut detector)
+            .expect("graphics configuration handles the successful detector response");
 
         assert!(session.is_none());
         assert_eq!(stdout, Vec::<u8>::new());
@@ -992,7 +1070,8 @@ mod tests {
             succeeds: true,
         };
 
-        let session = configure_graphics(&mut app, OutputTarget::Stderr, &mut detector).unwrap();
+        let session = configure_graphics(&mut app, OutputTarget::Stderr, &mut detector)
+            .expect("graphics setup completes successfully");
 
         assert!(session.is_none());
         assert_eq!(stdout, Vec::<u8>::new());
@@ -1010,7 +1089,8 @@ mod tests {
             stdout: &mut successful_stdout,
             succeeds: true,
         };
-        let session = configure_graphics(&mut app, OutputTarget::Stdout, &mut successful).unwrap();
+        let session = configure_graphics(&mut app, OutputTarget::Stdout, &mut successful)
+            .expect("graphics setup completes successfully");
         assert!(session.is_some());
         assert_eq!(successful_stdout, b"graphics-query");
         assert_eq!(app.graphics_configurations, [true]);
@@ -1021,7 +1101,8 @@ mod tests {
             stdout: &mut failed_stdout,
             succeeds: false,
         };
-        let fallback = configure_graphics(&mut app, OutputTarget::Stdout, &mut failed).unwrap();
+        let fallback = configure_graphics(&mut app, OutputTarget::Stdout, &mut failed)
+            .expect("graphics setup completes successfully");
         assert!(fallback.is_none());
         assert_eq!(failed_stdout, b"graphics-query");
         assert_eq!(app.graphics_configurations, [true, false]);
@@ -1068,7 +1149,7 @@ mod tests {
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock, Duration::from_millis(10));
         app.panic_close = true;
-        let payload: Box<dyn std::any::Any + Send> = Box::new("original panic".to_string());
+        let payload: Box<dyn Any + Send> = Box::new("original panic".to_string());
 
         let caught = panic::catch_unwind(AssertUnwindSafe(|| {
             resume_original_panic_after_close(&mut app, Vec::new(), payload);
@@ -1092,7 +1173,7 @@ mod tests {
         state: Arc<Mutex<CapturedSpans>>,
     }
 
-    struct SpanFieldMap<'a>(&'a mut BTreeMap<String, String>);
+    struct SpanFieldMap<'fields>(&'fields mut BTreeMap<String, String>);
 
     impl tracing::field::Visit for SpanFieldMap<'_> {
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
@@ -1119,7 +1200,7 @@ mod tests {
         }
 
         fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            let mut state = lock_recover(&self.state);
+            let mut state = crate::event::lock_recover(&self.state);
             let mut fields = BTreeMap::new();
             span.record(&mut SpanFieldMap(&mut fields));
             state.push((span.metadata().name().to_string(), fields));
@@ -1166,7 +1247,7 @@ mod tests {
         );
         assert_eq!(app.closes, 1);
 
-        let spans = lock_recover(&state);
+        let spans = crate::event::lock_recover(&state);
         let (_, fields) = spans
             .iter()
             .find(|(name, _)| name == "gymnasium.tui.session")

@@ -89,9 +89,9 @@ fn typed_numpy_array(
 pub(crate) fn numpy_array_f32(
     py: Python<'_>,
     shape: &[usize],
-    data: Vec<f32>,
+    data: &[f32],
 ) -> PyResult<Py<PyAny>> {
-    numpy_array_f32_from_slice(py, shape, &data)
+    numpy_array_f32_from_slice(py, shape, data)
 }
 
 /// Builds a `float32` array of `shape` from borrowed C-order values.
@@ -176,13 +176,25 @@ mod tests {
         shape: &[usize],
     ) {
         let locals = PyDict::new(py);
-        locals.set_item("first", first.bind(py)).unwrap();
-        locals.set_item("second", second.bind(py)).unwrap();
-        locals.set_item("values", values).unwrap();
-        locals.set_item("dtype", dtype).unwrap();
         locals
-            .set_item("shape", PyTuple::new(py, shape.iter().copied()).unwrap())
-            .unwrap();
+            .set_item("first", first.bind(py))
+            .expect("store the first output in the comparison namespace");
+        locals
+            .set_item("second", second.bind(py))
+            .expect("store the second output in the comparison namespace");
+        locals
+            .set_item("values", values)
+            .expect("store expected values in the comparison namespace");
+        locals
+            .set_item("dtype", dtype)
+            .expect("store the expected dtype in the comparison namespace");
+        locals
+            .set_item(
+                "shape",
+                PyTuple::new(py, shape.iter().copied())
+                    .expect("construct the expected shape tuple"),
+            )
+            .expect("store the expected shape in the comparison namespace");
         py.run(
             cr#"
 import numpy as np
@@ -204,7 +216,7 @@ if expected.size:
             None,
             Some(&locals),
         )
-        .unwrap();
+        .expect("run the typed NumPy output comparison");
     }
 
     #[test]
@@ -220,9 +232,12 @@ if expected.size:
                     vec![0.0, 1.0, -2.5, 3.25, f32::MIN_POSITIVE, -7.0],
                 ),
             ] {
-                let values = PyList::new(py, data.iter().copied()).unwrap();
-                let first = numpy_array_f32(py, &shape, data.clone()).unwrap();
-                let second = numpy_array_f32(py, &shape, data).unwrap();
+                let values = PyList::new(py, data.iter().copied())
+                    .expect("construct float32 reference values");
+                let first =
+                    numpy_array_f32(py, &shape, &data).expect("construct the first float32 output");
+                let second = numpy_array_f32(py, &shape, &data)
+                    .expect("construct the second float32 output");
                 assert_typed_outputs_match_list_construction(
                     py, &first, &second, values, "float32", &shape,
                 );
@@ -234,9 +249,12 @@ if expected.size:
                 (vec![3], vec![true, false, true]),
                 (vec![2, 2], vec![false, true, true, false]),
             ] {
-                let values = PyList::new(py, data.iter().copied()).unwrap();
-                let first = numpy_array_bool(py, &shape, &data).unwrap();
-                let second = numpy_array_bool(py, &shape, &data).unwrap();
+                let values = PyList::new(py, data.iter().copied())
+                    .expect("construct boolean reference values");
+                let first = numpy_array_bool(py, &shape, &data)
+                    .expect("construct the first boolean output");
+                let second = numpy_array_bool(py, &shape, &data)
+                    .expect("construct the second boolean output");
                 assert_typed_outputs_match_list_construction(
                     py, &first, &second, values, "bool", &shape,
                 );
@@ -250,9 +268,12 @@ if expected.size:
                     (0..12).map(|value| value * 20).collect::<Vec<u8>>(),
                 ),
             ] {
-                let values = PyList::new(py, data.iter().copied()).unwrap();
-                let first = numpy_array_u8(py, &shape, &data).unwrap();
-                let second = numpy_array_u8(py, &shape, &data).unwrap();
+                let values = PyList::new(py, data.iter().copied())
+                    .expect("construct uint8 reference values");
+                let first =
+                    numpy_array_u8(py, &shape, &data).expect("construct the first uint8 output");
+                let second =
+                    numpy_array_u8(py, &shape, &data).expect("construct the second uint8 output");
                 assert_typed_outputs_match_list_construction(
                     py, &first, &second, values, "uint8", &shape,
                 );
@@ -264,8 +285,12 @@ if expected.size:
     fn object_numpy_outputs_keep_each_worker_value_opaque() {
         Python::initialize();
         Python::attach(|py| {
-            let observation = numpy_array_f32(py, &[2], vec![1.0, 2.0]).unwrap();
-            let nested = PyList::new(py, [1.0, 2.0]).unwrap().into_any().unbind();
+            let observation = numpy_array_f32(py, &[2], &[1.0, 2.0])
+                .expect("construct the opaque observation fixture");
+            let nested = PyList::new(py, [1.0, 2.0])
+                .expect("construct the nested Python list fixture")
+                .into_any()
+                .unbind();
             for values in [
                 vec![],
                 vec![observation.clone_ref(py)],
@@ -277,28 +302,34 @@ if expected.size:
                     .iter()
                     .map(|value| value.clone_ref(py))
                     .collect::<Vec<_>>();
-                let output = numpy_array_object(py, values).unwrap();
+                let output =
+                    numpy_array_object(py, values).expect("construct the object-dtype output");
                 let output = output.bind(py);
                 assert_eq!(
                     output
                         .getattr("shape")
-                        .unwrap()
+                        .expect("read the object-array shape")
                         .extract::<Vec<usize>>()
-                        .unwrap(),
+                        .expect("extract the object-array shape"),
                     vec![expected.len()]
                 );
                 assert_eq!(
                     output
                         .getattr("dtype")
-                        .unwrap()
+                        .expect("read the object-array dtype")
                         .getattr("kind")
-                        .unwrap()
+                        .expect("read the object-array dtype kind")
                         .extract::<String>()
-                        .unwrap(),
+                        .expect("extract the object-array dtype kind"),
                     "O"
                 );
                 for (index, value) in expected.iter().enumerate() {
-                    assert!(output.get_item(index).unwrap().is(value.bind(py)));
+                    assert!(
+                        output
+                            .get_item(index)
+                            .expect("read the object-array item")
+                            .is(value.bind(py))
+                    );
                 }
             }
         });
@@ -308,7 +339,7 @@ if expected.size:
     fn typed_numpy_outputs_reject_wrong_data_lengths_before_buffer_creation() {
         Python::initialize();
         Python::attach(|py| {
-            let Err(error) = numpy_array_f32(py, &[2], vec![1.0]) else {
+            let Err(error) = numpy_array_f32(py, &[2], &[1.0]) else {
                 panic!("f32 output with a short payload must be rejected")
             };
             assert!(

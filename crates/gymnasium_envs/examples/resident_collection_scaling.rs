@@ -61,24 +61,24 @@ mod sweep {
     /// N scalar CartPole envs, K steps each, stepped serially (push-right; reset on terminate) —
     /// the CPU collection cost `run_vectorized` pays.
     fn cpu_collect(n: usize, k: usize) -> f64 {
-        let push = CartPoleEnv::action(1).unwrap();
+        let push = CartPoleEnv::action(1).expect("construct CartPole action");
         let mut envs: Vec<CartPoleEnv> = (0..n)
             .map(|i| {
                 let cfg = CartPoleConfig {
                     seed: Some(i as u64),
                     ..Default::default()
                 };
-                let mut e = <CartPoleEnv as Env>::new(cfg).unwrap();
-                e.reset().unwrap();
+                let mut e = <CartPoleEnv as Env>::new(cfg).expect("construct CartPole env");
+                e.reset().expect("reset CartPole env");
                 e
             })
             .collect();
         let t = Instant::now();
         for _ in 0..k {
             for e in &mut envs {
-                let s = e.step(push.clone()).unwrap();
+                let s = e.step(push.clone()).expect("step CartPole env");
                 if s.terminated {
-                    e.reset().unwrap();
+                    e.reset().expect("reset terminated CartPole env");
                 }
             }
         }
@@ -220,7 +220,7 @@ mod sweep {
         // Warm up JIT + autotune (env, validation, and pack kernels) and caches before timing.
         {
             let mut warm = ResidentCartPole::<R>::new(1024, 0);
-            warm.reset();
+            let _ = warm.reset();
             let act = action_lease::<R>(1024, 1);
             let bad = action_lease::<R>(1024, 2);
             let _ = checked_collect(&mut warm, &act, 5);
@@ -252,7 +252,7 @@ mod sweep {
             for _ in 0..samples {
                 let cpu = cpu_collect(n, K);
                 let mut env = ResidentCartPole::<R>::new(n, 0);
-                env.reset();
+                let _ = env.reset();
                 let action = action_lease::<R>(n, 1);
                 let checked = checked_collect(&mut env, &action, K);
                 let raw = unchecked_collect(&mut env, &action, K);
@@ -296,22 +296,22 @@ mod sweep {
     /// N scalar Pendulum envs, K constant-torque steps each, stepped serially. Pendulum never
     /// terminates and K stays below its 200-step truncation, so no lane resets mid-rollout.
     fn pendulum_cpu_collect(n: usize, k: usize) -> f64 {
-        let torque = PendulumEnv::action(0.5).unwrap();
+        let torque = PendulumEnv::action(0.5).expect("construct Pendulum action");
         let mut envs: Vec<PendulumEnv> = (0..n)
             .map(|i| {
                 let cfg = PendulumConfig {
                     seed: Some(i as u64),
                     ..Default::default()
                 };
-                let mut e = <PendulumEnv as Env>::new(cfg).unwrap();
-                e.reset().unwrap();
+                let mut e = <PendulumEnv as Env>::new(cfg).expect("construct Pendulum env");
+                e.reset().expect("reset Pendulum env");
                 e
             })
             .collect();
         let t = Instant::now();
         for _ in 0..k {
             for e in &mut envs {
-                black_box(e.step(torque.clone()).unwrap());
+                black_box(e.step(torque.clone()).expect("step Pendulum env"));
             }
         }
         black_box(&envs);
@@ -365,8 +365,8 @@ mod sweep {
             let mut warm = ResidentPendulum::<R>::new(1024, 0);
             warm.reset();
             let act = torque_lease::<R>(1024);
-            let _ = pendulum_collect(&mut warm, &act, 5, true);
-            let _ = pendulum_collect(&mut warm, &act, 5, false);
+            let _ = pendulum_collect(&mut warm, &act, 5, /* checked */ true);
+            let _ = pendulum_collect(&mut warm, &act, 5, /* unchecked */ false);
         }
         let _ = pendulum_cpu_collect(1024, 5);
 
@@ -395,8 +395,8 @@ mod sweep {
                 let mut env = ResidentPendulum::<R>::new(n, 0);
                 env.reset();
                 let action = torque_lease::<R>(n);
-                let checked = pendulum_collect(&mut env, &action, K, true);
-                let raw = pendulum_collect(&mut env, &action, K, false);
+                let checked = pendulum_collect(&mut env, &action, K, /* checked */ true);
+                let raw = pendulum_collect(&mut env, &action, K, /* unchecked */ false);
                 for (cell, value) in cells.iter_mut().zip([cpu, checked, raw]) {
                     cell.push(value);
                 }

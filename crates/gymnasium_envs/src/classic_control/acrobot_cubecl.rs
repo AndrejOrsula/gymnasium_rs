@@ -381,6 +381,7 @@ impl<R: CubeClBackend> ResidentAcrobot<R> {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use = "retain the resident environment for subsequent operations"]
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident Acrobot configuration: {error}"))
@@ -431,7 +432,8 @@ impl<R: CubeClBackend> ResidentAcrobot<R> {
         family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
-    /// device selector used by this environment.
+    /// Device selector used by this environment.
+    #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
@@ -522,6 +524,7 @@ impl<R: CubeClBackend> ResidentAcrobot<R> {
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
+    #[must_use]
     pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
         self.core.disposition()
     }

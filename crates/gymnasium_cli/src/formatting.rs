@@ -1,11 +1,17 @@
+use std::fmt::Arguments;
+
 #[cfg(feature = "arrow")]
-use std::{fmt::Write as _, path::Path};
+use gymnasium::{ArrowIpcSummary, DatasetMetadata};
+#[cfg(feature = "arrow")]
+use std::collections::HashMap;
+#[cfg(feature = "arrow")]
+use std::path::Path;
 
 /// Writes human output to stdout. A reader that has gone away (`gymnasium list | head -1`) is
 /// not a command failure: the command still finishes, so a recording is still published, and
 /// its remaining output is discarded. Any other write error panics, as `print!` does.
 #[allow(dead_code, reason = "every caller is feature-gated")]
-pub(super) fn write_stdout(arguments: std::fmt::Arguments<'_>) {
+pub(super) fn write_stdout(arguments: Arguments<'_>) {
     use std::io::Write as _;
 
     if let Err(error) = std::io::stdout().lock().write_fmt(arguments)
@@ -26,16 +32,19 @@ pub(super) fn write_stdout(arguments: std::fmt::Arguments<'_>) {
 /// `gymnasium_tui::text` carries the same rule for the TUI's own render
 /// intake. The TUI is an optional dependency here, so the CLI keeps its copy in
 /// every build; a test pins the two to identical output when both are linked.
+#[must_use]
 pub(super) fn escape_terminal_text(text: &str) -> String {
     escape_terminal_text_with_newline_policy(text, false)
 }
 
 /// Escapes terminal controls while retaining LF as the line separator for
 /// intentionally multiline human-readable output.
+#[must_use]
 pub(super) fn escape_terminal_text_preserving_newlines(text: &str) -> String {
     escape_terminal_text_with_newline_policy(text, true)
 }
 
+#[must_use]
 fn escape_terminal_text_with_newline_policy(text: &str, preserve_newlines: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
@@ -52,7 +61,10 @@ fn escape_terminal_text_with_newline_policy(text: &str, preserve_newlines: bool)
 
 /// Formats the human-readable summary shared by Arrow dataset inspection and watch mode.
 #[cfg(feature = "arrow")]
-pub(super) fn format_arrow_summary(path: &Path, summary: &gymnasium::ArrowIpcSummary) -> String {
+#[must_use]
+pub(super) fn format_arrow_summary(path: &Path, summary: &ArrowIpcSummary) -> String {
+    use std::fmt::Write as _;
+
     let metadata = summary.metadata();
     let schema = metadata
         .get("gymnasium_rs.arrow_schema")
@@ -115,14 +127,17 @@ pub(super) fn format_arrow_summary(path: &Path, summary: &gymnasium::ArrowIpcSum
 
 /// Reads the recorder's `env_params` tag from the complete metadata record.
 #[cfg(feature = "arrow")]
-fn recorded_env_params(metadata: &std::collections::HashMap<String, String>) -> Option<String> {
+#[must_use]
+fn recorded_env_params(metadata: &HashMap<String, String>) -> Option<String> {
     let complete = metadata.get("gymnasium_rs.dataset_metadata")?;
-    let parsed: gymnasium::DatasetMetadata = serde_json::from_str(complete).ok()?;
+    let parsed: DatasetMetadata = serde_json::from_str(complete).ok()?;
     parsed.tags().get("env_params").cloned()
 }
 
 #[cfg(any(feature = "envs", feature = "python"))]
-use gymnasium::{Env, GymnasiumResult, TensorLike};
+use gymnasium::{DType, Env, GymnasiumResult, TensorLike};
+#[cfg(any(feature = "envs", feature = "python"))]
+use std::fmt::{Debug, Display};
 
 #[cfg(any(feature = "envs", feature = "python"))]
 pub(super) fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<()> {
@@ -136,12 +151,13 @@ pub(super) fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<(
 }
 
 #[cfg(any(feature = "envs", feature = "python"))]
+#[must_use]
 pub(super) fn summarize_tensor<T, A>(tensor: &A) -> String
 where
-    T: gymnasium::DType + std::fmt::Debug,
+    T: DType + Debug,
     A: TensorLike<T>,
 {
-    fn preview<T: std::fmt::Debug>(values: &[T]) -> String {
+    fn preview<T: Debug>(values: &[T]) -> String {
         use std::fmt::Write as _;
 
         // One buffer for the whole preview: the previous form allocated a `String`
@@ -181,7 +197,8 @@ where
 }
 
 #[cfg(any(feature = "envs", feature = "python"))]
-fn unavailable_tensor_values(error: &impl std::fmt::Display) -> String {
+#[must_use]
+fn unavailable_tensor_values(error: &impl Display) -> String {
     format!(
         "<unavailable: {}>",
         escape_terminal_text(&error.to_string())
@@ -241,19 +258,18 @@ mod tests {
     fn tensor_read_errors_are_terminal_safe() {
         use std::borrow::Cow;
 
+        use gymnasium::{GymnasiumError, GymnasiumResult, TensorLike};
+
         struct FailingTensor {
             borrowed_error: bool,
         }
 
-        impl gymnasium::TensorLike<f32> for FailingTensor {
+        impl TensorLike<f32> for FailingTensor {
             fn shape(&self) -> Cow<'_, [usize]> {
                 Cow::Owned(vec![1])
             }
 
-            fn from_shape_vec(
-                _shape: &[usize],
-                _data: Vec<f32>,
-            ) -> gymnasium::GymnasiumResult<Self> {
+            fn from_shape_vec(_shape: &[usize], _data: Vec<f32>) -> GymnasiumResult<Self> {
                 Ok(Self {
                     borrowed_error: false,
                 })
@@ -263,12 +279,12 @@ mod tests {
                 true
             }
 
-            fn ensure_contiguous(&mut self) -> gymnasium::GymnasiumResult<()> {
+            fn ensure_contiguous(&mut self) -> GymnasiumResult<()> {
                 Ok(())
             }
 
-            fn to_vec(&self) -> gymnasium::GymnasiumResult<Vec<f32>> {
-                Err(gymnasium::GymnasiumError::TypeError(
+            fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
+                Err(GymnasiumError::TypeError(
                     "provider failed\u{1b}[31m\r\u{85}".to_string(),
                 ))
             }
@@ -276,9 +292,9 @@ mod tests {
             fn with_host_read<R>(
                 &self,
                 _f: impl FnOnce(&[f32]) -> R,
-            ) -> gymnasium::GymnasiumResult<Option<R>> {
+            ) -> GymnasiumResult<Option<R>> {
                 if self.borrowed_error {
-                    Err(gymnasium::GymnasiumError::TypeError(
+                    Err(GymnasiumError::TypeError(
                         "borrowed provider failed\u{1b}[32m\r\u{86}".to_string(),
                     ))
                 } else {

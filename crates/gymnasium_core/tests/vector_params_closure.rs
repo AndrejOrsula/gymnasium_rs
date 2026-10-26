@@ -6,13 +6,16 @@
 //! makes preflight errors observable even when the candidate is rejected before a provider call,
 //! and makes a partial provider failure's committed prefix explicit.
 
-use std::{cell::Cell, collections::BTreeMap, panic::AssertUnwindSafe};
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 
+use gymnasium_core::space::{BoxSpace, SpaceSemantics};
 use gymnasium_core::{
-    Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    BatchSpace, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
     MutationDisposition, ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv,
     RenderOutput, ResetOptions, ResetReturn, Space, StepReturn, SyncVectorEnv, VectorAutoResetMode,
-    VectorEnv, VectorOperation, VectorResetOptions, batch_tensors, space::BoxSpace,
+    VectorEnv, VectorOperation, VectorResetOptions, batch_tensors,
 };
 use ndarray::{Array, IxDyn};
 
@@ -267,12 +270,12 @@ struct Snapshot {
     state: f64,
     rng_state: u64,
     provider_writes: usize,
-    action_semantics: gymnasium_core::space::SpaceSemantics<f32>,
-    observation_semantics: gymnasium_core::space::SpaceSemantics<f32>,
-    aggregate_action_semantics: gymnasium_core::space::SpaceSemantics<f32>,
-    aggregate_observation_semantics: gymnasium_core::space::SpaceSemantics<f32>,
-    batched_action_semantics: gymnasium_core::space::SpaceSemantics<f32>,
-    batched_observation_semantics: gymnasium_core::space::SpaceSemantics<f32>,
+    action_semantics: SpaceSemantics<f32>,
+    observation_semantics: SpaceSemantics<f32>,
+    aggregate_action_semantics: SpaceSemantics<f32>,
+    aggregate_observation_semantics: SpaceSemantics<f32>,
+    batched_action_semantics: SpaceSemantics<f32>,
+    batched_observation_semantics: SpaceSemantics<f32>,
 }
 
 fn snapshots(vector: &SyncVectorEnv<ProbeEnv>) -> Vec<Snapshot> {
@@ -294,16 +297,13 @@ fn snapshots(vector: &SyncVectorEnv<ProbeEnv>) -> Vec<Snapshot> {
             aggregate_observation_semantics: <BoxSpace<f32> as Space<f32, Tensor>>::semantics(
                 vector.observation_space(),
             ),
-            batched_action_semantics: <gymnasium_core::BatchSpace<BoxSpace<f32>> as Space<
-                f32,
-                Tensor,
-            >>::semantics(vector.batched_action_space()),
-            batched_observation_semantics: <gymnasium_core::BatchSpace<BoxSpace<f32>> as Space<
-                f32,
-                Tensor,
-            >>::semantics(
-                vector.batched_observation_space()
+            batched_action_semantics: <BatchSpace<BoxSpace<f32>> as Space<f32, Tensor>>::semantics(
+                vector.batched_action_space(),
             ),
+            batched_observation_semantics:
+                <BatchSpace<BoxSpace<f32>> as Space<f32, Tensor>>::semantics(
+                    vector.batched_observation_space(),
+                ),
         })
         .collect()
 }

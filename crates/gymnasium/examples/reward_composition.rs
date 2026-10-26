@@ -4,14 +4,12 @@
 //! All geometry and the finite episode horizon remain explicit task choices. The environment
 //! retains its default reward; this application chooses the composed reward for its consumer.
 
-use gymnasium::{
-    Env, GymnasiumError, GymnasiumResult, WrappedEnv,
-    envs::{PointMassConfig, PointMassEnv, PointMassState},
-    reward::{
-        RewardComponent, RewardComposer, RewardNormalization, RewardShape, RewardTerm, RewardTiming,
-    },
-    wrappers::time_limit::TimeLimit,
+use gymnasium::envs::{PointMassConfig, PointMassEnv, PointMassState};
+use gymnasium::reward::{
+    RewardComponent, RewardComposer, RewardNormalization, RewardShape, RewardTerm, RewardTiming,
 };
+use gymnasium::wrappers::time_limit::TimeLimit;
+use gymnasium::{Env, GymnasiumError, GymnasiumResult, WrappedEnv};
 
 fn main() -> GymnasiumResult<()> {
     const HORIZON: u32 = 4;

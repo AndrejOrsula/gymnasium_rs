@@ -201,6 +201,7 @@ pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
 
 /// Replace `action` with the bounded action for a supported physics environment.
 /// The caller validates coefficient bounds; this function still rejects malformed/non-finite data.
+#[must_use]
 pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
     action.clear();
     if obs.iter().any(|v| !v.is_finite()) || values.iter().any(|v| !v.is_finite()) {
@@ -345,13 +346,13 @@ fn angle_delta(target: f32, current: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gymnasium::envs::classic_control::{
+        CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpState,
+    };
     use gymnasium::envs::physics::lander::LANDER_MAX_EPISODE_STEPS;
-    use gymnasium::envs::{
-        classic_control::{CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpState},
-        physics::{
-            LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderState,
-            PusherConfig, PusherEnv, PusherState, ReacherConfig, ReacherEnv, ReacherState,
-        },
+    use gymnasium::envs::physics::{
+        LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderState,
+        PusherConfig, PusherEnv, PusherState, ReacherConfig, ReacherEnv, ReacherState,
     };
     use gymnasium::{Env, InfoValue};
 
@@ -492,10 +493,10 @@ mod tests {
                 [0.4, 0.1, 0.9799, 0.2, 1.0]
             };
             let old = base[i];
-            act("cartpoleswingup", &swing_obs, &base, &mut action);
+            assert!(act("cartpoleswingup", &swing_obs, &base, &mut action));
             let original = action[0];
             base[i] = (old + 0.1).min(SWING_UP[i].max);
-            act("cartpoleswingup", &swing_obs, &base, &mut action);
+            assert!(act("cartpoleswingup", &swing_obs, &base, &mut action));
             assert!(
                 (action[0] - original).abs() > f32::EPSILON,
                 "swing-up parameter {} is inert",
@@ -506,12 +507,12 @@ mod tests {
 
         let mut base = [0.24, 0.42, 1.8, 0.65, 0.75];
         let obs = [1.0, 10.0, 0.2, 0.0, 0.1, 0.995, 0.2, 0.0, 0.0];
-        act("landercontinuous", &obs, &base, &mut action);
+        assert!(act("landercontinuous", &obs, &base, &mut action));
         let original = action.clone();
         for i in 0..base.len() {
             let old = base[i];
             base[i] = (old + 0.1).min(LANDER[i].max);
-            act("landercontinuous", &obs, &base, &mut action);
+            assert!(act("landercontinuous", &obs, &base, &mut action));
             assert_ne!(
                 action, original,
                 "lander parameter {} is inert",
@@ -539,7 +540,7 @@ mod tests {
             0.2,
             0.1,
         ];
-        act("reacher", &obs, &base, &mut action);
+        assert!(act("reacher", &obs, &base, &mut action));
         let original = action.clone();
         for i in 0..base.len() {
             let old = base[i];
@@ -548,7 +549,7 @@ mod tests {
             } else {
                 (old + 0.1).min(REACHER[i].max)
             };
-            act("reacher", &obs, &base, &mut action);
+            assert!(act("reacher", &obs, &base, &mut action));
             assert_ne!(
                 action, original,
                 "reacher parameter {} is inert",
@@ -559,12 +560,12 @@ mod tests {
 
         let mut base = [0.18, 1.7, 1.3, 0.86];
         let obs = [0.2, 0.0, 0.2, -0.15, 1.1, 0.0, 0.05, 0.03, 3.0, 0.0];
-        act("pusher", &obs, &base, &mut action);
+        assert!(act("pusher", &obs, &base, &mut action));
         let original = action.clone();
         for i in 0..base.len() {
             let old = base[i];
             base[i] = (old + 0.1).min(PUSHER[i].max);
-            act("pusher", &obs, &base, &mut action);
+            assert!(act("pusher", &obs, &base, &mut action));
             assert_ne!(
                 action, original,
                 "pusher parameter {} is inert",
@@ -584,15 +585,15 @@ mod tests {
                 .with_seed(7)
                 .with_initial_state(swing_state),
         )
-        .unwrap();
+        .expect("seeded CartPoleSwingUp construction succeeds");
         let mut obs: [f32; 5] = swing
             .reset()
-            .unwrap()
+            .expect("seeded CartPoleSwingUp reset succeeds")
             .observation
             .as_slice_memory_order()
-            .unwrap()
+            .expect("CartPoleSwingUp reset observation is contiguous")
             .try_into()
-            .unwrap();
+            .expect("CartPoleSwingUp reset observation has five values");
         let mut highest_cos = obs[2];
         for _ in 0..500 {
             assert!(act(
@@ -606,14 +607,14 @@ mod tests {
                 &mut action
             ));
             let next = swing
-                .step(CartPoleSwingUpEnv::action(action[0]).unwrap())
-                .unwrap();
+                .step(CartPoleSwingUpEnv::action(action[0]).expect("controller action is in range"))
+                .expect("seeded CartPoleSwingUp step succeeds");
             obs = next
                 .observation
                 .as_slice_memory_order()
-                .unwrap()
+                .expect("CartPoleSwingUp step observation is contiguous")
                 .try_into()
-                .unwrap();
+                .expect("CartPoleSwingUp step observation has five values");
             highest_cos = highest_cos.max(obs[2]);
             if next.terminated {
                 break;

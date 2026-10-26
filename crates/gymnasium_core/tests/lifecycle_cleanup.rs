@@ -1,15 +1,13 @@
 #![cfg(feature = "ndarray")]
 
-use std::{
-    panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
-};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex};
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace, TextSpace};
 use gymnasium_core::{
     Env, EnvConfig, GymnasiumError, GymnasiumResult, MutationDisposition, ResetReturn, StepReturn,
     SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorWrapper, WrappedEnv, WrappedVectorEnv,
     Wrapper,
-    space::{BoxSpace, DiscreteSpace, TextSpace},
 };
 use ndarray::{Array, IxDyn};
 
@@ -113,7 +111,7 @@ impl Env for TrackedEnv {
     fn close(&mut self) -> GymnasiumResult<()> {
         self.close_log
             .lock()
-            .unwrap()
+            .expect("close log mutex is not poisoned")
             .push(format!("inner:{}", self.worker));
         assert!(!self.panic_close, "worker {} close panicked", self.worker);
         if self.fail_close {

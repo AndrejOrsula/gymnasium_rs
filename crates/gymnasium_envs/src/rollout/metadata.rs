@@ -2,15 +2,16 @@
 //! by every rollout door.
 
 use gymnasium_core::{
-    AutoResetMode, DatasetMetadata, EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema,
-    VectorAutoResetMode,
+    AutoResetMode, DatasetMetadata, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue,
+    ParamSchema, VectorAutoResetMode,
 };
+use std::collections::BTreeMap;
 
 /// The metadata-bearing part both rollout configs share.
 pub(super) trait NativeRolloutMetadata {
     fn metadata_name(&self) -> &str;
     fn tags(&self) -> &[(String, String)];
-    fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue>;
+    fn params(&self) -> &BTreeMap<String, InfoValue>;
 }
 
 /// Admit provenance before constructing an environment or emitting any observations/chunks.
@@ -18,16 +19,22 @@ pub(super) fn recorded_params_tag<C: NativeRolloutMetadata>(
     cfg: &C,
     schema: &ParamSchema,
 ) -> GymnasiumResult<String> {
+    use std::fmt::Write as _;
+
     let mut values = schema.default_values();
     schema.apply_map(&mut values, cfg.params(), false)?;
-    let summary = schema
-        .fields()
-        .iter()
-        .zip(values)
-        .filter(|(field, _)| cfg.params().keys().any(|name| field.matches(name)))
-        .map(|(field, value)| format!("{}={}", field.name, field.format(value)))
-        .collect::<Vec<_>>()
-        .join(",");
+    let mut summary = String::new();
+    let mut has_entry = false;
+    for (field, value) in schema.fields().iter().zip(values) {
+        if cfg.params().keys().any(|name| field.matches(name)) {
+            if has_entry {
+                summary.push(',');
+            }
+            write!(summary, "{}={}", field.name, field.format(value))
+                .expect("writing to a String cannot fail");
+            has_entry = true;
+        }
+    }
     // DatasetMetadata gives duplicate tags their final value; preserve that behavior.
     if let Some((_, supplied)) = cfg.tags().iter().rev().find(|(key, _)| key == "env_params")
         && supplied != &summary
@@ -46,11 +53,13 @@ pub(super) fn recorded_params_tag<C: NativeRolloutMetadata>(
 /// end early, so this is a bounded starting hint rather than an exact size. It
 /// avoids the first handful of reallocations without letting a large request
 /// reserve a large buffer up front.
+#[must_use]
 pub(super) fn step_capacity_hint(steps: u64) -> usize {
     const MAX_HINT: u64 = 1024;
     usize::try_from(steps.min(MAX_HINT)).unwrap_or(0)
 }
 
+#[must_use]
 pub(super) fn metadata_from_spec<C>(cfg: &C, spec: &EnvSpec, params_tag: &str) -> DatasetMetadata
 where
     C: NativeRolloutMetadata,
@@ -66,6 +75,7 @@ where
     metadata
 }
 
+#[must_use]
 pub(super) const fn dataset_auto_reset_mode(mode: VectorAutoResetMode) -> AutoResetMode {
     match mode {
         VectorAutoResetMode::NextStep => AutoResetMode::NextStep,

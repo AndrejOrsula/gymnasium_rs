@@ -1,8 +1,12 @@
 //! CLI tool for the Rust implementation of Gymnasium.
 
-use std::{fmt::Display, io::Write, num::NonZeroU32, process::ExitCode};
+use std::fmt::Display;
+use std::io::Write;
+use std::num::NonZeroU32;
+use std::process::ExitCode;
 
-use clap::{Parser, error::ErrorKind};
+use clap::Parser;
+use clap::error::ErrorKind;
 
 /// `print!` for the stdout protocol; see [`formatting::write_stdout`].
 #[allow(unused_macros, reason = "every caller is feature-gated")]
@@ -143,12 +147,9 @@ impl CliError {
 
     /// Wraps `source` behind `message`; `Display` shows only `message`, so it must embed `source`.
     #[cfg(any(feature = "arrow", feature = "ratatui"))]
-    fn context(
-        message: impl Into<String>,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
+    fn context(message: String, source: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::Context {
-            message: message.into(),
+            message,
             source: Box::new(source),
         }
     }
@@ -228,10 +229,10 @@ fn run_terminal_app<A: gymnasium_tui::runner::TerminalApp>(
         reason = "only the native terminal viewer uses this request"
     )
 )]
-struct ViewRequest<'a> {
-    env_id: &'a str,
+struct ViewRequest<'request> {
+    env_id: &'request str,
     /// Construction-time parameter overrides applied to every rendered tile.
-    params: &'a [params::ParamAssignment],
+    params: &'request [params::ParamAssignment],
     /// Whether to view the device-resident twin instead of the host environment.
     resident: bool,
     interactive: bool,
@@ -256,8 +257,8 @@ struct ViewRequest<'a> {
         reason = "only the terminal dataset watcher uses this request"
     )
 )]
-struct WatchRequest<'a> {
-    path: &'a std::path::Path,
+struct WatchRequest<'request> {
+    path: &'request std::path::Path,
     format: Option<WatchFormat>,
     render: Option<ViewRender>,
     picture: PictureArgs,
@@ -475,7 +476,7 @@ mod tests {
             "--auto-reset",
             "same_step",
         ])
-        .unwrap();
+        .expect("valid fixture arguments should parse");
 
         match args.command {
             Command::Record {
@@ -504,7 +505,7 @@ mod tests {
             "--max-active-episode-bytes",
             "1024",
         ])
-        .unwrap();
+        .expect("valid fixture arguments should parse");
 
         match args.command {
             Command::Record {
@@ -530,7 +531,7 @@ mod tests {
             "rs/classic_control/cart_pole",
             "--interactive",
         ])
-        .unwrap();
+        .expect("valid fixture arguments should parse");
 
         match args.command {
             Command::View { interactive, .. } => assert!(interactive),
@@ -549,7 +550,7 @@ mod tests {
             "--count",
             "3",
         ])
-        .unwrap();
+        .expect("valid fixture arguments should parse");
 
         match args.command {
             Command::View {
@@ -569,7 +570,8 @@ mod tests {
     #[test]
     fn parses_nonzero_view_fallback_fps_and_rejects_zero() {
         let defaults =
-            Args::try_parse_from(["gymnasium", "view", "rs/classic_control/mountain_car"]).unwrap();
+            Args::try_parse_from(["gymnasium", "view", "rs/classic_control/mountain_car"])
+                .expect("valid fixture arguments should parse");
         match defaults.command {
             Command::View { fallback_fps, .. } => assert_eq!(fallback_fps.get(), 20),
             other => panic!("expected view command, got {other:?}"),
@@ -582,7 +584,7 @@ mod tests {
             "--fallback-fps",
             "37",
         ])
-        .unwrap();
+        .expect("valid fixture arguments should parse");
         match configured.command {
             Command::View { fallback_fps, .. } => assert_eq!(fallback_fps.get(), 37),
             other => panic!("expected view command, got {other:?}"),

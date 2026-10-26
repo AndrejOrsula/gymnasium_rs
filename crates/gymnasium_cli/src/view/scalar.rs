@@ -4,19 +4,15 @@
 //! plus the resizable [`ScalarLiveApp`] grid that adds/removes tiles at
 //! runtime and collects every close error on shutdown.
 
-use std::{num::NonZeroU32, time::Duration};
+use std::num::NonZeroU32;
+use std::time::Duration;
 
-use gymnasium_tui::{
-    EpisodeProgress, TileStatus, TileVisual,
-    rendering::{Buffer, Rect},
-    runner::{RunnerMode, RunnerState, TerminalApp},
-};
-use rand::{SeedableRng, rngs::StdRng};
+use gymnasium_tui::rendering::{Buffer, Rect};
+use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
+use gymnasium_tui::{EpisodeProgress, TileStatus, TileVisual};
+use rand::rngs::StdRng;
 
-use super::support::{
-    Presentation, attempt_all, close_after_initialization_error, render_interval, render_tiles,
-    tile_seed, tile_title, visual_for, with_cleanup,
-};
+use super::support::{self, Presentation};
 use crate::{CliError, CliResult, cleanup};
 
 struct ScalarTile {
@@ -39,7 +35,9 @@ impl ScalarTile {
         params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
         presentation: Presentation,
     ) -> CliResult<Self> {
-        let seed = tile_seed(base_seed, index)?;
+        use rand::SeedableRng;
+
+        let seed = support::tile_seed(base_seed, index)?;
         let mut env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(env_id)
                 .with_seed(seed)
@@ -49,17 +47,17 @@ impl ScalarTile {
         let observation = match env.reset() {
             Ok(reset) => reset.observation,
             Err(error) => {
-                return Err(close_after_initialization_error(
+                return Err(support::close_after_initialization_error(
                     env,
                     error.into(),
                     gymnasium::envs::AnyNativeFamilyEnv::close,
                 ));
             }
         };
-        let visual = match visual_for(&mut env) {
+        let visual = match support::visual_for(&mut env) {
             Ok(visual) => visual,
             Err(error) => {
-                return Err(close_after_initialization_error(
+                return Err(support::close_after_initialization_error(
                     env,
                     error,
                     gymnasium::envs::AnyNativeFamilyEnv::close,
@@ -69,7 +67,7 @@ impl ScalarTile {
 
         Ok(Self {
             index,
-            title: tile_title(env_id, index),
+            title: support::tile_title(env_id, index),
             env,
             observation,
             rng: StdRng::seed_from_u64(seed),
@@ -98,7 +96,7 @@ impl ScalarTile {
     }
 
     fn refresh_visual(&mut self) -> CliResult<()> {
-        self.visual = visual_for(&mut self.env)?;
+        self.visual = support::visual_for(&mut self.env)?;
         Ok(())
     }
 
@@ -181,11 +179,11 @@ impl ScalarLiveApp {
                 Ok(tile) => tiles.push(tile),
                 Err(primary) => {
                     let cleanup = close_scalar_tiles(&mut tiles);
-                    return Err(with_cleanup(primary, cleanup));
+                    return Err(support::with_cleanup(primary, cleanup));
                 }
             }
         }
-        let step_interval = render_interval(tiles[0].env.render_fps(), fallback_fps);
+        let step_interval = support::render_interval(tiles[0].env.render_fps(), fallback_fps);
 
         Ok(Self {
             catalog,
@@ -266,7 +264,7 @@ impl TerminalApp for ScalarLiveApp {
     }
 
     fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
-        render_tiles(
+        support::render_tiles(
             self.tiles
                 .iter()
                 .map(|tile| (tile.title.as_str(), &tile.visual, tile.status())),
@@ -294,8 +292,9 @@ impl TerminalApp for ScalarLiveApp {
     }
 }
 
+#[must_use]
 fn close_scalar_tiles(tiles: &mut [ScalarTile]) -> Vec<String> {
-    attempt_all(tiles, ScalarTile::close)
+    support::attempt_all(tiles, ScalarTile::close)
         .into_iter()
         .map(|(index, error)| format!("tile {index}: {error}"))
         .collect()
@@ -449,7 +448,7 @@ mod tests {
         )
         .unwrap();
 
-        let visual = visual_for(&mut app.tiles[0].env).unwrap();
+        let visual = support::visual_for(&mut app.tiles[0].env).unwrap();
         assert!(matches!(visual, TileVisual::Scene(_)));
 
         let visual =

@@ -1,17 +1,18 @@
 //! Delay observations by a fixed number of steps.
 
-use std::{borrow::Cow, cell::RefCell, collections::VecDeque, marker::PhantomData};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
 
 use num_traits::Zero;
 use rand::distr::uniform::SampleUniform;
 
 use super::frame_stack::closest_to_zero_frame;
-use crate::{
-    Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Wrapper,
-    backend::{DType, TensorLike},
-    space::{BoxSpace, checked_element_count},
-    utils::error::environment_operation_error,
-};
+use crate::backend::{DType, TensorLike};
+use crate::space::{BoxSpace, checked_element_count};
+use crate::utils::error::environment_operation_error;
+use crate::{Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Wrapper};
 
 /// The shape of an observation space and its closest-to-zero member, flattened.
 type ZeroFrame<V> = (Vec<usize>, Vec<V>);

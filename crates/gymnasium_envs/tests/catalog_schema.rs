@@ -2,15 +2,18 @@
 
 //! Catalog-derived schema and capability conformance for all native registrations.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
+use std::time::Duration;
 
+use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use gymnasium_core::{
-    Env, InfoValue, RenderMode, RenderOutput, Space, TensorLike, VectorEnv, VectorResetOptions,
-    space::{BoxBounds, BoxSpace, DiscreteSpace},
+    BatchSpace, Env, InfoValue, RenderMode, RenderOutput, Space, TensorLike, VectorEnv,
+    VectorResetOptions,
 };
 use gymnasium_envs::{
-    NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCatalog, NativeEnvConfig,
-    NativeEnvDescriptor, NativeSpaceSchema, NativeVectorEnvConfig,
+    ContinuousAction, DiscreteAction, NativeActionKind, NativeBoxBounds, NativeCapability,
+    NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeSpaceSchema,
+    NativeVectorEnvConfig, Observation,
 };
 
 const WORKERS: usize = 2;
@@ -60,24 +63,16 @@ const EXPECTED_BATCH_IDS: [&str; 13] = [
     "rs/toy_text/taxi",
 ];
 
-fn discrete_batched_action_shape(space: &gymnasium_core::BatchSpace<DiscreteSpace>) -> &[usize] {
-    <gymnasium_core::BatchSpace<DiscreteSpace> as Space<
-        usize,
-        gymnasium_envs::DiscreteAction,
-    >>::shape(space)
+fn discrete_batched_action_shape(space: &BatchSpace<DiscreteSpace>) -> &[usize] {
+    <BatchSpace<DiscreteSpace> as Space<usize, DiscreteAction>>::shape(space)
 }
 
-fn batched_observation_shape(space: &gymnasium_core::BatchSpace<BoxSpace<f32>>) -> &[usize] {
-    <gymnasium_core::BatchSpace<BoxSpace<f32>> as Space<f32, gymnasium_envs::Observation>>::shape(
-        space,
-    )
+fn batched_observation_shape(space: &BatchSpace<BoxSpace<f32>>) -> &[usize] {
+    <BatchSpace<BoxSpace<f32>> as Space<f32, Observation>>::shape(space)
 }
 
-fn continuous_batched_action_shape(space: &gymnasium_core::BatchSpace<BoxSpace<f32>>) -> &[usize] {
-    <gymnasium_core::BatchSpace<BoxSpace<f32>> as Space<
-        f32,
-        gymnasium_envs::ContinuousAction,
-    >>::shape(space)
+fn continuous_batched_action_shape(space: &BatchSpace<BoxSpace<f32>>) -> &[usize] {
+    <BatchSpace<BoxSpace<f32>> as Space<f32, ContinuousAction>>::shape(space)
 }
 
 fn assert_box_schema(schema: NativeSpaceSchema, space: &BoxSpace<f32>, context: &str) {
@@ -432,11 +427,11 @@ fn assert_vector_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
                 &[WORKERS, 1],
                 "{id} batched action shape"
             );
+            let mut expected_shape = vec![WORKERS];
+            expected_shape.extend_from_slice(descriptor.observation_schema().shape());
             assert_eq!(
                 batched_observation_shape(env.batched_observation_space()),
-                &std::iter::once(WORKERS)
-                    .chain(descriptor.observation_schema().shape().iter().copied())
-                    .collect::<Vec<_>>(),
+                &expected_shape,
                 "{id} batched observation shape"
             );
             assert_eq!(
@@ -455,7 +450,7 @@ fn assert_vector_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
                 .discrete_domain()
                 .expect("discrete schema domain")
                 .start();
-            let action = <gymnasium_envs::DiscreteAction as TensorLike<usize>>::from_shape_vec(
+            let action = <DiscreteAction as TensorLike<usize>>::from_shape_vec(
                 &[WORKERS, 1],
                 vec![start; WORKERS],
             )
@@ -522,7 +517,7 @@ fn assert_vector_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
             let action_elements = descriptor.action_schema().shape().iter().product::<usize>();
             let mut shape = vec![WORKERS];
             shape.extend_from_slice(descriptor.action_schema().shape());
-            let action = <gymnasium_envs::ContinuousAction as TensorLike<f32>>::from_shape_vec(
+            let action = <ContinuousAction as TensorLike<f32>>::from_shape_vec(
                 &shape,
                 vec![0.0; WORKERS * action_elements],
             )

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use gymnasium::envs::AnyNativeBatchEnv;
 use gymnasium::{GymnasiumError, GymnasiumResult, InfoValue, ParamSchema};
 
-use super::{Simulator, Swarm};
-use crate::params::{axis_value, param_value, write_lanes_all_or_nothing};
+use super::swarm::{Simulator, Swarm};
+use crate::params;
 use crate::rng::SplitMix64;
 
 /// Largest per-environment lane ceiling (a 128 x 128 map); Rapier rows cap at 1,024 lanes.
@@ -40,8 +40,8 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SweepAxis<'a> {
-    pub name: &'a str,
+pub struct SweepAxis<'name> {
+    pub name: &'name str,
     pub low: f64,
     pub high: f64,
 }
@@ -69,7 +69,7 @@ impl Swarm {
     /// redrawing the start of lanes that have not stepped, and a resident swarm's device
     /// refusals and failures.
     pub fn set_param(&mut self, name: &str, value: f64) -> GymnasiumResult<&'static str> {
-        let (name, value) = param_value(self.schema, name, value)?;
+        let (name, value) = params::param_value(self.schema, name, value)?;
         let map = BTreeMap::from([(name.to_owned(), value)]);
         self.write_lanes(&vec![map; self.lanes.len()])?;
         Ok(name)
@@ -162,20 +162,18 @@ impl Swarm {
         let mut rng = SplitMix64(
             self.seed ^ 0xD1B5_4A32_D192_ED03 ^ roll.wrapping_mul(0x9E37_79B9_7F4A_7C15),
         );
-        let maps = (0..self.lanes.len())
-            .map(|_| {
-                self.schema
-                    .searchable_fields()
-                    .map(|field| {
-                        let (low, high) = field.default_range;
-                        let low = field.default + (low - field.default) * spread;
-                        let high = field.default + (high - field.default) * spread;
-                        let value = low + (high - low) * rng.unit();
-                        (field.name.to_owned(), InfoValue::F64(value))
-                    })
-                    .collect::<BTreeMap<String, InfoValue>>()
-            })
-            .collect::<Vec<_>>();
+        let mut maps = Vec::with_capacity(self.lanes.len());
+        for _ in 0..self.lanes.len() {
+            let mut map = BTreeMap::new();
+            for field in self.schema.searchable_fields() {
+                let (low, high) = field.default_range;
+                let low = field.default + (low - field.default) * spread;
+                let high = field.default + (high - field.default) * spread;
+                let value = low + (high - low) * rng.unit();
+                map.insert(field.name.to_owned(), InfoValue::F64(value));
+            }
+            maps.push(map);
+        }
         self.write_lanes(&maps)
     }
 
@@ -222,8 +220,8 @@ impl Swarm {
         let maps = (0..self.lanes.len())
             .map(|index| {
                 let mut map = defaults.clone();
-                let cell_x = axis_value(x, x_log, index % columns, columns);
-                let cell_y = axis_value(y, y_log, index / columns, rows);
+                let cell_x = params::axis_value(x, x_log, index % columns, columns);
+                let cell_y = params::axis_value(y, y_log, index / columns, rows);
                 map.insert(x.name.to_owned(), InfoValue::F64(cell_x));
                 map.insert(y.name.to_owned(), InfoValue::F64(cell_y));
                 map
@@ -347,7 +345,7 @@ fn write_host_lanes(
     batch: &mut AnyNativeBatchEnv,
     maps: &[BTreeMap<String, InfoValue>],
 ) -> GymnasiumResult<()> {
-    write_lanes_all_or_nothing(
+    params::write_lanes_all_or_nothing(
         batch,
         maps.len(),
         |batch, index| {

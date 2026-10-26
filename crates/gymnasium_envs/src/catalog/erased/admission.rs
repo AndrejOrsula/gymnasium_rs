@@ -1,10 +1,8 @@
 //! Action admission ahead of the wrapped provider: the refusals every native environment would
 //! make itself, reported as truthfully unchanged instead of as unknown provider state.
 
-use gymnasium_core::{
-    GymnasiumError, GymnasiumResult,
-    space::{BoxSpace, DiscreteSpace},
-};
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
+use gymnasium_core::{GymnasiumError, GymnasiumResult};
 
 use crate::classic_control::{ContinuousAction, DiscreteAction};
 

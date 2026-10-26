@@ -6,20 +6,17 @@
 
 use std::time::Duration;
 
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
-    ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
+    ResetOptions, ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
-use super::lanes::{LaneDynamics, LaneStep, admit_finite};
+use super::contract::ClassicState;
+use super::lanes::{LaneDynamics, LaneStep};
 use super::point_mass_params::PointMassParams;
-use super::{
-    ContinuousAction, Observation, finish_spec, impl_classic_config, impl_classic_parameterized,
-    needs_reset_text, observation, render_frame, scene_before_reset, seeded_rng, step_before_reset,
-    validate_finite_config, validate_state_field, write_f64_observation,
-};
+use super::{ContinuousAction, Observation, impl_classic_config, impl_classic_parameterized};
 
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";
 pub const POINT_MASS_MAX_EPISODE_STEPS: u64 = 200;
@@ -48,7 +45,7 @@ impl PointMassState {
     /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
     /// the shape is always the four values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([self.x, self.y, self.vx, self.vy])
+        super::observation([self.x, self.y, self.vx, self.vy])
     }
 }
 
@@ -68,16 +65,16 @@ impl ClassicState for PointMassState {
         let arena = params.arena_bound;
         let max_speed = params.max_speed;
         for (field, value) in [("x", self.x), ("y", self.y)] {
-            validate_state_field("PointMass", field, value, -arena..=arena)?;
+            super::validate_state_field("PointMass", field, value, -arena..=arena)?;
         }
         for (field, value) in [("vx", self.vx), ("vy", self.vy)] {
-            validate_state_field("PointMass", field, value, -max_speed..=max_speed)?;
+            super::validate_state_field("PointMass", field, value, -max_speed..=max_speed)?;
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PointMassConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
@@ -86,17 +83,6 @@ pub struct PointMassConfig {
     /// `[reset_radius_low, reset_radius_high)` (velocity starts at 0); defaults `1.5`/`2.5`.
     /// Physics, reset distribution, and declared bounds, owned by [`PointMassParams`].
     pub params: PointMassParams,
-}
-
-impl Default for PointMassConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: PointMassParams::default(),
-        }
-    }
 }
 
 impl PointMassConfig {
@@ -163,7 +149,7 @@ impl PointMassEnv {
                 Some(Self::reward_lower_bound(&PointMassParams::default())),
                 Some(0.0),
             )
-            .map(finish_spec)
+            .map(super::finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
@@ -211,7 +197,7 @@ impl PointMassEnv {
 
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: super::contract::reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -229,7 +215,7 @@ impl PointMassEnv {
                 state.vy,
                 super::visual::point_mass_strip(state, &self.cfg.params),
             ),
-            None => needs_reset_text("PointMass"),
+            None => super::needs_reset_text("PointMass"),
         }
     }
 }
@@ -282,7 +268,7 @@ impl Env for PointMassEnv {
 
         let params = cfg.params;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: super::seeded_rng(cfg.seed),
             cfg,
             // Per-dimension bounds are the point of this env: dim 0 (ax) in [-1, 1],
             // dim 1 (ay) in [-2, 2] — inexpressible via `new_identical_bounds`.
@@ -315,7 +301,9 @@ impl Env for PointMassEnv {
         Self: Sized,
     {
         let raw = extract_point_mass_action(&action)?;
-        let state = self.state.ok_or_else(|| step_before_reset("PointMass"))?;
+        let state = self
+            .state
+            .ok_or_else(|| super::step_before_reset("PointMass"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &raw, &mut self.rng)?;
         self.state = Some(step.state);
@@ -345,19 +333,22 @@ impl Env for PointMassEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let (pinned, tag) = decode_reset_request::<Self, PointMassState>(self, &options)?
-            .commit(&mut self.rng, &mut self.cfg.params);
+        let (pinned, tag) =
+            super::contract::decode_reset_request::<Self, PointMassState>(self, &options)?
+                .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        super::render_frame(
             &self.cfg.render_mode,
             "PointMass",
             super::RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset("PointMass"))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| super::scene_before_reset("PointMass"))?;
                 Ok(super::visual::point_mass_scene(state, &self.cfg.params))
             },
         )
@@ -405,12 +396,14 @@ fn validate_point_mass_params(
     params: &PointMassParams,
     initial_state: Option<PointMassState>,
 ) -> GymnasiumResult<()> {
-    validate_finite_config("PointMass", "reset_radius_low", params.reset_radius_low)?;
-    validate_finite_config("PointMass", "reset_radius_high", params.reset_radius_high)?;
-    validate_params_and_state(params, initial_state)
+    super::validate_finite_config("PointMass", "reset_radius_low", params.reset_radius_low)?;
+    super::validate_finite_config("PointMass", "reset_radius_high", params.reset_radius_high)?;
+    super::contract::validate_params_and_state(params, initial_state)
 }
 
 fn sample_initial_state(params: &PointMassParams, rng: &mut StdRng) -> PointMassState {
+    use rand::RngExt;
+
     // Draw order is part of the seeded contract: radius first, then angle.
     let radius = rng.random_range(params.reset_radius_low..params.reset_radius_high);
     let angle = rng.random_range(0.0..(2.0 * std::f64::consts::PI));
@@ -435,7 +428,7 @@ impl LaneDynamics for PointMassEnv {
     }
 
     fn admit_action(_params: &PointMassParams, action: &[f32]) -> GymnasiumResult<()> {
-        admit_finite("PointMass", 2, action)
+        super::lanes::admit_finite("PointMass", 2, action)
     }
 
     fn sample_state(params: &PointMassParams, rng: &mut StdRng) -> PointMassState {
@@ -480,7 +473,7 @@ impl LaneDynamics for PointMassEnv {
     }
 
     fn write_observation(_params: &PointMassParams, state: &PointMassState, out: &mut [f32]) {
-        write_f64_observation(out, [state.x, state.y, state.vx, state.vy]);
+        super::write_f64_observation(out, [state.x, state.y, state.vx, state.vy]);
     }
 
     fn frame_rate(params: &PointMassParams) -> u32 {

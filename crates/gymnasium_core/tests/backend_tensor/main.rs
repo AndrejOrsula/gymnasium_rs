@@ -47,53 +47,81 @@ fn assert_python_adapters_seed_only_first_reset(
     };
 
     let assert_seeded_once_then_unseeded = |py_env: &pyo3::Bound<'_, pyo3::PyAny>| {
-        let seeds_seen: Vec<Option<u64>> = py_env.getattr("seeds_seen").unwrap().extract().unwrap();
+        let seeds_seen: Vec<Option<u64>> = py_env
+            .getattr("seeds_seen")
+            .expect("seed-once fixture exposes its recorded seeds")
+            .extract()
+            .expect("recorded fixture seeds are optional integers");
         assert_eq!(seeds_seen, vec![Some(13), None]);
     };
 
-    let continuous_object = locals.get_item("continuous_env").unwrap().unwrap().unbind();
+    let continuous_object = locals
+        .get_item("continuous_env")
+        .expect("Python locals lookup succeeds")
+        .expect("seed-once fixture defines continuous_env")
+        .unbind();
     let mut continuous_env =
         PythonEnv::<f32>::from_py_env(seeded_config("seed-once-continuous"), continuous_object)
-            .unwrap();
-    continuous_env.reset().unwrap();
-    continuous_env.reset().unwrap();
+            .expect("continuous Python fixture satisfies the adapter contract");
+    continuous_env
+        .reset()
+        .expect("first continuous reset applies the configured seed");
+    continuous_env
+        .reset()
+        .expect("second continuous reset omits the seed");
     assert_seeded_once_then_unseeded(continuous_env.env.bind(py));
 
-    let discrete_object = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+    let discrete_object = locals
+        .get_item("discrete_env")
+        .expect("Python locals lookup succeeds")
+        .expect("seed-once fixture defines discrete_env")
+        .unbind();
     let mut discrete_env = PythonDiscreteActionEnv::<f32>::from_py_env(
         seeded_config("seed-once-discrete"),
         discrete_object,
     )
-    .unwrap();
-    discrete_env.reset().unwrap();
-    discrete_env.reset().unwrap();
+    .expect("discrete Python fixture satisfies the adapter contract");
+    discrete_env
+        .reset()
+        .expect("first discrete reset applies the configured seed");
+    discrete_env
+        .reset()
+        .expect("second discrete reset omits the seed");
     assert_seeded_once_then_unseeded(discrete_env.env.bind(py));
 
     let multibinary_object = locals
         .get_item("multibinary_env")
-        .unwrap()
-        .unwrap()
+        .expect("Python locals lookup succeeds")
+        .expect("seed-once fixture defines multibinary_env")
         .unbind();
     let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
         seeded_config("seed-once-multibinary"),
         multibinary_object,
     )
-    .unwrap();
-    multibinary_env.reset().unwrap();
-    multibinary_env.reset().unwrap();
+    .expect("multibinary Python fixture satisfies the adapter contract");
+    multibinary_env
+        .reset()
+        .expect("first multibinary reset applies the configured seed");
+    multibinary_env
+        .reset()
+        .expect("second multibinary reset omits the seed");
     assert_seeded_once_then_unseeded(multibinary_env.env.bind(py));
 
     let multidiscrete_object = locals
         .get_item("multidiscrete_env")
-        .unwrap()
-        .unwrap()
+        .expect("Python locals lookup succeeds")
+        .expect("seed-once fixture defines multidiscrete_env")
         .unbind();
     let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
         seeded_config("seed-once-multidiscrete"),
         multidiscrete_object,
     )
-    .unwrap();
-    multidiscrete_env.reset().unwrap();
-    multidiscrete_env.reset().unwrap();
+    .expect("multidiscrete Python fixture satisfies the adapter contract");
+    multidiscrete_env
+        .reset()
+        .expect("first multidiscrete reset applies the configured seed");
+    multidiscrete_env
+        .reset()
+        .expect("second multidiscrete reset omits the seed");
     assert_seeded_once_then_unseeded(multidiscrete_env.env.bind(py));
 }

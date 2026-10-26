@@ -9,9 +9,8 @@
 //! (how a failed close is classified, which error type carries the dual failure and how an
 //! unobservable failure is logged) is the caller's [`CleanupPolicy`].
 
-use crate::{
-    EnvironmentOperation, GymnasiumError, GymnasiumResult, utils::error::catch_provider_call,
-};
+use crate::utils::error::catch_provider_call;
+use crate::{EnvironmentOperation, GymnasiumError, GymnasiumResult};
 
 /// Caller-owned rules for [`run_with_cleanup`].
 ///
@@ -158,10 +157,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        cell::{Cell, RefCell},
-        rc::Rc,
-    };
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     thread_local! {
         static DROP_REPORTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -361,16 +358,16 @@ mod tests {
             return;
         }
 
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg(
-                "utils::cleanup::tests::panicking_close_during_unwinding_is_contained_and_reported",
-            )
-            .arg("--nocapture")
-            .arg("--test-threads=1")
-            .env(PANICKING_CLOSE_CHILD, "1")
-            .output()
-            .unwrap();
+        let output = std::process::Command::new(
+            std::env::current_exe().expect("cleanup test executable must be available"),
+        )
+        .arg("--exact")
+        .arg("utils::cleanup::tests::panicking_close_during_unwinding_is_contained_and_reported")
+        .arg("--nocapture")
+        .arg("--test-threads=1")
+        .env(PANICKING_CLOSE_CHILD, "1")
+        .output()
+        .expect("cleanup child test process must run");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(

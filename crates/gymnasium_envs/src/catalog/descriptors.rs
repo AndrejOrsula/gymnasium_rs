@@ -7,11 +7,9 @@
 
 use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema, Registry, RenderMode};
 
-use super::adapters::{
-    action_kind_for_id, registration_for_id, registration_ids, resident_registration_for_id,
-};
-use super::{NativeEnvCatalog, NativeEnvKind, unsupported_capability};
-use crate::classic_control::is_ansi_alias;
+use super::adapters;
+use super::{NativeEnvCatalog, NativeEnvKind};
+use crate::classic_control;
 
 /// One discrete domain in a native catalog schema.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -308,7 +306,8 @@ impl NativeEnvCapabilities {
 /// [`NativeEnvCapabilities::render_mode`] disposition and the construction-side render preflight,
 /// so discovery never advertises a mode construction would refuse, or the reverse.
 pub(super) fn render_mode_declared(modes: &[RenderMode], mode: &RenderMode) -> bool {
-    modes.contains(mode) || (is_ansi_alias(mode) && modes.contains(&RenderMode::Text))
+    modes.contains(mode)
+        || (classic_control::is_ansi_alias(mode) && modes.contains(&RenderMode::Text))
 }
 
 /// Action family required by a native environment.
@@ -418,6 +417,7 @@ impl NativeEnvCatalog {
     /// ID as constructible, and quietly widening it would turn a discovery change into a runtime
     /// failure at each of those call sites. Read [`Self::resident_only_ids`] or
     /// [`Self::all_ids`] to see them.
+    #[must_use]
     pub fn ids(&self) -> Vec<&str> {
         self.registry.ids()
     }
@@ -426,6 +426,7 @@ impl NativeEnvCatalog {
     ///
     /// These are discoverable and carry truthful capabilities, but the erased `make_*` doors
     /// refuse them; consumers construct the concrete device-aware type directly.
+    #[must_use]
     pub fn resident_only_ids(&self) -> Vec<&str> {
         self.resident_specs.iter().map(EnvSpec::id).collect()
     }
@@ -440,7 +441,7 @@ impl NativeEnvCatalog {
             .iter()
             .any(|spec| spec.id() == id_or_alias)
         {
-            return Err(unsupported_capability(
+            return Err(super::unsupported_capability(
                 id_or_alias,
                 "host construction: this environment ships a device-resident implementation only",
             ));
@@ -449,24 +450,25 @@ impl NativeEnvCatalog {
     }
 
     /// Every canonical ID this catalog knows, host-constructible first.
+    #[must_use]
     pub fn all_ids(&self) -> Vec<&str> {
         let mut ids = self.ids();
         ids.extend(self.resident_only_ids());
         ids
     }
 
+    #[must_use]
     pub fn discrete_ids(&self) -> Vec<&str> {
-        self.ids()
-            .into_iter()
-            .filter(|id| action_kind_for_id(id) == Some(NativeActionKind::Discrete))
-            .collect()
+        let mut ids = self.ids();
+        ids.retain(|id| adapters::action_kind_for_id(id) == Some(NativeActionKind::Discrete));
+        ids
     }
 
+    #[must_use]
     pub fn continuous_ids(&self) -> Vec<&str> {
-        self.ids()
-            .into_iter()
-            .filter(|id| action_kind_for_id(id) == Some(NativeActionKind::Continuous))
-            .collect()
+        let mut ids = self.ids();
+        ids.retain(|id| adapters::action_kind_for_id(id) == Some(NativeActionKind::Continuous));
+        ids
     }
 
     /// Whether this host row has the optimized `LaneDynamics` batch adapter.
@@ -481,7 +483,7 @@ impl NativeEnvCatalog {
     /// the registration-closure check at [`Self::new`] rules out.
     pub fn supports_batch(&self, id_or_alias: &str) -> GymnasiumResult<bool> {
         let spec = self.spec(id_or_alias)?;
-        let registration = registration_for_id(spec.id()).ok_or_else(|| {
+        let registration = adapters::registration_for_id(spec.id()).ok_or_else(|| {
             GymnasiumError::RegistrationError(format!(
                 "Native environment '{}' has no typed catalog adapter",
                 spec.id()
@@ -490,6 +492,7 @@ impl NativeEnvCatalog {
         Ok(registration.supports_batch())
     }
 
+    #[must_use]
     pub fn aliases(&self) -> Vec<(&str, &str)> {
         self.registry.aliases()
     }
@@ -525,7 +528,7 @@ impl NativeEnvCatalog {
             .iter()
             .find(|spec| spec.id() == id_or_alias)
         {
-            let registration = resident_registration_for_id(spec.id())
+            let registration = adapters::resident_registration_for_id(spec.id())
                 .expect("resident spec ids come from the resident registration table");
             return Ok(NativeEnvDescriptor {
                 spec,
@@ -536,7 +539,7 @@ impl NativeEnvCatalog {
             });
         }
         let spec = self.spec(id_or_alias)?;
-        let Some(registration) = registration_for_id(spec.id()) else {
+        let Some(registration) = adapters::registration_for_id(spec.id()) else {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Native environment '{}' is registered but has no typed catalog adapter",
                 spec.id()
@@ -607,7 +610,7 @@ impl NativeEnvCatalog {
         let spec = self.spec(id_or_alias)?;
         NativeEnvKind::all()
             .find(|kind| kind.id() == spec.id())
-            .ok_or_else(|| unsupported_capability(spec.id(), "discrete-action catalog kind"))
+            .ok_or_else(|| super::unsupported_capability(spec.id(), "discrete-action catalog kind"))
     }
 }
 
@@ -617,8 +620,8 @@ impl NativeEnvCatalog {
 /// here, at catalog construction, instead of surfacing later as a
 /// "registered but unconstructible" environment.
 pub(super) fn validate_registration_closure(registry: &Registry) -> GymnasiumResult<()> {
-    for id in registration_ids() {
-        let Some(registration) = registration_for_id(id) else {
+    for id in adapters::registration_ids() {
+        let Some(registration) = adapters::registration_for_id(id) else {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Native catalog registration table lost its own '{id}' entry",
             )));
@@ -653,7 +656,7 @@ pub(super) fn validate_registration_closure(registry: &Registry) -> GymnasiumRes
     }
 
     for id in registry.ids() {
-        if action_kind_for_id(id).is_none() {
+        if adapters::action_kind_for_id(id).is_none() {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Environment '{id}' was registered outside the native catalog registration table",
             )));

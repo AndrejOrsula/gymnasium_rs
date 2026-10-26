@@ -1,20 +1,15 @@
 #![cfg(feature = "ndarray")]
 
-use gymnasium_core::{
-    DType, GymnasiumError, GymnasiumResult, Space, TensorLike,
-    space::{
-        AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform,
-        MultiBinarySpace, MultiDiscreteSpace, SpaceBatchabilityIssue, SpaceCheckIssue,
-        SpaceCompatibility, SpaceSampleUniform, SpaceSemantics, TextAlphabet, TextSpace,
-        TupleSpace,
-    },
+use gymnasium_core::space::{
+    AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform,
+    MultiBinarySpace, MultiDiscreteSpace, SpaceBatchabilityIssue, SpaceCheckIssue,
+    SpaceCompatibility, SpaceSampleUniform, SpaceSemantics, TextAlphabet, TextSpace, TupleSpace,
 };
+use gymnasium_core::{DType, GymnasiumError, GymnasiumResult, Space, TensorLike};
 use rand::SeedableRng;
 use std::borrow::Cow;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
 type ArrayChar = ndarray::Array<char, ndarray::IxDyn>;
@@ -69,7 +64,7 @@ impl<V: DType> TensorLike<V> for TrailingTensor<V> {
 
 #[test]
 fn text_space_requires_declared_extent_to_match_exported_characters() {
-    let space = TextSpace::<u8>::new(5).unwrap();
+    let space = TextSpace::<u8>::new(5).expect("the requested text extent is valid");
     for (extent, values) in [
         (0, b"abc".to_vec()),
         (1, b"abc".to_vec()),
@@ -203,15 +198,18 @@ fn space_interface_defaults_preserve_external_implementations() {
     );
     assert!(compatibility_of::<f32, ArrayF32, _, _>(&left, &right).is_compatible());
     assert_eq!(
-        fixed_tensor_shape_of::<f32, ArrayF32, _>(&left).unwrap(),
+        fixed_tensor_shape_of::<f32, ArrayF32, _>(&left)
+            .expect("the test space has a fixed tensor shape"),
         &[2, 0]
     );
 }
 
 #[test]
 fn space_interface_reports_typed_semantic_mismatches() {
-    let box_left = BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();
-    let box_right = BoxSpace::new_identical_bounds(vec![2], -2.0, 1.0).unwrap();
+    let box_left = BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0)
+        .expect("identical bounds define a valid box space");
+    let box_right = BoxSpace::new_identical_bounds(vec![2], -2.0, 1.0)
+        .expect("the right-hand box bounds define a valid space");
     assert!(matches!(
         compatibility_of::<f32, ArrayF32, _, _>(&box_left, &box_right),
         SpaceCompatibility::Incompatible { .. }
@@ -258,6 +256,36 @@ fn space_interface_reports_typed_semantic_mismatches() {
         }
     );
     assert!(compatibility_of::<u8, ArrayU8, _, _>(&text_left, &text_right).is_incompatible());
+}
+
+#[test]
+fn borrowed_tuple_space_iteration_matches_iter_order_and_keeps_space_usable() {
+    let space = TupleSpace::<usize, ArrayUsize>::new(vec![
+        DynSpaceSampleUniform::new(
+            DiscreteSpace::new_at(2, 1).expect("the first discrete member is valid"),
+        ),
+        DynSpaceSampleUniform::new(
+            DiscreteSpace::new_at(3, 7).expect("the second discrete member is valid"),
+        ),
+    ])
+    .expect("the tuple members have valid fixed shapes");
+
+    let via_iter = space.iter().collect::<Vec<_>>();
+    let via_into_iter = (&space).into_iter().collect::<Vec<_>>();
+    assert_eq!(via_into_iter.len(), space.len());
+    assert_eq!(via_into_iter.len(), via_iter.len());
+    assert_ne!(via_iter[0].semantics(), via_iter[1].semantics());
+    assert!(
+        via_into_iter
+            .iter()
+            .zip(&via_iter)
+            .all(|(from_into_iter, from_iter)| std::ptr::eq(*from_into_iter, *from_iter))
+    );
+    drop(via_into_iter);
+    drop(via_iter);
+
+    assert_eq!(space.iter().count(), space.len());
+    assert!(space.get(0).is_some());
 }
 
 #[test]
@@ -372,9 +400,12 @@ fn box_space_rejects_independent_bounds_with_wrong_element_count() {
 
 #[test]
 fn box_space_sampling_preserves_multidimensional_shape() {
-    let space = BoxSpace::new_identical_bounds(vec![2, 3], -1.0, 1.0).unwrap();
+    let space = BoxSpace::new_identical_bounds(vec![2, 3], -1.0, 1.0)
+        .expect("identical bounds define a valid box space");
     let mut rng = rand::rngs::StdRng::seed_from_u64(7);
-    let sample: ArrayF32 = space.sample(&mut rng).unwrap();
+    let sample: ArrayF32 = space
+        .sample(&mut rng)
+        .expect("the box space can sample within its bounds");
 
     assert_eq!(sample.shape(), &[2, 3]);
     assert!(space.contains(&sample));

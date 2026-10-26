@@ -7,7 +7,7 @@
 use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
 use super::contract::MAGNITUDE_MAX;
-use super::params_spec::{ensure_below, params_spec};
+use super::params_spec::{self, params_spec};
 
 pub(crate) const DEFAULT_ARENA_BOUND: f64 = 3.0;
 pub(crate) const DEFAULT_MAX_SPEED: f64 = 5.0;
@@ -137,7 +137,7 @@ params_spec! {
 impl PointMassParams {
     /// The cross-field rules `validate` runs, in reporting order.
     fn cross_field_rules(&self) -> GymnasiumResult<()> {
-        ensure_below(
+        params_spec::ensure_below(
             "PointMass",
             ("reset_radius_low", self.reset_radius_low),
             ("reset_radius_high", self.reset_radius_high),

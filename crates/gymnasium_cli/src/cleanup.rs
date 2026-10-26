@@ -1,8 +1,5 @@
-use gymnasium::{
-    EnvironmentOperation, GymnasiumError, GymnasiumResult,
-    utils::cleanup::{self, CleanupPolicy},
-};
-use std::io::Write;
+use gymnasium::utils::cleanup::{self, CleanupPolicy};
+use gymnasium::{EnvironmentOperation, GymnasiumError, GymnasiumResult};
 
 use crate::{CliError, CliResult};
 
@@ -27,6 +24,8 @@ impl CleanupPolicy for CliCleanup {
     }
 
     fn report_drop_failure(error: CliError) {
+        use std::io::Write as _;
+
         let _ = writeln!(
             std::io::stderr().lock(),
             "error: best-effort resource cleanup failed during drop: {error}"
@@ -38,6 +37,7 @@ impl CleanupPolicy for CliCleanup {
     }
 }
 
+#[must_use]
 pub(super) fn provider_unknown_close(error: GymnasiumError) -> CliError {
     if matches!(
         error,
@@ -65,7 +65,8 @@ where
 mod tests {
     use super::*;
     use gymnasium::MutationDisposition;
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     struct Resource {
         close_attempts: Rc<Cell<usize>>,
@@ -99,7 +100,8 @@ mod tests {
     #[test]
     fn success_and_primary_failure_close_once() {
         let (first_resource, attempts) = resource(false);
-        run_with_cleanup(first_resource, |_| Ok(()), close).unwrap();
+        run_with_cleanup(first_resource, |_| Ok(()), close)
+            .expect("successful operation should complete after cleanup");
         assert_eq!(attempts.get(), 1);
 
         let (second_resource, attempts) = resource(false);
@@ -115,7 +117,8 @@ mod tests {
     #[test]
     fn cleanup_failure_is_provider_unknown_and_not_retried() {
         let (resource, attempts) = resource(true);
-        let error = run_with_cleanup(resource, |_| Ok(()), close).unwrap_err();
+        let error = run_with_cleanup(resource, |_| Ok(()), close)
+            .expect_err("cleanup failure should be reported");
         assert_eq!(attempts.get(), 1);
         assert!(matches!(
             error,
@@ -135,7 +138,7 @@ mod tests {
             |_| Err::<(), _>(CliError::unsupported("injected primary failure")),
             close,
         )
-        .unwrap_err();
+        .expect_err("dual failure should preserve both errors");
         assert_eq!(attempts.get(), 1);
         match error {
             CliError::PrimaryAndCleanup { primary, cleanup } => {
@@ -163,7 +166,7 @@ mod tests {
         const MESSAGE: &str = "best-effort resource cleanup failed during drop";
 
         if std::env::var_os(CHILD).is_some() {
-            crate::telemetry::init().unwrap();
+            crate::telemetry::init().expect("child telemetry should initialize");
             let (resource, _) = resource(true);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_with_cleanup::<_, (), _, _>(
@@ -176,16 +179,16 @@ mod tests {
         }
 
         let run_child = |filter| {
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .arg("--exact")
-                .arg(
-                    "cleanup::tests::drop_close_failure_remains_visible_when_telemetry_is_disabled",
-                )
-                .arg("--nocapture")
-                .env(CHILD, "1")
-                .env("RUST_LOG", filter)
-                .output()
-                .unwrap()
+            std::process::Command::new(
+                std::env::current_exe().expect("test executable path should be available"),
+            )
+            .arg("--exact")
+            .arg("cleanup::tests::drop_close_failure_remains_visible_when_telemetry_is_disabled")
+            .arg("--nocapture")
+            .env(CHILD, "1")
+            .env("RUST_LOG", filter)
+            .output()
+            .expect("cleanup child process output should be available")
         };
         let disabled = run_child("off");
         let disabled_stderr = String::from_utf8_lossy(&disabled.stderr);

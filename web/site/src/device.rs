@@ -21,11 +21,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use cubecl::wgpu::{RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup, init_device};
 use cubecl_runtime::runtime::Runtime;
-use gymnasium::envs::classic_control::{
-    acrobot_params::AcrobotParams, cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
-    mountain_car_params::MountainCarParams, pendulum_params::PendulumParams,
-    point_mass_params::PointMassParams,
-};
+use gymnasium::envs::classic_control::acrobot_params::AcrobotParams;
+use gymnasium::envs::classic_control::cart_pole_params::CartPoleParams;
+use gymnasium::envs::classic_control::flappy_params::FlappyParams;
+use gymnasium::envs::classic_control::mountain_car_params::MountainCarParams;
+use gymnasium::envs::classic_control::pendulum_params::PendulumParams;
+use gymnasium::envs::classic_control::point_mass_params::PointMassParams;
 use gymnasium::envs::{
     ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, WgpuResidentAcrobot,
     WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCar, WgpuResidentPendulum,
@@ -156,7 +157,7 @@ async fn request_adapter(
 /// once the cached device has failed (lost, or hit an uncaptured error). Every failure is an
 /// error, never a panic: CubeCL's own adapter selection panics when none exists.
 pub(crate) async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> {
-    let healthy = |connection: &Rc<Connection>| connection.failure().is_none();
+    let healthy = |connection: &Connection| connection.failure().is_none();
     if let Some(connection) = CONNECTIONS.with(|slots| slots.borrow()[adapter.index()].clone())
         && healthy(&connection)
     {

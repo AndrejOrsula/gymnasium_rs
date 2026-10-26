@@ -33,6 +33,17 @@ fn python_exception_kind(error: &GymnasiumError) -> PythonExceptionKind {
         GymnasiumError::DependencyError(_) => PythonExceptionKind::Import,
         #[cfg(feature = "ndarray")]
         GymnasiumError::NdarrayShapeError(_) => PythonExceptionKind::Value,
+        GymnasiumError::AlreadyPendingCall(_)
+        | GymnasiumError::NoAsyncCall(_)
+        | GymnasiumError::AsyncTimeout(_)
+        | GymnasiumError::IoError(_)
+        | GymnasiumError::EnvLifecycleError(_)
+        | GymnasiumError::EnvCheckError(_)
+        | GymnasiumError::PrimaryAndCleanupError { .. }
+        | GymnasiumError::RegistryLockPoisoned { .. }
+        | GymnasiumError::VersionMismatchError(_) => PythonExceptionKind::Runtime,
+        #[cfg(feature = "python")]
+        GymnasiumError::PyError(_) => PythonExceptionKind::Runtime,
         _ => PythonExceptionKind::Runtime,
     }
 }
@@ -92,6 +103,20 @@ pub(crate) fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
         | GymnasiumError::VersionMismatchError(message) => message,
         #[cfg(feature = "python")]
         GymnasiumError::PyError(err) => return err,
+        error @ (GymnasiumError::AlreadyPendingCall(_)
+        | GymnasiumError::NoAsyncCall(_)
+        | GymnasiumError::AsyncTimeout(_)
+        | GymnasiumError::IoError(_)
+        | GymnasiumError::UnsupportedResetOptions { .. }
+        | GymnasiumError::UnsupportedPythonSpace { .. }
+        | GymnasiumError::UnsupportedEnvironmentCapability { .. }
+        | GymnasiumError::VectorWorkerError { .. }
+        | GymnasiumError::VectorOperationError { .. }
+        | GymnasiumError::EnvironmentOperationError { .. }
+        | GymnasiumError::PrimaryAndCleanupError { .. }
+        | GymnasiumError::RegistryLockPoisoned { .. }) => error.to_string(),
+        #[cfg(feature = "ndarray")]
+        error @ GymnasiumError::NdarrayShapeError(_) => error.to_string(),
         error => error.to_string(),
     };
     kind.new_err(message)

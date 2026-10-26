@@ -6,6 +6,7 @@ use super::Rt;
 use cubecl::prelude::*;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
+use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
 use gymnasium_envs::{ResidentContinuousEnv, ResidentMountainCarContinuous};
 
 type Dev = <Rt as Runtime>::Device;
@@ -111,63 +112,68 @@ fn resident_mcc_matches_scalar_oracle_to_goal() {
     let client = Rt::client(&Dev::default());
 
     let obs0 = read_lease_f32(env.obs_packed_buffer());
-    let (mut opos, mut ovel) = (obs0[0], obs0[1]);
+    let (mut oracle_position, mut oracle_velocity) = (obs0[0], obs0[1]);
 
     let mut terminated = false;
     let mut hit_wall = false;
     for step_i in 0..999usize {
         // Bang-bang energy pumping (the textbook MountainCarContinuous solution), from the ORACLE.
-        let a = if ovel >= 0.0 { 1.0f32 } else { -1.0f32 };
-        let dstep = env
+        let a = if oracle_velocity >= 0.0 {
+            1.0f32
+        } else {
+            -1.0f32
+        };
+        let device_step = env
             .step_device(force(&client, &[a]))
             .expect("typed resident step");
 
-        let (npos, nvel, orew, oterm) = mcc_scalar_step(opos, ovel, a);
-        let kobs = read_lease_f32(env.obs_packed_buffer());
-        let krew = read_lease_f32(dstep.reward_buffer());
-        let kterm = read_lease_u32(dstep.terminated_buffer());
-        let ktrunc = read_lease_u32(dstep.truncated_buffer());
+        let (next_position, next_velocity, oracle_reward, oracle_terminated) =
+            mcc_scalar_step(oracle_position, oracle_velocity, a);
+        let kernel_observation = read_lease_f32(env.obs_packed_buffer());
+        let kernel_reward = read_lease_f32(device_step.reward_buffer());
+        let kernel_terminated = read_lease_u32(device_step.terminated_buffer());
+        let kernel_truncated = read_lease_u32(device_step.truncated_buffer());
 
         assert!(
-            (kobs[0] - npos).abs() <= 1e-4,
-            "step {step_i}: kernel pos {} vs oracle {npos}",
-            kobs[0]
+            (kernel_observation[0] - next_position).abs() <= 1e-4,
+            "step {step_i}: kernel pos {} vs oracle {next_position}",
+            kernel_observation[0]
         );
         assert!(
-            (kobs[1] - nvel).abs() <= 1e-4,
-            "step {step_i}: kernel vel {} vs oracle {nvel}",
-            kobs[1]
+            (kernel_observation[1] - next_velocity).abs() <= 1e-4,
+            "step {step_i}: kernel vel {} vs oracle {next_velocity}",
+            kernel_observation[1]
         );
         assert!(
-            (krew[0] - orew).abs() <= 1e-3,
-            "step {step_i}: kernel reward {} vs oracle {orew}",
-            krew[0]
+            (kernel_reward[0] - oracle_reward).abs() <= 1e-3,
+            "step {step_i}: kernel reward {} vs oracle {oracle_reward}",
+            kernel_reward[0]
         );
         assert_eq!(
-            kterm[0] == 1,
-            oterm,
-            "step {step_i}: kernel terminated {} vs oracle {oterm}",
-            kterm[0]
+            kernel_terminated[0] == 1,
+            oracle_terminated,
+            "step {step_i}: kernel terminated {} vs oracle {oracle_terminated}",
+            kernel_terminated[0]
         );
         assert_eq!(
-            ktrunc[0], 0,
+            kernel_truncated[0], 0,
             "goal trajectory must not report a time-limit truncation"
         );
 
-        if npos <= -1.2 {
+        if next_position <= -1.2 {
             hit_wall = true;
         }
-        if oterm {
+        if oracle_terminated {
             terminated = true;
             assert!(
-                (krew[0] - 99.9).abs() <= 1e-3,
+                (kernel_reward[0] - 99.9).abs() <= 1e-3,
                 "goal reward is +100 - 0.1·a² = 99.9, got {}",
-                krew[0]
+                kernel_reward[0]
             );
             break;
         }
-        opos = npos;
-        ovel = nvel;
+        oracle_position = next_position;
+        oracle_velocity = next_velocity;
     }
     assert!(
         terminated,
@@ -215,11 +221,15 @@ fn resident_mcc_distinguishes_step_cap_from_goal() {
             .expect("typed resident step");
         if step_i == 0 {
             assert_eq!(
-                step.observation_buffer().unwrap().shape(),
+                step.observation_buffer()
+                    .expect("step observation lease")
+                    .shape(),
                 &[1, MountainCar::OBS_DIM]
             );
             assert_eq!(
-                step.final_observation_buffer().unwrap().shape(),
+                step.final_observation_buffer()
+                    .expect("step final observation lease")
+                    .shape(),
                 &[1, MountainCar::OBS_DIM]
             );
             assert!(step.infos().is_empty());
@@ -260,8 +270,8 @@ fn resident_mcc_reports_a_goal_on_the_capped_step_as_terminated_and_truncated() 
     }
 
     // Every state satisfies this goal, so the 999th step reaches it.
-    let defaults = gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams::default();
-    env.set_params(gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams {
+    let defaults = MountainCarContinuousParams::default();
+    env.set_params(MountainCarContinuousParams {
         goal_position: defaults.min_position,
         goal_velocity: -defaults.max_speed,
         ..defaults

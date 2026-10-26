@@ -8,11 +8,12 @@ use std::rc::Rc;
 use gymnasium::envs::NativeEnvCatalog;
 use gymnasium::{GymnasiumError, GymnasiumResult, InfoValue, ParamSchema};
 
-use super::action::{ActionDomain, fill_resident_actions};
-use super::lanes::admit;
-use super::stats::{Signals, record};
-use super::{Policy, Simulator, Swarm};
-use crate::device::{Adapter, Connection, ResidentBatch, connect};
+use super::Policy;
+use super::action::{self, ActionDomain};
+use super::lanes;
+use super::stats::{self, Signals};
+use super::swarm::{Simulator, Swarm};
+use crate::device::{self, Adapter, Connection, Readback, ResidentBatch};
 
 /// A resident batch and the host copy the page reads between steps. Browser builds only.
 pub(super) struct Resident {
@@ -162,10 +163,10 @@ impl Swarm {
         seed: u64,
         adapter: Adapter,
     ) -> GymnasiumResult<Self> {
-        let (short_name, id) = admit(env, lanes)?;
+        let (short_name, id) = lanes::admit(env, lanes)?;
         let catalog = NativeEnvCatalog::new()?;
         let descriptor = catalog.descriptor(id)?;
-        let connection = connect(adapter)
+        let connection = device::connect(adapter)
             .await
             .map_err(GymnasiumError::EnvLifecycleError)?;
         let batch = ResidentBatch::new(short_name, lanes, seed, &connection.device)?;
@@ -239,14 +240,14 @@ impl Swarm {
         }
         self.check_pretrained(policy)?;
         self.fill_actions(policy)?;
-        fill_resident_actions(&self.domain, &self.actions, &mut self.resident_actions)
+        action::fill_resident_actions(&self.domain, &self.actions, &mut self.resident_actions)
     }
 
     fn finish_step(
         &mut self,
         batch: Box<ResidentBatch>,
         actions: &[f32],
-        readback: GymnasiumResult<crate::device::Readback>,
+        readback: GymnasiumResult<Readback>,
     ) -> GymnasiumResult<()> {
         let width = self.domain.width();
         let Self {
@@ -263,7 +264,7 @@ impl Swarm {
             }
         };
         resident.batch = ResidentBatchState::Ready(batch);
-        record(
+        stats::record(
             lanes,
             tally,
             actions,
@@ -276,11 +277,8 @@ impl Swarm {
                 reset: Some(&readback.reset),
             },
         );
-        for (ended, (terminated, truncated)) in resident
-            .ended
-            .iter_mut()
-            .zip(readback.terminated.iter().zip(&readback.truncated))
-        {
+        let end_states = readback.terminated.iter().zip(&readback.truncated);
+        for (ended, (terminated, truncated)) in resident.ended.iter_mut().zip(end_states) {
             *ended = *terminated || *truncated;
         }
         resident.observations = readback.observations;

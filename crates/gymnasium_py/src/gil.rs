@@ -43,10 +43,10 @@ impl GilRelease {
             .ok()
             .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
             .unwrap_or(DEFAULT_SWITCH_INTERVAL);
-        Self::with_threshold(threshold)
+        Self::new_with_threshold(threshold)
     }
 
-    const fn with_threshold(threshold: Duration) -> Self {
+    const fn new_with_threshold(threshold: Duration) -> Self {
         Self {
             threshold,
             last: Duration::ZERO,
@@ -54,6 +54,7 @@ impl GilRelease {
     }
 
     /// Whether the next call releases the GIL.
+    #[must_use]
     pub(crate) fn releases(&self) -> bool {
         self.last >= self.threshold
     }
@@ -94,7 +95,7 @@ mod tests {
     fn a_call_releases_only_after_one_that_outlasted_the_threshold() {
         Python::initialize();
         Python::attach(|py| {
-            let mut release = GilRelease::with_threshold(Duration::from_millis(2));
+            let mut release = GilRelease::new_with_threshold(Duration::from_millis(2));
             assert!(!release.releases(), "the first call stays attached");
             release.run(py, || ());
             assert!(!release.releases());

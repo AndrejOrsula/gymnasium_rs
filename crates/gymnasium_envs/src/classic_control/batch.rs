@@ -57,16 +57,17 @@
 //! [`VectorAutoResetMode::SameStep`]: gymnasium_core::VectorAutoResetMode::SameStep
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use gymnasium_core::{
     EnvParams, GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, Scene, VectorAutoResetMode,
 };
 use rand::rngs::StdRng;
 
-use super::contract::validate_write;
+use super::contract;
 use super::lanes::{LaneDynamics, LaneStep};
-use super::seeded_rng;
-use crate::threading::split_workers;
+
+use crate::threading;
 
 /// `N` lanes of the classic-control environment `E`, stepped together.
 ///
@@ -154,7 +155,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
 
         Ok(Self {
             params: vec![params; num_envs],
-            rngs: seeds.iter().map(|seed| seeded_rng(*seed)).collect(),
+            rngs: seeds.iter().map(|seed| super::seeded_rng(*seed)).collect(),
             states: Vec::with_capacity(num_envs),
             memory: vec![E::Memory::default(); num_envs],
             elapsed: vec![0; num_envs],
@@ -168,7 +169,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
             truncations: vec![false; num_envs],
             reset_mask: vec![false; num_envs],
             scratch: vec![None; num_envs],
-            dynamics_workers: split_workers(num_envs, E::LANE_STEP_NS),
+            dynamics_workers: threading::split_workers(num_envs, E::LANE_STEP_NS),
         })
     }
 
@@ -253,7 +254,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
         self.require_reset("reset_lane")?;
         self.check_lane(lane)?;
         if let Some(seed) = seed {
-            self.rngs[lane] = seeded_rng(Some(seed));
+            self.rngs[lane] = super::seeded_rng(Some(seed));
         }
         self.restart_lane(lane);
         Ok(())
@@ -461,7 +462,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     /// rule fails. On error the lane keeps its parameters.
     pub fn set_lane_params(&mut self, lane: usize, params: E::Params) -> GymnasiumResult<()> {
         self.check_lane(lane)?;
-        validate_write(&self.params[lane], &params)?;
+        contract::validate_write(&self.params[lane], &params)?;
         self.params[lane] = params;
         Ok(())
     }
@@ -496,7 +497,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     /// rule fails. On error no lane has changed.
     pub fn set_params(&mut self, params: E::Params) -> GymnasiumResult<()> {
         for (lane, current) in self.params.iter().enumerate() {
-            validate_write(current, &params).map_err(|error| in_lane(lane, error))?;
+            contract::validate_write(current, &params).map_err(|error| in_lane(lane, error))?;
         }
         self.params.fill(params);
         Ok(())
@@ -525,7 +526,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
         Ok(E::frame_rate(&self.params[lane]))
     }
 
-    fn row(lane: usize) -> std::ops::Range<usize> {
+    fn row(lane: usize) -> Range<usize> {
         lane * E::OBSERVATION_LEN..(lane + 1) * E::OBSERVATION_LEN
     }
 
@@ -582,12 +583,12 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
 
 /// The read-only inputs of one step's dynamics pass, shared by every worker. Lane `i` reads
 /// element `i` of each slice (`ACTION_DIM` elements of `actions`).
-struct DynamicsPass<'a, E: LaneDynamics> {
-    params: &'a [E::Params],
-    states: &'a [E::State],
-    memory: &'a [E::Memory],
-    ended: &'a [bool],
-    actions: &'a [E::ActionElem],
+struct DynamicsPass<'step, E: LaneDynamics> {
+    params: &'step [E::Params],
+    states: &'step [E::State],
+    memory: &'step [E::Memory],
+    ended: &'step [bool],
+    actions: &'step [E::ActionElem],
     next_step_resets: bool,
 }
 
@@ -698,7 +699,7 @@ mod tests {
     use crate::classic_control::{
         AcrobotEnv, AcrobotState, CartPoleEnv, CartPoleState, FlappyEnv, PendulumEnv,
     };
-    use crate::threading::{available_threads, split_workers};
+    use crate::threading;
     use crate::toy_text::{BlackjackEnv, BlackjackParams, FrozenLakeEnv, FrozenLakeParams};
 
     thread_local! {
@@ -983,20 +984,20 @@ mod tests {
 
     #[test]
     fn worker_count_follows_the_family_cost_and_lane_count() {
-        let available = available_threads();
+        let available = threading::available_threads();
         // CartPole's cheap lanes stay on one thread where Acrobot's already split.
         let small = batch::<CartPoleEnv>(CartPoleParams::default(), 1_024, 10, MODES[0]);
         assert_eq!(small.dynamics_workers, 1);
         let acrobot = batch::<AcrobotEnv>(AcrobotParams::default(), 1_024, 10, MODES[0]);
         assert_eq!(
             acrobot.dynamics_workers,
-            split_workers(1_024, AcrobotEnv::LANE_STEP_NS)
+            threading::split_workers(1_024, AcrobotEnv::LANE_STEP_NS)
         );
         assert_eq!(acrobot.dynamics_workers, available.min(5));
         let large = batch::<CartPoleEnv>(CartPoleParams::default(), 1 << 14, 10, MODES[0]);
         assert_eq!(
             large.dynamics_workers,
-            split_workers(1 << 14, CartPoleEnv::LANE_STEP_NS)
+            threading::split_workers(1 << 14, CartPoleEnv::LANE_STEP_NS)
         );
         assert_eq!(large.dynamics_workers, available.min(5));
     }

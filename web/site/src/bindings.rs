@@ -7,6 +7,8 @@ use wasm_bindgen::prelude::*;
 
 use gymnasium::GymnasiumError;
 
+#[cfg(target_arch = "wasm32")]
+use crate::device::Adapter;
 use crate::{ENVIRONMENTS, Policy, Swarm, SweepAxis, pack_scene, schema_json};
 
 fn js_error(error: &GymnasiumError) -> JsError {
@@ -173,13 +175,9 @@ impl WebSwarm {
         let inner = match simulator.as_str() {
             "rust" => Swarm::new(&env, lanes, seed),
             #[cfg(target_arch = "wasm32")]
-            "cubecl-gpu" => {
-                Swarm::new_resident(&env, lanes, seed, crate::device::Adapter::Gpu).await
-            }
+            "cubecl-gpu" => Swarm::new_resident(&env, lanes, seed, Adapter::Gpu).await,
             #[cfg(target_arch = "wasm32")]
-            "cubecl-cpu" => {
-                Swarm::new_resident(&env, lanes, seed, crate::device::Adapter::Cpu).await
-            }
+            "cubecl-cpu" => Swarm::new_resident(&env, lanes, seed, Adapter::Cpu).await,
             other => return Err(JsError::new(&format!("unknown simulator {other:?}"))),
         }
         .map_err(|e| js_error(&e))?;
@@ -348,6 +346,7 @@ impl WebSwarm {
             .aspect_ratio)
     }
 
+    /// Return the lane's current observation, or an empty vector when `lane` is invalid.
     pub fn observation(&self, lane: u32) -> Vec<f32> {
         self.swarm()
             .observation(lane as usize)
@@ -355,6 +354,7 @@ impl WebSwarm {
             .unwrap_or_default()
     }
 
+    /// Return the lane's accumulated episode return, or `0.0` when `lane` is invalid.
     #[wasm_bindgen(js_name = episodeReturn)]
     pub fn episode_return(&self, lane: u32) -> f32 {
         self.swarm().episode_return(lane as usize).unwrap_or(0.0)
@@ -663,19 +663,31 @@ mod tests {
 
     #[test]
     fn wasm_policy_names_step_through_the_public_api() {
-        let mut swarm = WebSwarm::new("cartpole", 1, 7).unwrap();
-        swarm.step("heuristic", &[], 1).unwrap();
-        swarm.step("editable", &[], 1).unwrap();
-        swarm.clear_policy_returns().unwrap();
+        let mut swarm = WebSwarm::new("cartpole", 1, 7).expect("construct the CartPole swarm");
+        swarm
+            .step("heuristic", &[], 1)
+            .expect("step the heuristic policy");
+        swarm
+            .step("editable", &[], 1)
+            .expect("step the editable policy");
+        swarm.clear_policy_returns().expect("clear policy returns");
         assert_eq!(swarm.total_steps().to_bits(), 2.0_f64.to_bits());
     }
 
     #[test]
     fn wasm_seed64_constructor_preserves_wide_seeds() {
         let seed = "4294967296";
-        let swarm = WebSwarm::with_seed64("taxi", 1, seed).unwrap();
-        let expected = super::Swarm::new("taxi", 1, seed.parse().unwrap()).unwrap();
-        assert_eq!(swarm.observation(0), expected.observation(0).unwrap());
+        let swarm = WebSwarm::with_seed64("taxi", 1, seed)
+            .expect("construct the Taxi swarm with a wide seed");
+        let parsed_seed = seed.parse().expect("parse the canonical u64 seed");
+        let expected =
+            super::Swarm::new("taxi", 1, parsed_seed).expect("construct the expected Taxi swarm");
+        assert_eq!(
+            swarm.observation(0),
+            expected
+                .observation(0)
+                .expect("read the Taxi swarm observation")
+        );
     }
 
     #[test]

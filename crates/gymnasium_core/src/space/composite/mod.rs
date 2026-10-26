@@ -8,8 +8,11 @@
 //! heterogeneous canonical value model is a deliberate future decision requiring batching and
 //! Python conversion designs of its own, not an incremental change here.
 
+mod dict_space;
+mod tuple_space;
+
 pub mod hashmap;
 pub mod vec;
 
-pub use hashmap::DictSpace;
-pub use vec::TupleSpace;
+pub use dict_space::DictSpace;
+pub use tuple_space::TupleSpace;

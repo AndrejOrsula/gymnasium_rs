@@ -27,6 +27,7 @@ where
 
 impl<E: Env, F> TransformAction<E, F> {
     /// Create a transform with the action space accepted by the caller-facing policy.
+    #[must_use]
     pub const fn new(action_space: E::ActionSpace, transform: F) -> Self {
         Self {
             action_space,
@@ -81,6 +82,7 @@ where
 
 impl<E: Env, F> TransformObservation<E, F> {
     /// Create a transform. The closure runs after each reset and step observation.
+    #[must_use]
     pub const fn new(transform: F) -> Self {
         Self {
             transform,
@@ -137,6 +139,7 @@ impl<E: Env, F> fmt::Debug for TransformReward<E, F> {
 
 impl<E: Env, F> TransformReward<E, F> {
     /// Create a transform applied once to every scalar step reward.
+    #[must_use]
     pub const fn new(transform: F) -> Self {
         Self {
             transform,
@@ -174,6 +177,7 @@ impl<V: VectorEnv, F> fmt::Debug for VectorTransformObservation<V, F> {
 
 impl<V: VectorEnv, F> VectorTransformObservation<V, F> {
     /// Create a transform applied to every batched step/reset observation.
+    #[must_use]
     pub const fn new(transform: F) -> Self {
         Self {
             transform,
@@ -221,6 +225,7 @@ impl<V: VectorEnv, F> fmt::Debug for VectorTransformReward<V, F> {
 
 impl<V: VectorEnv, F> VectorTransformReward<V, F> {
     /// Create a transform applied once to every vector step reward batch.
+    #[must_use]
     pub const fn new(transform: F) -> Self {
         Self {
             transform,

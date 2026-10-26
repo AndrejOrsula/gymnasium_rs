@@ -1,13 +1,16 @@
 //! Clip actions to the bounds of the wrapped box action space.
 
-use std::{borrow::Cow, cell::RefCell};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::fmt::Debug;
 
-use super::{clipping::clamp_partial, update_host};
-use crate::{
-    Env, GymnasiumError, Result, Wrapper,
-    backend::{DType, TensorLike},
-    space::{BoxBounds, BoxSpace, Space},
-};
+use rand::distr::uniform::SampleUniform;
+
+use super::clipping::clamp_partial;
+use super::update_host;
+use crate::backend::{DType, TensorLike};
+use crate::space::{BoxBounds, BoxSpace, Space};
+use crate::{Env, GymnasiumError, Result, Wrapper};
 
 /// Clips every action element into the bounds of the box action space this wrapper wraps,
 /// mirroring Gymnasium's `ClipAction`.
@@ -42,8 +45,8 @@ impl<E, V> ClipAction<E>
 where
     E: Env<ActionDType = V, ActionSpace = BoxSpace<V>>,
     E::ActionTensorLike: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + Copy + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + Copy + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     /// Create a clipper whose default bounds are the inner environment's action space.
     #[must_use]
@@ -67,8 +70,8 @@ impl<E, V> Wrapper<E> for ClipAction<E>
 where
     E: Env<ActionDType = V, ActionSpace = BoxSpace<V>>,
     E::ActionTensorLike: TensorLike<V>,
-    V: DType + rand::distr::uniform::SampleUniform + PartialOrd + Copy + std::fmt::Debug,
-    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + SampleUniform + PartialOrd + Copy + Debug,
+    <V as SampleUniform>::Sampler: Clone,
 {
     /// Adopts the incoming box's bounds and publishes its unbounded counterpart, or the box
     /// itself when it has none.
@@ -93,13 +96,16 @@ where
             )));
         }
         let clip = |values: &mut [V]| match bounds {
-            BoxBounds::Identical(pair) => values
-                .iter_mut()
-                .for_each(|value| clamp_element(value, *pair)),
-            BoxBounds::Independent(bounds) => values
-                .iter_mut()
-                .zip(bounds)
-                .for_each(|(value, pair)| clamp_element(value, *pair)),
+            BoxBounds::Identical(pair) => {
+                for value in values.iter_mut() {
+                    clamp_element(value, *pair);
+                }
+            }
+            BoxBounds::Independent(bounds) => {
+                for (value, pair) in values.iter_mut().zip(bounds) {
+                    clamp_element(value, *pair);
+                }
+            }
         };
 
         // Borrowed-host fast path, as in `ActionClipping`: `Ok(None)` means the backend has no
@@ -111,7 +117,8 @@ where
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
-    use crate::{EnvConfig, Info, ResetReturn, StepReturn, WrappedEnv, wrappers::TransformAction};
+    use crate::wrappers::TransformAction;
+    use crate::{EnvConfig, Info, ResetReturn, StepReturn, WrappedEnv};
     use ndarray::{Array, IxDyn};
 
     type Tensor = Array<f32, IxDyn>;

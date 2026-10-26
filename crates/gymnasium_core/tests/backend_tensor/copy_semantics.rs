@@ -14,14 +14,12 @@
 // ---------------------------------------------------------------------------
 
 mod copy_spy {
-    use gymnasium_core::{
-        GymnasiumError, GymnasiumResult, TensorLike,
-        env::{
-            Env, EnvConfig, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
-            VectorResetOptions, VectorResetReturn, VectorStepReturn,
-        },
-        space::BoxSpace,
+    use gymnasium_core::env::{
+        Env, EnvConfig, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
+        VectorResetOptions, VectorResetReturn, VectorStepReturn,
     };
+    use gymnasium_core::space::BoxSpace;
+    use gymnasium_core::{GymnasiumError, GymnasiumResult, TensorLike};
     use std::borrow::Cow;
     use std::cell::Cell;
     use std::marker::PhantomData;
@@ -278,61 +276,63 @@ fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contra
 
     type ErroringSpy = CopySpyTensor<ERRORING>;
 
-    use copy_spy::{
-        ABSENT, BORROWED, CONFLICT, CopySpyTensor, ERRORING, SpyVectorEnv, copies, reset_counters,
-    };
+    use copy_spy::{ABSENT, BORROWED, CONFLICT, CopySpyTensor, ERRORING, SpyVectorEnv};
     use gymnasium_core::{GymnasiumError, VectorNormalizeObservation, VectorWrapper};
 
     type BorrowedSpy = CopySpyTensor<BORROWED>;
     let borrowed_env = SpyVectorEnv::<BorrowedSpy>::new(2);
     let mut borrowed_wrapper = VectorNormalizeObservation::new();
     let mut borrowed = BorrowedSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
-    reset_counters();
+    copy_spy::reset_counters();
     borrowed_wrapper
         .wrap_batched_observation(&borrowed_env, &mut borrowed)
         .expect("borrowed vector normalization");
     assert_eq!(borrowed_wrapper.count(), 2);
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "borrowed vector normalization must not export or replace storage"
     );
 
-    reset_counters();
+    copy_spy::reset_counters();
     let mut finals = BorrowedSpy::new(vec![2, 2], vec![5.0, 6.0, 7.0, 8.0]);
     borrowed_wrapper
         .wrap_final_observations(&borrowed_env, &mut finals, &[true, false])
         .expect("borrowed final-observation normalization");
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "the final-observation pass must use the borrowed path"
     );
 
     borrowed_wrapper.set_update_running_mean(false);
-    reset_counters();
+    copy_spy::reset_counters();
     let mut frozen = BorrowedSpy::new(vec![2, 2], vec![9.0, 10.0, 11.0, 12.0]);
     borrowed_wrapper
         .wrap_batched_observation(&borrowed_env, &mut frozen)
         .expect("borrowed frozen vector normalization");
-    assert_eq!(copies(), 0, "the frozen pass must use the borrowed path");
+    assert_eq!(
+        copy_spy::copies(),
+        0,
+        "the frozen pass must use the borrowed path"
+    );
 
     let absent_env = SpyVectorEnv::<AbsentSpy>::new(2);
     let mut absent_wrapper = VectorNormalizeObservation::new();
     let mut absent = AbsentSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
-    reset_counters();
+    copy_spy::reset_counters();
     absent_wrapper
         .wrap_batched_observation(&absent_env, &mut absent)
         .expect("owned fallback vector normalization");
     assert!(
-        copies() > 0,
+        copy_spy::copies() > 0,
         "an absent borrowed path must use the owned fallback"
     );
 
     let erroring_env = SpyVectorEnv::<ErroringSpy>::new(2);
     let mut erroring_wrapper = VectorNormalizeObservation::new();
     let mut erroring = ErroringSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
-    reset_counters();
+    copy_spy::reset_counters();
     let error = erroring_wrapper
         .wrap_batched_observation(&erroring_env, &mut erroring)
         .expect_err("a detected conflict must propagate");
@@ -341,7 +341,7 @@ fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contra
     assert_eq!(erroring_wrapper.count(), 0);
     assert_eq!(erroring.values(), [1.0, 2.0, 3.0, 4.0]);
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "a detected conflict must not fall back to owned copies"
     );
@@ -351,33 +351,33 @@ fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contra
 /// the backend offers borrowed host views.
 #[test]
 fn borrowed_host_views_eliminate_owned_copies_in_hot_paths() {
-    use copy_spy::{CopySpyTensor, SpyEnv, copies, replace_calls, reset_counters, to_vec_calls};
-    use gymnasium_core::{
-        ActionClipping, Space, Wrapper, env::Env, space::BoxSpace,
-        wrappers::normalize::NormalizeObservation,
-    };
+    use copy_spy::{CopySpyTensor, SpyEnv};
+    use gymnasium_core::env::Env;
+    use gymnasium_core::space::BoxSpace;
+    use gymnasium_core::wrappers::normalize::NormalizeObservation;
+    use gymnasium_core::{ActionClipping, Space, Wrapper};
 
     type Spy = CopySpyTensor<{ copy_spy::BORROWED }>;
 
     let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
 
     // (1) `ActionClipping::wrap_action` — in-place clamp.
-    reset_counters();
+    copy_spy::reset_counters();
     let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
     ActionClipping::new(-1.0_f32, 1.0)
         .wrap_action(&env, &mut action)
         .expect("clipping must succeed over a borrowed view");
     assert_eq!(action.values(), [-1.0, -0.5, 0.5, 1.0]);
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "ActionClipping must not copy: {} to_vec + {} replace_from_vec",
-        to_vec_calls(),
-        replace_calls()
+        copy_spy::to_vec_calls(),
+        copy_spy::replace_calls()
     );
 
     // (2) `NormalizeObservation::wrap_observation` — read + normalized write-back.
-    reset_counters();
+    copy_spy::reset_counters();
     let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
     let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
     wrapper
@@ -386,26 +386,26 @@ fn borrowed_host_views_eliminate_owned_copies_in_hot_paths() {
     assert_eq!(wrapper.count(), 1, "statistics must still be committed");
     assert_eq!(observation.values(), [0.0, 0.0, 0.0, 0.0]);
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "NormalizeObservation must not copy: {} to_vec + {} replace_from_vec",
-        to_vec_calls(),
-        replace_calls()
+        copy_spy::to_vec_calls(),
+        copy_spy::replace_calls()
     );
 
     // (3) `BoxSpace::contains` — read-only bounds check.
-    reset_counters();
+    copy_spy::reset_counters();
     let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
     let inside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
     let outside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 7.0]);
     assert!(Space::contains(&space, &inside));
     assert!(!Space::contains(&space, &outside));
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "BoxSpace::contains must not copy: {} to_vec + {} replace_from_vec",
-        to_vec_calls(),
-        replace_calls()
+        copy_spy::to_vec_calls(),
+        copy_spy::replace_calls()
     );
 }
 
@@ -417,30 +417,30 @@ fn borrowed_host_views_eliminate_owned_copies_in_hot_paths() {
 /// falling back.
 #[test]
 fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
-    use copy_spy::{CopySpyTensor, SpyEnv, copies, reset_counters};
-    use gymnasium_core::{
-        ActionClipping, Space, Wrapper, env::Env, space::BoxSpace,
-        wrappers::normalize::NormalizeObservation,
-    };
+    use copy_spy::{CopySpyTensor, SpyEnv};
+    use gymnasium_core::env::Env;
+    use gymnasium_core::space::BoxSpace;
+    use gymnasium_core::wrappers::normalize::NormalizeObservation;
+    use gymnasium_core::{ActionClipping, Space, Wrapper};
 
     type Spy = CopySpyTensor<{ copy_spy::ABSENT }>;
 
     let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
 
     // (1) `ActionClipping::wrap_action`.
-    reset_counters();
+    copy_spy::reset_counters();
     let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
     ActionClipping::new(-1.0_f32, 1.0)
         .wrap_action(&env, &mut action)
         .expect("clipping must succeed through the owned fallback");
     assert_eq!(action.values(), [-1.0, -0.5, 0.5, 1.0]);
     assert!(
-        copies() > 0,
+        copy_spy::copies() > 0,
         "ActionClipping must have fallen back to the owned round-trip"
     );
 
     // (2) `NormalizeObservation::wrap_observation`.
-    reset_counters();
+    copy_spy::reset_counters();
     let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
     let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
     wrapper
@@ -449,19 +449,19 @@ fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
     assert_eq!(wrapper.count(), 1);
     assert_eq!(observation.values(), [0.0, 0.0, 0.0, 0.0]);
     assert!(
-        copies() > 0,
+        copy_spy::copies() > 0,
         "NormalizeObservation must have fallen back to the owned round-trip"
     );
 
     // (3) `BoxSpace::contains`.
-    reset_counters();
+    copy_spy::reset_counters();
     let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
     let inside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
     let outside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 7.0]);
     assert!(Space::contains(&space, &inside));
     assert!(!Space::contains(&space, &outside));
     assert!(
-        copies() > 0,
+        copy_spy::copies() > 0,
         "BoxSpace::contains must have fallen back to the owned round-trip"
     );
 }
@@ -471,10 +471,12 @@ fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
 /// silent retry through the owned copy path.
 #[test]
 fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() {
-    use copy_spy::{CopySpyTensor, SpyEnv, copies, replace_calls, reset_counters, to_vec_calls};
+    use copy_spy::{CopySpyTensor, SpyEnv};
+    use gymnasium_core::env::Env;
+    use gymnasium_core::space::BoxSpace;
+    use gymnasium_core::wrappers::normalize::NormalizeObservation;
     use gymnasium_core::{
-        ActionClipping, GymnasiumError, Space, SpaceCheck, SpaceCheckIssue, Wrapper, env::Env,
-        space::BoxSpace, wrappers::normalize::NormalizeObservation,
+        ActionClipping, GymnasiumError, Space, SpaceCheck, SpaceCheckIssue, Wrapper,
     };
 
     type Spy = CopySpyTensor<{ copy_spy::ERRORING }>;
@@ -482,7 +484,7 @@ fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() 
     let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
 
     // (1) `ActionClipping::wrap_action` propagates and leaves the action alone.
-    reset_counters();
+    copy_spy::reset_counters();
     let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
     let error = ActionClipping::new(-1.0_f32, 1.0)
         .wrap_action(&env, &mut action)
@@ -495,16 +497,16 @@ fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() 
         "a refused write must leave the action untouched"
     );
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "ActionClipping must not retry a detected conflict as a copy: {} to_vec + {} \
          replace_from_vec",
-        to_vec_calls(),
-        replace_calls()
+        copy_spy::to_vec_calls(),
+        copy_spy::replace_calls()
     );
 
     // (2) `NormalizeObservation::wrap_observation` propagates without advancing state.
-    reset_counters();
+    copy_spy::reset_counters();
     let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
     let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
     let error = wrapper
@@ -523,18 +525,18 @@ fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() 
         "a backend error must not advance the running statistics"
     );
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "NormalizeObservation must not retry a detected conflict as a copy: {} to_vec + {} \
          replace_from_vec",
-        to_vec_calls(),
-        replace_calls()
+        copy_spy::to_vec_calls(),
+        copy_spy::replace_calls()
     );
 
     // (3) `Space::check` cannot return a `Result`, so it reports the conflict as
     // the same `TensorReadError` diagnostic an owned export failure produces —
     // and still does not retry the read as a copy.
-    reset_counters();
+    copy_spy::reset_counters();
     let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
     let value = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
     let check = Space::check(&space, &value);
@@ -548,11 +550,11 @@ fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() 
     );
     assert!(!Space::contains(&space, &value));
     assert_eq!(
-        copies(),
+        copy_spy::copies(),
         0,
         "BoxSpace::check must not retry a detected conflict as a copy: {} to_vec + {} \
          replace_from_vec",
-        to_vec_calls(),
-        replace_calls()
+        copy_spy::to_vec_calls(),
+        copy_spy::replace_calls()
     );
 }

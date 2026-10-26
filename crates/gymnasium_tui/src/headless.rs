@@ -1,26 +1,31 @@
 //! Deterministic headless text-grid rendering for CLI output and fixtures.
 
-use ratatui_core::{
-    buffer::{Buffer, CellWidth},
-    layout::Rect,
-    style::{Color, Modifier, Style},
-    widgets::Widget,
-};
-use ratatui_widgets::{block::Block, borders::Borders, paragraph::Paragraph};
+use ratatui_core::buffer::{Buffer, CellWidth};
+use ratatui_core::layout::Rect;
+use ratatui_core::style::{Color, Modifier, Style};
+use ratatui_core::widgets::Widget;
+use ratatui_widgets::block::Block;
+use ratatui_widgets::borders::Borders;
+use ratatui_widgets::paragraph::Paragraph;
 
-use crate::{EnvGrid, grid::ceil_sqrt};
+use crate::EnvGrid;
+use crate::grid;
 
 /// Borrowed text tile rendered by [`render_text_grid`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HeadlessTextTile<'a> {
-    pub title: &'a str,
-    pub text: &'a str,
+pub struct HeadlessTextTile<'text> {
+    /// Tile title rendered in its border.
+    pub title: &'text str,
+    /// Tile body text rendered in its content area.
+    pub text: &'text str,
+    /// Whether the renderer applies the focused tile style.
     pub focused: bool,
 }
 
-impl<'a> HeadlessTextTile<'a> {
+impl<'text> HeadlessTextTile<'text> {
+    /// Creates a tile with focus styling disabled.
     #[must_use]
-    pub const fn new(title: &'a str, text: &'a str) -> Self {
+    pub const fn new(title: &'text str, text: &'text str) -> Self {
         Self {
             title,
             text,
@@ -28,6 +33,7 @@ impl<'a> HeadlessTextTile<'a> {
         }
     }
 
+    /// Sets whether the renderer applies focus styling to this tile.
     #[must_use]
     pub const fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
@@ -95,7 +101,9 @@ fn render_legacy_grid(tiles: &[HeadlessTextTile<'_>], area: Rect, buf: &mut Buff
         return;
     }
 
-    let columns = ceil_sqrt(tiles.len()).min(usize::from(u16::MAX)).max(1);
+    let columns = grid::ceil_sqrt(tiles.len())
+        .min(usize::from(u16::MAX))
+        .max(1);
     let rows = tiles.len().div_ceil(columns);
     let columns_u16 = u16::try_from(columns).unwrap_or(u16::MAX);
     let rows_u16 = u16::try_from(rows).unwrap_or(u16::MAX);
@@ -164,9 +172,27 @@ mod tests {
         let frame = render_text_grid(&tiles, 20, 8);
 
         assert_eq!(frame.lines().count(), 8);
-        assert!(frame.lines().next().unwrap().contains("zero"));
-        assert!(frame.lines().next().unwrap().contains("one"));
-        assert!(frame.lines().nth(4).unwrap().contains("two"));
+        assert!(
+            frame
+                .lines()
+                .next()
+                .expect("frame has a first rendered line")
+                .contains("zero")
+        );
+        assert!(
+            frame
+                .lines()
+                .next()
+                .expect("frame has a first rendered line")
+                .contains("one")
+        );
+        assert!(
+            frame
+                .lines()
+                .nth(4)
+                .expect("frame has a fifth rendered line")
+                .contains("two")
+        );
     }
 
     #[test]
@@ -252,7 +278,12 @@ mod tests {
             HeadlessTextTile::new("four", "4"),
         ];
         let frame = render_text_grid(&tiles, 80, 8);
-        let top = frame.lines().next().unwrap().chars().collect::<Vec<_>>();
+        let top = frame
+            .lines()
+            .next()
+            .expect("nonempty rendered frame has a top line")
+            .chars()
+            .collect::<Vec<_>>();
 
         assert_eq!(top.len(), 80);
         assert_eq!((top[25], top[26]), ('┐', '┌'));

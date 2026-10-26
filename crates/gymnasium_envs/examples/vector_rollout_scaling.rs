@@ -299,22 +299,25 @@ impl Plan {
     fn actions_for_step(&self, step: u64) -> Actions {
         let mut mix = Mix::for_step(self.seed, step);
         match &self.domain {
-            Domain::Discrete(n) => Actions::Discrete(
-                (0..self.lanes)
-                    .map(|_| (mix.next() % *n as u64) as usize)
-                    .collect(),
-            ),
-            Domain::Box(bounds) => Actions::Continuous(
-                (0..self.lanes)
-                    .flat_map(|_| bounds.iter())
-                    .map(|&(low, high)| {
+            Domain::Discrete(n) => {
+                let mut actions = Vec::with_capacity(self.lanes);
+                for _ in 0..self.lanes {
+                    actions.push((mix.next() % *n as u64) as usize);
+                }
+                Actions::Discrete(actions)
+            }
+            Domain::Box(bounds) => {
+                let mut actions = Vec::new();
+                for _ in 0..self.lanes {
+                    for &(low, high) in bounds {
                         // Unbounded elements play inside the unit interval instead.
                         let low = if low.is_finite() { low } else { -1.0 };
                         let high = if high.is_finite() { high } else { 1.0 };
-                        (low + (high - low) * mix.unit()).clamp(low, high)
-                    })
-                    .collect(),
-            ),
+                        actions.push((low + (high - low) * mix.unit()).clamp(low, high));
+                    }
+                }
+                Actions::Continuous(actions)
+            }
         }
     }
 

@@ -13,21 +13,19 @@
 
 use std::time::Duration;
 
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
-    space::{BoxSpace, DiscreteSpace},
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
+    ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use crate::classic_control::contract::{
-    ClassicState, decode_reset_request, reset_info, validate_params_and_state,
-};
-use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
-use crate::classic_control::{
-    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, render_frame, scene_before_reset, seeded_rng, step_before_reset,
-};
+use crate::classic_control;
+use crate::classic_control::contract::{self, ClassicState};
+use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
+use crate::classic_control::{DiscreteAction, Observation, RenderSize, impl_classic_config};
 
 pub const GRID_WORLD_ID: &str = "rs/toy_text/grid_world";
 pub const GRID_WORLD_MAX_EPISODE_STEPS: u64 = 100;
@@ -55,28 +53,18 @@ impl Default for GridWorldParams {
     }
 }
 
-const PARAM_FIELDS: &[gymnasium_core::ParamField] = &[
-    gymnasium_core::ParamField::new(
-        "slipperiness",
-        gymnasium_core::ParamKind::F64,
-        0.0,
-        (0.0, 1.0),
-    )
-    .with_default_range(0.0, 1.0)
-    .with_doc("total probability of taking either perpendicular direction"),
-    gymnasium_core::ParamField::new(
-        "step_cost",
-        gymnasium_core::ParamKind::F64,
-        -0.01,
-        (-1.0, 0.0),
-    )
-    .with_default_range(-0.1, 0.0)
-    .with_doc("reward for non-terminal steps, including blocked movement"),
+const PARAM_FIELDS: &[ParamField] = &[
+    ParamField::new("slipperiness", ParamKind::F64, 0.0, (0.0, 1.0))
+        .with_default_range(0.0, 1.0)
+        .with_doc("total probability of taking either perpendicular direction"),
+    ParamField::new("step_cost", ParamKind::F64, -0.01, (-1.0, 0.0))
+        .with_default_range(-0.1, 0.0)
+        .with_doc("reward for non-terminal steps, including blocked movement"),
 ];
 
 impl EnvParams for GridWorldParams {
-    fn schema() -> gymnasium_core::ParamSchema {
-        gymnasium_core::ParamSchema::new(PARAM_FIELDS)
+    fn schema() -> ParamSchema {
+        ParamSchema::new(PARAM_FIELDS)
     }
 
     fn defaults() -> Self {
@@ -143,7 +131,7 @@ impl GridWorldState {
                 self.position
             )));
         }
-        gymnasium_core::backend::TensorLike::from_shape_vec(
+        TensorLike::from_shape_vec(
             &[5, HEIGHT, WIDTH],
             encode_observation(self.position).to_vec(),
         )
@@ -179,24 +167,13 @@ impl ClassicState for GridWorldState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct GridWorldConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     /// Optional pinned non-wall position used on every ordinary reset. Defaults to cell 0.
     pub initial_state: Option<GridWorldState>,
     pub params: GridWorldParams,
-}
-
-impl Default for GridWorldConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: GridWorldParams::default(),
-        }
-    }
 }
 
 impl_classic_config!(GridWorldConfig, GridWorldState, GridWorldParams);
@@ -224,7 +201,7 @@ impl GridWorldEnv {
     /// one-element shape, which cannot happen for a single value. The value is not
     /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(value: usize) -> GymnasiumResult<DiscreteAction> {
-        discrete_action(value)
+        classic_control::discrete_action(value)
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -239,7 +216,7 @@ impl GridWorldEnv {
             .with_max_episode_steps(GRID_WORLD_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(100))?
             .with_reward_range(Some(-1.0), Some(1.0))
-            .map(finish_spec)
+            .map(classic_control::finish_spec)
     }
 
     /// Build a scene from the fixed-map observation and optional parameter vector.
@@ -272,7 +249,7 @@ impl GridWorldEnv {
         self.state = Some(state);
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -314,9 +291,9 @@ impl Env for GridWorldEnv {
     }
 
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
-        validate_params_and_state::<GridWorldState>(&cfg.params, cfg.initial_state)?;
+        contract::validate_params_and_state::<GridWorldState>(&cfg.params, cfg.initial_state)?;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: classic_control::seeded_rng(cfg.seed),
             cfg,
             action_space: DiscreteSpace::new(4)?,
             observation_space: BoxSpace::new_identical_bounds(vec![5, HEIGHT, WIDTH], 0.0, 1.0)?,
@@ -325,10 +302,13 @@ impl Env for GridWorldEnv {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_discrete_action(&self.action_space, &action, "GridWorld")?;
+        let action =
+            classic_control::extract_discrete_action(&self.action_space, &action, "GridWorld")?;
         let raw = [action];
         <Self as LaneDynamics>::admit_action(&self.cfg.params, &raw)?;
-        let state = self.state.ok_or_else(|| step_before_reset("GridWorld"))?;
+        let state = self
+            .state
+            .ok_or_else(|| classic_control::step_before_reset("GridWorld"))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &raw, &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -345,26 +325,28 @@ impl Env for GridWorldEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_reset_request::<Self, GridWorldState>(self, options).map(|_| ())
+        contract::decode_reset_request::<Self, GridWorldState>(self, options).map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let (pinned, tag) = decode_reset_request::<Self, GridWorldState>(self, &options)?
+        let (pinned, tag) = contract::decode_reset_request::<Self, GridWorldState>(self, &options)?
             .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        classic_control::render_frame(
             &self.cfg.render_mode,
             "GridWorld",
-            crate::classic_control::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 500,
                 height: 500,
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset("GridWorld"))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| classic_control::scene_before_reset("GridWorld"))?;
                 Ok(draw_scene(state.position, &self.cfg.params))
             },
         )
@@ -415,7 +397,7 @@ impl LaneDynamics for GridWorldEnv {
     }
 
     fn admit_action(_params: &Self::Params, action: &[usize]) -> GymnasiumResult<()> {
-        admit_discrete("GridWorld", 4, action)
+        lanes::admit_discrete("GridWorld", 4, action)
     }
 
     fn sample_state(_params: &Self::Params, _rng: &mut StdRng) -> Self::State {
@@ -469,6 +451,8 @@ impl LaneDynamics for GridWorldEnv {
 }
 
 fn sample_direction(action: usize, slipperiness: f64, rng: &mut StdRng) -> usize {
+    use rand::RngExt;
+
     if slipperiness == 0.0 {
         return action;
     }
@@ -552,8 +536,6 @@ fn decode_observation(observation: &[f32]) -> Option<usize> {
 }
 
 fn draw_scene(position: usize, _params: &GridWorldParams) -> Scene {
-    use gymnasium_core::Primitive;
-
     let mut primitives = Vec::with_capacity(2 * WIDTH * HEIGHT + 1);
     for (index, cell) in CELLS.iter().enumerate() {
         let color = match cell {
@@ -602,6 +584,10 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use gymnasium_core::InfoValue;
+
     use super::*;
 
     fn assert_steps_equal(a: StepReturn<GridWorldEnv>, b: StepReturn<GridWorldEnv>) {
@@ -710,9 +696,9 @@ mod tests {
         let before_params = *a.params();
         let invalid = ResetOptions::new()
             .with_seed(99)
-            .with_params(std::collections::BTreeMap::from([(
+            .with_params(BTreeMap::from([(
                 "step_cost".to_string(),
-                gymnasium_core::InfoValue::F64(-0.5),
+                InfoValue::F64(-0.5),
             )]))
             .with_initial_state(vec![4.0]);
         assert!(a.reset_with(invalid).is_err());

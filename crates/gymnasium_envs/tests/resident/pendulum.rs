@@ -23,8 +23,9 @@ fn obs_handle(env: &Pendulum) -> Handle {
 
 /// A typed `f32` action lease over a handle allocated by the default client.
 fn action_lease(handle: Handle, shape: Vec<usize>) -> GymnasiumResult<Lease> {
-    // SAFETY: every caller below allocates `handle` from the default client, which is the
-    // client whose selector is `Dev::default()`.
+    // SAFETY: every caller below allocates `handle` from the default client, whose selector is
+    // `Dev::default()`. A raw CubeCL Handle carries no runtime or device identity, and safe typed
+    // lease APIs expose only resident-owned buffers, so they cannot import these fixture allocations.
     unsafe { Lease::try_from_handle(handle, shape, DeviceDType::F32, Dev::default()) }
 }
 
@@ -45,14 +46,22 @@ fn assert_reward_matches_observed_angle(env: &mut Pendulum) -> Vec<u32> {
     let client = Rt::client(env.device());
     let rewards = f32::from_bytes(
         &client
-            .read_one(step.reward_buffer().unwrap().into_handle())
-            .unwrap(),
+            .read_one(
+                step.reward_buffer()
+                    .expect("get Pendulum reward lease")
+                    .into_handle(),
+            )
+            .expect("read Pendulum rewards"),
     )
     .to_vec();
     let first = u32::from_bytes(
         &client
-            .read_one(step.first_buffer().unwrap().into_handle())
-            .unwrap(),
+            .read_one(
+                step.first_buffer()
+                    .expect("get Pendulum first-step lease")
+                    .into_handle(),
+            )
+            .expect("read Pendulum first-step flags"),
     )
     .to_vec();
     for (lane, obs) in observations.iter().enumerate() {
@@ -88,7 +97,9 @@ fn wide_pendulum_reset_angles_preserve_reward_geometry() {
             .expect("every declared reset-angle bound is admitted");
         env.try_reset_device().expect("explicit reset");
         if bound != 0.0 {
-            let observations = env.lane_observations().unwrap();
+            let observations = env
+                .lane_observations()
+                .expect("read Pendulum lane observations");
             assert!(observations.iter().any(|obs| obs[1] > 0.0));
             assert!(observations.iter().any(|obs| obs[1] < 0.0));
         }
@@ -116,7 +127,11 @@ fn wide_pendulum_reset_angles_preserve_reward_geometry() {
         env.try_reset_device()
             .expect("reset after lane retargeting");
         assert_reward_matches_observed_angle(&mut env);
-        assert_eq!(env.lane_observations().unwrap()[2], [1.0, 0.0, 0.0]);
+        assert_eq!(
+            env.lane_observations()
+                .expect("read Pendulum observations after lane reset")[2],
+            [1.0, 0.0, 0.0]
+        );
     }
 }
 
@@ -306,13 +321,22 @@ fn resident_typed_continuous_buffers_use_matrix_action_shape() {
     assert_eq!(step.device(), env.device());
     assert_eq!(step.num_envs(), n);
     assert_eq!(step.auto_reset_mode(), VectorAutoResetMode::NextStep);
-    assert_eq!(step.reward_buffer().unwrap().shape(), &[n]);
     assert_eq!(
-        step.observation_buffer().unwrap().shape(),
+        step.reward_buffer()
+            .expect("get Pendulum reward lease")
+            .shape(),
+        &[n]
+    );
+    assert_eq!(
+        step.observation_buffer()
+            .expect("get Pendulum observation lease")
+            .shape(),
         &[n, Pendulum::OBS_DIM]
     );
     assert_eq!(
-        step.final_observation_buffer().unwrap().shape(),
+        step.final_observation_buffer()
+            .expect("get Pendulum final-observation lease")
+            .shape(),
         &[n, Pendulum::OBS_DIM]
     );
     assert_eq!(step.infos().num_envs(), n);

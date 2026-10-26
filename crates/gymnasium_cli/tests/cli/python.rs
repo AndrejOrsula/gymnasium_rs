@@ -21,9 +21,12 @@ fn check_runs_against_python_continuous_env_when_python_feature_is_enabled() {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
-    assert!(stdout.contains("env_id: MountainCarContinuous-v0"));
-    assert!(stdout.contains("check: issues-found"));
-    assert!(stdout.contains("issues:"));
+    assert!(
+        stdout.contains("env_id: MountainCarContinuous-v0"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("check: issues-found"), "stdout: {stdout}");
+    assert!(stdout.contains("issues:"), "stdout: {stdout}");
 }
 
 #[test]
@@ -40,9 +43,9 @@ fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
-    assert!(stdout.contains("env_id: CartPole-v1"));
-    assert!(stdout.contains("check: issues-found"));
-    assert!(stdout.contains("issues:"));
+    assert!(stdout.contains("env_id: CartPole-v1"), "stdout: {stdout}");
+    assert!(stdout.contains("check: issues-found"), "stdout: {stdout}");
+    assert!(stdout.contains("issues:"), "stdout: {stdout}");
 }
 
 #[test]
@@ -193,9 +196,12 @@ fn rollout_runs_against_python_continuous_env_when_python_feature_is_enabled() {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
-    assert!(stdout.contains("env_id: MountainCarContinuous-v0"));
-    assert!(stdout.contains("reset: shape=[2]"));
-    assert!(stdout.contains("step=1"));
+    assert!(
+        stdout.contains("env_id: MountainCarContinuous-v0"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("reset: shape=[2]"), "stdout: {stdout}");
+    assert!(stdout.contains("step=1"), "stdout: {stdout}");
 }
 
 #[test]
@@ -212,9 +218,9 @@ fn rollout_runs_against_python_discrete_env_when_python_feature_is_enabled() {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
-    assert!(stdout.contains("env_id: CartPole-v1"));
-    assert!(stdout.contains("reset: shape=[4]"));
-    assert!(stdout.contains("step=1"));
+    assert!(stdout.contains("env_id: CartPole-v1"), "stdout: {stdout}");
+    assert!(stdout.contains("reset: shape=[4]"), "stdout: {stdout}");
+    assert!(stdout.contains("step=1"), "stdout: {stdout}");
 }
 
 #[test]

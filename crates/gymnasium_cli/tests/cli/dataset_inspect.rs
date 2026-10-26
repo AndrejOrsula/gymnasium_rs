@@ -20,11 +20,17 @@ fn dataset_inspect_reports_arrow_ipc_summary() {
         "--seed",
         "4",
         "--arrow",
-        path.to_str().unwrap(),
+        path.to_str()
+            .expect("generated temporary path must be UTF-8"),
     ]);
     assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
 
-    let inspect = gymnasium(&["dataset", "inspect", path.to_str().unwrap()]);
+    let inspect = gymnasium(&[
+        "dataset",
+        "inspect",
+        path.to_str()
+            .expect("generated temporary path must be UTF-8"),
+    ]);
 
     assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
     let stdout = stdout(&inspect);
@@ -39,7 +45,7 @@ fn dataset_inspect_reports_arrow_ipc_summary() {
     assert!(stdout.contains("reset_rows: 1"), "stdout: {stdout}");
     assert!(stdout.contains("transition_rows: 2"), "stdout: {stdout}");
 
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -49,16 +55,24 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
     let metadata =
         DatasetMetadata::new("dataset\nname", "rs/test\u{85}").with_tag("info\u{7f}", "value\r\t");
     let batch = TrajectoryBatch::<f32, usize, f32>::new(metadata.clone(), Vec::new());
-    batch.write_arrow_ipc(&path).unwrap();
+    batch
+        .write_arrow_ipc(&path)
+        .expect("failed to write Arrow IPC fixture");
 
-    let encoded = serde_json::to_string(&metadata).unwrap();
-    let decoded: DatasetMetadata = serde_json::from_str(&encoded).unwrap();
+    let encoded = serde_json::to_string(&metadata).expect("failed to serialize dataset metadata");
+    let decoded: DatasetMetadata =
+        serde_json::from_str(&encoded).expect("failed to deserialize dataset metadata");
     assert_eq!(
         decoded, metadata,
         "structured metadata must retain controls"
     );
 
-    let inspect = gymnasium(&["dataset", "inspect", path.to_str().unwrap()]);
+    let inspect = gymnasium(&[
+        "dataset",
+        "inspect",
+        path.to_str()
+            .expect("generated temporary path must be UTF-8"),
+    ]);
 
     assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
     let inspect_stdout = stdout(&inspect);
@@ -79,7 +93,12 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
     );
 
     let traced = gymnasium_command()
-        .args(["dataset", "inspect", path.to_str().unwrap()])
+        .args([
+            "dataset",
+            "inspect",
+            path.to_str()
+                .expect("generated temporary path must be UTF-8"),
+        ])
         .env("RUST_LOG", "gymnasium=debug")
         .output()
         .expect("failed to inspect hostile metadata with tracing enabled");
@@ -99,7 +118,13 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
     );
 
     let hostile_path = temp_path("gymnasium-inspect-\u{1b}", "arrow");
-    let missing = gymnasium(&["dataset", "inspect", hostile_path.to_str().unwrap()]);
+    let missing = gymnasium(&[
+        "dataset",
+        "inspect",
+        hostile_path
+            .to_str()
+            .expect("generated temporary path must be UTF-8"),
+    ]);
     assert!(!missing.status.success(), "stdout: {}", stdout(&missing));
     let stderr = stderr(&missing);
     assert!(
@@ -114,16 +139,21 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
         "human path error must contain no terminal controls: {stderr:?}"
     );
 
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
 #[cfg(feature = "arrow")]
 fn dataset_inspect_rejects_non_gymnasium_arrow_ipc_files() {
     let path = temp_path("gymnasium-invalid-arrow-inspect", "arrow");
-    std::fs::write(&path, b"not an arrow file").unwrap();
+    std::fs::write(&path, b"not an arrow file").expect("failed to write dataset fixture");
 
-    let inspect = gymnasium(&["dataset", "inspect", path.to_str().unwrap()]);
+    let inspect = gymnasium(&[
+        "dataset",
+        "inspect",
+        path.to_str()
+            .expect("generated temporary path must be UTF-8"),
+    ]);
 
     assert!(!inspect.status.success(), "stdout: {}", stdout(&inspect));
     assert!(
@@ -132,7 +162,7 @@ fn dataset_inspect_rejects_non_gymnasium_arrow_ipc_files() {
         stderr(&inspect)
     );
 
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]

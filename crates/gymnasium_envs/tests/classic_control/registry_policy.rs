@@ -3,20 +3,23 @@
 //! decision intervals), and the registry-applied TimeLimit boundary.
 
 use gymnasium_core::{
-    Env, InfoValue, Registry, ResetOptions, RewardRange, RewardSemantics, Space, TensorLike,
-    VectorEnv, VectorResetOptions,
+    Env, InfoValue, Registry, ResetOptions, RewardRange, RewardSemantics, Space, VectorEnv,
+    VectorResetOptions,
 };
+use gymnasium_envs::classic_control;
 use gymnasium_envs::{
     ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, CART_POLE_ID,
-    CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
+    CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState, ContinuousAction,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
     MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarEnv, MountainCarState, NativeEnvCatalog, NativeEnvConfig,
     NativeVectorEnvConfig, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, POINT_MASS_ID,
     POINT_MASS_MAX_EPISODE_STEPS, PendulumConfig, PendulumEnv, PendulumState, PointMassConfig,
-    PointMassEnv, classic_control::register_all,
+    PointMassEnv,
 };
-use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::time::Duration;
 
 fn assert_reward_endpoint(reward: f32, range: RewardRange) {
     let min = range.min.unwrap();
@@ -172,6 +175,7 @@ fn default_continuous_reward_metadata_matches_constructed_specs() {
 
 #[test]
 fn continuous_vector_reward_metadata_contains_lane_endpoint_costs() {
+    use gymnasium_core::TensorLike;
     let catalog = NativeEnvCatalog::new().unwrap();
     for (id, field, value, state, action) in [
         (
@@ -208,7 +212,7 @@ fn continuous_vector_reward_metadata_contains_lane_endpoint_costs() {
                 2
             ]))
         .unwrap();
-        let actions = <gymnasium_envs::ContinuousAction as TensorLike<f32>>::from_shape_vec(
+        let actions = <ContinuousAction as TensorLike<f32>>::from_shape_vec(
             &[2, action.len()],
             action.repeat(2),
         )
@@ -338,7 +342,7 @@ fn every_native_spec_reward_range_bounds_the_rewards_the_env_actually_emits() {
 #[test]
 fn registry_specs_register_aliases_and_time_limits() {
     let mut registry = Registry::new();
-    register_all(&mut registry).unwrap();
+    classic_control::register_all(&mut registry).unwrap();
 
     assert!(registry.contains(CART_POLE_ID));
     assert!(registry.contains("rs/classic_control/cartpole"));

@@ -1,32 +1,27 @@
 //! Shared deterministic test doubles (manual clock, scripted events, fake
 //! apps and terminal ops) used by the runner submodules' unit tests.
 
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, VecDeque},
-    rc::Rc,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::cell::Cell;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use ratatui::{
-    Terminal,
-    backend::TestBackend,
-    buffer::Buffer,
-    crossterm::event::{Event, KeyCode, KeyEvent},
-    layout::Rect,
-    widgets::{Paragraph, Widget},
-};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent};
+use ratatui::layout::Rect;
+use ratatui::widgets::{Paragraph, Widget};
 
 #[cfg(feature = "graphics")]
 use crate::GraphicsContext;
-use crate::{buffer_to_string, event::lock_recover};
+use crate::buffer_to_string;
+use crate::event::lock_recover;
 
-use super::{
-    RunnerConfig, RunnerMode, RunnerState, TerminalApp,
-    drive::{Clock, EventSource, run_loop},
-    session::{FailureInjection, OutputTarget, RestoreSession, TerminalOps},
-};
+use super::drive::{Clock, EventSource, run_loop};
+use super::session::{FailureInjection, OutputTarget, RestoreSession, TerminalOps};
+use super::{RunnerConfig, RunnerMode, RunnerState, TerminalApp};
 
 #[derive(Clone)]
 pub(super) struct ManualClock {

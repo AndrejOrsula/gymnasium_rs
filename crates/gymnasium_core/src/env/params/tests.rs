@@ -1,4 +1,7 @@
-use super::*;
+use std::collections::BTreeMap;
+
+use super::{EnvParams, ParamField, ParamKind, ParamMutability, ParamSchema, Scale};
+use crate::env::InfoValue;
 use crate::{GymnasiumError, Result};
 
 /// One field of each kind plus one `Static` field, so every codec rule has a witness.
@@ -74,7 +77,8 @@ fn probe_schema_is_well_formed_and_defaults_round_trip() {
     let defaults = ProbeParams::defaults();
     assert!(defaults.is_default());
     assert_eq!(
-        ProbeParams::from_values_checked(&defaults.to_values()).unwrap(),
+        ProbeParams::from_values_checked(&defaults.to_values())
+            .expect("valid parameter fixture is accepted"),
         defaults
     );
 }
@@ -94,11 +98,15 @@ fn schema_order_drives_every_codec() {
     assert_eq!(map.get("shaped"), Some(&InfoValue::Bool(true)));
 
     let mut from_map = ProbeParams::defaults();
-    from_map.apply_map(&map, false).unwrap();
+    from_map
+        .apply_map(&map, false)
+        .expect("valid parameter fixture is accepted");
     assert_eq!(from_map, params);
 
     let mut from_text = ProbeParams::defaults();
-    from_text.apply_text(&params.to_text(), false).unwrap();
+    from_text
+        .apply_text(&params.to_text(), false)
+        .expect("valid parameter fixture is accepted");
     assert_eq!(from_text, params);
 }
 
@@ -120,7 +128,7 @@ fn aliases_are_input_only() {
             &BTreeMap::from([("g".to_string(), InfoValue::F64(9.0))]),
             true,
         )
-        .unwrap();
+        .expect("valid parameter fixture is accepted");
     assert_eq!(params.gravity, 9.0);
     assert!(params.to_map().contains_key("gravity"));
     assert!(!params.to_map().contains_key("g"));
@@ -134,7 +142,7 @@ fn unknown_names_are_rejected_and_list_the_schema() {
             &BTreeMap::from([("mass".to_string(), InfoValue::F64(1.0))]),
             true,
         )
-        .unwrap_err()
+        .expect_err("unknown parameter name must be rejected")
         .to_string();
     assert!(error.contains("unknown parameter `mass`"), "{error}");
     assert!(error.contains("gravity"), "{error}");
@@ -149,7 +157,7 @@ fn integer_and_bool_fields_accept_only_exact_f64_payloads() {
             &BTreeMap::from([("steps".to_string(), InfoValue::F64(5.0))]),
             true,
         )
-        .unwrap();
+        .expect("valid parameter fixture is accepted");
     assert_eq!(params.steps, 5);
 
     for (name, value) in [("steps", 5.5), ("shaped", 0.5)] {
@@ -158,7 +166,7 @@ fn integer_and_bool_fields_accept_only_exact_f64_payloads() {
                 &BTreeMap::from([(name.to_string(), InfoValue::F64(value))]),
                 true,
             )
-            .unwrap_err()
+            .expect_err("non-integral integer and boolean values must be rejected")
             .to_string();
         assert!(error.contains(name), "{error}");
     }
@@ -173,7 +181,7 @@ fn out_of_domain_values_are_rejected_never_clamped() {
             &BTreeMap::from([("gravity".to_string(), InfoValue::F64(1000.0))]),
             true,
         )
-        .unwrap_err()
+        .expect_err("out-of-domain parameter value must be rejected")
         .to_string();
     assert!(error.contains("outside its domain"), "{error}");
     assert_eq!(params.gravity, 10.0);
@@ -187,7 +195,7 @@ fn static_fields_are_refused_when_dynamic_writes_are_required() {
             &BTreeMap::from([("arena".to_string(), InfoValue::F64(3.0))]),
             true,
         )
-        .unwrap_err()
+        .expect_err("static parameter writes must be rejected when required")
         .to_string();
     assert!(error.contains("static"), "{error}");
     assert_eq!(params.arena, 2.0);
@@ -196,7 +204,7 @@ fn static_fields_are_refused_when_dynamic_writes_are_required() {
             &BTreeMap::from([("arena".to_string(), InfoValue::F64(3.0))]),
             false,
         )
-        .unwrap();
+        .expect("valid parameter fixture is accepted");
     assert_eq!(params.arena, 3.0);
 }
 
@@ -208,13 +216,13 @@ fn cross_field_validation_runs_and_leaves_the_value_untouched() {
             &BTreeMap::from([("steps".to_string(), InfoValue::I64(1))]),
             true,
         )
-        .unwrap();
+        .expect("valid parameter fixture is accepted");
     let error = params
         .apply_map(
             &BTreeMap::from([("shaped".to_string(), InfoValue::Bool(true))]),
             true,
         )
-        .unwrap_err()
+        .expect_err("cross-field validation must reject the invalid parameter combination")
         .to_string();
     assert!(error.contains("at least 2 steps"), "{error}");
     assert!(!params.shaped);
@@ -229,11 +237,14 @@ fn searchable_indices_are_dynamic_f64_fields_only() {
 #[test]
 fn text_codec_rejects_malformed_assignments() {
     let mut params = ProbeParams::defaults();
-    let error = params.apply_text("gravity", false).unwrap_err().to_string();
+    let error = params
+        .apply_text("gravity", false)
+        .expect_err("malformed parameter assignment must be rejected")
+        .to_string();
     assert!(error.contains("`name=value` form"), "{error}");
     let error = params
         .apply_text("gravity=heavy", false)
-        .unwrap_err()
+        .expect_err("non-numeric parameter literal must be rejected")
         .to_string();
     assert!(error.contains("f64 literal"), "{error}");
 }
@@ -243,7 +254,7 @@ fn text_codec_accepts_whitespace_and_comma_separators() {
     let mut params = ProbeParams::defaults();
     params
         .apply_text("gravity=9.5 steps=4,shaped=true", false)
-        .unwrap();
+        .expect("valid parameter fixture is accepted");
     assert_eq!(params.gravity, 9.5);
     assert_eq!(params.steps, 4);
     assert!(params.shaped);
@@ -296,7 +307,12 @@ fn malformed_schemas_are_caught_by_validate_schema() {
 fn float_formatting_round_trips_awkward_values() {
     let field = ParamField::new("x", ParamKind::F64, 0.0, (-1e9, 1e9));
     for value in [0.1, 1.0 / 3.0, 1e-7, 12.5, -0.30000000000000004] {
-        assert_eq!(field.parse(&field.format(value)).unwrap(), value);
+        assert_eq!(
+            field
+                .parse(&field.format(value))
+                .expect("valid parameter fixture is accepted"),
+            value
+        );
     }
 }
 
@@ -329,9 +345,16 @@ fn integer_codecs_reject_loss_without_rejecting_exact_large_values() {
         9_007_199_254_740_994,
         1_i64 << 62,
     ] {
-        let transported = field.decode(&InfoValue::I64(value)).unwrap();
+        let transported = field
+            .decode(&InfoValue::I64(value))
+            .expect("valid parameter fixture is accepted");
         assert_eq!(field.encode(transported), InfoValue::I64(value));
-        assert_eq!(field.parse(&value.to_string()).unwrap(), transported);
+        assert_eq!(
+            field
+                .parse(&value.to_string())
+                .expect("valid parameter fixture is accepted"),
+            transported
+        );
     }
     for text in [
         "9007199254740994.0",
@@ -340,7 +363,9 @@ fn integer_codecs_reject_loss_without_rejecting_exact_large_values() {
         "9.007199254740994e15",
     ] {
         assert_eq!(
-            field.parse(text).unwrap(),
+            field
+                .parse(text)
+                .expect("valid parameter fixture is accepted"),
             9_007_199_254_740_994.0,
             "{text}"
         );
@@ -350,14 +375,22 @@ fn integer_codecs_reject_loss_without_rejecting_exact_large_values() {
         "-0.0",
         "0e999999999999999999999999999999999999999999999999",
     ] {
-        assert_eq!(field.parse(text).unwrap(), 0.0, "{text}");
+        assert_eq!(
+            field
+                .parse(text)
+                .expect("valid parameter fixture is accepted"),
+            0.0,
+            "{text}"
+        );
     }
     let high = -(i64::MIN as f64);
     assert!(field.check(high).is_err());
     assert!(field.check(high.next_down()).is_ok());
     assert!(field.check((i64::MIN as f64).next_down()).is_err());
     assert_eq!(
-        field.decode(&InfoValue::U64(1_u64 << 62)).unwrap(),
+        field
+            .decode(&InfoValue::U64(1_u64 << 62))
+            .expect("valid parameter fixture is accepted"),
         (1_u64 << 62) as f64
     );
 }

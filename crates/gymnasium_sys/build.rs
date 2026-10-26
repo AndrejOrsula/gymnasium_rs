@@ -1,7 +1,5 @@
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
+use std::{env, fs};
 
 const GENERATED_DIR: &str = "generated";
 const REGISTRATION_BINDINGS: &str = "gymnasium_envs_registration.rs";

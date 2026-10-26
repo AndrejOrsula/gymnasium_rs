@@ -5,9 +5,11 @@
 //! parsing policy (per-worker seed lists and reset masks). Without `envs` the
 //! wrapper comes from the `unavailable` stand-in.
 
+#[cfg(feature = "envs")]
+use gymnasium::envs::AnyNativeFamilyVectorEnv;
 use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode};
 #[cfg(feature = "envs")]
-use gymnasium::{VectorEnv as RustVectorEnv, VectorResetOptions, envs::AnyNativeFamilyVectorEnv};
+use gymnasium::{VectorEnv as RustVectorEnv, VectorResetOptions};
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -15,21 +17,14 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyList};
 
 #[cfg(feature = "envs")]
-use crate::convert::limits::{ListOrTuple, PythonConversionBudget, convert_tolist};
+use crate::convert;
 #[cfg(feature = "envs")]
-use crate::convert::{
-    batched_box_space_f32_to_py, batched_continuous_actions, batched_discrete_actions,
-    box_space_f32_to_py, continuous_actions_from_py, discrete_actions_from_py,
-    discrete_space_to_py, gymnasium_error_to_py, multi_discrete_space_to_py, vector_render_to_py,
-    vector_reset_to_py, vector_step_to_py,
-};
+use crate::convert::limits::{ListOrTuple, PythonConversionBudget};
 #[cfg(feature = "envs")]
 use crate::gil::GilRelease;
-use crate::modes::{metadata_to_py, render_mode_to_python};
-#[cfg(feature = "envs")]
-use crate::modes::{parse_auto_reset_mode, parse_render_mode};
+use crate::modes;
 #[cfg(not(feature = "envs"))]
-use crate::unavailable::{NativeVecEnv, envs_unavailable_error};
+use crate::unavailable::{self, NativeVecEnv};
 
 /// The family-erased catalog vector the `NativeVectorEnv` class delegates to.
 ///
@@ -73,8 +68,8 @@ impl PyNativeVectorEnv {
         params: Option<&Bound<'_, PyAny>>,
         vectorization_mode: &str,
     ) -> PyResult<Self> {
-        let render_mode = parse_render_mode(render_mode.as_deref())?;
-        let auto_reset_mode = parse_auto_reset_mode(auto_reset_mode)?;
+        let render_mode = modes::parse_render_mode(render_mode.as_deref())?;
+        let auto_reset_mode = modes::parse_auto_reset_mode(auto_reset_mode)?;
         let seeds = parse_vector_seed(seed, num_envs)?;
         let overrides = match params {
             Some(params) => crate::params::params_from_py(params)?,
@@ -86,7 +81,7 @@ impl PyNativeVectorEnv {
             seeds,
             render_mode.clone(),
             auto_reset_mode,
-            &overrides,
+            overrides,
             vectorization_mode,
         )?;
         Ok(Self {
@@ -121,7 +116,7 @@ impl PyNativeVectorEnv {
             params,
             vectorization_mode,
         );
-        Err(envs_unavailable_error())
+        Err(unavailable::envs_unavailable_error())
     }
 
     #[getter]
@@ -136,7 +131,7 @@ impl PyNativeVectorEnv {
 
     #[getter]
     fn render_mode(&self) -> Option<&str> {
-        render_mode_to_python(&self.render_mode)
+        modes::render_mode_to_python(&self.render_mode)
     }
 
     #[getter]
@@ -146,7 +141,7 @@ impl PyNativeVectorEnv {
 
     #[getter]
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        metadata_to_py(py, &self.spec, self.inner.render_fps())
+        modes::metadata_to_py(py, &self.spec, self.inner.render_fps())
     }
 
     #[getter]
@@ -216,20 +211,22 @@ impl PyNativeVectorEnv {
         self.ensure_open(py)?;
         match &mut self.inner.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
-                let actions = batched_discrete_actions(
-                    discrete_actions_from_py(actions, env.num_envs())?,
+                let actions = convert::batched_discrete_actions(
+                    convert::discrete_actions_from_py(actions, env.num_envs())?,
                     env.num_envs(),
                 )?;
-                env.step_async(actions).map_err(gymnasium_error_to_py)
+                env.step_async(actions)
+                    .map_err(convert::gymnasium_error_to_py)
             }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
                 let shape = env.action_space().shape();
-                let actions = batched_continuous_actions(
-                    continuous_actions_from_py(actions, env.num_envs(), shape)?,
+                let actions = convert::batched_continuous_actions(
+                    convert::continuous_actions_from_py(actions, env.num_envs(), shape)?,
                     env.num_envs(),
                     shape,
                 )?;
-                env.step_async(actions).map_err(gymnasium_error_to_py)
+                env.step_async(actions)
+                    .map_err(convert::gymnasium_error_to_py)
             }
         }
     }
@@ -243,14 +240,14 @@ impl PyNativeVectorEnv {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let step = py
                     .detach(|| env.step_wait(timeout))
-                    .map_err(gymnasium_error_to_py)?;
-                vector_step_to_py(py, step, env.num_envs())
+                    .map_err(convert::gymnasium_error_to_py)?;
+                convert::vector_step_to_py(py, step, env.num_envs())
             }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
                 let step = py
                     .detach(|| env.step_wait(timeout))
-                    .map_err(gymnasium_error_to_py)?;
-                vector_step_to_py(py, step, env.num_envs())
+                    .map_err(convert::gymnasium_error_to_py)?;
+                convert::vector_step_to_py(py, step, env.num_envs())
             }
         }
     }
@@ -270,7 +267,7 @@ impl PyNativeVectorEnv {
             AnyNativeFamilyVectorEnv::Discrete(env) => env.reset_async(options),
             AnyNativeFamilyVectorEnv::Continuous(env) => env.reset_async(options),
         }
-        .map_err(gymnasium_error_to_py)
+        .map_err(convert::gymnasium_error_to_py)
     }
 
     #[cfg(feature = "envs")]
@@ -282,17 +279,17 @@ impl PyNativeVectorEnv {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let r = py
                     .detach(|| env.reset_wait(timeout))
-                    .map_err(gymnasium_error_to_py)?;
+                    .map_err(convert::gymnasium_error_to_py)?;
                 (r.observations, r.infos, r.reset_mask)
             }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
                 let r = py
                     .detach(|| env.reset_wait(timeout))
-                    .map_err(gymnasium_error_to_py)?;
+                    .map_err(convert::gymnasium_error_to_py)?;
                 (r.observations, r.infos, r.reset_mask)
             }
         };
-        vector_reset_to_py(py, observations, infos)
+        convert::vector_reset_to_py(py, observations, infos)
     }
 
     fn close(&mut self, py: Python<'_>) -> PyResult<()> {
@@ -337,30 +334,32 @@ fn wait_timeout(timeout: Option<f64>) -> PyResult<Option<std::time::Duration>> {
 impl NativeVecEnv {
     fn single_action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.env {
-            AnyNativeFamilyVectorEnv::Discrete(env) => discrete_space_to_py(py, env.action_space()),
+            AnyNativeFamilyVectorEnv::Discrete(env) => {
+                convert::discrete_space_to_py(py, env.action_space())
+            }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
-                box_space_f32_to_py(py, env.action_space())
+                convert::box_space_f32_to_py(py, env.action_space())
             }
         }
     }
 
     fn single_observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        box_space_f32_to_py(py, self.env.observation_space())
+        convert::box_space_f32_to_py(py, self.env.observation_space())
     }
 
     fn action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
-                multi_discrete_space_to_py(py, env.action_space(), env.num_envs())
+                convert::multi_discrete_space_to_py(py, env.action_space(), env.num_envs())
             }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
-                batched_box_space_f32_to_py(py, env.action_space(), env.num_envs())
+                convert::batched_box_space_f32_to_py(py, env.action_space(), env.num_envs())
             }
         }
     }
 
     fn observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        batched_box_space_f32_to_py(py, self.env.observation_space(), self.env.num_envs())
+        convert::batched_box_space_f32_to_py(py, self.env.observation_space(), self.env.num_envs())
     }
 
     fn params_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -369,7 +368,7 @@ impl NativeVecEnv {
             let map = self
                 .env
                 .worker_params_map(lane)
-                .map_err(gymnasium_error_to_py)?;
+                .map_err(convert::gymnasium_error_to_py)?;
             lanes.append(crate::params::params_to_py(py, &map)?)?;
         }
         Ok(lanes.into_any().unbind())
@@ -385,7 +384,7 @@ impl NativeVecEnv {
             Some(lane) => self.env.set_worker_params_map(lane, &map),
             None => self.env.set_all_params_map(&map),
         }
-        .map_err(gymnasium_error_to_py)
+        .map_err(convert::gymnasium_error_to_py)
     }
 
     fn reset_options(
@@ -412,29 +411,30 @@ impl NativeVecEnv {
         // Worker options carry both halves, so a per-lane seed and a per-lane parameter
         // write in the same call reach the same lane together instead of one silently
         // replacing the other.
-        let worker_options = worker_params.map(|worker_params| {
-            worker_params
-                .into_iter()
-                .enumerate()
-                .map(|(lane, params)| {
-                    let mut lane_options = gymnasium::ResetOptions::new();
-                    if let Some(seed) = seeds.as_ref().and_then(|seeds| seeds[lane]) {
-                        lane_options = lane_options.with_seed(seed);
+        let worker_options = if let Some(worker_params) = worker_params {
+            let mut worker_options = Vec::with_capacity(worker_params.len());
+            for (lane, params) in worker_params.into_iter().enumerate() {
+                let mut lane_options = gymnasium::ResetOptions::new();
+                if let Some(seed) = seeds.as_ref().and_then(|seeds| seeds[lane]) {
+                    lane_options = lane_options.with_seed(seed);
+                }
+                let lane_options = match params {
+                    Some(params) if !params.is_empty() => {
+                        let mut info = std::collections::BTreeMap::new();
+                        info.insert(
+                            gymnasium::PARAMS_KEY.to_string(),
+                            gymnasium::InfoValue::Map(params),
+                        );
+                        lane_options.with_info(info)
                     }
-                    match params {
-                        Some(params) if !params.is_empty() => {
-                            let mut info = std::collections::BTreeMap::new();
-                            info.insert(
-                                gymnasium::PARAMS_KEY.to_string(),
-                                gymnasium::InfoValue::Map(params),
-                            );
-                            lane_options.with_info(info)
-                        }
-                        _ => lane_options,
-                    }
-                })
-                .collect::<Vec<_>>()
-        });
+                    _ => lane_options,
+                };
+                worker_options.push(lane_options);
+            }
+            Some(worker_options)
+        } else {
+            None
+        };
         let mut options = VectorResetOptions::new();
         if let Some(reset_mask) = reset_mask {
             options = options.with_reset_mask(reset_mask);
@@ -460,40 +460,43 @@ impl NativeVecEnv {
         let (observations, infos, _) = self
             .reset_gil
             .run(py, || env.reset(options))
-            .map_err(gymnasium_error_to_py)?
+            .map_err(convert::gymnasium_error_to_py)?
             .into_parts();
-        vector_reset_to_py(py, observations, infos)
+        convert::vector_reset_to_py(py, observations, infos)
     }
 
     fn step_py(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let gil = &mut self.step_gil;
         match &mut self.env {
             AnyNativeFamilyVectorEnv::Discrete(env) => {
-                let actions = discrete_actions_from_py(actions, env.num_envs())?;
-                let actions = batched_discrete_actions(actions, env.num_envs())?;
+                let actions = convert::discrete_actions_from_py(actions, env.num_envs())?;
+                let actions = convert::batched_discrete_actions(actions, env.num_envs())?;
                 // The actions are owned Rust data by now; only the native step may run detached.
                 let step = gil
                     .run(py, || env.step(actions))
-                    .map_err(gymnasium_error_to_py)?;
-                vector_step_to_py(py, step, env.num_envs())
+                    .map_err(convert::gymnasium_error_to_py)?;
+                convert::vector_step_to_py(py, step, env.num_envs())
             }
             AnyNativeFamilyVectorEnv::Continuous(env) => {
                 let num_envs = env.num_envs();
                 // Both conversions finish before `step` needs a mutable borrow,
                 // so the declared shape is read in place instead of copied.
                 let action_shape = env.action_space().shape();
-                let actions = continuous_actions_from_py(actions, num_envs, action_shape)?;
-                let actions = batched_continuous_actions(actions, num_envs, action_shape)?;
+                let actions = convert::continuous_actions_from_py(actions, num_envs, action_shape)?;
+                let actions = convert::batched_continuous_actions(actions, num_envs, action_shape)?;
                 let step = gil
                     .run(py, || env.step(actions))
-                    .map_err(gymnasium_error_to_py)?;
-                vector_step_to_py(py, step, num_envs)
+                    .map_err(convert::gymnasium_error_to_py)?;
+                convert::vector_step_to_py(py, step, num_envs)
             }
         }
     }
 
     fn render_py(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        vector_render_to_py(py, self.env.render().map_err(gymnasium_error_to_py)?)
+        convert::vector_render_to_py(
+            py,
+            self.env.render().map_err(convert::gymnasium_error_to_py)?,
+        )
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -502,7 +505,7 @@ impl NativeVecEnv {
 
     fn close_py(&mut self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.env.close())
-            .map_err(gymnasium_error_to_py)
+            .map_err(convert::gymnasium_error_to_py)
     }
 }
 
@@ -513,7 +516,7 @@ pub(crate) fn make_native_vector_env(
     seeds: Option<Vec<Option<u64>>>,
     render_mode: RenderMode,
     auto_reset_mode: VectorAutoResetMode,
-    params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
     vectorization_mode: &str,
 ) -> PyResult<(NativeVecEnv, EnvSpec)> {
     if num_envs == 0 {
@@ -523,7 +526,8 @@ pub(crate) fn make_native_vector_env(
     }
     PythonConversionBudget::default().charge_elements(num_envs, "vector environment")?;
 
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+    let catalog =
+        gymnasium::envs::NativeEnvCatalog::new().map_err(convert::gymnasium_error_to_py)?;
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
     // and surface as Python ValueError.
@@ -551,10 +555,10 @@ pub(crate) fn make_native_vector_env(
         .with_worker_seeds(seeds)
         .with_render_mode(render_mode)
         .with_auto_reset_mode(auto_reset_mode)
-        .with_params_map(params.clone());
+        .with_params_map(params);
     let env = catalog
         .make_family_vector(cfg)
-        .map_err(gymnasium_error_to_py)?;
+        .map_err(convert::gymnasium_error_to_py)?;
     let spec = env.spec().clone();
     // Construction is always called from Python, so this attach only reads the GIL token.
     let gil = Python::attach(GilRelease::new);
@@ -624,7 +628,7 @@ fn parse_vector_seed_bounded(
     }
 
     if seed.hasattr("tolist")? {
-        return convert_tolist(seed, "vector seed", budget, |value, budget| {
+        return convert::limits::convert_tolist(seed, "vector seed", budget, |value, budget| {
             parse_vector_seed_bounded(Some(value), num_envs, budget)
         });
     }
@@ -775,9 +779,12 @@ fn parse_reset_mask_bounded(
     }
 
     if reset_mask.hasattr("tolist")? {
-        return convert_tolist(reset_mask, "reset mask", budget, |value, budget| {
-            parse_reset_mask_bounded(Some(value), num_envs, budget)
-        });
+        return convert::limits::convert_tolist(
+            reset_mask,
+            "reset mask",
+            budget,
+            |value, budget| parse_reset_mask_bounded(Some(value), num_envs, budget),
+        );
     }
 
     Err(PyValueError::new_err(format!(
@@ -799,19 +806,20 @@ fn parse_bool_sequence_bounded<'py>(
         )));
     }
     budget.charge_elements(len, "reset mask")?;
-    (0..num_envs)
-        .map(|index| {
-            let item = get_item(index)?;
-            item.extract::<bool>().map_err(|_| {
-                PyValueError::new_err(format!(
-                    "reset_mask entry {index} must be bool, got {}",
-                    item.get_type()
-                        .name()
-                        .map_or_else(|_| "<unknown>".to_string(), |name| name.to_string())
-                ))
-            })
-        })
-        .collect()
+    let mut values = Vec::with_capacity(num_envs);
+    for index in 0..num_envs {
+        let item = get_item(index)?;
+        let value = item.extract::<bool>().map_err(|_| {
+            PyValueError::new_err(format!(
+                "reset_mask entry {index} must be bool, got {}",
+                item.get_type()
+                    .name()
+                    .map_or_else(|_| "<unknown>".to_string(), |name| name.to_string())
+            ))
+        })?;
+        values.push(value);
+    }
+    Ok(values)
 }
 
 #[cfg(all(test, feature = "envs"))]
@@ -828,7 +836,7 @@ mod parameter_budget_tests {
         Python::attach(|py| {
             let map = PyDict::new(py);
             map.set_item("x".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES / 2 + 1), 1.0)
-                .unwrap();
+                .expect("over-budget parameter key should be inserted into the fixture");
             let Err(error) = parse_worker_params(Some(map.as_any()), 2) else {
                 panic!("broadcast copies must share the string budget")
             };
@@ -843,8 +851,9 @@ mod parameter_budget_tests {
         Python::attach(|py| {
             let map = PyDict::new(py);
             map.set_item("x".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES / 2 + 1), 1.0)
-                .unwrap();
-            let lanes = PyList::new(py, [&map, &map]).unwrap();
+                .expect("over-budget parameter key should be inserted into the fixture");
+            let lanes = PyList::new(py, [&map, &map])
+                .expect("two-lane parameter fixture should be constructed");
             let Err(error) = parse_worker_params(Some(lanes.as_any()), 2) else {
                 panic!("per-lane maps must share the string budget")
             };
@@ -872,13 +881,13 @@ mod parameter_budget_tests {
         let mut budget = PythonConversionBudget::default();
         budget
             .charge_elements(PYTHON_CONVERSION_MAX_ELEMENTS - elements, "test prefix")
-            .unwrap();
+            .expect("test prefix should leave the requested element budget");
         budget
             .charge_string_bytes(
                 PYTHON_CONVERSION_MAX_STRING_BYTES - string_bytes,
                 "test prefix",
             )
-            .unwrap();
+            .expect("test prefix should leave the requested string-byte budget");
         budget
     }
 
@@ -887,17 +896,21 @@ mod parameter_budget_tests {
         Python::initialize();
         Python::attach(|py| {
             let map = PyDict::new(py);
-            map.set_item("é", 5.0).unwrap();
-            let lanes = PyList::new(py, [&map, &map]).unwrap();
+            map.set_item("é", 5.0)
+                .expect("insert the multibyte parameter key fixture");
+            let lanes =
+                PyList::new(py, [&map, &map]).expect("construct the two-lane parameter fixture");
             for input in [map.as_any(), lanes.as_any()] {
                 // Two lane slots, two keys and two scalar values; two copies of a two-byte key.
                 let decoded =
                     parse_worker_params_bounded(Some(input), 2, &mut remaining_budget(6, 4))
-                        .unwrap()
-                        .unwrap();
+                        .expect("convert the parameter fixture within budget")
+                        .expect("parameter conversion should return lane maps");
                 assert_eq!(decoded.len(), 2);
                 assert!(decoded.iter().all(|lane| {
-                    lane.as_ref().unwrap()["é"] == gymnasium::InfoValue::F64(5.0)
+                    lane.as_ref()
+                        .expect("the fixture lane should have parameters")["é"]
+                        == gymnasium::InfoValue::F64(5.0)
                 }));
                 for (elements, bytes, expected) in [
                     (5, 4, "element budget exceeded"),
@@ -908,7 +921,7 @@ mod parameter_budget_tests {
                         2,
                         &mut remaining_budget(elements, bytes),
                     )
-                    .unwrap_err();
+                    .expect_err("the fixture should exceed the selected budget");
                     assert!(error.to_string().contains(expected), "{error}");
                 }
             }
@@ -921,36 +934,46 @@ mod parameter_budget_tests {
         Python::attach(|py| {
             let empty = PyDict::new(py);
             let map = PyDict::new(py);
-            map.set_item("g", 5.0).unwrap();
+            map.set_item("g", 5.0)
+                .expect("insert the single-byte parameter key fixture");
             let none = py.None().into_bound(py);
-            let lanes = PyList::new(py, [none.as_any(), empty.as_any(), map.as_any()]).unwrap();
+            let lanes = PyList::new(py, [none.as_any(), empty.as_any(), map.as_any()])
+                .expect("construct the mixed three-lane parameter fixture");
             let decoded =
                 parse_worker_params_bounded(Some(lanes.as_any()), 3, &mut remaining_budget(5, 1))
-                    .unwrap()
-                    .unwrap();
+                    .expect("convert the mixed lane fixture within budget")
+                    .expect("mixed lane conversion should return lane maps");
             assert!(decoded[0].is_none());
-            assert!(decoded[1].as_ref().unwrap().is_empty());
+            assert!(
+                decoded[1]
+                    .as_ref()
+                    .expect("empty fixture lane should have parameters")
+                    .is_empty()
+            );
             assert_eq!(
-                decoded[2].as_ref().unwrap()["g"],
+                decoded[2]
+                    .as_ref()
+                    .expect("populated fixture lane should have parameters")["g"],
                 gymnasium::InfoValue::F64(5.0)
             );
             for input in [None, Some(none.as_any())] {
                 assert!(
                     parse_worker_params_bounded(input, 3, &mut remaining_budget(0, 0))
-                        .unwrap()
+                        .expect("None reset parameters should be accepted")
                         .is_none()
                 );
             }
             let broadcast =
                 parse_worker_params_bounded(Some(empty.as_any()), 3, &mut remaining_budget(3, 0))
-                    .unwrap()
-                    .unwrap();
-            assert!(
-                broadcast
-                    .iter()
-                    .all(|lane| lane.as_ref().unwrap().is_empty())
-            );
-            let error = parse_worker_params(Some(lanes.as_any()), 2).unwrap_err();
+                    .expect("empty broadcast fixture should convert within budget")
+                    .expect("broadcast conversion should return lane maps");
+            assert!(broadcast.iter().all(|lane| {
+                lane.as_ref()
+                    .expect("broadcast fixture lane should have parameters")
+                    .is_empty()
+            }));
+            let error = parse_worker_params(Some(lanes.as_any()), 2)
+                .expect_err("a lane-count mismatch should be rejected");
             assert!(error.to_string().contains("exactly 2 entries"), "{error}");
         });
     }
@@ -963,7 +986,8 @@ mod tests {
 
     #[test]
     fn unavailable_reset_does_not_inspect_recursive_python_values() {
-        let spec = EnvSpec::new_rs("rs/test_vector_env", "test::Env").unwrap();
+        let spec = EnvSpec::new_rs("rs/test_vector_env", "test::Env")
+            .expect("construct the unavailable vector environment spec");
         let mut env = PyNativeVectorEnv {
             env_id: spec.id().to_owned(),
             num_envs: usize::MAX,
@@ -988,13 +1012,17 @@ mod tests {
                     None,
                     None,
                 )
-                .unwrap();
+                .expect("evaluate the recursive Python fixture");
             let error = env
                 .reset(py, Some(&object), Some(&object), Some(&object))
                 .expect_err("unavailable vector reset must fail before parsing inputs");
             assert!(error.is_instance_of::<PyRuntimeError>(py));
             assert_eq!(
-                object.getattr("calls").unwrap().extract::<usize>().unwrap(),
+                object
+                    .getattr("calls")
+                    .expect("read the recursive fixture call count")
+                    .extract::<usize>()
+                    .expect("extract the recursive fixture call count"),
                 0
             );
         });

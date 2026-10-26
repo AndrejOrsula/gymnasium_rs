@@ -13,12 +13,12 @@
 
 use std::collections::BTreeMap;
 
+use gymnasium_core::space::{BoxSpace, SpaceSampleUniform};
 use gymnasium_core::{
     DynResetReturn, DynStepReturn, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue,
     ParamSchema, RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode,
     VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn,
     VectorWorkerStep,
-    space::{BoxSpace, SpaceSampleUniform},
 };
 use rand::rngs::StdRng;
 
@@ -45,6 +45,7 @@ pub enum AnyNativeFamilyEnv {
 }
 
 impl AnyNativeFamilyEnv {
+    /// Registration metadata for the wrapped environment.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         match self {
@@ -53,11 +54,13 @@ impl AnyNativeFamilyEnv {
         }
     }
 
+    /// Canonical environment ID, independent of any alias used to construct it.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec().id()
     }
 
+    /// Whether this handle wraps a discrete- or continuous-action environment.
     #[must_use]
     pub const fn action_kind(&self) -> NativeActionKind {
         match self {
@@ -66,6 +69,7 @@ impl AnyNativeFamilyEnv {
         }
     }
 
+    /// Typed discrete handle when this variant is discrete; otherwise `None`.
     #[must_use]
     pub const fn as_discrete(&self) -> Option<&AnyNativeEnv> {
         match self {
@@ -74,6 +78,7 @@ impl AnyNativeFamilyEnv {
         }
     }
 
+    /// Typed continuous handle when this variant is continuous; otherwise `None`.
     #[must_use]
     pub const fn as_continuous(&self) -> Option<&AnyNativeContinuousEnv> {
         match self {
@@ -259,6 +264,7 @@ impl AnyNativeFamilyEnv {
         }
     }
 
+    /// Returns the natural render cadence of the wrapped environment, if it reports one.
     #[must_use]
     pub fn render_fps(&self) -> Option<u32> {
         match self {
@@ -346,6 +352,7 @@ pub enum NativeFamilyVectorReset {
 }
 
 impl NativeFamilyVectorReset {
+    /// Observations returned by reset, in vector lane order.
     #[must_use]
     pub const fn observations(&self) -> &Observation {
         match self {
@@ -354,6 +361,7 @@ impl NativeFamilyVectorReset {
         }
     }
 
+    /// One flag per lane; `true` marks a lane reset by the vector operation.
     #[must_use]
     pub fn reset_mask(&self) -> &[bool] {
         match self {
@@ -382,6 +390,7 @@ pub enum NativeFamilyVectorStep {
 }
 
 impl NativeFamilyVectorStep {
+    /// Observations returned by the step, in vector lane order.
     #[must_use]
     pub const fn observations(&self) -> &Observation {
         match self {
@@ -429,6 +438,7 @@ impl NativeFamilyVectorStep {
 }
 
 impl AnyNativeFamilyVectorEnv {
+    /// Registration metadata for the wrapped vector environment.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         match self {
@@ -437,11 +447,13 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Canonical environment ID, independent of any alias used to construct it.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec().id()
     }
 
+    /// Whether this vector wraps discrete- or continuous-action workers.
     #[must_use]
     pub const fn action_kind(&self) -> NativeActionKind {
         match self {
@@ -450,6 +462,7 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Typed discrete vector when this variant is discrete; otherwise `None`.
     #[must_use]
     pub const fn as_discrete(&self) -> Option<&AnyNativeVectorEnv> {
         match self {
@@ -458,6 +471,7 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Typed continuous vector when this variant is continuous; otherwise `None`.
     #[must_use]
     pub const fn as_continuous(&self) -> Option<&AnyNativeContinuousVectorEnv> {
         match self {
@@ -466,6 +480,7 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Number of independent workers in the wrapped vector.
     #[must_use]
     pub fn num_envs(&self) -> usize {
         match self {
@@ -474,6 +489,7 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Reset policy applied to workers after termination or truncation.
     #[must_use]
     pub fn auto_reset_mode(&self) -> VectorAutoResetMode {
         match self {
@@ -633,6 +649,10 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// Returns the natural render cadence of the wrapped workers, if available.
+    ///
+    /// The first worker is authoritative for these homogeneous catalog vectors;
+    /// an empty vector has no native cadence.
     #[must_use]
     pub fn render_fps(&self) -> Option<u32> {
         match self {

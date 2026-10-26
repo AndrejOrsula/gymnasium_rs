@@ -6,7 +6,7 @@ use cubecl::prelude::*;
 use super::super::cart_pole_params as param_layout;
 use super::super::cart_pole_params::CART_POLE_PARAM_COUNT;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
-use super::super::resident::{autoreset_flag_index, hash_draw};
+use super::super::resident;
 
 /// Units per cube on a GPU; <=1024 keeps it valid on capped-block backends. Lanes are tiled
 /// across a `CubeCount` grid. CubeCL CPU replaces the block with one unit per core (see
@@ -158,16 +158,16 @@ pub(super) fn cartpole_autoreset_step(
         // Per-lane parameters, one flat row of CART_POLE_PARAM_COUNT slots per lane. The indices
         // are the ones `cart_pole_params` publishes; the host test pins them against the schema.
         let p = idx * CART_POLE_PARAM_COUNT;
-        let flag = autoreset_flag_index(idx, out_reward.len(), 1);
+        let flag = resident::autoreset_flag_index(idx, out_reward.len(), 1);
         if counters[flag] == 1u32 {
             let ep = counters[idx];
             let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let reset_low = params[p + param_layout::IDX_RESET_LOW];
             let reset_span = params[p + param_layout::IDX_RESET_HIGH] - reset_low;
-            out_state[idx * 4] = hash_draw(base ^ 1u32, reset_low, reset_span);
-            out_state[idx * 4 + 1] = hash_draw(base ^ 2u32, reset_low, reset_span);
-            out_state[idx * 4 + 2] = hash_draw(base ^ 3u32, reset_low, reset_span);
-            out_state[idx * 4 + 3] = hash_draw(base ^ 4u32, reset_low, reset_span);
+            out_state[idx * 4] = resident::hash_draw(base ^ 1u32, reset_low, reset_span);
+            out_state[idx * 4 + 1] = resident::hash_draw(base ^ 2u32, reset_low, reset_span);
+            out_state[idx * 4 + 2] = resident::hash_draw(base ^ 3u32, reset_low, reset_span);
+            out_state[idx * 4 + 3] = resident::hash_draw(base ^ 4u32, reset_low, reset_span);
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             counters[flag] = 0u32;

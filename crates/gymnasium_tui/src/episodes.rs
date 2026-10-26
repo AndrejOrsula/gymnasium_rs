@@ -3,20 +3,16 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use num_traits::ToPrimitive;
-use ratatui_core::{
-    buffer::Buffer,
-    layout::{Constraint, Rect},
-    style::{Color, Style},
-    widgets::Widget,
-};
-use ratatui_widgets::{
-    block::Block,
-    borders::Borders,
-    clear::Clear,
-    paragraph::Paragraph,
-    sparkline::Sparkline,
-    table::{Cell, Row, Table},
-};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::{Constraint, Rect};
+use ratatui_core::style::{Color, Style};
+use ratatui_core::widgets::Widget;
+use ratatui_widgets::block::Block;
+use ratatui_widgets::borders::Borders;
+use ratatui_widgets::clear::Clear;
+use ratatui_widgets::paragraph::Paragraph;
+use ratatui_widgets::sparkline::Sparkline;
+use ratatui_widgets::table::{Cell, Row, Table};
 use thiserror::Error;
 
 use crate::event::EpisodeOutcome;
@@ -25,6 +21,7 @@ const NORMALIZED_SCALE: u64 = 1_000_000;
 const WORKER_ROW_HEIGHT: u16 = 3;
 
 /// Invalid sparkline-strip configuration.
+#[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum SparklineStripError {
     #[error("sparkline capacity must be at least one")]
@@ -32,6 +29,7 @@ pub enum SparklineStripError {
 }
 
 /// Result of attempting to append one worker value.
+#[must_use]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SparklineAppendOutcome {
     Accepted,
@@ -39,6 +37,7 @@ pub enum SparklineAppendOutcome {
 }
 
 /// Invalid episode-log configuration.
+#[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum EpisodeLogError {
     #[error("episode capacity must be at least one")]
@@ -559,7 +558,7 @@ mod sparkline_tests {
     fn sparkline_worker_order_is_stable() {
         let mut strip = SparklineStrip::new(2).unwrap();
         strip.ensure_worker(8);
-        strip.append(2, 2.0);
+        assert_eq!(strip.append(2, 2.0), SparklineAppendOutcome::Accepted);
         strip.ensure_worker(5);
         assert_eq!(strip.workers().collect::<Vec<_>>(), [2, 5, 8]);
 
@@ -591,7 +590,7 @@ mod sparkline_tests {
     fn sparkline_render_clears_reused_intersection_only() {
         let mut strip = SparklineStrip::new(8).unwrap();
         for value in [-3.0, 0.0, 4.0] {
-            strip.append(1, value);
+            assert_eq!(strip.append(1, value), SparklineAppendOutcome::Accepted);
         }
         let area = Rect::new(10, 20, 36, 8);
         let expected = render(&strip, area);
@@ -618,9 +617,12 @@ mod sparkline_tests {
     #[test]
     fn sparkline_zero_and_tiny_areas_are_panic_free_and_deterministic() {
         let mut strip = SparklineStrip::new(2).unwrap();
-        strip.append(0, -1.0);
-        strip.append(0, 1.0);
-        strip.append(0, f64::NAN);
+        assert_eq!(strip.append(0, -1.0), SparklineAppendOutcome::Accepted);
+        assert_eq!(strip.append(0, 1.0), SparklineAppendOutcome::Accepted);
+        assert_eq!(
+            strip.append(0, f64::NAN),
+            SparklineAppendOutcome::RejectedNonFinite
+        );
 
         let mut zero = Buffer::empty(Rect::new(0, 0, 0, 0));
         strip.render(Rect::new(0, 0, u16::MAX, u16::MAX), &mut zero);

@@ -64,6 +64,7 @@ pub struct TensorMetadata {
 }
 
 impl TensorMetadata {
+    #[must_use]
     pub fn from_tensor<A, T>(tensor: &T) -> Self
     where
         A: DType,

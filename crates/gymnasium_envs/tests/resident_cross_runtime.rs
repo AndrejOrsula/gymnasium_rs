@@ -87,17 +87,14 @@ fn discrete_actions(step: usize, n_actions: usize) -> Vec<u32> {
 }
 
 fn continuous_actions(step: usize, low: &[f32], high: &[f32]) -> Vec<f32> {
-    (0..LANES)
-        .flat_map(|lane| {
-            low.iter()
-                .zip(high)
-                .enumerate()
-                .map(move |(dim, (&lo, &hi))| {
-                    let fraction = ((step * 7 + lane * 3 + dim * 5) % 11) as f32 / 10.0;
-                    lo + (hi - lo) * fraction
-                })
-        })
-        .collect()
+    let mut actions = Vec::with_capacity(LANES * low.len());
+    for lane in 0..LANES {
+        for (dim, (&lo, &hi)) in low.iter().zip(high).enumerate() {
+            let fraction = ((step * 7 + lane * 3 + dim * 5) % 11) as f32 / 10.0;
+            actions.push(lo + (hi - lo) * fraction);
+        }
+    }
+    actions
 }
 
 /// The worst deviation of `cpu` from `wgpu`, scaled by `max(1, |wgpu|)`.

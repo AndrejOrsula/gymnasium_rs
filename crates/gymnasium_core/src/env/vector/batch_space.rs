@@ -2,12 +2,10 @@
 
 use rand::rngs::StdRng;
 
-use super::batching::{batch_tensors, num_elements, split_batched_tensor};
-use crate::{
-    GymnasiumError, Result, Space,
-    backend::{DType, TensorLike},
-    space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space},
-};
+use super::batching;
+use crate::backend::{DType, TensorLike};
+use crate::space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics};
+use crate::{GymnasiumError, Result, Space};
 
 /// A single space repeated across a leading vector dimension.
 #[derive(Clone, Debug)]
@@ -48,7 +46,7 @@ impl<S> BatchSpace<S> {
                 "Cannot represent a batched shape with this tensor rank".to_string(),
             )
         })?;
-        let mut shape = try_reserve_space(shape_capacity, "a BatchSpace shape")?;
+        let mut shape = crate::space::try_reserve_space(shape_capacity, "a BatchSpace shape")?;
         shape.push(num_envs);
         shape.extend_from_slice(single_shape);
         Ok(Self {
@@ -120,7 +118,7 @@ where
         // borrowed route must refuse one too rather than validating elements in
         // memory order.
         if value.is_contiguous()
-            && let Ok(single_len) = num_elements(single_shape)
+            && let Ok(single_len) = batching::num_elements(single_shape)
             && single_len != 0
         {
             let expected_total = self.num_envs.checked_mul(single_len);
@@ -151,7 +149,8 @@ where
             }
         }
 
-        let Ok(worker_values) = split_batched_tensor::<A, T>(value, self.num_envs, single_shape)
+        let Ok(worker_values) =
+            batching::split_batched_tensor::<A, T>(value, self.num_envs, single_shape)
         else {
             return SpaceCheck::Invalid(SpaceCheckIssue::Rejected);
         };
@@ -184,10 +183,11 @@ where
     S: SpaceSampleUniform<A, T>,
 {
     fn sample(&self, rng: &mut StdRng) -> Result<T> {
-        let mut worker_values = try_reserve_space(self.num_envs, "BatchSpace worker samples")?;
+        let mut worker_values =
+            crate::space::try_reserve_space(self.num_envs, "BatchSpace worker samples")?;
         for _ in 0..self.num_envs {
             worker_values.push(self.single.sample(rng)?);
         }
-        batch_tensors::<A, T>(worker_values.iter())
+        batching::batch_tensors::<A, T>(worker_values.iter())
     }
 }

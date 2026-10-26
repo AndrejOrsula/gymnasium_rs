@@ -5,15 +5,13 @@
 
 use std::error::Error;
 
-use gymnasium_tui::{
-    RunnerConfig, run_stdout,
-    runner::{DashboardApp, validate_stdout_terminal},
-};
+use gymnasium_tui::RunnerConfig;
+use gymnasium_tui::runner::DashboardApp;
 
 fn main() -> Result<(), Box<dyn Error>> {
     // Check the terminal first so a redirected run never spawns the producer.
-    validate_stdout_terminal()?;
+    gymnasium_tui::runner::validate_stdout_terminal()?;
     let mut app = DashboardApp::new()?;
-    run_stdout(&mut app, RunnerConfig::default())?;
+    gymnasium_tui::run_stdout(&mut app, RunnerConfig::default())?;
     Ok(())
 }

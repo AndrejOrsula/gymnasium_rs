@@ -9,8 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use gymnasium_core::{Env, InfoValue, VectorEnv, VectorResetOptions};
-use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig};
+use gymnasium_core::{
+    Env, GymnasiumError, InfoValue, MutationDisposition, VectorEnv, VectorResetOptions,
+};
+use gymnasium_envs::{NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig};
 
 fn catalog() -> NativeEnvCatalog {
     NativeEnvCatalog::new().expect("the native catalog registers")
@@ -26,11 +28,11 @@ fn every_catalog_id_publishes_a_well_formed_schema_through_its_erased_handle() {
     {
         let id = descriptor.id();
         let schema = match descriptor.action_kind() {
-            gymnasium_envs::NativeActionKind::Discrete => catalog
+            NativeActionKind::Discrete => catalog
                 .make_discrete(NativeEnvConfig::new(id))
                 .expect("discrete environment")
                 .params_schema(),
-            gymnasium_envs::NativeActionKind::Continuous => catalog
+            NativeActionKind::Continuous => catalog
                 .make_continuous(NativeEnvConfig::new(id))
                 .expect("continuous environment")
                 .params_schema(),
@@ -382,11 +384,9 @@ fn a_config_without_the_time_limit_omits_only_the_registered_cap() {
     );
 }
 
-fn disposition_of(error: &gymnasium_core::GymnasiumError) -> gymnasium_core::MutationDisposition {
+fn disposition_of(error: &GymnasiumError) -> MutationDisposition {
     match error {
-        gymnasium_core::GymnasiumError::EnvironmentOperationError { disposition, .. } => {
-            *disposition
-        }
+        GymnasiumError::EnvironmentOperationError { disposition, .. } => *disposition,
         other => panic!("expected a labelled environment operation error, got {other}"),
     }
 }
@@ -396,8 +396,6 @@ fn disposition_of(error: &gymnasium_core::GymnasiumError) -> gymnasium_core::Mut
 /// says `Unchanged`.
 #[test]
 fn an_erased_handle_reports_its_lifecycle_before_refusing_a_request() {
-    use gymnasium_core::MutationDisposition;
-
     let catalog = catalog();
     let mut discrete = catalog
         .make_discrete(NativeEnvConfig::new("rs/classic_control/cartpole").with_seed(3))
@@ -459,7 +457,7 @@ fn an_erased_handle_reports_its_lifecycle_before_refusing_a_request() {
 /// action instead of refusing it as `Unchanged`.
 #[test]
 fn a_poisoned_erased_handle_reports_its_state_before_refusing_an_action() {
-    use gymnasium_core::{MutationDisposition, ResetOptions};
+    use gymnasium_core::ResetOptions;
 
     let catalog = catalog();
     let mut discrete = catalog

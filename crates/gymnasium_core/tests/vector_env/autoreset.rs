@@ -5,19 +5,18 @@ use gymnasium_core::{
     VectorStepObservationSource, VectorWorkerStepKind,
 };
 
-use crate::{actions, error_string, sync_env, values};
-
 #[test]
 fn next_step_autoreset_returns_final_observation_then_reset_observation() {
-    let mut env = sync_env(1, VectorAutoResetMode::NextStep);
-    env.reset(VectorResetOptions::new()).unwrap();
+    let mut env = crate::sync_env(1, VectorAutoResetMode::NextStep);
+    env.reset(VectorResetOptions::new())
+        .expect("vector environment resets successfully");
 
-    let done_step = env.step(actions(&[0, 1])).unwrap();
-    assert_eq!(values(&done_step.observations), vec![1.0, 1.0]);
+    let done_step = env.step(crate::actions(&[0, 1])).unwrap();
+    assert_eq!(crate::values(&done_step.observations), vec![1.0, 1.0]);
     assert_eq!(done_step.terminations, vec![true, true]);
     assert_eq!(done_step.final_observation_mask, vec![true, true]);
     assert_eq!(
-        values(done_step.final_observations.as_ref().unwrap()),
+        crate::values(done_step.final_observations.as_ref().unwrap()),
         vec![1.0, 1.0]
     );
     assert_eq!(
@@ -25,8 +24,8 @@ fn next_step_autoreset_returns_final_observation_then_reset_observation() {
         &[Some(InfoValue::U64(1)), Some(InfoValue::U64(1))]
     );
 
-    let reset_step = env.step(actions(&[0, 1])).unwrap();
-    assert_eq!(values(&reset_step.observations), vec![0.0, 0.0]);
+    let reset_step = env.step(crate::actions(&[0, 1])).unwrap();
+    assert_eq!(crate::values(&reset_step.observations), vec![0.0, 0.0]);
     assert_eq!(reset_step.rewards, vec![0.0, 0.0]);
     assert_eq!(reset_step.terminations, vec![false, false]);
     assert_eq!(reset_step.auto_reset_mask, vec![true, true]);
@@ -34,16 +33,16 @@ fn next_step_autoreset_returns_final_observation_then_reset_observation() {
 
 #[test]
 fn same_step_autoreset_preserves_final_observation_and_returns_reset_observation() {
-    let mut env = sync_env(1, VectorAutoResetMode::SameStep);
+    let mut env = crate::sync_env(1, VectorAutoResetMode::SameStep);
     env.reset(VectorResetOptions::new()).unwrap();
 
-    let step = env.step(actions(&[0, 1])).unwrap();
-    assert_eq!(values(&step.observations), vec![0.0, 0.0]);
+    let step = env.step(crate::actions(&[0, 1])).unwrap();
+    assert_eq!(crate::values(&step.observations), vec![0.0, 0.0]);
     assert_eq!(step.terminations, vec![true, true]);
     assert_eq!(step.auto_reset_mask, vec![true, true]);
     assert_eq!(step.final_observation_mask, vec![true, true]);
     assert_eq!(
-        values(step.final_observations.as_ref().unwrap()),
+        crate::values(step.final_observations.as_ref().unwrap()),
         vec![1.0, 1.0]
     );
     assert_eq!(
@@ -58,10 +57,10 @@ fn same_step_autoreset_preserves_final_observation_and_returns_reset_observation
 
 #[test]
 fn worker_step_semantics_classify_same_step_autoreset() {
-    let mut env = sync_env(1, VectorAutoResetMode::SameStep);
+    let mut env = crate::sync_env(1, VectorAutoResetMode::SameStep);
     env.reset(VectorResetOptions::new()).unwrap();
 
-    let step = env.step(actions(&[0, 1])).unwrap();
+    let step = env.step(crate::actions(&[0, 1])).unwrap();
     let worker = step.worker_step(0).unwrap();
 
     assert_eq!(worker.worker_index(), 0);
@@ -89,11 +88,11 @@ fn worker_step_semantics_classify_same_step_autoreset() {
 
 #[test]
 fn worker_step_semantics_classify_next_step_reset_placeholder() {
-    let mut env = sync_env(1, VectorAutoResetMode::NextStep);
+    let mut env = crate::sync_env(1, VectorAutoResetMode::NextStep);
     env.reset(VectorResetOptions::new()).unwrap();
-    env.step(actions(&[0, 1])).unwrap();
+    env.step(crate::actions(&[0, 1])).unwrap();
 
-    let reset_step = env.step(actions(&[0, 1])).unwrap();
+    let reset_step = env.step(crate::actions(&[0, 1])).unwrap();
     let worker = reset_step.worker_step(1).unwrap();
 
     assert_eq!(worker.worker_index(), 1);
@@ -115,41 +114,39 @@ fn worker_step_semantics_classify_next_step_reset_placeholder() {
 
 #[test]
 fn disabled_autoreset_requires_reset_masks_after_worker_done() {
-    let mut env = sync_env(1, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env(1, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
-    let done_step = env.step(actions(&[0, 1])).unwrap();
+    let done_step = env.step(crate::actions(&[0, 1])).unwrap();
     assert_eq!(done_step.terminations, vec![true, true]);
     assert_eq!(done_step.final_observation_mask, vec![true, true]);
     assert_eq!(
-        values(done_step.final_observations.as_ref().unwrap()),
-        values(&done_step.observations),
+        crate::values(done_step.final_observations.as_ref().unwrap()),
+        crate::values(&done_step.observations),
         "Disabled publishes the terminal row as both primary and final observation"
     );
 
-    let err = error_string(env.step(actions(&[0, 1])));
+    let err = crate::error_string(env.step(crate::actions(&[0, 1])));
     assert!(err.contains("reset with a reset mask"));
 
     let partial_reset = env
         .reset(VectorResetOptions::new().with_reset_mask([true, false]))
         .unwrap();
-    assert_eq!(values(&partial_reset.observations), vec![0.0, 1.0]);
+    assert_eq!(crate::values(&partial_reset.observations), vec![0.0, 1.0]);
     assert_eq!(partial_reset.reset_mask, vec![true, false]);
 
-    let err = error_string(env.step(actions(&[0, 1])));
+    let err = crate::error_string(env.step(crate::actions(&[0, 1])));
     assert!(err.contains("reset with a reset mask"));
 
     env.reset(VectorResetOptions::new().with_reset_mask([false, true]))
         .unwrap();
-    let step = env.step(actions(&[0, 1])).unwrap();
+    let step = env.step(crate::actions(&[0, 1])).unwrap();
     assert_eq!(step.terminations, vec![true, true]);
 }
 
 #[test]
 fn reset_checked_rejects_a_mask_selecting_a_lane_the_last_step_autoreset() {
-    use crate::split_env;
-
     // Lane 0 ends (and same-step autoresets) on the second step; lane 1 runs long.
-    let mut env = split_env(2, 5, VectorAutoResetMode::SameStep);
+    let mut env = crate::split_env(2, 5, VectorAutoResetMode::SameStep);
     env.reset(VectorResetOptions::new()).unwrap();
     assert_eq!(
         env.autoreset_last_step(),
@@ -157,14 +154,14 @@ fn reset_checked_rejects_a_mask_selecting_a_lane_the_last_step_autoreset() {
         "no step has run yet"
     );
 
-    env.step(actions(&[0, 1])).unwrap();
+    env.step(crate::actions(&[0, 1])).unwrap();
     assert_eq!(
         env.autoreset_last_step(),
         &[false, false],
         "no lane ended on the first step"
     );
 
-    let done_step = env.step(actions(&[0, 1])).unwrap();
+    let done_step = env.step(crate::actions(&[0, 1])).unwrap();
     assert_eq!(done_step.auto_reset_mask, vec![true, false]);
     assert_eq!(
         env.autoreset_last_step(),
@@ -174,8 +171,9 @@ fn reset_checked_rejects_a_mask_selecting_a_lane_the_last_step_autoreset() {
 
     // Selecting the just-autoreset lane is the caller bug this variant converts into an error,
     // before any worker is touched.
-    let err =
-        error_string(env.reset_checked(VectorResetOptions::new().with_reset_mask([true, false])));
+    let err = crate::error_string(
+        env.reset_checked(VectorResetOptions::new().with_reset_mask([true, false])),
+    );
     assert!(
         err.contains("autoreset") && err.contains("worker 0"),
         "unexpected error: {err}"

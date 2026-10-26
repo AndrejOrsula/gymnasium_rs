@@ -1,13 +1,13 @@
 //! Affine action rescaling for bounded `f32` box spaces.
 
-use std::{borrow::Cow, cell::RefCell};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::marker::PhantomData;
 
-use crate::{
-    Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Wrapper,
-    backend::TensorLike,
-    space::{BoxBounds, BoxSpace, checked_element_count},
-    utils::error::environment_operation_error,
-};
+use crate::backend::TensorLike;
+use crate::space::{BoxBounds, BoxSpace, checked_element_count};
+use crate::utils::error::environment_operation_error;
+use crate::{Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Wrapper};
 
 /// A scalar or per-coordinate endpoint for [`RescaleAction`].
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +76,7 @@ pub struct RescaleAction<E: Env<ActionDType = f32>> {
     /// Per-coordinate bounds of the wrapped box, re-derived from the incoming space by
     /// [`Wrapper::action_space`], or the reason that space cannot be a rescaling target.
     target_bounds: RefCell<std::result::Result<Vec<(f32, f32)>, String>>,
-    marker: std::marker::PhantomData<fn() -> E>,
+    marker: PhantomData<fn() -> E>,
 }
 
 impl<E> RescaleAction<E>
@@ -147,7 +147,7 @@ where
             max_action,
             action_space,
             target_bounds: RefCell::new(inner_bounds),
-            marker: std::marker::PhantomData,
+            marker: PhantomData,
         })
     }
 
@@ -498,14 +498,19 @@ mod integration_tests {
 
     #[test]
     fn rescale_targets_the_space_published_by_earlier_wrappers() {
-        use crate::{space::Space, wrappers::transform::TransformAction};
+        use crate::space::Space;
+        use crate::wrappers::transform::TransformAction;
 
         let inner = ProbeEnv::make();
         // TransformAction accepts actions in [0, 10] and scales them by 0.1 for the inner env.
         let transformed_space = BoxSpace::new_identical_bounds(vec![2], 0.0, 10.0).unwrap();
         let transform = TransformAction::new(transformed_space, |action: &mut Tensor| {
             action
-                .with_host_write(|values| values.iter_mut().for_each(|value| *value *= 0.1))
+                .with_host_write(|values| {
+                    for value in values {
+                        *value *= 0.1;
+                    }
+                })
                 .unwrap();
         });
         let rescale = RescaleAction::try_new(&inner, -1.0, 1.0).unwrap();
@@ -523,7 +528,8 @@ mod integration_tests {
 
     #[test]
     fn rescale_accepts_an_unbounded_inner_box_behind_a_bounding_wrapper() {
-        use crate::{space::Space, wrappers::transform::TransformAction};
+        use crate::space::Space;
+        use crate::wrappers::transform::TransformAction;
 
         let mut inner = ProbeEnv::make();
         inner.action_space =
@@ -532,7 +538,11 @@ mod integration_tests {
         let bounded = BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();
         let transform = TransformAction::new(bounded, |action: &mut Tensor| {
             action
-                .with_host_write(|values| values.iter_mut().for_each(|value| *value *= 2.0))
+                .with_host_write(|values| {
+                    for value in values {
+                        *value *= 2.0;
+                    }
+                })
                 .unwrap();
         });
         let rescale = RescaleAction::try_new(&inner, 0.0, 4.0).unwrap();
@@ -564,7 +574,8 @@ mod integration_tests {
 
     #[test]
     fn rescale_refuses_an_incoming_space_it_cannot_target() {
-        use crate::{ActionClipping, MutationDisposition, wrappers::transform::TransformAction};
+        use crate::wrappers::transform::TransformAction;
+        use crate::{ActionClipping, MutationDisposition};
 
         // An earlier ActionClipping publishes an unbounded box, which has no finite target.
         let inner = ProbeEnv::make();
@@ -630,14 +641,19 @@ mod integration_tests {
 
     #[test]
     fn transform_action_publishes_replacement_space_and_runs_in_wrapped_step() {
-        use crate::{space::Space, wrappers::transform::TransformAction};
+        use crate::space::Space;
+        use crate::wrappers::transform::TransformAction;
 
         let inner = ProbeEnv::make();
         let policy_space =
             BoxSpace::new_independent_bounds(vec![2], vec![(-1.0, 1.0), (-2.0, 2.0)]).unwrap();
         let transform = TransformAction::new(policy_space, |action: &mut Tensor| {
             action
-                .with_host_write(|values| values.iter_mut().for_each(|value| *value += 0.5))
+                .with_host_write(|values| {
+                    for value in values {
+                        *value += 0.5;
+                    }
+                })
                 .unwrap();
         });
         let mut env = WrappedEnv::new(inner).with_wrapper(transform);
@@ -655,7 +671,11 @@ mod integration_tests {
         let replacement_space = BoxSpace::new_identical_bounds(vec![1], 0.0, 2.0).unwrap();
         let transform = TransformObservation::<ProbeEnv, _>::new(|observation: &mut Tensor| {
             observation
-                .with_host_write(|values| values.iter_mut().for_each(|value| *value += 2.0))
+                .with_host_write(|values| {
+                    for value in values {
+                        *value += 2.0;
+                    }
+                })
                 .unwrap();
         })
         .with_observation_space(replacement_space.clone());

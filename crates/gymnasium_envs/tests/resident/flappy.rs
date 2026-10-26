@@ -71,9 +71,16 @@ fn resident_flappy_steps_terminates_autoresets() {
             .expect("typed resident step");
         if step_index == 0 {
             assert_eq!(step.num_envs(), n);
-            assert_eq!(step.observation_buffer().unwrap().shape(), &[n, C, H, W]);
             assert_eq!(
-                step.final_observation_buffer().unwrap().shape(),
+                step.observation_buffer()
+                    .expect("observation lease access must succeed")
+                    .shape(),
+                &[n, C, H, W]
+            );
+            assert_eq!(
+                step.final_observation_buffer()
+                    .expect("final-observation lease access must succeed")
+                    .shape(),
                 &[n, C, H, W]
             );
             assert!(step.infos().is_empty());

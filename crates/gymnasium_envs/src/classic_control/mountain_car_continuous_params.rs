@@ -173,7 +173,7 @@ mod tests {
             assert_eq!(
                 MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA
                     .field(name)
-                    .unwrap()
+                    .expect("static schema contains each listed field")
                     .mutability,
                 ParamMutability::Static,
                 "{name} is a published space bound"
@@ -184,7 +184,7 @@ mod tests {
             assert!(
                 MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA
                     .field(name)
-                    .unwrap()
+                    .expect("dynamic schema contains each listed field")
                     .mutability
                     .is_dynamic()
             );
@@ -242,7 +242,10 @@ mod tests {
         };
         assert!(params.validate().is_ok(), "the right wall is reachable");
         params.goal_position = 0.45;
-        let error = params.validate().unwrap_err().to_string();
+        let error = params
+            .validate()
+            .expect_err("goal above custom track must be rejected")
+            .to_string();
         assert!(
             error.contains("goal_position") && error.contains("unreachable"),
             "{error}"

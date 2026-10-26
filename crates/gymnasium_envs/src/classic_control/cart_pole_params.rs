@@ -220,13 +220,16 @@ mod tests {
         assert!(
             CART_POLE_PARAM_SCHEMA
                 .field("sutton_barto_reward")
-                .unwrap()
+                .expect("sutton_barto_reward is part of the CartPole schema")
                 .mutability
                 .is_dynamic()
         );
         for name in ["tau", "x_threshold", "theta_threshold_radians"] {
             assert_eq!(
-                CART_POLE_PARAM_SCHEMA.field(name).unwrap().mutability,
+                CART_POLE_PARAM_SCHEMA
+                    .field(name)
+                    .expect("checked parameter name is part of the CartPole schema")
+                    .mutability,
                 ParamMutability::Static
             );
         }
@@ -247,7 +250,8 @@ mod tests {
     fn the_boolean_field_round_trips_through_the_flat_vector() {
         let mut params = CartPoleParams::defaults();
         params.sutton_barto_reward = true;
-        let restored = CartPoleParams::from_values_checked(&params.to_values()).unwrap();
+        let restored = CartPoleParams::from_values_checked(&params.to_values())
+            .expect("valid CartPole parameters round-trip through the checked layout");
         assert!(restored.sutton_barto_reward);
         assert_eq!(restored, params);
     }

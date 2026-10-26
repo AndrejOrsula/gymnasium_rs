@@ -6,23 +6,17 @@ use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use gymnasium::{
     Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, Scene, TensorRecord,
 };
+use gymnasium_tui::rendering::{Buffer, Rect, Widget};
+use gymnasium_tui::runner::{RunnerAction, RunnerState};
 use gymnasium_tui::{
     ColorMode, ImageView, ImageWidget, PixelMode, PushOutcome, ScalarSeries, SceneWidget,
     SeriesKey, TrendChart,
-    rendering::{Buffer, Rect, Widget},
-    runner::{RunnerAction, RunnerState},
 };
 use serde_json::Value;
 
-use super::{
-    clear_area, content_below,
-    limits::{
-        BoundedLineRead, WatchLimit, WatchLimits, line_limit_with_total, read_bounded_line,
-        total_bytes_error, watch_limit_error,
-    },
-    write_line,
-};
-use crate::{CliError, CliResult, picture::rasterize_scene};
+use super::limits::{BoundedLineRead, WatchLimit, WatchLimits};
+use super::{limits, rendering};
+use crate::{CliError, CliResult, picture};
 
 /// Index entry for one episode record: physical location plus the summary
 /// scalars needed for cursor math and charts. No tensor payloads are retained.
@@ -59,16 +53,19 @@ where
     loop {
         let total_remaining = limits.max_total_bytes.saturating_sub(total_bytes);
         let (line_limit, total_limited) =
-            line_limit_with_total(limits.max_cache_bytes, total_remaining);
-        match read_bounded_line(source, &mut line, line_limit)? {
+            limits::line_limit_with_total(limits.max_cache_bytes, total_remaining);
+        match limits::read_bounded_line(source, &mut line, line_limit)? {
             BoundedLineRead::Eof => break,
             BoundedLineRead::Complete { byte_len } => {
                 line_number = line_number.saturating_add(1);
                 total_bytes = total_bytes
                     .checked_add(u64::try_from(byte_len).unwrap_or(u64::MAX))
-                    .ok_or_else(|| total_bytes_error(limits.max_total_bytes, u64::MAX))?;
+                    .ok_or_else(|| limits::total_bytes_error(limits.max_total_bytes, u64::MAX))?;
                 if total_bytes > limits.max_total_bytes {
-                    return Err(total_bytes_error(limits.max_total_bytes, total_bytes));
+                    return Err(limits::total_bytes_error(
+                        limits.max_total_bytes,
+                        total_bytes,
+                    ));
                 }
             }
             BoundedLineRead::TooLong { observed } => {
@@ -76,9 +73,12 @@ where
                 if total_limited {
                     let observed_total =
                         total_bytes.saturating_add(u64::try_from(observed).unwrap_or(u64::MAX));
-                    return Err(total_bytes_error(limits.max_total_bytes, observed_total));
+                    return Err(limits::total_bytes_error(
+                        limits.max_total_bytes,
+                        observed_total,
+                    ));
                 }
-                return Err(watch_limit_error(
+                return Err(limits::watch_limit_error(
                     WatchLimit::CacheBytes,
                     limits.max_cache_bytes,
                     observed,
@@ -214,7 +214,7 @@ where
                 JsonlTrajectoryRecord::Episode(episode) => {
                     let logical_bytes = decoded_episode_logical_bytes(&episode)?;
                     if logical_bytes > limits.max_cache_bytes {
-                        return Err(watch_limit_error(
+                        return Err(limits::watch_limit_error(
                             WatchLimit::CacheBytes,
                             limits.max_cache_bytes,
                             logical_bytes,
@@ -230,7 +230,7 @@ where
                     let env_id = &env_ids[env_id_index];
                     let episode_index = episodes.len();
                     if episode_index >= limits.trajectory.max_episodes() {
-                        return Err(watch_limit_error(
+                        return Err(limits::watch_limit_error(
                             WatchLimit::IndexedEpisodes,
                             limits.trajectory.max_episodes(),
                             episode_index.saturating_add(1),
@@ -239,7 +239,7 @@ where
                     }
                     let transition_count = episode.transitions().len();
                     let frame_count = transition_count.checked_add(1).ok_or_else(|| {
-                        watch_limit_error(
+                        limits::watch_limit_error(
                             WatchLimit::IndexedFrames,
                             limits.max_indexed_frames,
                             usize::MAX,
@@ -248,7 +248,7 @@ where
                     })?;
                     let next_total_frames =
                         total_frames.checked_add(frame_count).ok_or_else(|| {
-                            watch_limit_error(
+                            limits::watch_limit_error(
                                 WatchLimit::IndexedFrames,
                                 limits.max_indexed_frames,
                                 usize::MAX,
@@ -256,7 +256,7 @@ where
                             )
                         })?;
                     if next_total_frames > limits.max_indexed_frames {
-                        return Err(watch_limit_error(
+                        return Err(limits::watch_limit_error(
                             WatchLimit::IndexedFrames,
                             limits.max_indexed_frames,
                             next_total_frames,
@@ -370,7 +370,7 @@ where
 
         let location = self.episodes[slot].location;
         if location.byte_len() > self.limits.max_cache_bytes {
-            return Err(watch_limit_error(
+            return Err(limits::watch_limit_error(
                 WatchLimit::CacheBytes,
                 self.limits.max_cache_bytes,
                 location.byte_len(),
@@ -415,7 +415,7 @@ where
         };
         let logical_bytes = decoded_episode_logical_bytes(&episode)?;
         if logical_bytes > self.limits.max_cache_bytes {
-            return Err(watch_limit_error(
+            return Err(limits::watch_limit_error(
                 WatchLimit::CacheBytes,
                 self.limits.max_cache_bytes,
                 logical_bytes,
@@ -425,7 +425,7 @@ where
         // Do not retain the physical staging copy alongside the decoded cache.
         drop(line);
         self.episode_loads = self.episode_loads.saturating_add(1);
-        let returns = episode
+        let returns: Vec<f64> = episode
             .transitions()
             .iter()
             .scan(0.0_f64, |episode_return, transition| {
@@ -519,7 +519,7 @@ where
     }
 
     pub(super) fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
-        clear_area(area, buffer);
+        rendering::clear_area(area, buffer);
         if area.is_empty() {
             return;
         }
@@ -537,7 +537,7 @@ where
                 )
             },
         );
-        write_line(
+        rendering::write_line(
             buffer,
             area,
             0,
@@ -552,7 +552,7 @@ where
             ),
         );
         if area.height > 1 {
-            write_line(
+            rendering::write_line(
                 buffer,
                 area,
                 1,
@@ -563,7 +563,7 @@ where
             );
         }
 
-        let content = content_below(area, 2);
+        let content = rendering::content_below(area, 2);
         if content.is_empty() {
             return;
         }
@@ -597,7 +597,7 @@ where
                 .render(area, buffer);
             return;
         }
-        if let Ok(frame) = rasterize_scene(scene)
+        if let Ok(frame) = picture::rasterize_scene(scene)
             && let Ok(image) = ImageView::try_from_render_frame(&frame)
         {
             ImageWidget::new(image)
@@ -687,12 +687,18 @@ mod tests {
 
     #[test]
     fn watch_replay_picture_switches_scene_pixels_colour_and_rgb() {
-        let trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap();
-        let scene = trajectory.current.as_ref().unwrap().scene.clone();
+        let trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE))
+            .expect("trajectory fixture must load for picture rendering");
+        let scene = trajectory
+            .current
+            .as_ref()
+            .expect("trajectory fixture must have a current frame")
+            .scene
+            .clone();
         let area = Rect::new(0, 0, 40, 12);
         let draw = |picture: ReplayPicture| {
             let trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE))
-                .unwrap()
+                .expect("trajectory fixture must load for picture rendering")
                 .with_picture(picture);
             let mut buffer = Buffer::empty(area);
             trajectory.render_picture(&scene, area, &mut buffer);
@@ -730,17 +736,22 @@ mod tests {
             rgb: true,
             ..ReplayPicture::default()
         });
-        let frame = rasterize_scene(&scene).unwrap();
+        let frame = picture::rasterize_scene(&scene)
+            .expect("trajectory scene must rasterize for RGB rendering");
         let mut expected = Buffer::empty(area);
-        ImageWidget::new(ImageView::try_from_render_frame(&frame).unwrap())
-            .render(area, &mut expected);
+        ImageWidget::new(
+            ImageView::try_from_render_frame(&frame)
+                .expect("rasterized scene must form an image view"),
+        )
+        .render(area, &mut expected);
         assert_eq!(rgb, expected);
         assert_ne!(rgb, default);
     }
 
     #[test]
     fn watch_trajectory_fixture_browses_appended_scenes_and_replays_frames() {
-        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap();
+        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE))
+            .expect("trajectory fixture must load for browsing");
         assert_eq!(trajectory.episode_count, 2);
         assert_eq!(trajectory.total_frames, 4);
         assert_eq!(
@@ -753,15 +764,21 @@ mod tests {
         assert_eq!(trajectory.episodes[1].env_id_index, 1);
 
         assert_eq!(trajectory.cursor, 0);
-        let frame = trajectory.current.as_ref().unwrap();
+        let frame = trajectory
+            .current
+            .as_ref()
+            .expect("initial trajectory frame must be available");
         assert_eq!(frame.transition_index, None);
         assert_eq!(frame.batch_index, 0);
 
-        trajectory.advance().unwrap();
+        trajectory.advance().expect("valid replay must advance");
         assert_eq!(trajectory.cursor, 1);
-        trajectory.advance().unwrap();
-        trajectory.advance().unwrap();
-        let frame = trajectory.current.as_ref().unwrap();
+        trajectory.advance().expect("valid replay must advance");
+        trajectory.advance().expect("valid replay must advance");
+        let frame = trajectory
+            .current
+            .as_ref()
+            .expect("replayed trajectory frame must be available");
         assert_eq!(frame.episode_slot, 1);
         assert_eq!(frame.transition_index, Some(0));
         assert_eq!(frame.episode_return, -1.0);
@@ -769,7 +786,8 @@ mod tests {
 
     #[test]
     fn watch_trajectory_indexes_lazily_and_caches_one_decoded_episode() {
-        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap();
+        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE))
+            .expect("trajectory fixture must load for lazy indexing");
 
         assert_eq!(
             trajectory.episode_loads, 1,
@@ -782,13 +800,13 @@ mod tests {
                 .is_some_and(|decoded| decoded.slot == 0)
         );
 
-        trajectory.advance().unwrap();
+        trajectory.advance().expect("valid replay must advance");
         assert_eq!(
             trajectory.episode_loads, 1,
             "frames within the cached episode must not re-decode"
         );
 
-        trajectory.advance().unwrap();
+        trajectory.advance().expect("valid replay must advance");
         assert_eq!(
             trajectory.episode_loads, 2,
             "crossing episodes decodes once"
@@ -801,10 +819,10 @@ mod tests {
             "at most one decoded episode stays cached"
         );
 
-        trajectory.advance().unwrap();
+        trajectory.advance().expect("valid replay must advance");
         assert_eq!(trajectory.episode_loads, 2);
 
-        trajectory.advance().unwrap();
+        trajectory.advance().expect("valid replay must advance");
         assert_eq!(
             trajectory.episode_loads, 3,
             "wrapping back to the first episode re-decodes it"
@@ -826,12 +844,16 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(",");
-        let metadata = TRAJECTORY_FIXTURE.lines().next().unwrap();
+        let metadata = TRAJECTORY_FIXTURE
+            .lines()
+            .next()
+            .expect("trajectory fixture must contain metadata");
         let episode = format!(
             r#"{{"type":"episode","payload":{{"worker_index":null,"auto_reset_mode":"none","reset":{{"observation":{{"shape":[4],"values":[0.0,0.0,0.0,0.0]}},"info":{{"values":{{}}}}}},"transitions":[{transitions}]}}}}"#
         );
         let input = format!("{metadata}\n{episode}\n{episode}\n");
-        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(input)).unwrap();
+        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(input))
+            .expect("generated trajectory records must load");
         let frames_per_episode = rewards.len() + 1;
         assert_eq!(trajectory.total_frames, 2 * frames_per_episode);
 
@@ -843,17 +865,25 @@ mod tests {
             episode_return
         };
         for step in 0..=trajectory.total_frames {
-            let frame = trajectory.current.as_ref().unwrap();
+            let frame = trajectory
+                .current
+                .as_ref()
+                .expect("current trajectory frame must be available");
             assert_eq!(
                 frame.episode_return.to_bits(),
                 expected(trajectory.cursor).to_bits(),
                 "frame {step}"
             );
-            trajectory.advance().unwrap();
+            trajectory.advance().expect("valid replay must advance");
         }
         for step in 0..=trajectory.total_frames {
-            trajectory.on_action(RunnerAction::FocusPrevious).unwrap();
-            let frame = trajectory.current.as_ref().unwrap();
+            trajectory
+                .on_action(RunnerAction::FocusPrevious)
+                .expect("valid replay must move to the previous frame");
+            let frame = trajectory
+                .current
+                .as_ref()
+                .expect("current trajectory frame must be available");
             assert_eq!(
                 frame.episode_return.to_bits(),
                 expected(trajectory.cursor).to_bits(),
@@ -922,7 +952,12 @@ mod tests {
 
     #[test]
     fn watch_trajectory_limits_total_bytes_cache_and_indexed_frames() {
-        let first_line_bytes = TRAJECTORY_FIXTURE.lines().next().unwrap().len() + 1;
+        let first_line_bytes = TRAJECTORY_FIXTURE
+            .lines()
+            .next()
+            .expect("trajectory fixture must contain metadata")
+            .len()
+            + 1;
         let args = crate::WatchLimitArgs {
             max_total_bytes: first_line_bytes as u64,
             ..Default::default()
@@ -935,7 +970,12 @@ mod tests {
         };
         assert!(error.to_string().contains("total bytes"), "{error}");
 
-        let episode_line_bytes = TRAJECTORY_FIXTURE.lines().nth(1).unwrap().len() + 1;
+        let episode_line_bytes = TRAJECTORY_FIXTURE
+            .lines()
+            .nth(1)
+            .expect("trajectory fixture must contain an episode")
+            .len()
+            + 1;
         let args = crate::WatchLimitArgs {
             max_cache_bytes: episode_line_bytes.saturating_sub(1),
             ..Default::default()
@@ -972,7 +1012,10 @@ mod tests {
 
     #[test]
     fn watch_trajectory_cache_preflight_rejects_an_oversized_row_before_decode() {
-        let metadata = TRAJECTORY_FIXTURE.lines().next().unwrap();
+        let metadata = TRAJECTORY_FIXTURE
+            .lines()
+            .next()
+            .expect("trajectory fixture must contain metadata");
         let malformed_episode = format!(
             "{{\"type\":\"episode\",\"payload\":{{\"malformed\":\"{}\"",
             "x".repeat(1024)

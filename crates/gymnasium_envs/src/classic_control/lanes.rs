@@ -8,6 +8,8 @@
 //! The trait is public so it can bound the public batch type, but it lives in a private module:
 //! callers can name the implementing environments, never implement or call the trait.
 
+use std::fmt::Debug;
+
 use gymnasium_core::{EnvParams, GymnasiumError, GymnasiumResult, Scene};
 use rand::rngs::StdRng;
 
@@ -25,14 +27,14 @@ pub struct LaneStep<S> {
 /// batch's dynamics pass, hence their `Send` and `Sync` bounds.
 pub trait LaneDynamics {
     /// The family's parameter set.
-    type Params: EnvParams + Copy + PartialEq + std::fmt::Debug + Sync;
+    type Params: EnvParams + Copy + PartialEq + Debug + Sync;
     /// One lane's simulation state.
-    type State: Copy + PartialEq + std::fmt::Debug + Send + Sync;
+    type State: Copy + PartialEq + Debug + Send + Sync;
     /// Per-episode bookkeeping beyond the state, cleared by every reset (CartPole's count of
     /// steps taken after termination).
-    type Memory: Copy + Default + std::fmt::Debug + Send + Sync;
+    type Memory: Copy + Default + Debug + Send + Sync;
     /// One action element: `usize` for discrete rows, `f32` for continuous rows.
-    type ActionElem: Copy + PartialEq + std::fmt::Debug + Sync;
+    type ActionElem: Copy + PartialEq + Debug + Sync;
 
     /// The family name used in error messages.
     const ENV_NAME: &'static str;

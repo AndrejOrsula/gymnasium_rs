@@ -12,13 +12,12 @@ use gymnasium_core::{
     EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, RenderMode, VectorAutoResetMode,
 };
 
-use super::adapters::{adapter_for_id, batch_factory_for_id, continuous_adapter_for_id};
-use super::descriptors::render_mode_declared;
 use super::{
     AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
-    AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog, unsupported_capability,
+    AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog,
 };
-use crate::cleanup::derive_seed;
+use super::{adapters, descriptors};
+use crate::cleanup;
 
 /// Construction config for a scalar Rust-native environment.
 #[derive(Clone, Debug)]
@@ -186,6 +185,9 @@ impl NativeVectorEnvConfig {
         self
     }
 
+    /// Each `Some(seed)` entry seeds the lane at the same index. `None` leaves that lane without
+    /// an explicit seed, so RNG-backed environments initialize it from OS entropy. This list
+    /// replaces any base seed, and construction rejects a length other than [`Self::num_envs`].
     #[must_use]
     pub fn with_worker_seeds(mut self, seeds: impl Into<Vec<Option<u64>>>) -> Self {
         self.worker_seeds = Some(seeds.into());
@@ -268,7 +270,7 @@ impl NativeVectorEnvConfig {
         if let Some(base_seed) = self.base_seed {
             return (0..self.num_envs)
                 .map(|worker_index| {
-                    derive_seed(
+                    cleanup::derive_seed(
                         base_seed,
                         worker_index,
                         "Native vector env seed overflows u64 at worker",
@@ -453,7 +455,7 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            adapter_for_id,
+            adapters::adapter_for_id,
             "discrete-action scalar construction",
         )?;
         let inner = adapter.make(&self.registry, &cfg)?;
@@ -485,7 +487,7 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            continuous_adapter_for_id,
+            adapters::continuous_adapter_for_id,
             "continuous-action scalar construction",
         )?;
         let inner = adapter.make(&self.registry, &cfg)?;
@@ -565,7 +567,7 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            adapter_for_id,
+            adapters::adapter_for_id,
             "discrete-action vector construction",
         )?;
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
@@ -606,7 +608,7 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            continuous_adapter_for_id,
+            adapters::continuous_adapter_for_id,
             "continuous-action vector construction",
         )?;
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
@@ -654,8 +656,8 @@ impl NativeEnvCatalog {
         validate_vector_count(cfg.num_envs())?;
         let registered_spec = self.traced_spec(&span, cfg.env_id())?;
         let seeds = cfg.seeds()?;
-        let factory = batch_factory_for_id(registered_spec.id()).ok_or_else(|| {
-            unsupported_capability(registered_spec.id(), "host batch construction")
+        let factory = adapters::batch_factory_for_id(registered_spec.id()).ok_or_else(|| {
+            super::unsupported_capability(registered_spec.id(), "host batch construction")
         })?;
         if *cfg.render_mode() != RenderMode::None {
             return Err(GymnasiumError::InvalidConfigError(format!(
@@ -690,7 +692,8 @@ fn admit_adapter<A: 'static>(
     lookup: fn(&str) -> Option<&'static A>,
     capability: &'static str,
 ) -> GymnasiumResult<&'static A> {
-    let adapter = lookup(spec.id()).ok_or_else(|| unsupported_capability(spec.id(), capability))?;
+    let adapter =
+        lookup(spec.id()).ok_or_else(|| super::unsupported_capability(spec.id(), capability))?;
     validate_render_support(spec, render_mode)?;
     Ok(adapter)
 }
@@ -710,7 +713,7 @@ fn validate_vector_count(num_envs: usize) -> GymnasiumResult<()> {
 /// classic-control render dispatch (the rule lives in `render_mode_declared`).
 fn validate_render_support(spec: &EnvSpec, requested: &RenderMode) -> GymnasiumResult<()> {
     let supported = spec.render_modes();
-    if render_mode_declared(supported, requested) {
+    if descriptors::render_mode_declared(supported, requested) {
         return Ok(());
     }
 

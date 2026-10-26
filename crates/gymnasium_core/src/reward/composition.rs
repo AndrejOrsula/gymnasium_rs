@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{RewardTerm, finite};
+use super::{RewardTerm, primitives};
 use crate::{GymnasiumError, Info, InfoValue, Result, RewardRange};
 
 /// Maximum components in one immutable reward catalog.
@@ -329,7 +329,7 @@ impl RewardComposer {
             )));
         }
         for &value in values {
-            finite(value, "reward component input")?;
+            primitives::finite(value, "reward component input")?;
         }
         let mut raw_total = 0.0;
         let mut total = 0.0;
@@ -357,7 +357,7 @@ impl RewardComposer {
 
 fn finite_sum(left: f64, right: f64, label: &str) -> Result<f64> {
     let total = left + right;
-    finite(total, label)?;
+    primitives::finite(total, label)?;
     Ok(total)
 }
 

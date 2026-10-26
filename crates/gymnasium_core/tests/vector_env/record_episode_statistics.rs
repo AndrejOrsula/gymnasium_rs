@@ -4,8 +4,8 @@ use gymnasium_core::wrappers::record_episode_statistics::RecordEpisodeStatistics
 use gymnasium_core::wrappers::vector::{VectorWrapper, WrappedVectorEnv};
 use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatistics;
 use gymnasium_core::{
-    SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
-    VectorStepReturn, WrappedEnv,
+    GymnasiumError, Info, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo,
+    VectorResetOptions, VectorStepReturn, WrappedEnv,
 };
 use ndarray::{Array, IxDyn};
 
@@ -50,7 +50,7 @@ fn exhausted_episode_counter_rejects_all_lanes_before_mutating_statistics_or_inf
         let infos = step.infos.clone();
         assert!(matches!(
             wrapper.wrap_step_return(&env, &mut step),
-            Err(gymnasium_core::GymnasiumError::ValueError(_))
+            Err(GymnasiumError::ValueError(_))
         ));
         assert_eq!(wrapper.state(), before);
         assert_eq!(step.infos, infos);
@@ -695,7 +695,7 @@ fn an_existing_episode_info_entry_is_refused_before_any_mutation() {
     let mut env = staggered_env([1, 3, 3], VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
     let mut step = env.step(actions(&[0, 0, 0])).unwrap();
-    let mut provider_info = gymnasium_core::Info::new();
+    let mut provider_info = Info::new();
     provider_info.insert("episode", "provider");
     step.infos.insert_worker_info(2, provider_info).unwrap();
 

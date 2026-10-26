@@ -7,19 +7,18 @@ use gymnasium_core::DatasetLimits;
 #[cfg(feature = "arrow")]
 use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
 use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     AutoResetMode, DatasetMetadata, Env, EnvConfig, Episode, GymnasiumError, GymnasiumResult, Info,
     InfoFilter, InfoValue, InfoValueKind, JsonlTrajectoryReader, JsonlTrajectoryWriter,
     RecorderOptions, RenderOutput, ScalarTrajectoryRecorder, StepRecordRef, StepReturn,
     SyncVectorEnv, TensorRecord, Transition, VectorAutoResetMode, VectorEnv, VectorResetOptions,
     VectorTrajectoryRecorder,
-    space::{BoxSpace, DiscreteSpace},
 };
 #[cfg(feature = "arrow")]
 use gymnasium_core::{summarize_arrow_ipc, summarize_arrow_ipc_with_limits};
 use ndarray::{Array, IxDyn, arr1};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 type F32Tensor = Array<f32, IxDyn>;
 type UsizeTensor = Array<usize, IxDyn>;
@@ -147,7 +146,8 @@ fn action(value: usize) -> UsizeTensor {
 }
 
 fn batched_actions(values: &[usize]) -> UsizeTensor {
-    Array::from_shape_vec(IxDyn(&[values.len(), 1]), values.to_vec()).unwrap()
+    Array::from_shape_vec(IxDyn(&[values.len(), 1]), values.to_vec())
+        .expect("valid batched action shape")
 }
 
 #[cfg(feature = "arrow")]
@@ -160,7 +160,7 @@ fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .expect("system clock is after the Unix epoch")
         .as_nanos();
     std::env::temp_dir().join(format!(
         "{prefix}-{}-{nanos}-{sequence}.{extension}",
@@ -210,7 +210,7 @@ fn scalar_recorder_captures_reset_transition_final_observation_and_filtered_info
 
     recorder
         .record_reset(&observation(&[0.0, 1.0]), &info())
-        .unwrap();
+        .expect("valid reset fixture should be recorded");
     recorder
         .record_step(
             &action(1),
@@ -799,13 +799,11 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
 
 mod reward_diagnostics {
     use super::*;
-    use gymnasium_core::{
-        WrappedEnv, Wrapper,
-        reward::{
-            REWARD_BREAKDOWN_KEY, RewardComponent, RewardComposer, RewardNormalization,
-            RewardShape, RewardTerm, RewardTiming,
-        },
+    use gymnasium_core::reward::{
+        REWARD_BREAKDOWN_KEY, RewardComponent, RewardComposer, RewardNormalization, RewardShape,
+        RewardTerm, RewardTiming,
     };
+    use gymnasium_core::{WrappedEnv, Wrapper};
 
     struct CounterReward(RewardComposer);
 
@@ -1027,12 +1025,10 @@ mod reward_diagnostics {
 
 mod episode_metrics {
     use super::*;
-    use gymnasium_core::{
-        VectorStepInfoSource,
-        metrics::{
-            EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource,
-            MissingMetric, VectorEpisodeMetrics,
-        },
+    use gymnasium_core::VectorStepInfoSource;
+    use gymnasium_core::metrics::{
+        EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource,
+        MissingMetric, VectorEpisodeMetrics,
     };
 
     fn definitions() -> Vec<EpisodeMetric> {
@@ -1359,7 +1355,8 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
 fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     use arrow_array::{Array, Float64Array, StringArray, UInt64Array};
     use arrow_ipc::reader::FileReader;
-    use std::{fs::File, io::Cursor};
+    use std::fs::File;
+    use std::io::Cursor;
 
     let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(
         RecorderOptions::new().with_info_filter(InfoFilter::all()),
@@ -1464,7 +1461,8 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_writer_closes_after_a_failed_write_so_finish_cannot_complete_a_torn_file() {
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     struct FailWhenArmed {
         bytes: Vec<u8>,
@@ -1497,7 +1495,7 @@ fn arrow_writer_closes_after_a_failed_write_so_finish_cannot_complete_a_torn_fil
     writer.write_batch(&batch).unwrap();
 
     armed.set(true);
-    writer.write_batch(&batch).unwrap_err();
+    let _ = writer.write_batch(&batch).unwrap_err();
     // The output recovers, but the failed batch may have left a partial block.
     armed.set(false);
     let error = writer.write_batch(&batch).unwrap_err();
@@ -1505,7 +1503,7 @@ fn arrow_writer_closes_after_a_failed_write_so_finish_cannot_complete_a_torn_fil
         error.to_string().contains("after the writer finished"),
         "{error}"
     );
-    writer.finish().unwrap_err();
+    let _ = writer.finish().unwrap_err();
 }
 
 #[test]
@@ -1652,7 +1650,8 @@ fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
     use arrow_array::{ArrayRef, RecordBatch, StringArray};
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::{DataType, Field, Schema};
-    use std::{fs::File, sync::Arc};
+    use std::fs::File;
+    use std::sync::Arc;
 
     let path = temp_path("gymnasium_dataset_wrong_schema", "arrow");
     let schema = Arc::new(Schema::new(vec![Field::new(
@@ -1684,7 +1683,8 @@ fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
 fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::Schema;
-    use std::{fs::File, sync::Arc};
+    use std::fs::File;
+    use std::sync::Arc;
 
     let domain_batch = TrajectoryBatch::<f32, usize, f32>::new(
         DatasetMetadata::new("invalid-version", "rs/test"),
@@ -1840,7 +1840,8 @@ fn arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys() {
 fn arrow_ipc_summary_rejects_an_unsupported_arrow_schema_marker_value() {
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::Schema;
-    use std::{fs::File, sync::Arc};
+    use std::fs::File;
+    use std::sync::Arc;
 
     let domain_batch = TrajectoryBatch::<f32, usize, f32>::new(
         DatasetMetadata::new("unsupported-marker", "rs/test"),
@@ -2151,7 +2152,9 @@ mod arrow_ingress {
     };
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::{DataType, Field, Schema};
-    use std::{fs::File, path::PathBuf, sync::Arc};
+    use std::fs::File;
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
     #[derive(Clone)]
     struct ArrowRow {
@@ -3148,6 +3151,8 @@ mod arrow_ingress {
     /// and admission order stay pinned across refactors.
     #[test]
     fn arrow_json_scanner_matches_its_golden_error_matrix() {
+        use std::fmt::Write as _;
+
         let canonical = canonical_schema();
         let mut actual = String::new();
         for (label, payload, limits) in json_scan_golden_cases() {
@@ -3513,6 +3518,7 @@ fn json_scan_golden_cases() -> Vec<(String, String, DatasetLimits)> {
 #[test]
 fn jsonl_json_scanner_matches_its_golden_error_matrix() {
     use gymnasium_core::dataset::JsonlTrajectoryRecord;
+    use std::fmt::Write as _;
     use std::io::Cursor;
 
     let mut actual = String::new();
@@ -3543,6 +3549,8 @@ fn jsonl_json_scanner_matches_its_golden_error_matrix() {
 /// Minimal SHA-256 so serialized-byte regressions can be pinned by digest
 /// without a dev-dependency.
 fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,

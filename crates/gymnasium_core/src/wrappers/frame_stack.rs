@@ -1,15 +1,18 @@
 //! Stack recent observations along a new leading axis.
 
-use std::{borrow::Cow, cell::RefCell, collections::VecDeque, marker::PhantomData};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
 
 use num_traits::Zero;
 use rand::distr::uniform::SampleUniform;
 
+use crate::backend::TensorLike;
+use crate::space::{BoxBounds, BoxSpace, checked_element_count};
+use crate::utils::error::environment_operation_error;
 use crate::{
     Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space, Wrapper,
-    backend::TensorLike,
-    space::{BoxBounds, BoxSpace, checked_element_count},
-    utils::error::environment_operation_error,
 };
 
 /// How [`FrameStackObservation`] fills frames before the first observation of an episode.

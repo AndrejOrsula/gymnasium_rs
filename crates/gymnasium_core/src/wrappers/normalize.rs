@@ -8,18 +8,14 @@ use num_traits::Float;
 // Named by the docs and, through `use super::*`, by the unit tests.
 #[cfg(any(doc, all(test, feature = "ndarray")))]
 use crate::GymnasiumError;
+use crate::Result;
 #[cfg(any(doc, all(test, any(feature = "burn", feature = "ndarray"))))]
 use crate::backend::TensorLike;
+use crate::env::Env;
 #[cfg(doc)]
 use crate::space::Space;
-use crate::{
-    Result,
-    env::Env,
-    wrappers::{
-        Wrapper,
-        normalize_shared::{Layout, ObservationNormalizer, Pass, unbounded},
-    },
-};
+use crate::wrappers::Wrapper;
+use crate::wrappers::normalize_shared::{Layout, ObservationNormalizer, Pass, unbounded};
 
 /// A [`Wrapper`] that rescales each observation to (approximately) zero mean and unit variance
 /// with a per-dimension running mean/variance maintained by Welford's online algorithm:
@@ -500,9 +496,11 @@ mod tests {
         for (step, values) in inputs.into_iter().enumerate() {
             if step == 2 {
                 let state_before = interrupted.state();
-                interrupted
-                    .wrap_observation(&env, &mut array(vec![5.0, f32::NAN]))
-                    .expect_err("a NaN observation must be rejected");
+                drop(
+                    interrupted
+                        .wrap_observation(&env, &mut array(vec![5.0, f32::NAN]))
+                        .expect_err("a NaN observation must be rejected"),
+                );
                 assert_eq!(interrupted.state(), state_before);
             }
             let mut interrupted_values = array(values.clone());
@@ -786,23 +784,29 @@ mod tests {
                     count,
                 };
                 for values in [vec![], vec![1.0]] {
-                    let env = TestEnv::<ArrayF32>::new(TestEnvConfig).unwrap();
+                    let env = TestEnv::<ArrayF32>::new(TestEnvConfig)
+                        .expect("test environment construction must succeed");
                     let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
-                    wrapper.set_state(state.clone()).unwrap();
+                    wrapper
+                        .set_state(state.clone())
+                        .expect("restoring the matching observation state must succeed");
                     wrapper.set_update_running_mean(update);
                     let mut observation = array(values.clone());
                     let before = observation.clone();
                     let error = wrapper
                         .wrap_observation(&env, &mut observation)
-                        .unwrap_err();
+                        .expect_err("wrong observation dimensionality must be rejected");
                     assert!(error.to_string().contains("dimensionality"), "{error}");
                     assert_eq!(wrapper.state(), state);
                     assert_eq!(observation, before);
 
-                    let env = TestEnv::<RejectingReplacementTensor>::new(TestEnvConfig).unwrap();
+                    let env = TestEnv::<RejectingReplacementTensor>::new(TestEnvConfig)
+                        .expect("replacement test environment construction must succeed");
                     let mut wrapper =
                         NormalizeObservation::<TestEnv<RejectingReplacementTensor>>::new();
-                    wrapper.set_state(state.clone()).unwrap();
+                    wrapper
+                        .set_state(state.clone())
+                        .expect("restoring the matching observation state must succeed");
                     wrapper.set_update_running_mean(update);
                     let mut observation = RejectingReplacementTensor {
                         shape: vec![values.len()],
@@ -810,7 +814,7 @@ mod tests {
                     };
                     let error = wrapper
                         .wrap_observation(&env, &mut observation)
-                        .unwrap_err();
+                        .expect_err("wrong observation dimensionality must be rejected");
                     assert!(error.to_string().contains("dimensionality"), "{error}");
                     assert_eq!(wrapper.state(), state);
                     assert_eq!(observation.values, values);
@@ -822,19 +826,23 @@ mod tests {
     #[cfg(feature = "ndarray")]
     #[test]
     fn empty_scalar_statistics_allow_empty_input_and_matching_zero_count_identity() {
-        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).unwrap();
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig)
+            .expect("test environment construction must succeed");
         for update in [false, true] {
             let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
             wrapper.set_update_running_mean(update);
             let before = wrapper.state();
-            wrapper.wrap_observation(&env, &mut array(vec![])).unwrap();
+            wrapper
+                .wrap_observation(&env, &mut array(vec![]))
+                .expect("empty observation must normalize successfully");
             assert_eq!(wrapper.state(), before);
             wrapper
                 .wrap_observation(&env, &mut array(vec![1.0, 2.0]))
-                .unwrap();
+                .expect("matching-width observation must normalize successfully");
             assert_eq!(wrapper.count(), u64::from(update));
 
-            let env = TestEnv::<RejectingReplacementTensor>::new(TestEnvConfig).unwrap();
+            let env = TestEnv::<RejectingReplacementTensor>::new(TestEnvConfig)
+                .expect("replacement test environment construction must succeed");
             let mut wrapper = NormalizeObservation::<TestEnv<RejectingReplacementTensor>>::new();
             wrapper.set_update_running_mean(update);
             let before = wrapper.state();
@@ -842,7 +850,9 @@ mod tests {
                 shape: vec![0],
                 values: vec![],
             };
-            wrapper.wrap_observation(&env, &mut observation).unwrap();
+            wrapper
+                .wrap_observation(&env, &mut observation)
+                .expect("empty replacement observation must normalize successfully");
             assert_eq!(wrapper.state(), before);
             assert_eq!(observation.values, [] as [f32; 0]);
         }
@@ -853,11 +863,15 @@ mod tests {
             m2: vec![0.0; 2],
             count: 0,
         };
-        wrapper.set_state(state.clone()).unwrap();
+        wrapper
+            .set_state(state.clone())
+            .expect("restoring the empty zero-count state must succeed");
         wrapper.set_update_running_mean(false);
         let mut observation = array(vec![1.0, 2.0]);
         let before = observation.clone();
-        wrapper.wrap_observation(&env, &mut observation).unwrap();
+        wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect("zero-count identity observation must normalize successfully");
         assert_eq!(observation, before);
         assert_eq!(wrapper.state(), state);
     }

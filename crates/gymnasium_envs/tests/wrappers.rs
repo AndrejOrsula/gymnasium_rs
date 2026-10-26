@@ -4,22 +4,32 @@
 
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::env::{Env, ResetOptions};
-use gymnasium_core::wrappers::{WrappedEnv, normalize::NormalizeObservation};
+use gymnasium_core::wrappers::WrappedEnv;
+use gymnasium_core::wrappers::normalize::NormalizeObservation;
 use gymnasium_envs::{CartPoleConfig, CartPoleEnv};
 
 fn cartpole() -> WrappedEnv<CartPoleEnv> {
-    WrappedEnv::new(CartPoleEnv::new(CartPoleConfig::default().with_seed(0)).unwrap())
+    WrappedEnv::new(
+        CartPoleEnv::new(CartPoleConfig::default().with_seed(0))
+            .expect("default CartPole config constructs"),
+    )
 }
 
 /// Reset, then drive `actions` (resetting on episode end), returning the final observation.
 fn drive(mut env: WrappedEnv<CartPoleEnv>, actions: &[usize]) -> Vec<f32> {
-    env.reset().unwrap();
+    env.reset().expect("CartPole reset succeeds");
     let mut last = Vec::new();
     for &action in actions {
-        let step = env.step(CartPoleEnv::action(action).unwrap()).unwrap();
-        last = step.observation.to_vec().unwrap();
+        let step = env
+            .step(CartPoleEnv::action(action).expect("CartPole action is valid"))
+            .expect("CartPole step succeeds");
+        last = step
+            .observation
+            .to_vec()
+            .expect("CartPole observation converts to a vector");
         if step.terminated || step.truncated {
-            env.reset().unwrap();
+            env.reset()
+                .expect("CartPole reset after episode end succeeds");
         }
     }
     last
@@ -55,15 +65,21 @@ fn normalize_observation_transforms_and_bounds_cartpole_obs() {
 
 #[test]
 fn wrapped_env_reset_with_forwards_options_to_inner_env() {
-    let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42)).unwrap();
-    baseline.reset().unwrap();
-    let baseline_state = baseline.state().unwrap();
+    let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42))
+        .expect("baseline CartPole config constructs");
+    baseline.reset().expect("baseline CartPole reset succeeds");
+    let baseline_state = baseline.state().expect("baseline state is available");
 
-    let mut wrapped =
-        WrappedEnv::new(CartPoleEnv::new(CartPoleConfig::default().with_seed(999)).unwrap());
-    wrapped.reset().unwrap();
+    let mut wrapped = WrappedEnv::new(
+        CartPoleEnv::new(CartPoleConfig::default().with_seed(999))
+            .expect("wrapped CartPole config constructs"),
+    );
+    wrapped.reset().expect("wrapped CartPole reset succeeds");
     assert_ne!(
-        wrapped.inner().state().unwrap(),
+        wrapped
+            .inner()
+            .state()
+            .expect("wrapped CartPole state is available"),
         baseline_state,
         "sanity check: different construction-time seeds must diverge"
     );
@@ -73,9 +89,12 @@ fn wrapped_env_reset_with_forwards_options_to_inner_env() {
     // reset left it, not reproduce `baseline_state`.
     wrapped
         .reset_with(ResetOptions::new().with_seed(42))
-        .unwrap();
+        .expect("wrapped CartPole reset forwards options");
     assert_eq!(
-        wrapped.inner().state().unwrap(),
+        wrapped
+            .inner()
+            .state()
+            .expect("wrapped CartPole state is available after reset"),
         baseline_state,
         "WrappedEnv::reset_with must forward options to the inner env instead of dropping them"
     );

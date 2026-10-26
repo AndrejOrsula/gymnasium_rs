@@ -6,21 +6,24 @@
 
 #![cfg(feature = "ndarray")]
 
+use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use std::collections::BTreeMap;
 
+use ndarray::Array;
+
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     CheckOptions, CheckReport, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info,
     InfoValue, ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, RenderOutput,
     ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv, VectorAutoResetMode,
     check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
-    space::BoxSpace,
 };
 
-type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, ndarray::IxDyn>;
 
 fn array(data: Vec<f32>) -> ArrayF32 {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+    Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
 }
 
 /// A falling point mass: `gravity` accelerates it, `spawn_height` seeds it, `lanes` is structural.
@@ -85,7 +88,7 @@ struct DropEnv {
     drift: f64,
     /// Set by the misbehaving variant to break exactly one rule at a time.
     fault: Fault,
-    rng: rand::rngs::StdRng,
+    rng: StdRng,
     use_rng: bool,
     reshaped_observation: bool,
 }
@@ -150,7 +153,7 @@ impl Env for DropEnv {
             height: 0.0,
             drift: 0.0,
             fault: Fault::None,
-            rng: rand::rngs::StdRng::seed_from_u64(0),
+            rng: StdRng::seed_from_u64(0),
             use_rng: false,
             reshaped_observation: false,
         })
@@ -194,7 +197,7 @@ impl Env for DropEnv {
         // observation for the same seed.
         let jitter = if self.use_rng {
             if let Some(seed) = request.seed {
-                self.rng = rand::rngs::StdRng::seed_from_u64(seed);
+                self.rng = StdRng::seed_from_u64(seed);
             }
             f64::from(self.rng.random::<f32>()) * 0.01
         } else {
@@ -296,8 +299,9 @@ fn has(report: &CheckReport, check: &str) -> bool {
 
 #[test]
 fn a_conforming_environment_passes_every_parameter_check() {
-    let mut env = DropEnv::new(DropConfig).unwrap();
-    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    let mut env = DropEnv::new(DropConfig).expect("valid parameterized test environment");
+    let report = check_parameterized_env(&mut env, CheckOptions::warning())
+        .expect("conforming environment passes the parameter checker");
     assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
 
     let mut perturbed = DropParams::defaults();
@@ -382,7 +386,7 @@ fn reset_checker_detects_consumption_of_a_reseeded_rng() {
 
 #[test]
 fn reset_checker_accepts_unchanged_rng_continuations() {
-    let mut env = DropEnv::new(DropConfig).unwrap();
+    let mut env = DropEnv::new(DropConfig).expect("valid RNG continuation test environment");
     env.use_rng = true;
     let report = check_params_reset_stability(
         &mut env,

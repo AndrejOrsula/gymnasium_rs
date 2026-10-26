@@ -86,10 +86,10 @@ where
     let mut digest = Digest::new();
     for seed in SEEDS {
         let mut env = make(seed);
-        digest.observation(&env.reset().unwrap().observation);
+        digest.observation(&env.reset().expect("reset succeeds").observation);
         for step in 0..STEPS {
             let action = action(&env, &mut Mix::new(seed, step));
-            let result = env.step(action).unwrap();
+            let result = env.step(action).expect("step succeeds");
             digest.step(
                 &result.observation,
                 result.reward,
@@ -97,7 +97,7 @@ where
                 result.truncated,
             );
             if result.terminated || result.truncated {
-                digest.observation(&env.reset().unwrap().observation);
+                digest.observation(&env.reset().expect("reset succeeds").observation);
             }
         }
     }
@@ -105,16 +105,16 @@ where
 }
 
 fn continuous_digest(id: &str) -> String {
-    let catalog = NativeEnvCatalog::new().unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
     digest_rollouts(
         |seed| {
             catalog
                 .make_continuous(NativeEnvConfig::new(id).with_seed(seed))
-                .unwrap()
+                .expect("environment construction succeeds")
         },
         |env, mix| {
             env.continuous_action_values(vec![mix.signed_unit(), mix.signed_unit()])
-                .unwrap()
+                .expect("continuous action values are valid")
         },
     )
 }
@@ -126,16 +126,16 @@ fn reacher_trace_digest_is_pinned() {
 
 #[test]
 fn lander_trace_digest_is_pinned() {
-    let catalog = NativeEnvCatalog::new().unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
     let digest = digest_rollouts(
         |seed| {
             catalog
                 .make_discrete(NativeEnvConfig::new("rs/physics/lander").with_seed(seed))
-                .unwrap()
+                .expect("environment construction succeeds")
         },
         |env, mix| {
             env.discrete_action((mix.next() % LANDER_ACTIONS) as usize)
-                .unwrap()
+                .expect("discrete action is valid")
         },
     );
     assert_eq!(digest, "8aca01ba20bc5f01");

@@ -4,9 +4,10 @@
 use super::step::StepScratch;
 use super::{BatchSpace, SyncVectorEnv, VectorAutoResetMode, WorkerState, vector_operation_error};
 use crate::env::Env;
+use crate::space::SpaceCompatibility;
+use crate::utils::error::catch_provider_call;
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space, VectorOperation,
-    space::SpaceCompatibility, utils::error::catch_provider_call,
 };
 
 /// Owns environments while [`SyncVectorEnv`] is being assembled.

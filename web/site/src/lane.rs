@@ -1,7 +1,9 @@
 //! One lane of a [`Swarm`](crate::Swarm): its seed, action stream and statistics. The lane's
 //! environment state lives in the swarm's host batch.
 
-use crate::{Transition, controller, rng::SplitMix64};
+use crate::Transition;
+use crate::controller;
+use crate::rng::SplitMix64;
 use gymnasium::envs::FlappyFeaturesV1;
 
 pub(crate) struct Lane {

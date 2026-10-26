@@ -7,16 +7,17 @@
 //! semantics.
 
 use super::Rt;
+use crate::classic_control::acrobot_cubecl::ResidentAcrobot;
+use crate::classic_control::cart_pole_cubecl::ResidentCartPole;
+use crate::classic_control::flappy_cubecl::ResidentFlappy;
+use crate::classic_control::mountain_car_continuous_cubecl::ResidentMountainCarContinuous;
+use crate::classic_control::mountain_car_cubecl::ResidentMountainCar;
+use crate::classic_control::pendulum_cubecl::ResidentPendulum;
+use crate::classic_control::point_mass_cubecl::ResidentPointMass;
 use crate::classic_control::resident::{
     DeviceStep, ResidentContinuousEnv, ResidentFailureStage, ResidentPixelEnv, ResidentSceneEnv,
 };
-use crate::classic_control::{
-    acrobot_cubecl::ResidentAcrobot, cart_pole_cubecl::ResidentCartPole,
-    flappy_cubecl::ResidentFlappy, mountain_car_continuous_cubecl::ResidentMountainCarContinuous,
-    mountain_car_cubecl::ResidentMountainCar, pendulum_cubecl::ResidentPendulum,
-    point_mass_cubecl::ResidentPointMass,
-};
-use cubecl::future::block_on;
+use cubecl::future;
 use cubecl::prelude::*;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
@@ -333,7 +334,7 @@ macro_rules! validation_provider_failure_matrix {
                 MutationDisposition::ProviderUnknown,
             );
             assert_error(
-                block_on(sync.step_device_async($action())),
+                future::block_on(sync.step_device_async($action())),
                 EnvironmentOperation::Step,
                 MutationDisposition::ProviderUnknown,
             );
@@ -356,7 +357,7 @@ macro_rules! validation_provider_failure_matrix {
             let retained_values = read_f32(Ok(retained.clone()));
             asynchronous.inject_failure(stage);
             assert_validation_provider_error(
-                block_on(asynchronous.step_device_async($action())),
+                future::block_on(asynchronous.step_device_async($action())),
                 is_panic,
             );
             assert_eq!(
@@ -375,7 +376,7 @@ macro_rules! validation_provider_failure_matrix {
                 MutationDisposition::ProviderUnknown,
             );
             assert_error(
-                block_on(asynchronous.step_device_async($action())),
+                future::block_on(asynchronous.step_device_async($action())),
                 EnvironmentOperation::Step,
                 MutationDisposition::ProviderUnknown,
             );
@@ -661,7 +662,7 @@ mod trait_doors {
         DeviceStep, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFailureStage,
         ResidentPixelEnv,
     };
-    use cubecl::future::block_on;
+    use cubecl::future;
     use gymnasium_core::{
         DeviceDType, GymnasiumError, GymnasiumResult, MutationDisposition, VectorAutoResetMode,
     };
@@ -742,7 +743,7 @@ mod trait_doors {
             .expect("discrete step");
         assert_eq!(step.num_envs(), 3);
         let stepped_obs = read_f32(env.obs_packed_buffer());
-        block_on(env.step_device_async(action_u32(&[1, 0, 1], vec![3])))
+        future::block_on(env.step_device_async(action_u32(&[1, 0, 1], vec![3])))
             .expect("discrete async step");
         (reset_obs, stepped_obs, read_f32(env.obs_packed_buffer()))
     }
@@ -760,7 +761,7 @@ mod trait_doors {
         )
         .expect("control step");
         let stepped_obs = read_f32(control.obs_packed_buffer());
-        block_on(<CartPole as ResidentPixelEnv<Rt>>::step_device_async(
+        future::block_on(<CartPole as ResidentPixelEnv<Rt>>::step_device_async(
             &mut control,
             action_u32(&[1, 0, 1], vec![3]),
         ))
@@ -892,7 +893,7 @@ mod trait_doors {
     #[test]
     fn discrete_default_async_step_is_a_typed_unsupported_capability() {
         let mut env = LegacyDouble::default();
-        match block_on(
+        match future::block_on(
             <LegacyDouble as ResidentDiscreteEnv<Rt>>::step_device_async(
                 &mut env,
                 action_u32(&[0], vec![1]),

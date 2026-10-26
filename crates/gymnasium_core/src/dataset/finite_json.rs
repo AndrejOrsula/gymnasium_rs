@@ -5,10 +5,8 @@
 //! different value on the second call is still refused there; on a direct stream that refusal
 //! closes the writer and reports a possible partial record.
 
-use serde::{
-    Serialize, Serializer,
-    ser::{self, Error as _},
-};
+use serde::ser::{self, Error as _, SerializeMap};
+use serde::{Serialize, Serializer};
 
 pub(super) struct Finite<T>(pub T);
 
@@ -141,7 +139,7 @@ sequence! {
     SerializeTupleVariant, serialize_field;
 }
 
-impl<S: ser::SerializeMap> ser::SerializeMap for Checked<S> {
+impl<S: SerializeMap> SerializeMap for Checked<S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
@@ -225,7 +223,10 @@ mod tests {
             for payload in payloads {
                 let result = serde_json::to_vec(&Finite(&payload));
                 if value.is_finite() {
-                    assert_eq!(result.unwrap(), serde_json::to_vec(&payload).unwrap());
+                    assert_eq!(
+                        result.expect("finite payload should serialize"),
+                        serde_json::to_vec(&payload).expect("finite payload should serialize")
+                    );
                 } else {
                     assert!(result.is_err());
                 }
@@ -233,8 +234,9 @@ mod tests {
         }
         for payload in [Payload::Unit, Payload::Newtype(None)] {
             assert_eq!(
-                serde_json::to_vec(&Finite(&payload)).unwrap(),
-                serde_json::to_vec(&payload).unwrap()
+                serde_json::to_vec(&Finite(&payload))
+                    .expect("finite wrapped payload should serialize"),
+                serde_json::to_vec(&payload).expect("finite payload should serialize")
             );
         }
         let once = Once(std::cell::Cell::new(0));
@@ -243,7 +245,8 @@ mod tests {
     }
 
     fn batch() -> TrajectoryBatch<f32, f32, f32> {
-        let tensor = || TensorRecord::new(vec![1], vec![0.0]).unwrap();
+        let tensor =
+            || TensorRecord::new(vec![1], vec![0.0]).expect("valid one-element tensor fixture");
         TrajectoryBatch::new(
             DatasetMetadata::new("finite", "rs/test"),
             vec![Episode {
@@ -284,7 +287,7 @@ mod tests {
                 episode.transitions[0]
                     .final_observation
                     .as_mut()
-                    .unwrap()
+                    .expect("seeded episode has a final observation")
                     .values[0] = value;
             }
             "reset_info" => episode.reset.info = nested(),
@@ -313,13 +316,15 @@ mod tests {
                 #[cfg(feature = "arrow")]
                 if slot == "reward" {
                     // Arrow's native Float64 reward column represents IEEE values losslessly.
-                    let record = batch.to_arrow_record_batch().unwrap();
+                    let record = batch
+                        .to_arrow_record_batch()
+                        .expect("Arrow record batch should preserve non-finite rewards");
                     let rewards = record
                         .column_by_name("reward")
-                        .unwrap()
+                        .expect("Arrow record batch should contain the reward column")
                         .as_any()
                         .downcast_ref::<arrow_array::Float64Array>()
-                        .unwrap();
+                        .expect("Arrow reward column should use Float64");
                     let stored = rewards.value(1);
                     assert!(if value.is_nan() {
                         stored.is_nan()
@@ -343,39 +348,50 @@ mod tests {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .expect("test clock should be after the Unix epoch")
                 .as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&directory).unwrap();
+        std::fs::create_dir(&directory).expect("create transactional JSONL fixture directory");
         let mut invalid = batch();
         poison(&mut invalid, "info", f32::NAN);
         let destination = directory.join("episode.jsonl");
-        std::fs::write(&destination, b"previous output").unwrap();
-        let mut writer = JsonlTrajectoryWriter::create(&destination).unwrap();
-        writer.write_batch(&batch()).unwrap();
+        std::fs::write(&destination, b"previous output").expect("seed existing JSONL destination");
+        let mut writer =
+            JsonlTrajectoryWriter::create(&destination).expect("create transactional JSONL writer");
+        writer
+            .write_batch(&batch())
+            .expect("write valid JSONL fixture batch");
         assert!(writer.write_batch(&invalid).is_err());
         assert!(writer.finish().is_err());
-        assert_eq!(std::fs::read(&destination).unwrap(), b"previous output");
+        assert_eq!(
+            std::fs::read(&destination).expect("read preserved JSONL destination"),
+            b"previous output"
+        );
         #[cfg(feature = "arrow")]
         {
             use crate::dataset::{ArrowIpcTrajectoryWriter, TrajectoryWriter};
             let destination = directory.join("episode.arrow");
-            std::fs::write(&destination, b"previous output").unwrap();
-            let mut writer = ArrowIpcTrajectoryWriter::create(&destination, &invalid).unwrap();
+            std::fs::write(&destination, b"previous output")
+                .expect("seed existing Arrow destination");
+            let mut writer = ArrowIpcTrajectoryWriter::create(&destination, &invalid)
+                .expect("create transactional Arrow writer");
             assert!(writer.write_batch(&invalid).is_err());
             assert!(writer.finish().is_err());
-            assert_eq!(std::fs::read(&destination).unwrap(), b"previous output");
+            assert_eq!(
+                std::fs::read(&destination).expect("read preserved Arrow destination"),
+                b"previous output"
+            );
         }
         let files: Vec<_> = std::fs::read_dir(&directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
+            .expect("list fixture output directory")
+            .map(|entry| entry.expect("read fixture directory entry").file_name())
             .collect();
         assert!(
             files
                 .iter()
                 .all(|name| !name.to_string_lossy().starts_with('.'))
         );
-        std::fs::remove_dir_all(directory).unwrap();
+        std::fs::remove_dir_all(directory).expect("remove transactional fixture directory");
     }
 }

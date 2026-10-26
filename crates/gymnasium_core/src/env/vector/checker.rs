@@ -1,15 +1,13 @@
 //! [`check_vector_env`]: the vector lifecycle and return-contract conformance checker.
 
-use rand::{SeedableRng, rngs::StdRng};
+use rand::rngs::StdRng;
 
 use super::{VectorAutoResetMode, VectorEnv, VectorResetOptions, validation};
-use crate::env::checker::{
-    PROBE_STEPS, ProbeSnapshot, finish, probe_copy_action, probe_failed, probe_reseed_outcome,
-    probe_rewards_equal, probe_snapshot, probe_tensors_equal, run_determinism_probe,
-    sample_checked_action,
-};
+use crate::env::checker as env_checker;
+use crate::env::checker::{PROBE_STEPS, ProbeSnapshot};
 use crate::env::{CheckOptions, CheckReport};
-use crate::{Result, Space, space::SpaceSampleUniform};
+use crate::space::SpaceSampleUniform;
+use crate::{Result, Space};
 
 /// Exercise vector lifecycle and complete reset/step return contracts with sampled actions.
 ///
@@ -29,6 +27,7 @@ where
     V: VectorEnv,
     V::BatchedActionSpace: SpaceSampleUniform<V::ActionDType, V::BatchedActionTensorLike>,
 {
+    use rand::SeedableRng;
     use validation::VectorReturnValidationError;
 
     let mut report = CheckReport::default();
@@ -138,7 +137,7 @@ where
         }
     }
 
-    finish(report, options)
+    env_checker::finish(report, options)
 }
 
 /// Check a fresh vector environment for conformance, then two more for repeatable resets and a
@@ -203,7 +202,7 @@ where
     if let Some(message) = probe_seed_overflow(options.seed, num_envs) {
         report.push(DETERMINISM_SEED_CHECK, message);
     } else {
-        run_determinism_probe(
+        env_checker::run_determinism_probe(
             &mut report,
             factory,
             |left, right| probe_vector_determinism(left, right, options.seed),
@@ -211,7 +210,7 @@ where
             V::close,
         );
     }
-    finish(report, options)
+    env_checker::finish(report, options)
 }
 
 /// The issue category for a checker seed that cannot seed every probe worker.
@@ -240,13 +239,14 @@ where
     V::DType: PartialEq,
     V::BatchedActionSpace: SpaceSampleUniform<V::ActionDType, V::BatchedActionTensorLike>,
 {
+    use rand::SeedableRng;
     let left_reset = left
         .reset(VectorResetOptions::new().with_base_seed(seed))
-        .map_err(probe_failed("first instance reset"))?;
+        .map_err(env_checker::probe_failed("first instance reset"))?;
     let right_reset = right
         .reset(VectorResetOptions::new().with_base_seed(seed))
-        .map_err(probe_failed("second instance reset"))?;
-    if !probe_tensors_equal(&left_reset.observations, &right_reset.observations)? {
+        .map_err(env_checker::probe_failed("second instance reset"))?;
+    if !env_checker::probe_tensors_equal(&left_reset.observations, &right_reset.observations)? {
         return Err("reset observations differ".to_owned());
     }
     if left_reset.infos != right_reset.infos {
@@ -262,16 +262,16 @@ where
         let action = left
             .batched_action_space()
             .sample(&mut rng)
-            .map_err(probe_failed("action sample"))?;
-        let right_action = probe_copy_action(&action)?;
+            .map_err(env_checker::probe_failed("action sample"))?;
+        let right_action = env_checker::probe_copy_action(&action)?;
         let left_step = left
             .step(action)
-            .map_err(probe_failed("first instance step"))?;
+            .map_err(env_checker::probe_failed("first instance step"))?;
         let right_step = right
             .step(right_action)
-            .map_err(probe_failed("second instance step"))?;
+            .map_err(env_checker::probe_failed("second instance step"))?;
         let differ = |field: &str| Err(format!("step {step_index} {field} differ"));
-        if !probe_tensors_equal(&left_step.observations, &right_step.observations)? {
+        if !env_checker::probe_tensors_equal(&left_step.observations, &right_step.observations)? {
             return differ("observations");
         }
         if left_step.rewards.len() != right_step.rewards.len()
@@ -279,7 +279,7 @@ where
                 .rewards
                 .iter()
                 .zip(&right_step.rewards)
-                .all(|(&left, &right)| probe_rewards_equal(left, right))
+                .all(|(&left, &right)| env_checker::probe_rewards_equal(left, right))
         {
             return differ("rewards");
         }
@@ -305,7 +305,7 @@ where
             &left_step.final_observations,
             &right_step.final_observations,
         ) {
-            (Some(left), Some(right)) if probe_tensors_equal(left, right)? => {}
+            (Some(left), Some(right)) if env_checker::probe_tensors_equal(left, right)? => {}
             (None, None) => {}
             _ => return differ("final_observations"),
         }
@@ -335,7 +335,7 @@ where
         probe_vector_reset_snapshot(env, "second seeded reset", seeded())?,
         probe_vector_reset_snapshot(env, "second unseeded reset", VectorResetOptions::new())?,
     ];
-    probe_reseed_outcome(observations, seed)
+    env_checker::probe_reseed_outcome(observations, seed)
 }
 
 /// Reset every worker of `env` with `options`, validate the return with the validator
@@ -359,7 +359,7 @@ where
                 error.into_error()
             )
         })?;
-    probe_snapshot(&reset.observations)
+    env_checker::probe_snapshot(&reset.observations)
 }
 
 fn sample_vector_action<V>(
@@ -372,7 +372,7 @@ where
     V: VectorEnv,
     V::BatchedActionSpace: SpaceSampleUniform<V::ActionDType, V::BatchedActionTensorLike>,
 {
-    sample_checked_action(
+    env_checker::sample_checked_action(
         env.batched_action_space(),
         "batched_action_space",
         rng,
@@ -384,12 +384,13 @@ where
 #[cfg(all(test, feature = "ndarray"))]
 mod factory_determinism_tests {
     use super::*;
+    use crate::env::EnvCheckMode;
     use crate::{
         Env, EnvConfig, GymnasiumError, Info, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
-        env::EnvCheckMode,
     };
     use ndarray::{Array, IxDyn};
-    use std::{cell::Cell, rc::Rc};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     type ArrayF32 = Array<f32, IxDyn>;
 
@@ -432,11 +433,11 @@ mod factory_determinism_tests {
     }
 
     impl Worker {
-        fn new() -> Result<Self> {
-            Self::with_behavior(Behavior::default(), &Rc::new(Cell::new(0)))
+        fn try_new() -> Result<Self> {
+            Self::try_new_with_behavior(Behavior::default(), &Rc::new(Cell::new(0)))
         }
 
-        fn with_behavior(behavior: Behavior, closes: &Rc<Cell<usize>>) -> Result<Self> {
+        fn try_new_with_behavior(behavior: Behavior, closes: &Rc<Cell<usize>>) -> Result<Self> {
             Ok(Self {
                 behavior,
                 action_space: crate::space::BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
@@ -474,7 +475,7 @@ mod factory_determinism_tests {
         }
 
         fn new(_config: Self::Config) -> Result<Self> {
-            Self::new()
+            Self::try_new()
         }
 
         fn step(&mut self, _action: Self::ActionTensorLike) -> Result<StepReturn<Self>> {
@@ -549,7 +550,7 @@ mod factory_determinism_tests {
 
     fn vector() -> Result<SyncVectorEnv<Worker>> {
         SyncVectorEnv::from_envs(
-            vec![Worker::new()?, Worker::new()?],
+            vec![Worker::try_new()?, Worker::try_new()?],
             VectorAutoResetMode::Disabled,
         )
     }
@@ -574,8 +575,8 @@ mod factory_determinism_tests {
                 };
                 SyncVectorEnv::from_envs(
                     vec![
-                        Worker::with_behavior(first, &closes)?,
-                        Worker::with_behavior(second, &closes)?,
+                        Worker::try_new_with_behavior(first, &closes)?,
+                        Worker::try_new_with_behavior(second, &closes)?,
                     ],
                     mode,
                 )
@@ -596,7 +597,7 @@ mod factory_determinism_tests {
             },
             CheckOptions::strict().with_seed(23),
         )
-        .unwrap();
+        .expect("factory probe should construct the vector");
         assert!(report.is_ok(), "{report:?}");
         assert_eq!(calls.get(), 3);
     }
@@ -608,7 +609,7 @@ mod factory_determinism_tests {
             VectorAutoResetMode::Disabled,
             |_| Behavior::default(),
         );
-        assert!(result.unwrap().is_ok());
+        assert!(result.expect("factory probe should complete").is_ok());
         assert_eq!(closes, 6);
     }
 
@@ -622,7 +623,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             },
         );
-        let report = result.unwrap();
+        let report = result.expect("factory probe should return a report");
         assert_eq!(report.issues().len(), 1);
         assert_eq!(report.issues()[0].check, "determinism");
         assert_eq!(report.issues()[0].message, "step 0 rewards differ");
@@ -640,7 +641,11 @@ mod factory_determinism_tests {
                 terminate_at: Some(1),
                 ..Behavior::default()
             });
-            assert!(result.unwrap().is_ok(), "{}", mode.as_str());
+            assert!(
+                result.expect("factory probe should complete").is_ok(),
+                "{}",
+                mode.as_str()
+            );
             assert_eq!(closes, 6);
         }
     }
@@ -655,7 +660,7 @@ mod factory_determinism_tests {
                 ..Behavior::default()
             },
         );
-        let report = result.unwrap();
+        let report = result.expect("factory probe should return a report");
         assert_eq!(report.issues().len(), 1, "{report:?}");
         assert_eq!(report.issues()[0].check, "determinism");
         assert!(
@@ -699,7 +704,7 @@ mod factory_determinism_tests {
                            of 2 workers; use a seed of at most 18446744073709551614";
             match mode {
                 EnvCheckMode::Warn => {
-                    let report = result.unwrap();
+                    let report = result.expect("warning-mode probe should return a report");
                     assert_eq!(report.issues().len(), 1, "{report:?}");
                     assert_eq!(report.issues()[0].check, "determinism_seed");
                     assert_eq!(report.issues()[0].message, message);
@@ -721,7 +726,7 @@ mod factory_determinism_tests {
             },
             CheckOptions::strict().with_seed(u64::MAX - 1),
         )
-        .unwrap();
+        .expect("largest valid worker seed should complete the factory probe");
         assert!(report.is_ok(), "{report:?}");
         assert_eq!(calls.get(), 3);
         assert_eq!(probe_seed_overflow(u64::MAX, 1), None);
@@ -737,15 +742,17 @@ mod factory_determinism_tests {
         let closes = Rc::new(Cell::new(0));
         let mut env = SyncVectorEnv::from_envs(
             vec![
-                Worker::with_behavior(ignores_seed(0), &closes).unwrap(),
-                Worker::with_behavior(ignores_seed(0), &closes).unwrap(),
+                Worker::try_new_with_behavior(ignores_seed(0), &closes)
+                    .expect("first worker should be constructed"),
+                Worker::try_new_with_behavior(ignores_seed(0), &closes)
+                    .expect("second worker should be constructed"),
             ],
             VectorAutoResetMode::Disabled,
         )
-        .unwrap();
+        .expect("vector should be constructed with two workers");
         assert!(
             check_vector_env(&mut env, CheckOptions::strict())
-                .unwrap()
+                .expect("strict vector check should return a report")
                 .is_ok()
         );
 
@@ -756,7 +763,7 @@ mod factory_determinism_tests {
         ] {
             let (result, closes) =
                 run_probe(CheckOptions::warning().with_seed(9), mode, ignores_seed);
-            let report = result.unwrap();
+            let report = result.expect("warning-mode reseed probe should return a report");
             assert_eq!(report.issues().len(), 1, "{report:?}");
             assert_eq!(report.issues()[0].check, "determinism_reseed");
             assert_eq!(

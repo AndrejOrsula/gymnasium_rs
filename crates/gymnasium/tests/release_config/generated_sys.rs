@@ -1,11 +1,9 @@
 //! Owned policy: the generated `gymnasium_sys` artifact directory stays
 //! generator-owned and its Gymnasium pin matches CI and Docker inputs.
 
-use crate::{docker_arg, quoted_value, workspace_root};
-
 #[test]
 fn generated_gymnasium_pin_matches_ci_and_docker_inputs() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let pin = std::fs::read_to_string(
         root.join("crates/gymnasium_sys/generated/gymnasium_package_version.txt"),
     )
@@ -17,16 +15,18 @@ fn generated_gymnasium_pin_matches_ci_and_docker_inputs() {
         "the committed Gymnasium generation pin should not be empty"
     );
 
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
-    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect("Rust workflow should be readable");
+    let dockerfile =
+        std::fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
     assert_eq!(
-        quoted_value(&workflow, "GYMNASIUM_VERSION"),
+        crate::quoted_value(&workflow, "GYMNASIUM_VERSION"),
         pin,
         "CI must install exactly the committed Gymnasium generation pin (generation-time \
          provenance is exact-pin; the pyproject.toml range is a separate runtime claim)"
     );
     assert_eq!(
-        docker_arg(&dockerfile, "GYMNASIUM_VERSION"),
+        crate::docker_arg(&dockerfile, "GYMNASIUM_VERSION"),
         pin,
         "the Docker image must install exactly the committed Gymnasium generation pin"
     );
@@ -34,7 +34,7 @@ fn generated_gymnasium_pin_matches_ci_and_docker_inputs() {
 
 #[test]
 fn generated_sys_directory_contains_only_generator_owned_artifacts() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let generated = root.join("crates/gymnasium_sys/generated");
     let mut actual = std::fs::read_dir(&generated)
         .expect("gymnasium_sys generated directory should exist")

@@ -261,15 +261,15 @@ impl Default for PythonConversionBudget {
 
 /// An exact Python `list` or `tuple`, the two sequence forms the conversion
 /// owners index directly.
-pub(crate) enum ListOrTuple<'a, 'py> {
-    List(&'a Bound<'py, PyList>),
-    Tuple(&'a Bound<'py, PyTuple>),
+pub(crate) enum ListOrTuple<'object, 'py> {
+    List(&'object Bound<'py, PyList>),
+    Tuple(&'object Bound<'py, PyTuple>),
 }
 
-impl<'a, 'py> ListOrTuple<'a, 'py> {
+impl<'object, 'py> ListOrTuple<'object, 'py> {
     /// Classifies `object`, checking `list` before `tuple`; `None` for every
     /// other type.
-    pub(crate) fn cast(object: &'a Bound<'py, PyAny>) -> Option<Self> {
+    pub(crate) fn cast(object: &'object Bound<'py, PyAny>) -> Option<Self> {
         if let Ok(list) = object.cast::<PyList>() {
             return Some(Self::List(list));
         }
@@ -385,11 +385,15 @@ mod tests {
                     None,
                     None,
                 )
-                .unwrap();
+                .expect("evaluate the Python shape fixture");
             let mut budget = PythonConversionBudget::default();
             let error = convert_tolist(&object, "continuous action", &mut budget, |_, _| Ok(()))
                 .expect_err("a zero-product shape over the structural budget must be refused");
-            let calls = object.getattr("calls").unwrap().extract::<usize>().unwrap();
+            let calls = object
+                .getattr("calls")
+                .expect("read the Python tolist call count")
+                .extract::<usize>()
+                .expect("extract the Python tolist call count");
             assert_eq!(calls, 0, "tolist() ran before the refusal: {error}");
             assert!(error.is_instance_of::<PyValueError>(py), "{error}");
             assert!(
@@ -404,8 +408,23 @@ mod tests {
     #[test]
     fn nested_shape_counts_every_list_and_leaf() {
         let budget = PythonConversionBudget::default();
-        assert_eq!(budget.validate_nested_shape(&[], "tensor").unwrap(), 1);
-        assert_eq!(budget.validate_nested_shape(&[2, 3], "tensor").unwrap(), 9);
-        assert_eq!(budget.validate_nested_shape(&[4, 0], "tensor").unwrap(), 5);
+        assert_eq!(
+            budget
+                .validate_nested_shape(&[], "tensor")
+                .expect("validate scalar tensor structure"),
+            1
+        );
+        assert_eq!(
+            budget
+                .validate_nested_shape(&[2, 3], "tensor")
+                .expect("validate tensor structure"),
+            9
+        );
+        assert_eq!(
+            budget
+                .validate_nested_shape(&[4, 0], "tensor")
+                .expect("validate zero-product tensor structure"),
+            5
+        );
     }
 }

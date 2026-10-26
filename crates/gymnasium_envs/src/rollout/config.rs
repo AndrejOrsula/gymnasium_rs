@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use gymnasium_core::{DatasetMetadata, EnvSpec, InfoValue, RenderMode, VectorAutoResetMode};
 
-use super::metadata::{NativeRolloutMetadata, metadata_from_spec};
+use super::metadata::{self, NativeRolloutMetadata};
 use crate::catalog::{NativeEnvConfig, NativeVectorEnvConfig};
 
 /// Construction config for a recorded scalar rollout over a Rust-native environment.
@@ -59,7 +59,7 @@ impl NativeRolloutConfig {
 
     /// Dataset metadata for a rollout of the constructed instance `spec`.
     pub(super) fn metadata(&self, spec: &EnvSpec, params_tag: &str) -> DatasetMetadata {
-        metadata_from_spec(self, spec, params_tag)
+        metadata::metadata_from_spec(self, spec, params_tag)
     }
 }
 
@@ -138,7 +138,7 @@ impl NativeVectorRolloutConfig {
     /// Dataset metadata for a rollout of the constructed instance `spec`, tagged with the lane
     /// count and auto-reset mode.
     pub(super) fn metadata(&self, spec: &EnvSpec, params_tag: &str) -> DatasetMetadata {
-        metadata_from_spec(self, spec, params_tag)
+        metadata::metadata_from_spec(self, spec, params_tag)
             .with_tag("num_envs", self.num_envs().to_string())
             .with_tag("auto_reset_mode", self.auto_reset_mode().as_str())
     }

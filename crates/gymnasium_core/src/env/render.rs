@@ -1,6 +1,8 @@
 use super::raster;
 use crate::{GymnasiumError, Result};
-use std::{any::Any, fmt, fmt::Display, str::FromStr};
+use std::any::Any;
+use std::fmt::{self, Display};
+use std::str::FromStr;
 
 /// Enum that represents the possible rendering modes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -24,6 +26,7 @@ pub enum RenderMode {
 }
 
 impl RenderMode {
+    #[must_use]
     pub fn to_string_py(&self) -> String {
         match self {
             Self::None => String::new(),
@@ -409,7 +412,8 @@ mod tests {
         assert_eq!(text.as_text(), Some("frame"));
         assert_eq!(text.kind_name(), "text");
 
-        let rgb = RenderOutput::rgb_array(vec![0; 2 * 3 * 3], 3, 2).unwrap();
+        let rgb =
+            RenderOutput::rgb_array(vec![0; 2 * 3 * 3], 3, 2).expect("RGB test frame is valid");
         assert_eq!(rgb.rgb_shape(), Some((3, 2, 3)));
         assert_eq!(rgb.kind_name(), "rgb_array");
 
@@ -433,7 +437,14 @@ mod tests {
         let RenderOutput::Opaque(output) = output else {
             panic!("opaque constructor must produce the opaque variant");
         };
-        let output = output.downcast::<String>().unwrap_err();
-        assert_eq!(output.downcast::<Vec<u8>>().unwrap(), vec![1, 2, 3]);
+        let output = output
+            .downcast::<String>()
+            .expect_err("render output rejects the requested String downcast");
+        assert_eq!(
+            output
+                .downcast::<Vec<u8>>()
+                .expect("render output carries the requested pixel type"),
+            vec![1, 2, 3]
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Owned parameter queries and preflight-before-write doors for remote providers.
 
-use super::worker::receive;
+use super::worker;
 use super::{
     AsyncVectorEnv, Env, GymnasiumError, Info, MutationDisposition, Result, VectorEnv,
     VectorOperation,
@@ -28,7 +28,7 @@ where
                 self.num_envs()
             ))
         })?;
-        receive(
+        worker::receive(
             &worker.submit(EnvironmentOperation::SetParams, |env| {
                 Ok(env.params().to_map())
             })?,
@@ -86,7 +86,7 @@ where
                 )
             })?;
             let map = map.clone();
-            let candidate = receive(
+            let candidate = worker::receive(
                 &worker.submit(EnvironmentOperation::SetParams, move |env| {
                     let mut candidate = env.params().clone();
                     candidate.apply_map(&map, true)?;
@@ -102,7 +102,7 @@ where
         }
         let mut committed = Vec::new();
         for (&index, candidate) in indices.iter().zip(prepared) {
-            let result = receive(
+            let result = worker::receive(
                 &self.inner.envs[index].submit(EnvironmentOperation::SetParams, move |env| {
                     env.set_params(candidate)
                 })?,

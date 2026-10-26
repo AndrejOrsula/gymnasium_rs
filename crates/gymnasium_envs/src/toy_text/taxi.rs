@@ -4,24 +4,20 @@
 //! Gymnasium's packed integer this is a native encoding. Passenger `4` means aboard. Rainy
 //! movement and fickle passengers are intentionally absent.
 
-use std::{fmt::Write as _, time::Duration};
+use std::time::Duration;
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
     ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn,
-    Scene, StepReturn, space::BoxSpace,
+    Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use crate::classic_control::contract::{
-    ClassicState, decode_reset_request, reset_info, validate_params_and_state,
-};
-use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
-use crate::classic_control::{
-    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, needs_reset_text, observation, render_frame, scene_before_reset,
-    seeded_rng, step_before_reset,
-};
+use crate::classic_control::contract::ClassicState;
+use crate::classic_control::lanes;
+use crate::classic_control::lanes::{LaneDynamics, LaneStep};
+use crate::classic_control::{DiscreteAction, Observation, impl_classic_config};
 
 pub const TAXI_ID: &str = "rs/toy_text/taxi";
 pub const TAXI_MAX_EPISODE_STEPS: u64 = 200;
@@ -116,7 +112,7 @@ impl TaxiState {
     /// rank-1 shape, which always equals the value count, so this does not fail in
     /// practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([
+        crate::classic_control::observation([
             self.row as f64,
             self.col as f64,
             self.passenger as f64,
@@ -160,23 +156,12 @@ fn exact_index(value: f64, max: usize) -> Option<usize> {
     Some(value as usize)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TaxiConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<TaxiState>,
     pub params: TaxiParams,
-}
-
-impl Default for TaxiConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: TaxiParams::default(),
-        }
-    }
 }
 
 impl TaxiConfig {
@@ -192,7 +177,7 @@ impl_classic_config!(TaxiConfig, TaxiState, TaxiParams);
 #[derive(Debug)]
 pub struct TaxiEnv {
     cfg: TaxiConfig,
-    action_space: gymnasium_core::space::DiscreteSpace,
+    action_space: DiscreteSpace,
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<TaxiState>,
@@ -212,7 +197,7 @@ impl TaxiEnv {
     /// one-element shape, which cannot happen for a single value. The value is not
     /// range-checked here; [`Env::step`] rejects an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
-        discrete_action(action)
+        crate::classic_control::discrete_action(action)
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -227,7 +212,7 @@ impl TaxiEnv {
             .with_max_episode_steps(TAXI_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(250))?
             .with_reward_range(None, None)
-            .map(finish_spec)
+            .map(crate::classic_control::finish_spec)
     }
 
     fn reset_core_with(
@@ -241,13 +226,15 @@ impl TaxiEnv {
         self.state = Some(state);
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: crate::classic_control::contract::reset_info(&self.cfg.params, tag),
         })
     }
 
     fn render_text(&self) -> String {
+        use std::fmt::Write as _;
+
         let Some(state) = self.state else {
-            return needs_reset_text("Taxi");
+            return crate::classic_control::needs_reset_text("Taxi");
         };
         let mut text = String::with_capacity(160);
         text.push_str("+---------+\n");
@@ -293,7 +280,7 @@ impl Env for TaxiEnv {
     type ActionDType = usize;
     type ActionTensorLike = DiscreteAction;
     type Config = TaxiConfig;
-    type ActionSpace = gymnasium_core::space::DiscreteSpace;
+    type ActionSpace = DiscreteSpace;
     type ObservationSpace = BoxSpace<f32>;
     type RewardType = f32;
     type InfoType = Info;
@@ -307,11 +294,14 @@ impl Env for TaxiEnv {
     }
 
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
-        validate_params_and_state::<TaxiState>(&cfg.params, cfg.initial_state)?;
+        crate::classic_control::contract::validate_params_and_state::<TaxiState>(
+            &cfg.params,
+            cfg.initial_state,
+        )?;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: crate::classic_control::seeded_rng(cfg.seed),
             cfg,
-            action_space: gymnasium_core::space::DiscreteSpace::new(6)?,
+            action_space: DiscreteSpace::new(6)?,
             observation_space: BoxSpace::new_independent_bounds(
                 vec![4],
                 vec![(0.0, 4.0), (0.0, 4.0), (0.0, 4.0), (0.0, 3.0)],
@@ -321,8 +311,11 @@ impl Env for TaxiEnv {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_discrete_action(&self.action_space, &action, "Taxi")?;
-        let state = self.state.ok_or_else(|| step_before_reset("Taxi"))?;
+        let action =
+            crate::classic_control::extract_discrete_action(&self.action_space, &action, "Taxi")?;
+        let state = self
+            .state
+            .ok_or_else(|| crate::classic_control::step_before_reset("Taxi"))?;
         let result = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(result.state);
         Ok(StepReturn {
@@ -339,17 +332,20 @@ impl Env for TaxiEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_reset_request::<Self, TaxiState>(self, options).map(|_| ())
+        crate::classic_control::contract::decode_reset_request::<Self, TaxiState>(self, options)
+            .map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let candidate = decode_reset_request::<Self, TaxiState>(self, &options)?;
+        let candidate = crate::classic_control::contract::decode_reset_request::<Self, TaxiState>(
+            self, &options,
+        )?;
         let (pinned, tag) = candidate.commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        crate::classic_control::render_frame(
             &self.cfg.render_mode,
             "Taxi",
             crate::classic_control::RenderSize::Fixed {
@@ -358,7 +354,9 @@ impl Env for TaxiEnv {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset("Taxi"))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| crate::classic_control::scene_before_reset("Taxi"))?;
                 Ok(state_scene(state))
             },
         )
@@ -411,7 +409,7 @@ impl LaneDynamics for TaxiEnv {
     }
 
     fn admit_action(_params: &TaxiParams, action: &[usize]) -> GymnasiumResult<()> {
-        admit_discrete("Taxi", 6, action)
+        lanes::admit_discrete("Taxi", 6, action)
     }
 
     fn sample_state(_params: &TaxiParams, rng: &mut StdRng) -> TaxiState {
@@ -425,7 +423,7 @@ impl LaneDynamics for TaxiEnv {
         action: &[usize],
         _rng: &mut StdRng,
     ) -> GymnasiumResult<LaneStep<TaxiState>> {
-        admit_discrete("Taxi", 6, action)?;
+        lanes::admit_discrete("Taxi", 6, action)?;
         let mut next = state;
         let mut reward = params.step_reward as f32;
         let mut terminated = false;
@@ -479,6 +477,8 @@ impl LaneDynamics for TaxiEnv {
 }
 
 fn sample_state(rng: &mut StdRng) -> TaxiState {
+    use rand::RngExt;
+
     let index = rng.random_range(0..300);
     let taxi = index / 12;
     let passenger = (index % 12) / 3;
@@ -622,7 +622,7 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use gymnasium_core::{Env, RenderMode};
+    use gymnasium_core::{Env, RenderMode, RenderOutput};
 
     use super::{TAXI_ID, TaxiConfig, TaxiEnv, TaxiState};
 
@@ -739,6 +739,6 @@ mod tests {
         .unwrap();
         env.reset().unwrap();
         let output = env.render().unwrap();
-        assert!(matches!(output, gymnasium_core::RenderOutput::Text(_)));
+        assert!(matches!(output, RenderOutput::Text(_)));
     }
 }

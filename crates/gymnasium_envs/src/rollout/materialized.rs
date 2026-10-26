@@ -1,27 +1,25 @@
 //! The materialized doors: every summary and the whole trajectory batch retained in memory.
 
+use gymnasium_core::space::SpaceSampleUniform;
+use gymnasium_core::telemetry::{RunId, TELEMETRY_SCHEMA_VERSION};
 use gymnasium_core::{
     GymnasiumResult, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord,
     VectorTrajectoryRecorder,
-    space::SpaceSampleUniform,
-    telemetry::{RunId, TELEMETRY_SCHEMA_VERSION},
 };
 
+use super::driver::{RolloutSink, drive_scalar, drive_vector};
+use super::family::RecordableInstanceMetadata;
+use super::metadata::{dataset_auto_reset_mode, recorded_params_tag, step_capacity_hint};
+use super::progress::StreamObserverMode;
 use super::{
     NativeRecordedRollout, NativeRecordedVectorRollout, NativeRecordedVectorStep,
     NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig, RecordableScalarEnv,
     RecordableVectorEnv,
-    driver::{RolloutSink, drive_scalar, drive_vector},
-    family::RecordableInstanceMetadata,
-    metadata::{dataset_auto_reset_mode, recorded_params_tag, step_capacity_hint},
-    progress::StreamObserverMode,
 };
-use crate::{
-    catalog::{
-        AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
-    },
-    cleanup::run_with_cleanup,
+use crate::catalog::{
+    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
 };
+use crate::cleanup::run_with_cleanup;
 
 /// Collects the staged reset and every step summary.
 struct MaterializedSink<Frames, Step> {
@@ -37,6 +35,7 @@ impl<Frames, Step> MaterializedSink<Frames, Step> {
         }
     }
 
+    #[must_use]
     fn into_parts(self) -> (TensorRecord<f32>, Frames, Vec<Step>) {
         let (observation, frames) = self
             .reset

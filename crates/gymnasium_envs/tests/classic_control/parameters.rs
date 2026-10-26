@@ -22,7 +22,8 @@ fn env() -> PendulumEnv {
 #[test]
 fn zero_reset_widths_are_singletons_at_every_parameter_door() {
     use gymnasium_envs::{AcrobotConfig, AcrobotEnv};
-    use rand::{RngExt, SeedableRng, rngs::StdRng};
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
 
     for (theta, velocity) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
         for door in ["constructor", "setter", "reset"] {
@@ -1271,11 +1272,9 @@ fn mountain_car_continuous_initial_state_obeys_instance_bounds() {
 
 #[test]
 fn acrobot_extreme_finite_angles_finish_in_bounded_time() {
-    use std::{
-        process::Command,
-        thread,
-        time::{Duration, Instant},
-    };
+    use std::process::Command;
+    use std::thread;
+    use std::time::{Duration, Instant};
     const CHILD: &str = "GYMNASIUM_ACROBOT_EXTREME_CHILD";
     if std::env::var_os(CHILD).is_some() {
         use gymnasium_envs::{AcrobotConfig, AcrobotEnv, AcrobotState};
@@ -1291,23 +1290,27 @@ fn acrobot_extreme_finite_angles_finish_in_bounded_time() {
         }
         return;
     }
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "parameters::acrobot_extreme_finite_angles_finish_in_bounded_time",
-        ])
-        .env(CHILD, "1")
-        .spawn()
-        .unwrap();
+    let mut child =
+        Command::new(std::env::current_exe().expect("resolve the test executable path"))
+            .args([
+                "--exact",
+                "parameters::acrobot_extreme_finite_angles_finish_in_bounded_time",
+            ])
+            .env(CHILD, "1")
+            .spawn()
+            .expect("spawn the bounded Acrobot child test");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child
+            .try_wait()
+            .expect("poll the bounded Acrobot child test")
+        {
             assert!(status.success());
             break;
         }
         if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
+            child.kill().expect("stop the timed out Acrobot child test");
+            child.wait().expect("reap the timed out Acrobot child test");
             panic!("Acrobot step exceeded five seconds for finite angles");
         }
         thread::sleep(Duration::from_millis(10));

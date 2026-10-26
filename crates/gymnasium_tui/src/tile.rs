@@ -4,37 +4,36 @@
 use core::fmt;
 
 use gymnasium::{RenderFrame, Scene};
-use ratatui_core::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Color, Modifier, Style},
-    widgets::Widget,
-};
-use ratatui_widgets::{block::Block, borders::Borders, paragraph::Paragraph};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::{Color, Modifier, Style};
+use ratatui_core::widgets::Widget;
+use ratatui_widgets::block::Block;
+use ratatui_widgets::borders::Borders;
+use ratatui_widgets::paragraph::Paragraph;
 
 #[cfg(feature = "graphics")]
 use crate::GraphicsFrameState;
-use crate::{
-    ColorMode, FrameWidget, ImageView, ImageWidget, PixelMode, SceneWidget, rendering::clear_area,
-};
+use crate::rendering;
+use crate::{ColorMode, FrameWidget, ImageView, ImageWidget, PixelMode, SceneWidget};
 
 /// Borrowed content rendered inside an [`EnvTile`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum TileContent<'a> {
+pub enum TileContent<'content> {
     /// Plain terminal text.
-    Text(&'a str),
+    Text(&'content str),
     /// A normalized vector scene.
-    Scene(&'a Scene),
+    Scene(&'content Scene),
     /// A packed RGB render frame.
-    Frame(&'a RenderFrame),
+    Frame(&'content RenderFrame),
     /// A validated packed RGB8 or Gray8 image.
-    Image(ImageView<'a>),
+    Image(ImageView<'content>),
     /// An image protocol state drawn over the portable image fallback.
     #[cfg(feature = "graphics")]
     GraphicsImage {
-        image: ImageView<'a>,
-        state: &'a GraphicsFrameState,
+        image: ImageView<'content>,
+        state: &'content GraphicsFrameState,
     },
 }
 
@@ -109,19 +108,19 @@ impl fmt::Display for TileStatus {
 
 /// A bordered environment view with optional focus and status presentation.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EnvTile<'a> {
-    title: &'a str,
-    content: TileContent<'a>,
+pub struct EnvTile<'tile> {
+    title: &'tile str,
+    content: TileContent<'tile>,
     focused: bool,
     status: Option<TileStatus>,
     pixel_mode: PixelMode,
     color_mode: ColorMode,
 }
 
-impl<'a> EnvTile<'a> {
+impl<'tile> EnvTile<'tile> {
     /// Creates a tile around borrowed text, scene, or frame content.
     #[must_use]
-    pub const fn new(title: &'a str, content: TileContent<'a>) -> Self {
+    pub const fn new(title: &'tile str, content: TileContent<'tile>) -> Self {
         Self {
             title,
             content,
@@ -134,25 +133,25 @@ impl<'a> EnvTile<'a> {
 
     /// Creates a text tile.
     #[must_use]
-    pub const fn text(title: &'a str, text: &'a str) -> Self {
+    pub const fn text(title: &'tile str, text: &'tile str) -> Self {
         Self::new(title, TileContent::Text(text))
     }
 
     /// Creates a vector-scene tile.
     #[must_use]
-    pub const fn scene(title: &'a str, scene: &'a Scene) -> Self {
+    pub const fn scene(title: &'tile str, scene: &'tile Scene) -> Self {
         Self::new(title, TileContent::Scene(scene))
     }
 
     /// Creates a packed RGB frame tile.
     #[must_use]
-    pub const fn frame(title: &'a str, frame: &'a RenderFrame) -> Self {
+    pub const fn frame(title: &'tile str, frame: &'tile RenderFrame) -> Self {
         Self::new(title, TileContent::Frame(frame))
     }
 
     /// Creates an image tile from a validated RGB8 or Gray8 view.
     #[must_use]
-    pub const fn image(title: &'a str, image: ImageView<'a>) -> Self {
+    pub const fn image(title: &'tile str, image: ImageView<'tile>) -> Self {
         Self::new(title, TileContent::Image(image))
     }
 
@@ -181,9 +180,9 @@ impl<'a> EnvTile<'a> {
     #[cfg(feature = "graphics")]
     #[must_use]
     pub const fn graphics_image(
-        title: &'a str,
-        image: ImageView<'a>,
-        state: &'a GraphicsFrameState,
+        title: &'tile str,
+        image: ImageView<'tile>,
+        state: &'tile GraphicsFrameState,
     ) -> Self {
         Self::new(title, TileContent::GraphicsImage { image, state })
     }
@@ -217,7 +216,7 @@ impl<'a> EnvTile<'a> {
 
     /// Returns the borrowed tile content.
     #[must_use]
-    pub const fn content(&self) -> TileContent<'a> {
+    pub const fn content(&self) -> TileContent<'tile> {
         self.content
     }
 
@@ -250,7 +249,7 @@ impl<'a> EnvTile<'a> {
             return;
         }
 
-        clear_area(area, buf);
+        rendering::clear_area(area, buf);
 
         let focus_style = if focused {
             Style::default()
@@ -379,7 +378,8 @@ mod tests {
     #[test]
     fn tile_constructors_preserve_borrowed_content_and_status() {
         let scene = example_scene();
-        let frame = RenderFrame::rgb_array(vec![1, 2, 3], 1, 1).unwrap();
+        let frame = RenderFrame::rgb_array(vec![1, 2, 3], 1, 1)
+            .expect("one RGB pixel forms a valid render frame");
         let status = TileStatus::new(1.25, 7, 4.5, true, false);
         let text = EnvTile::text("text", "observation").status(status);
         let vector = EnvTile::scene("scene", &scene).focused(true);
@@ -457,7 +457,7 @@ mod tests {
             2,
             2,
         )
-        .unwrap();
+        .expect("four RGB pixels form a valid render frame");
         let tile = EnvTile::frame("pixels", &frame);
         let area = Rect::new(4, 6, 4, 3);
         let mut buffer = Buffer::empty(area);
@@ -474,7 +474,8 @@ mod tests {
 
     #[test]
     fn tile_renders_grayscale_image_with_configured_pixel_and_color_modes() {
-        let image = ImageView::gray8(&[0, 255], 2, 1).unwrap();
+        let image = ImageView::gray8(&[0, 255], 2, 1)
+            .expect("two grayscale samples form a valid image view");
         let tile = EnvTile::image("gray", image)
             .pixel_mode(PixelMode::Ascii)
             .color_mode(ColorMode::Monochrome);
@@ -492,11 +493,16 @@ mod tests {
     fn graphics_tile_keeps_portable_pixels_when_protocol_session_closes() {
         use ratatui_image::picker::Picker;
 
-        let frame = RenderFrame::rgb_array(vec![255, 10, 20], 1, 1).unwrap();
+        let frame = RenderFrame::rgb_array(vec![255, 10, 20], 1, 1)
+            .expect("one RGB pixel forms a valid render frame");
         let session = crate::graphics::GraphicsSession::new(Picker::halfblocks());
-        let state = session.context().frame_state(&frame).unwrap();
+        let state = session
+            .context()
+            .frame_state(&frame)
+            .expect("graphics session creates state for a valid frame");
         drop(session);
-        let image = ImageView::try_from_render_frame(&frame).unwrap();
+        let image = ImageView::try_from_render_frame(&frame)
+            .expect("valid render frame converts to an image view");
         let tile = EnvTile::graphics_image("protocol", image, &state)
             .pixel_mode(PixelMode::HalfBlock)
             .color_mode(ColorMode::TrueColor);
@@ -512,7 +518,8 @@ mod tests {
 
     #[test]
     fn tile_pixel_modes_switch_frame_and_scene_rendering() {
-        let frame = RenderFrame::rgb_array(vec![255; 2 * 4 * 3], 2, 4).unwrap();
+        let frame = RenderFrame::rgb_array(vec![255; 2 * 4 * 3], 2, 4)
+            .expect("the RGB frame fixture has matching dimensions and data");
         let area = Rect::new(0, 0, 6, 4);
         let mut buffer = Buffer::empty(area);
         EnvTile::frame("frame", &frame)

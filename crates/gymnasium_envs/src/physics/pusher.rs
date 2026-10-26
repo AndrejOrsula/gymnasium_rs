@@ -14,22 +14,22 @@
 
 use std::time::Duration;
 
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
-    ParamMutability, ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode, RenderOutput,
-    ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue, ParamField,
+    ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
-use rapier2d_f64::{
-    math::Vector,
-    prelude::{ColliderBuilder, IntegrationParameters, RigidBodyBuilder, SpringCoefficients},
+use rand::rngs::StdRng;
+use rapier2d_f64::math::Vector;
+use rapier2d_f64::prelude::{
+    ColliderBuilder, IntegrationParameters, RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
 };
 
-use crate::classic_control::contract::{ClassicState, decode_configured_reset, reset_info};
-use crate::classic_control::{
-    ContinuousAction, Observation, RenderSize, finish_spec, impl_classic_config, render_frame,
-    seeded_rng,
-};
+use crate::classic_control;
+use crate::classic_control::contract::{self, ClassicState};
+use crate::classic_control::{ContinuousAction, Observation, RenderSize, impl_classic_config};
 
 use super::world::PhysicsWorld;
 
@@ -69,14 +69,22 @@ const FIELDS: &[ParamField] = &[
         .with_doc("puck-to-target distance at which the episode succeeds"),
 ];
 
-/// Tunable Pusher physics and success threshold. The solver step and arena are fixed so the
+/// Tunable Pusher physics and success threshold. Defaults are 1 kg for each mass, 12 N thrust,
+/// 0.8 linear damping, and a 0.45 m success radius. Accepted ranges are `[0.1, 20]` kg for each
+/// mass, `[0.1, 100]` N for thrust, `[0, 20]` for damping, and `[0.1, 1.5]` m for the success
+/// radius. All parameters are dynamically mutable. The solver step and arena are fixed so the
 /// registered decision interval and observation space do not change with parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PusherParams {
+    /// Pusher mass in kilograms; default 1, range `[0.1, 20]`.
     pub pusher_mass: f64,
+    /// Puck mass in kilograms; default 1, range `[0.1, 20]`.
     pub puck_mass: f64,
+    /// Maximum force applied to the pusher by a unit action, in newtons; default 12, range `[0.1, 100]`.
     pub thrust: f64,
+    /// Linear velocity damping for both bodies; default 0.8, range `[0, 20]`.
     pub damping: f64,
+    /// Puck-to-target distance for success, in meters; default 0.45, range `[0.1, 1.5]`.
     pub success_radius: f64,
 }
 
@@ -128,23 +136,38 @@ impl EnvParams for PusherParams {
     }
 }
 
-/// Complete observable state. State reset order matches the observation order, omitting no
-/// velocity or target coordinate.
+/// Complete observable state in meters and meters per second. Field order matches the
+/// observation. Reset positions must be finite and in `[-4.53, 4.53]` m; velocities must be
+/// finite and in `[-2, 2]` m/s. Pusher and puck centers must be at least 0.72 m apart, and the
+/// puck must start farther from the target than `success_radius`. Construction and reset
+/// preflight validate these constraints.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PusherState {
+    /// Pusher horizontal position in meters; reset range `[-4.53, 4.53]`.
     pub pusher_x: f64,
+    /// Pusher vertical position in meters; reset range `[-4.53, 4.53]`.
     pub pusher_y: f64,
+    /// Pusher horizontal velocity in meters per second; reset range `[-2, 2]`.
     pub pusher_vx: f64,
+    /// Pusher vertical velocity in meters per second; reset range `[-2, 2]`.
     pub pusher_vy: f64,
+    /// Puck horizontal position in meters; reset range `[-4.53, 4.53]`.
     pub puck_x: f64,
+    /// Puck vertical position in meters; reset range `[-4.53, 4.53]`.
     pub puck_y: f64,
+    /// Puck horizontal velocity in meters per second; reset range `[-2, 2]`.
     pub puck_vx: f64,
+    /// Puck vertical velocity in meters per second; reset range `[-2, 2]`.
     pub puck_vy: f64,
+    /// Target horizontal position in meters; reset range `[-4.53, 4.53]`.
     pub target_x: f64,
+    /// Target vertical position in meters; reset range `[-4.53, 4.53]`.
     pub target_y: f64,
 }
 
 impl PusherState {
+    /// Creates a state in observation order: pusher position and velocity, puck position and
+    /// velocity, then target position. The values are checked when used as a reset state.
     #[must_use]
     pub const fn new(values: [f64; 10]) -> Self {
         Self {
@@ -177,7 +200,7 @@ impl PusherState {
     }
 
     fn observation(self) -> GymnasiumResult<Observation> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(
+        TensorLike::from_shape_vec(
             &[10],
             self.values()
                 .into_iter()
@@ -259,23 +282,20 @@ impl ClassicState for PusherState {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Construction options for Pusher. `new` validates `params` and any `initial_state`; reset
+/// preflight checks option overrides without changing the environment. A reset option seed
+/// overrides this construction seed for that reset.
+#[derive(Clone, Debug, Default)]
 pub struct PusherConfig {
+    /// Optional seed for the environment's reset generator; a seed supplied to `reset_with`
+    /// takes precedence for that reset.
     pub seed: Option<u64>,
+    /// Requested render output.
     pub render_mode: RenderMode,
+    /// Optional pinned reset state; `new` validates it against `params`.
     pub initial_state: Option<PusherState>,
+    /// Pusher parameters; validated during construction and reset preflight.
     pub params: PusherParams,
-}
-
-impl Default for PusherConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: PusherParams::default(),
-        }
-    }
 }
 
 impl_classic_config!(PusherConfig, PusherState, PusherParams);
@@ -283,8 +303,8 @@ impl_classic_config!(PusherConfig, PusherState, PusherParams);
 #[derive(Debug)]
 struct PusherBodies {
     world: PhysicsWorld,
-    pusher: rapier2d_f64::prelude::RigidBodyHandle,
-    puck: rapier2d_f64::prelude::RigidBodyHandle,
+    pusher: RigidBodyHandle,
+    puck: RigidBodyHandle,
 }
 
 #[derive(Debug)]
@@ -293,6 +313,10 @@ struct PusherEpisode {
     bodies: PusherBodies,
 }
 
+/// Controls a circular pusher that moves a puck toward a target through contact.
+///
+/// The reward favors bringing the puck to the target, and the episode succeeds
+/// when the puck enters the configured success radius.
 #[derive(Debug)]
 pub struct PusherEnv {
     cfg: PusherConfig,
@@ -325,7 +349,7 @@ impl PusherEnv {
     /// checked here; [`Env::step`] rejects non-finite components and clips finite
     /// ones to the action bounds.
     pub fn action(x: f32, y: f32) -> GymnasiumResult<ContinuousAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![x, y])
+        TensorLike::from_shape_vec(&[2], vec![x, y])
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -340,10 +364,12 @@ impl PusherEnv {
             .with_max_episode_steps(PUSHER_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(DT))?
             .with_reward_range(Some(-15.0), Some(5.0))
-            .map(finish_spec)
+            .map(classic_control::finish_spec)
     }
 
     fn sample_state(rng: &mut StdRng) -> PusherState {
+        use rand::RngExt;
+
         // The pusher starts behind the puck and the goal lies beyond it. Small independent
         // vertical offsets keep the arrangement solvable without making every reset identical.
         let base_y = rng.random_range(-1.0..1.0);
@@ -439,7 +465,7 @@ impl PusherEnv {
         state.validate(&self.cfg.params)?;
         let bodies = Self::make_world(state, &self.cfg.params);
         let observation = state.observation()?;
-        let info = reset_info(&self.cfg.params, tag);
+        let info = contract::reset_info(&self.cfg.params, tag);
         self.episode = Some(PusherEpisode { state, bodies });
         Ok(ResetReturn { observation, info })
     }
@@ -477,7 +503,7 @@ impl Env for PusherEnv {
             state.validate(&cfg.params)?;
         }
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: classic_control::seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -599,10 +625,7 @@ impl Env for PusherEnv {
         let observation = state.observation()?;
         episode.state = state;
         let mut info = Info::new();
-        info.insert(
-            gymnasium_core::IS_SUCCESS_KEY,
-            gymnasium_core::InfoValue::Bool(success),
-        );
+        info.insert(gymnasium_core::IS_SUCCESS_KEY, InfoValue::Bool(success));
         Ok(StepReturn {
             observation,
             reward,
@@ -617,13 +640,15 @@ impl Env for PusherEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_configured_reset(options, self.cfg.params, self.cfg.initial_state).map(drop)
+        contract::decode_configured_reset(options, self.cfg.params, self.cfg.initial_state)
+            .map(drop)
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
-        let candidate = decode_configured_reset(&options, self.cfg.params, self.cfg.initial_state)?;
+        let candidate =
+            contract::decode_configured_reset(&options, self.cfg.params, self.cfg.initial_state)?;
         if let Some(seed) = candidate.seed {
-            self.rng = seeded_rng(Some(seed));
+            self.rng = classic_control::seeded_rng(Some(seed));
         }
         if candidate.params_supplied {
             self.cfg.params = candidate.params;
@@ -632,7 +657,7 @@ impl Env for PusherEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        classic_control::render_frame(
             &self.cfg.render_mode,
             "Pusher",
             RenderSize::Fixed {
@@ -836,6 +861,7 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gymnasium_core::RenderFrame;
 
     fn make_env(state: PusherState) -> PusherEnv {
         PusherEnv::new(PusherConfig::default().with_initial_state(state)).unwrap()
@@ -855,7 +881,10 @@ mod tests {
             step = env.step(action(1.0, 0.0)).unwrap();
         }
         assert!(
-            env.state().unwrap().puck_vx > 0.02,
+            env.state()
+                .expect("Pusher state should be available after reset and steps")
+                .puck_vx
+                > 0.02,
             "state={:?}",
             env.state()
         );
@@ -865,7 +894,13 @@ mod tests {
         let mut env = make_env(separated);
         env.reset().unwrap();
         env.step(action(1.0, 0.0)).unwrap();
-        assert!(env.state().unwrap().puck_vx.abs() < 1.0e-10);
+        assert!(
+            env.state()
+                .expect("Pusher state should be available after reset and step")
+                .puck_vx
+                .abs()
+                < 1.0e-10
+        );
     }
 
     #[test]
@@ -885,7 +920,7 @@ mod tests {
         assert!(out.terminated);
         assert_eq!(
             out.info.get(gymnasium_core::IS_SUCCESS_KEY),
-            Some(&gymnasium_core::InfoValue::Bool(true))
+            Some(&InfoValue::Bool(true))
         );
     }
 
@@ -921,7 +956,9 @@ mod tests {
             "a rejected reset must leave the random stream unchanged"
         );
 
-        let live_state = left.state().unwrap();
+        let live_state = left
+            .state()
+            .expect("Pusher live state should remain available during parameter update");
         left.set_params(PusherParams {
             pusher_mass: 2.0,
             puck_mass: 3.0,
@@ -949,7 +986,7 @@ mod tests {
         let frame = scene_for_state(state, &PusherParams::default())
             .rasterize(500, 500, [0, 0, 0])
             .unwrap();
-        let gymnasium_core::RenderFrame::RgbArray { data, width, .. } = frame else {
+        let RenderFrame::RgbArray { data, width, .. } = frame else {
             panic!("scene rasterizer must return RGB pixels");
         };
         let pixel = |x: usize, y: usize| {

@@ -1,19 +1,11 @@
-use gymnasium::{
-    CheckOptions, Env, GymnasiumError, PythonSpaceKind, RenderMode, space::SpaceSampleUniform,
-};
+use gymnasium::{CheckOptions, Env, GymnasiumError, PythonEnvConfig, PythonSpaceKind, RenderMode};
 
-use crate::{
-    CliResult,
-    cleanup::run_with_cleanup,
-    rollout::{print_check_report, print_random_rollout},
-};
+use crate::CliResult;
+use crate::cleanup;
+use crate::rollout as rollout_module;
 
-fn python_env_config(
-    env_id: &str,
-    seed: u64,
-    render_mode: RenderMode,
-) -> gymnasium::PythonEnvConfig {
-    gymnasium::PythonEnvConfig {
+fn python_env_config(env_id: &str, seed: u64, render_mode: RenderMode) -> PythonEnvConfig {
+    PythonEnvConfig {
         env_id: env_id.to_string(),
         seed: Some(seed),
         render_mode,
@@ -53,8 +45,8 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
 
 fn check_env_instance<E>(env_id: &str, seed: u64, strict: bool, env: &mut E) -> CliResult<()>
 where
-    E: Env<RewardType = f32, Config = gymnasium::PythonEnvConfig>,
-    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+    E: Env<RewardType = f32, Config = PythonEnvConfig>,
+    E::ActionSpace: gymnasium::space::SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
     let options = if strict {
         CheckOptions::strict()
@@ -64,7 +56,7 @@ where
     .with_seed(seed);
     let report = gymnasium::check_env(env, options)?;
 
-    print_check_report(env_id, None, &report);
+    rollout_module::print_check_report(env_id, None, &report);
     Ok(())
 }
 
@@ -81,9 +73,18 @@ pub(super) fn rollout(
     with_python_env!(
         python_env_config(env_id, seed, render_mode.clone()),
         env => {
-            run_with_cleanup(
+            cleanup::run_with_cleanup(
                 env,
-                |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
+                |env| {
+                    rollout_module::print_random_rollout(
+                        env,
+                        env_id,
+                        steps,
+                        seed,
+                        &render_mode,
+                        None,
+                    )
+                },
                 Env::close,
             )?;
         }

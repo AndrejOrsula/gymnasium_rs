@@ -8,11 +8,11 @@
 //! compile everywhere and run nowhere. Swap `env_id` for any environment your interpreter can
 //! actually construct.
 
-use gymnasium::{
-    Env, GymnasiumResult, PythonEnv, PythonEnvConfig, RenderMode, space::SpaceSampleUniform,
-};
+use gymnasium::{Env, GymnasiumResult, PythonEnv, PythonEnvConfig, RenderMode};
 
 pub fn main() -> GymnasiumResult<()> {
+    use gymnasium::space::SpaceSampleUniform;
+
     let mut env = PythonEnv::<f32>::new(PythonEnvConfig {
         env_id: "Pendulum-v1".to_string(),
         render_mode: RenderMode::None,

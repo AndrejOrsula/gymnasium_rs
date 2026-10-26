@@ -1,7 +1,10 @@
 #![cfg(feature = "ndarray")]
 
-use gymnasium_core::{Env, RenderMode, RenderOutput, ResetOptions, Space};
+use std::collections::HashSet;
+
+use gymnasium_core::{Env, RenderMode, RenderOutput, ResetOptions};
 use gymnasium_envs::toy_text::{TaxiConfig, TaxiEnv, TaxiState};
+use ndarray::{Array, IxDyn};
 
 // Canonical east/west passages transcribed from the published Taxi map. The production
 // implementation has its own wall predicate; keeping this table literal makes the oracle
@@ -89,14 +92,13 @@ fn pinned_reset(state: OracleState) -> ResetOptions {
     ])
 }
 
-fn assert_observation(
-    env: &TaxiEnv,
-    observation: &ndarray::Array<f32, ndarray::IxDyn>,
-    state: OracleState,
-) {
+fn assert_observation(env: &TaxiEnv, observation: &Array<f32, IxDyn>, state: OracleState) {
+    use gymnasium_core::Space;
     assert_eq!(observation.shape(), &[4]);
     assert_eq!(
-        observation.as_slice().unwrap(),
+        observation
+            .as_slice()
+            .expect("Taxi observation is contiguous"),
         &[
             state.row as f32,
             state.col as f32,
@@ -204,7 +206,7 @@ fn shortest_delivery_and_special_rewards_match_the_taxi_rules() {
 
 #[test]
 fn seeded_resets_stay_in_the_300_valid_start_states() {
-    let mut samples = std::collections::HashSet::new();
+    let mut samples = HashSet::new();
 
     for seed in 0..128 {
         let mut env = TaxiEnv::new(TaxiConfig::default().with_seed(seed)).unwrap();
@@ -270,7 +272,7 @@ fn text_render_distinguishes_every_admitted_state() {
         text
     };
 
-    let mut rendered_states = std::collections::HashSet::new();
+    let mut rendered_states = HashSet::new();
     for row in 0..5 {
         for col in 0..5 {
             for (passenger, passenger_location) in PASSENGER_LOCATIONS.iter().enumerate() {

@@ -1,17 +1,13 @@
 //! Streaming JSONL trajectory reader and single-record parsing.
 
 use super::JsonlRecord;
-use super::preflight::{JsonlRecordKind, limit_error, preflight_json};
-use crate::dataset::{
-    DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch, limits::to_u64_saturating,
-    validate_dataset_metadata_version,
-};
-use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
-use std::{
-    fs::File,
-    io::{BufRead, BufReader},
-    path::Path,
-};
+use super::preflight::JsonlRecordKind;
+use crate::dataset::limits;
+use crate::dataset::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch};
+use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
 
 /// Streaming reader for batches written by
 /// [`JsonlTrajectoryWriter`](super::JsonlTrajectoryWriter).
@@ -135,7 +131,7 @@ where
         limits: impl Into<DatasetLimits>,
     ) -> GymnasiumResult<Self> {
         let limits = limits.into();
-        let preflight = preflight_json(line, &limits, None)?;
+        let preflight = super::preflight::preflight_json(line, &limits, None)?;
         check_single_record_limits(preflight.kind, &limits)?;
         let record = serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(line)
             .map_err(|err| {
@@ -143,7 +139,7 @@ where
         })?;
         Ok(match record {
             JsonlRecord::Metadata(metadata) => {
-                validate_dataset_metadata_version(&metadata, None)?;
+                crate::dataset::metadata::validate_dataset_metadata_version(&metadata, None)?;
                 Self::Metadata(metadata)
             }
             JsonlRecord::Episode(episode) => Self::Episode(episode),
@@ -252,32 +248,22 @@ where
                 continue;
             }
 
-            check_count(
-                DatasetLimit::Records,
-                self.record_count,
+            limits::bump(
+                &mut self.record_count,
                 self.limits.max_records(),
-                line_number,
+                DatasetLimit::Records,
+                DatasetLimitLocation::new(Some(line_number)),
             )?;
-            self.record_count = self.record_count.checked_add(1).ok_or_else(|| {
-                limit_error(DatasetLimit::Records, u64::MAX, u64::MAX, Some(line_number))
-            })?;
 
-            let preflight = preflight_json(line, &self.limits, Some(line_number))?;
+            let preflight =
+                super::preflight::preflight_json(line, &self.limits, Some(line_number))?;
             if preflight.kind == JsonlRecordKind::Episode {
-                check_count(
-                    DatasetLimit::Episodes,
-                    self.episode_count,
+                limits::bump(
+                    &mut self.episode_count,
                     self.limits.max_episodes(),
-                    line_number,
+                    DatasetLimit::Episodes,
+                    DatasetLimitLocation::new(Some(line_number)),
                 )?;
-                self.episode_count = self.episode_count.checked_add(1).ok_or_else(|| {
-                    limit_error(
-                        DatasetLimit::Episodes,
-                        u64::MAX,
-                        u64::MAX,
-                        Some(line_number),
-                    )
-                })?;
             }
 
             let record =
@@ -474,17 +460,17 @@ where
                     .max_record_bytes()
                     .saturating_sub(self.line.len());
                 if take > remaining_record {
-                    return Err(limit_error(
+                    return Err(super::preflight::limit_error(
                         DatasetLimit::RecordBytes,
-                        to_u64_saturating(self.limits.max_record_bytes()),
-                        to_u64_saturating(self.limits.max_record_bytes()).saturating_add(1),
+                        limits::to_u64_saturating(self.limits.max_record_bytes()),
+                        limits::to_u64_saturating(self.limits.max_record_bytes()).saturating_add(1),
                         Some(next_line_number),
                     ));
                 }
 
-                let take_u64 = to_u64_saturating(take);
+                let take_u64 = limits::to_u64_saturating(take);
                 let next_offset = self.byte_offset.checked_add(take_u64).ok_or_else(|| {
-                    limit_error(
+                    super::preflight::limit_error(
                         DatasetLimit::TotalBytes,
                         self.limits.max_total_bytes(),
                         u64::MAX,
@@ -492,7 +478,7 @@ where
                     )
                 })?;
                 if next_offset > self.limits.max_total_bytes() {
-                    return Err(limit_error(
+                    return Err(super::preflight::limit_error(
                         DatasetLimit::TotalBytes,
                         self.limits.max_total_bytes(),
                         next_offset,
@@ -518,33 +504,25 @@ fn line_number_overflow() -> GymnasiumError {
     GymnasiumError::ValueError("JSONL physical line number overflow".to_string())
 }
 
-fn check_count(
-    resource: DatasetLimit,
-    count: usize,
-    limit: usize,
-    line_number: usize,
-) -> GymnasiumResult<()> {
-    if count >= limit {
-        let observed = count.checked_add(1).map_or(u64::MAX, to_u64_saturating);
-        return Err(limit_error(
-            resource,
-            to_u64_saturating(limit),
-            observed,
-            Some(line_number),
-        ));
-    }
-    Ok(())
-}
-
 fn check_single_record_limits(
     kind: JsonlRecordKind,
     limits: &DatasetLimits,
 ) -> GymnasiumResult<()> {
     if limits.max_records() == 0 {
-        return Err(limit_error(DatasetLimit::Records, 0, 1, None));
+        return Err(super::preflight::limit_error(
+            DatasetLimit::Records,
+            0,
+            1,
+            None,
+        ));
     }
     if kind == JsonlRecordKind::Episode && limits.max_episodes() == 0 {
-        return Err(limit_error(DatasetLimit::Episodes, 0, 1, None));
+        return Err(super::preflight::limit_error(
+            DatasetLimit::Episodes,
+            0,
+            1,
+            None,
+        ));
     }
     Ok(())
 }
@@ -558,23 +536,21 @@ fn log_batch_read<O, A, R>(batch: &TrajectoryBatch<O, A, R>) {
 }
 
 fn validate_jsonl_metadata(metadata: &DatasetMetadata, line_number: usize) -> GymnasiumResult<()> {
-    validate_dataset_metadata_version(metadata, Some(line_number))
+    crate::dataset::metadata::validate_dataset_metadata_version(metadata, Some(line_number))
 }
 
 #[cfg(test)]
 mod jsonl_reader_tests {
     use super::{DatasetLimits, JsonlRecord, JsonlTrajectoryReader};
-    use crate::GymnasiumError;
     use crate::dataset::JsonlTrajectoryWriter;
     use crate::dataset::{
-        AutoResetMode, DATASET_SCHEMA_VERSION, DatasetMetadata, Episode, Info, ResetRecord,
-        TensorRecord, TrajectoryBatch, Transition,
+        AutoResetMode, DATASET_SCHEMA_VERSION, DatasetMetadata, Episode, ResetRecord, TensorRecord,
+        TrajectoryBatch, Transition,
     };
+    use crate::{GymnasiumError, Info, InfoValue};
+    use std::fs;
+    use std::io::{self, BufRead, Cursor, Read};
     use std::time::{SystemTime, UNIX_EPOCH};
-    use std::{
-        fs,
-        io::{self, BufRead, Cursor, Read},
-    };
 
     type TestBatch = TrajectoryBatch<i64, i64, f64>;
 
@@ -686,10 +662,9 @@ mod jsonl_reader_tests {
     #[test]
     fn the_writer_refuses_a_record_its_reader_budget_would_refuse() {
         let mut wide = episode(1, 1.0);
-        wide.reset.info.insert(
-            "wide",
-            crate::InfoValue::List(vec![crate::InfoValue::I64(7); 64]),
-        );
+        wide.reset
+            .info
+            .insert("wide", InfoValue::List(vec![InfoValue::I64(7); 64]));
         let wide = TrajectoryBatch::new(
             DatasetMetadata::new("wide", "rs/classic_control/cart_pole"),
             vec![wide],
@@ -997,7 +972,6 @@ mod jsonl_reader_tests {
 
     #[test]
     fn jsonl_preflight_limits_only_dataset_tensor_and_transition_paths() {
-        use crate::dataset::InfoValue;
         use std::collections::BTreeMap;
 
         let mut nested = BTreeMap::new();

@@ -166,7 +166,10 @@ mod tests {
     fn the_action_and_observation_bounds_are_static() {
         for name in ["dt", "max_speed", "max_torque"] {
             assert_eq!(
-                PENDULUM_PARAM_SCHEMA.field(name).unwrap().mutability,
+                PENDULUM_PARAM_SCHEMA
+                    .field(name)
+                    .expect("Pendulum schema field must be declared")
+                    .mutability,
                 ParamMutability::Static,
                 "{name} changes a published space or spec"
             );
@@ -181,7 +184,7 @@ mod tests {
             assert!(
                 PENDULUM_PARAM_SCHEMA
                     .field(name)
-                    .unwrap()
+                    .expect("Pendulum schema field must be declared")
                     .mutability
                     .is_dynamic(),
                 "{name} changes no published space"

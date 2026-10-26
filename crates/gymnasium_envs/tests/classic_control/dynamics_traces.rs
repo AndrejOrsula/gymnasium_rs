@@ -2,7 +2,7 @@
 //! equations plus live Python Gymnasium parity smokes (skipped only when the
 //! interpreter is absent and the explicit opt-out is set).
 
-use gymnasium_core::Env;
+use gymnasium_core::{Env, RenderMode};
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
     MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig,
@@ -10,43 +10,41 @@ use gymnasium_envs::{
     MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv, PendulumState, PointMassConfig,
     PointMassEnv, PointMassState,
 };
+use ndarray::{Array, ArrayD, Axis, IxDyn};
 
-use crate::support::{
-    PythonGymnasiumStep, PythonGymnasiumTrace, TraceActions, TraceKwarg, assert_close,
-    assert_observation_close, python_gymnasium_trace, python_gymnasium_trace_with_kwargs,
-};
+use crate::support;
 
 #[test]
 fn cart_pole_trace_matches_gymnasium_equations() {
     let mut env = CartPoleEnv::new(
         CartPoleConfig::default()
             .with_initial_state(CartPoleState::new(0.0, 0.0, 0.05, 0.0))
-            .with_render_mode(gymnasium_core::RenderMode::Text),
+            .with_render_mode(RenderMode::Text),
     )
     .unwrap();
 
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, &[0.0, 0.0, 0.05, 0.0]);
+    support::assert_observation_close(&reset.observation, &[0.0, 0.0, 0.05, 0.0]);
 
     let step = env.step(CartPoleEnv::action(1).unwrap()).unwrap();
     assert_eq!(step.reward, 1.0);
     assert!(!step.terminated);
     assert!(!step.truncated);
     let state = env.state().unwrap();
-    assert_close(state.x, 0.0);
-    assert_close(state.x_dot, 0.194370546605301);
-    assert_close(state.theta, 0.05);
-    assert_close(state.theta_dot, -0.2764975752871551);
+    support::assert_close(state.x, 0.0);
+    support::assert_close(state.x_dot, 0.194370546605301);
+    support::assert_close(state.theta, 0.05);
+    support::assert_close(state.theta_dot, -0.2764975752871551);
 
     let step = env.step(CartPoleEnv::action(0).unwrap()).unwrap();
     assert_eq!(step.reward, 1.0);
     assert!(!step.terminated);
     assert!(!step.truncated);
     let state = env.state().unwrap();
-    assert_close(state.x, 0.0038874109321060204);
-    assert_close(state.x_dot, -0.0014277685738404988);
-    assert_close(state.theta, 0.0444700484942569);
-    assert_close(state.theta_dot, 0.031526727883519345);
+    support::assert_close(state.x, 0.0038874109321060204);
+    support::assert_close(state.x_dot, -0.0014277685738404988);
+    support::assert_close(state.theta, 0.0444700484942569);
+    support::assert_close(state.theta_dot, 0.031526727883519345);
 
     env.render().unwrap();
 }
@@ -56,40 +54,40 @@ fn mountain_car_trace_matches_gymnasium_equations() {
     let mut env = MountainCarEnv::new(
         MountainCarConfig::default()
             .with_initial_state(MountainCarState::new(-0.5, 0.0))
-            .with_render_mode(gymnasium_core::RenderMode::Text),
+            .with_render_mode(RenderMode::Text),
     )
     .unwrap();
 
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, &[-0.5, 0.0]);
+    support::assert_observation_close(&reset.observation, &[-0.5, 0.0]);
 
     let step = env.step(MountainCarEnv::action(2).unwrap()).unwrap();
     assert_eq!(step.reward, -1.0);
     assert!(!step.terminated);
     assert!(!step.truncated);
     let state = env.state().unwrap();
-    assert_close(state.position, -0.49917684300416926);
-    assert_close(state.velocity, 0.0008231569958307428);
+    support::assert_close(state.position, -0.49917684300416926);
+    support::assert_close(state.velocity, 0.0008231569958307428);
 
     env.step(MountainCarEnv::action(1).unwrap()).unwrap();
     let state = env.state().unwrap();
-    assert_close(state.position, -0.49853668667935325);
-    assert_close(state.velocity, 0.0006401563248160245);
+    support::assert_close(state.position, -0.49853668667935325);
+    support::assert_close(state.velocity, 0.0006401563248160245);
 
     env.step(MountainCarEnv::action(0).unwrap()).unwrap();
     let state = env.state().unwrap();
-    assert_close(state.position, -0.4990843189772845);
-    assert_close(state.velocity, -0.0005476322979312693);
+    support::assert_close(state.position, -0.4990843189772845);
+    support::assert_close(state.velocity, -0.0005476322979312693);
 
     env.render().unwrap();
 }
 
 #[test]
 fn cart_pole_trace_matches_python_gymnasium() {
-    let Some(trace) = python_gymnasium_trace(
+    let Some(trace) = support::python_gymnasium_trace(
         "CartPole-v1",
         &[0.0, 0.0, 0.05, 0.0],
-        &TraceActions::Discrete(&[1, 0]),
+        &support::TraceActions::Discrete(&[1, 0]),
     )
     .unwrap() else {
         return;
@@ -100,11 +98,11 @@ fn cart_pole_trace_matches_python_gymnasium() {
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     for (action, expected_step) in [1, 0].into_iter().zip(trace.steps()) {
         let step = env.step(CartPoleEnv::action(action).unwrap()).unwrap();
-        assert_observation_close(&step.observation, expected_step.observation());
+        support::assert_observation_close(&step.observation, expected_step.observation());
         assert_eq!(step.reward, expected_step.reward() as f32);
         assert_eq!(step.terminated, expected_step.terminated());
         assert_eq!(step.truncated, expected_step.truncated());
@@ -113,10 +111,10 @@ fn cart_pole_trace_matches_python_gymnasium() {
 
 #[test]
 fn mountain_car_trace_matches_python_gymnasium() {
-    let Some(trace) = python_gymnasium_trace(
+    let Some(trace) = support::python_gymnasium_trace(
         "MountainCar-v0",
         &[-0.5, 0.0],
-        &TraceActions::Discrete(&[2, 1, 0]),
+        &support::TraceActions::Discrete(&[2, 1, 0]),
     )
     .unwrap() else {
         return;
@@ -127,11 +125,11 @@ fn mountain_car_trace_matches_python_gymnasium() {
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     for (action, expected_step) in [2, 1, 0].into_iter().zip(trace.steps()) {
         let step = env.step(MountainCarEnv::action(action).unwrap()).unwrap();
-        assert_observation_close(&step.observation, expected_step.observation());
+        support::assert_observation_close(&step.observation, expected_step.observation());
         assert_eq!(step.reward, expected_step.reward() as f32);
         assert_eq!(step.terminated, expected_step.terminated());
         assert_eq!(step.truncated, expected_step.truncated());
@@ -145,12 +143,12 @@ fn acrobot_trace_matches_gymnasium_equations() {
     let mut env = AcrobotEnv::new(
         AcrobotConfig::default()
             .with_initial_state(AcrobotState::new(0.1, -0.2, 0.3, -0.1))
-            .with_render_mode(gymnasium_core::RenderMode::Text),
+            .with_render_mode(RenderMode::Text),
     )
     .unwrap();
 
     let reset = env.reset().unwrap();
-    assert_observation_close(
+    support::assert_observation_close(
         &reset.observation,
         &[
             0.995_004_165_278_025_8,
@@ -168,19 +166,19 @@ fn acrobot_trace_matches_gymnasium_equations() {
     assert!(!step.terminated);
     assert!(!step.truncated);
     let state = env.state().unwrap();
-    assert_close(state.theta1, 0.154_788_489_311_135_23);
-    assert_close(state.theta2, -0.221_739_079_796_511_3);
-    assert_close(state.dtheta1, 0.236_329_011_462_607);
-    assert_close(state.dtheta2, -0.105_700_298_817_933_68);
+    support::assert_close(state.theta1, 0.154_788_489_311_135_23);
+    support::assert_close(state.theta2, -0.221_739_079_796_511_3);
+    support::assert_close(state.dtheta1, 0.236_329_011_462_607);
+    support::assert_close(state.dtheta2, -0.105_700_298_817_933_68);
 
     // action 2 -> torque +1.0
     let step = env.step(AcrobotEnv::action(2).unwrap()).unwrap();
     assert_eq!(step.reward, -1.0);
     let state = env.state().unwrap();
-    assert_close(state.theta1, 0.164_132_169_602_724_86);
-    assert_close(state.theta2, -0.170_013_242_476_457_24);
-    assert_close(state.dtheta1, -0.143_130_751_927_691_42);
-    assert_close(state.dtheta2, 0.615_345_708_406_286_3);
+    support::assert_close(state.theta1, 0.164_132_169_602_724_86);
+    support::assert_close(state.theta2, -0.170_013_242_476_457_24);
+    support::assert_close(state.dtheta1, -0.143_130_751_927_691_42);
+    support::assert_close(state.dtheta2, 0.615_345_708_406_286_3);
 
     // action 1 -> torque 0.0
     let step = env.step(AcrobotEnv::action(1).unwrap()).unwrap();
@@ -188,10 +186,10 @@ fn acrobot_trace_matches_gymnasium_equations() {
     assert!(!step.terminated);
     assert!(!step.truncated);
     let state = env.state().unwrap();
-    assert_close(state.theta1, 0.114_380_948_959_115_91);
-    assert_close(state.theta2, -0.019_532_127_907_636_032);
-    assert_close(state.dtheta1, -0.339_374_073_219_954_3);
-    assert_close(state.dtheta2, 0.855_679_935_722_006_3);
+    support::assert_close(state.theta1, 0.114_380_948_959_115_91);
+    support::assert_close(state.theta2, -0.019_532_127_907_636_032);
+    support::assert_close(state.dtheta1, -0.339_374_073_219_954_3);
+    support::assert_close(state.dtheta2, 0.855_679_935_722_006_3);
 
     // action 2 -> torque +1.0
     let step = env.step(AcrobotEnv::action(2).unwrap()).unwrap();
@@ -199,10 +197,10 @@ fn acrobot_trace_matches_gymnasium_equations() {
     assert!(!step.terminated);
     assert!(!step.truncated);
     let state = env.state().unwrap();
-    assert_close(state.theta1, 0.023_022_015_633_677_853);
-    assert_close(state.theta2, 0.190_019_752_670_727_46);
-    assert_close(state.dtheta1, -0.548_175_334_464_791_9);
-    assert_close(state.dtheta2, 1.187_443_711_339_282);
+    support::assert_close(state.theta1, 0.023_022_015_633_677_853);
+    support::assert_close(state.theta2, 0.190_019_752_670_727_46);
+    support::assert_close(state.dtheta1, -0.548_175_334_464_791_9);
+    support::assert_close(state.dtheta2, 1.187_443_711_339_282);
 
     env.render().unwrap();
 }
@@ -240,10 +238,10 @@ fn acrobot_dynamics_square_like_the_reference_bit_for_bit() {
 #[test]
 fn acrobot_trace_matches_python_gymnasium() {
     let actions = [0_usize, 2, 1, 2];
-    let Some(trace) = python_gymnasium_trace(
+    let Some(trace) = support::python_gymnasium_trace(
         "Acrobot-v1",
         &[0.1, -0.2, 0.3, -0.1],
-        &TraceActions::Discrete(&actions),
+        &support::TraceActions::Discrete(&actions),
     )
     .unwrap() else {
         return;
@@ -254,11 +252,11 @@ fn acrobot_trace_matches_python_gymnasium() {
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     for (action, expected_step) in actions.into_iter().zip(trace.steps()) {
         let step = env.step(AcrobotEnv::action(action).unwrap()).unwrap();
-        assert_observation_close(&step.observation, expected_step.observation());
+        support::assert_observation_close(&step.observation, expected_step.observation());
         assert_eq!(step.reward, expected_step.reward() as f32);
         assert_eq!(step.terminated, expected_step.terminated());
         assert_eq!(step.truncated, expected_step.truncated());
@@ -275,12 +273,12 @@ fn pendulum_trace_matches_gymnasium_equations() {
     let mut env = PendulumEnv::new(
         PendulumConfig::default()
             .with_initial_state(PendulumState::new(0.3, -0.5))
-            .with_render_mode(gymnasium_core::RenderMode::Text),
+            .with_render_mode(RenderMode::Text),
     )
     .unwrap();
 
     let reset = env.reset().unwrap();
-    assert_observation_close(
+    support::assert_observation_close(
         &reset.observation,
         &[0.955_336_489_125_606, 0.295_520_206_661_339_57, -0.5],
     );
@@ -318,8 +316,8 @@ fn pendulum_trace_matches_gymnasium_equations() {
         assert!(!step.terminated);
         assert!(!step.truncated);
         let state = env.state().unwrap();
-        assert_close(state.theta, theta);
-        assert_close(state.thetadot, thetadot);
+        support::assert_close(state.theta, theta);
+        support::assert_close(state.thetadot, thetadot);
     }
 
     // Second trace: exercises the +8 velocity clip, the accumulating
@@ -351,8 +349,8 @@ fn pendulum_trace_matches_gymnasium_equations() {
         assert_eq!(step.reward, reward as f32);
         assert!(!step.terminated);
         let state = env.state().unwrap();
-        assert_close(state.theta, theta);
-        assert_close(state.thetadot, thetadot);
+        support::assert_close(state.theta, theta);
+        support::assert_close(state.thetadot, thetadot);
     }
 
     // Third trace: NON-dyadic torques (not exactly representable in f32). This
@@ -391,8 +389,8 @@ fn pendulum_trace_matches_gymnasium_equations() {
         assert_eq!(step.reward, reward as f32);
         assert!(!step.terminated);
         let state = env.state().unwrap();
-        assert_close(state.theta, theta);
-        assert_close(state.thetadot, thetadot);
+        support::assert_close(state.theta, theta);
+        support::assert_close(state.thetadot, thetadot);
     }
 
     env.render().unwrap();
@@ -401,10 +399,10 @@ fn pendulum_trace_matches_gymnasium_equations() {
 #[test]
 fn pendulum_trace_matches_python_gymnasium() {
     let actions = [1.5, -0.5, 2.0, -2.0];
-    let Some(trace) = python_gymnasium_trace(
+    let Some(trace) = support::python_gymnasium_trace(
         "Pendulum-v1",
         &[-1.2, 0.7],
-        &TraceActions::Continuous(&actions),
+        &support::TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -415,13 +413,13 @@ fn pendulum_trace_matches_python_gymnasium() {
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     for (action, expected_step) in actions.into_iter().zip(trace.steps()) {
         let step = env
             .step(PendulumEnv::action(action as f32).unwrap())
             .unwrap();
-        assert_observation_close(&step.observation, expected_step.observation());
+        support::assert_observation_close(&step.observation, expected_step.observation());
         assert_eq!(step.reward, expected_step.reward() as f32);
         assert_eq!(step.terminated, expected_step.terminated());
         assert_eq!(step.truncated, expected_step.truncated());
@@ -429,7 +427,7 @@ fn pendulum_trace_matches_python_gymnasium() {
 }
 
 #[test]
-fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
+fn mountain_car_continuous_trace_matches_gymnasium_equations() {
     // Golden f64 values from the reference dynamics (minted independently, cross-
     // checked against Gymnasium 1.3.0's MountainCarContinuous-v0 at f32 tolerance
     // by the parity test below). The env carries f64 state like the discrete
@@ -442,11 +440,11 @@ fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
     let mut env = MountainCarContinuousEnv::new(
         MountainCarContinuousConfig::default()
             .with_initial_state(MountainCarContinuousState::new(-0.5, 0.0))
-            .with_render_mode(gymnasium_core::RenderMode::Text),
+            .with_render_mode(RenderMode::Text),
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, &[-0.5, 0.0]);
+    support::assert_observation_close(&reset.observation, &[-0.5, 0.0]);
 
     let expected = [
         // (action, position, velocity, reward)
@@ -483,8 +481,8 @@ fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
         assert!(!step.terminated);
         assert!(!step.truncated);
         let state = env.state().unwrap();
-        assert_close(state.position, position);
-        assert_close(state.velocity, velocity);
+        support::assert_close(state.position, position);
+        support::assert_close(state.velocity, velocity);
     }
     env.render().unwrap();
 
@@ -503,8 +501,8 @@ fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
     assert!(step.terminated);
     assert!(!step.truncated);
     let state = env.state().unwrap();
-    assert_close(state.position, 0.490_879_561_370_869_1);
-    assert_close(state.velocity, 0.050_879_561_370_869_075);
+    support::assert_close(state.position, 0.490_879_561_370_869_1);
+    support::assert_close(state.velocity, 0.050_879_561_370_869_075);
 
     // Trace C: at the left wall the position clamps to -1.2 and a still-negative
     // velocity is zeroed (the inelastic stop).
@@ -520,17 +518,17 @@ fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
     assert_eq!(step.reward, (-0.1_f32));
     assert!(!step.terminated);
     let state = env.state().unwrap();
-    assert_close(state.position, -1.2);
-    assert_close(state.velocity, 0.0);
+    support::assert_close(state.position, -1.2);
+    support::assert_close(state.velocity, 0.0);
 }
 
 #[test]
-fn mountaincarcontinuous_trace_matches_python_gymnasium() {
+fn mountain_car_continuous_trace_matches_python_gymnasium() {
     let actions = [1.0, -0.5, 0.8, -1.0];
-    let Some(trace) = python_gymnasium_trace(
+    let Some(trace) = support::python_gymnasium_trace(
         "MountainCarContinuous-v0",
         &[-0.5, 0.0],
-        &TraceActions::Continuous(&actions),
+        &support::TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -542,13 +540,13 @@ fn mountaincarcontinuous_trace_matches_python_gymnasium() {
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     for (action, expected_step) in actions.into_iter().zip(trace.steps()) {
         let step = env
             .step(MountainCarContinuousEnv::action(action as f32).unwrap())
             .unwrap();
-        assert_observation_close(&step.observation, expected_step.observation());
+        support::assert_observation_close(&step.observation, expected_step.observation());
         assert_eq!(step.reward, expected_step.reward() as f32);
         assert_eq!(step.terminated, expected_step.terminated());
         assert_eq!(step.truncated, expected_step.truncated());
@@ -568,11 +566,11 @@ fn point_mass_trace_matches_reference_equations() {
     let mut env = PointMassEnv::new(
         PointMassConfig::default()
             .with_initial_state(PointMassState::new(2.0, -1.0, 0.0, 0.0))
-            .with_render_mode(gymnasium_core::RenderMode::Text),
+            .with_render_mode(RenderMode::Text),
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, &[2.0, -1.0, 0.0, 0.0]);
+    support::assert_observation_close(&reset.observation, &[2.0, -1.0, 0.0, 0.0]);
 
     let expected = [
         // (action, x, y, vx, vy, reward)
@@ -616,10 +614,10 @@ fn point_mass_trace_matches_reference_equations() {
         assert!(!step.terminated, "PointMass never terminates");
         assert!(!step.truncated);
         let state = env.state().unwrap();
-        assert_close(state.x, x);
-        assert_close(state.y, y);
-        assert_close(state.vx, vx);
-        assert_close(state.vy, vy);
+        support::assert_close(state.x, x);
+        support::assert_close(state.y, y);
+        support::assert_close(state.vx, vx);
+        support::assert_close(state.vy, vy);
     }
     env.render().unwrap();
 
@@ -633,10 +631,10 @@ fn point_mass_trace_matches_reference_equations() {
     let step = env.step(PointMassEnv::action(0.0, 0.0).unwrap()).unwrap();
     assert_eq!(step.reward, -3.0_f32);
     let state = env.state().unwrap();
-    assert_close(state.x, 3.0);
-    assert_close(state.vx, 0.0);
-    assert_close(state.y, 0.0);
-    assert_close(state.vy, 0.0);
+    support::assert_close(state.x, 3.0);
+    support::assert_close(state.vx, 0.0);
+    support::assert_close(state.y, 0.0);
+    support::assert_close(state.vy, 0.0);
 
     // Trace C: the per-component velocity clamp (+-5) engages before the position update.
     let mut env = PointMassEnv::new(
@@ -646,15 +644,15 @@ fn point_mass_trace_matches_reference_equations() {
     env.reset().unwrap();
     env.step(PointMassEnv::action(1.0, 0.0).unwrap()).unwrap();
     let state = env.state().unwrap();
-    assert_close(state.vx, 5.0);
-    assert_close(state.x, 0.25);
+    support::assert_close(state.vx, 5.0);
+    support::assert_close(state.x, 0.25);
 }
 
 #[test]
 fn point_mass_reads_a_reversed_stride_action_in_logical_order() {
     // A reversed view is contiguous in memory but its memory order is [ay, ax]; the thrust must
     // still be read as [ax, ay].
-    let run = |action: ndarray::ArrayD<f32>| {
+    let run = |action: ArrayD<f32>| {
         let mut env = PointMassEnv::new(
             PointMassConfig::default().with_initial_state(PointMassState::new(0.0, 0.0, 0.0, 0.0)),
         )
@@ -664,7 +662,7 @@ fn point_mass_reads_a_reversed_stride_action_in_logical_order() {
         env.state().unwrap()
     };
     let mut reversed = PointMassEnv::action(-0.5, 1.0).unwrap();
-    reversed.invert_axis(ndarray::Axis(0));
+    reversed.invert_axis(Axis(0));
     assert_eq!(reversed.iter().copied().collect::<Vec<_>>(), [1.0, -0.5]);
     assert_eq!(run(reversed), run(PointMassEnv::action(1.0, -0.5).unwrap()));
 }
@@ -714,13 +712,13 @@ fn point_mass_seeded_resets_draw_the_outer_ring_deterministically() {
 /// f32 reward bit-equal to Python's float64 reward narrowed to f32, and both flags equal.
 fn assert_step_matches_python(
     step_number: usize,
-    observation: &ndarray::Array<f32, ndarray::IxDyn>,
+    observation: &Array<f32, IxDyn>,
     reward: f32,
     terminated: bool,
     truncated: bool,
-    expected: &PythonGymnasiumStep,
+    expected: &support::PythonGymnasiumStep,
 ) {
-    assert_observation_close(observation, expected.observation());
+    support::assert_observation_close(observation, expected.observation());
     assert_eq!(
         reward,
         expected.reward() as f32,
@@ -739,11 +737,11 @@ fn assert_step_matches_python(
 }
 
 /// 1-based index of the first terminating step in a Python trace.
-fn first_python_termination(trace: &PythonGymnasiumTrace) -> Option<usize> {
+fn first_python_termination(trace: &support::PythonGymnasiumTrace) -> Option<usize> {
     trace
         .steps()
         .iter()
-        .position(PythonGymnasiumStep::terminated)
+        .position(support::PythonGymnasiumStep::terminated)
         .map(|index| index + 1)
 }
 
@@ -757,11 +755,14 @@ fn cart_pole_termination_and_post_termination_steps_match_python_gymnasium() {
     const TERMINATION_STEP: usize = 11;
     let actions = [1_usize; TERMINATION_STEP + 2];
     for sutton_barto_reward in [false, true] {
-        let Some(trace) = python_gymnasium_trace_with_kwargs(
+        let Some(trace) = support::python_gymnasium_trace_with_kwargs(
             "CartPole-v1",
-            &[("sutton_barto_reward", TraceKwarg::Bool(sutton_barto_reward))],
+            &[(
+                "sutton_barto_reward",
+                support::TraceKwarg::Bool(sutton_barto_reward),
+            )],
             &[0.0, 0.0, 0.05, 0.0],
-            &TraceActions::Discrete(&actions),
+            &support::TraceActions::Discrete(&actions),
         )
         .unwrap() else {
             return;
@@ -775,7 +776,7 @@ fn cart_pole_termination_and_post_termination_steps_match_python_gymnasium() {
         )
         .unwrap();
         let reset = env.reset().unwrap();
-        assert_observation_close(&reset.observation, trace.reset_observation());
+        support::assert_observation_close(&reset.observation, trace.reset_observation());
 
         for (index, (action, expected)) in actions.into_iter().zip(trace.steps()).enumerate() {
             let step_number = index + 1;
@@ -836,23 +837,28 @@ fn mountain_car_goal_velocity_trace_matches_python_gymnasium() {
         }
     }
     assert_eq!(actions.len(), TERMINATION_STEP);
-    assert!(steps.last().unwrap().terminated);
+    assert!(
+        steps
+            .last()
+            .expect("termination trace contains at least one step")
+            .terminated
+    );
     assert!(
         passed_default_goal,
         "the trace must pass a state the default goal velocity would have terminated on"
     );
 
-    let Some(trace) = python_gymnasium_trace_with_kwargs(
+    let Some(trace) = support::python_gymnasium_trace_with_kwargs(
         "MountainCar-v0",
-        &[("goal_velocity", TraceKwarg::Float(GOAL_VELOCITY))],
+        &[("goal_velocity", support::TraceKwarg::Float(GOAL_VELOCITY))],
         &[-0.5, 0.0],
-        &TraceActions::Discrete(&actions),
+        &support::TraceActions::Discrete(&actions),
     )
     .unwrap() else {
         return;
     };
     assert_eq!(first_python_termination(&trace), Some(TERMINATION_STEP));
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
     for (index, (step, expected)) in steps.iter().zip(trace.steps()).enumerate() {
         assert_step_matches_python(
             index + 1,
@@ -870,15 +876,15 @@ fn mountain_car_goal_velocity_trace_matches_python_gymnasium() {
 /// passes the goal position at step 3 below the configured goal velocity (the default would
 /// have terminated there) and terminates on step 6, paying `100 - 0.1 * 2.5^2`.
 #[test]
-fn mountaincarcontinuous_goal_velocity_and_out_of_bounds_actions_match_python_gymnasium() {
+fn mountain_car_continuous_goal_velocity_and_out_of_bounds_actions_match_python_gymnasium() {
     const GOAL_VELOCITY: f64 = 0.053;
     const TERMINATION_STEP: usize = 6;
     let actions = [1.5, -3.0, 1.5, 1.5, 1.5, 2.5];
-    let Some(trace) = python_gymnasium_trace_with_kwargs(
+    let Some(trace) = support::python_gymnasium_trace_with_kwargs(
         "MountainCarContinuous-v0",
-        &[("goal_velocity", TraceKwarg::Float(GOAL_VELOCITY))],
+        &[("goal_velocity", support::TraceKwarg::Float(GOAL_VELOCITY))],
         &[0.35, 0.05],
-        &TraceActions::Continuous(&actions),
+        &support::TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -892,7 +898,7 @@ fn mountaincarcontinuous_goal_velocity_and_out_of_bounds_actions_match_python_gy
     )
     .unwrap();
     let reset = env.reset().unwrap();
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     let mut passed_default_goal = false;
     for (index, (action, expected)) in actions.into_iter().zip(trace.steps()).enumerate() {
@@ -957,11 +963,11 @@ fn mountaincarcontinuous_goal_velocity_and_out_of_bounds_actions_match_python_gy
 fn pendulum_gravity_and_out_of_bounds_torques_match_python_gymnasium() {
     const GRAVITY: f64 = 5.0;
     let actions = [3.5, -2.5, 1.0, -0.7, 2.0];
-    let Some(trace) = python_gymnasium_trace_with_kwargs(
+    let Some(trace) = support::python_gymnasium_trace_with_kwargs(
         "Pendulum-v1",
-        &[("g", TraceKwarg::Float(GRAVITY))],
+        &[("g", support::TraceKwarg::Float(GRAVITY))],
         &[2.0, -1.0],
-        &TraceActions::Continuous(&actions),
+        &support::TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -974,7 +980,7 @@ fn pendulum_gravity_and_out_of_bounds_torques_match_python_gymnasium() {
     let mut clipped = PendulumEnv::new(config).unwrap();
     let reset = env.reset().unwrap();
     clipped.reset().unwrap();
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     for (index, (action, expected)) in actions.into_iter().zip(trace.steps()).enumerate() {
         let step = env
@@ -1026,7 +1032,8 @@ fn pendulum_gravity_and_out_of_bounds_torques_match_python_gymnasium() {
 /// 5.4e-5), while termination must happen on the same step with identical flags on every step. If
 /// a change makes the termination step or a flag differ, report it rather than loosening this test.
 #[test]
-fn mountaincarcontinuous_long_energy_pumping_run_matches_python_gymnasium_within_f32_state_drift() {
+fn mountain_car_continuous_long_energy_pumping_run_matches_python_gymnasium_within_f32_state_drift()
+{
     const TERMINATION_STEP: usize = 371;
     const F32_STATE_DRIFT_BOUND: f64 = 1.0e-4;
     let mut env = MountainCarContinuousEnv::new(
@@ -1055,18 +1062,23 @@ fn mountaincarcontinuous_long_energy_pumping_run_matches_python_gymnasium_within
         }
     }
     assert_eq!(actions.len(), TERMINATION_STEP);
-    assert!(steps.last().unwrap().terminated);
+    assert!(
+        steps
+            .last()
+            .expect("termination trace contains at least one step")
+            .terminated
+    );
 
-    let Some(trace) = python_gymnasium_trace(
+    let Some(trace) = support::python_gymnasium_trace(
         "MountainCarContinuous-v0",
         &[-0.5, 0.0],
-        &TraceActions::Continuous(&actions),
+        &support::TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
     };
     assert_eq!(first_python_termination(&trace), Some(TERMINATION_STEP));
-    assert_observation_close(&reset.observation, trace.reset_observation());
+    support::assert_observation_close(&reset.observation, trace.reset_observation());
 
     let mut max_drift = 0.0_f64;
     for (index, (step, expected)) in steps.iter().zip(trace.steps()).enumerate() {

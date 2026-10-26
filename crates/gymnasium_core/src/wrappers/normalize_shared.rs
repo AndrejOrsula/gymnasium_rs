@@ -14,18 +14,12 @@ use std::borrow::Cow;
 
 use num_traits::Float;
 
-use crate::{
-    GymnasiumError, Result,
-    backend::{DType, TensorLike},
-    space::Space,
-    wrappers::{
-        normalize::NormalizeObservationState,
-        stats::{
-            ErrorSite, FrozenDenominators, RunningMeanStd, StagedEstimator, check_narrow,
-            validate_epsilon, widen_finite, write_narrowed,
-        },
-    },
-};
+use crate::backend::{DType, TensorLike};
+use crate::space::Space;
+use crate::wrappers::normalize::NormalizeObservationState;
+use crate::wrappers::stats;
+use crate::wrappers::stats::{ErrorSite, FrozenDenominators, RunningMeanStd, StagedEstimator};
+use crate::{GymnasiumError, Result};
 
 /// Which wrapper a normalizer serves. It names the wrapper in errors and fixes the error contract
 /// each wrapper has always had.
@@ -55,13 +49,13 @@ impl Layout {
 
 /// Which rows of a call are normalized, and which of them advance the statistics.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Pass<'a> {
+pub(super) enum Pass<'mask> {
     /// Primary observations: the selected rows (every row when `None`) update the shared
     /// estimator, then every row is normalized with the resulting statistics.
-    Primary(Option<&'a [bool]>),
+    Primary(Option<&'mask [bool]>),
     /// Final observations: transform-only. Only rows selected by the mask are normalized, with
     /// the current statistics, and no row advances the estimator.
-    FinalOnly(&'a [bool]),
+    FinalOnly(&'mask [bool]),
 }
 
 impl Pass<'_> {
@@ -122,13 +116,13 @@ impl ObservationNormalizer {
 
     /// Store `epsilon` after validating it.
     pub(super) fn try_set_epsilon(&mut self, epsilon: f64) -> Result<()> {
-        validate_epsilon(epsilon)?;
+        stats::validate_epsilon(epsilon)?;
         self.epsilon = epsilon;
         Ok(())
     }
 
     pub(super) fn validate_configuration(&self) -> Result<()> {
-        validate_epsilon(self.epsilon)
+        stats::validate_epsilon(self.epsilon)
     }
 
     pub(super) fn count(&self) -> u64 {
@@ -315,7 +309,7 @@ impl ObservationNormalizer {
         num_envs: usize,
         pass: Pass<'_>,
     ) -> Result<Outcome> {
-        widen_finite(
+        stats::widen_finite(
             values,
             &mut self.widened,
             ErrorSite::flat(self.layout.wrapper()),
@@ -357,16 +351,16 @@ impl ObservationNormalizer {
         // allocation while keeping the mutation all-or-nothing.
         for (row, normalized) in self.widened.chunks(row_len).enumerate() {
             if pass.selects(row) {
-                check_narrow::<T>(normalized, self.row_site(row))?;
+                stats::check_narrow::<T>(normalized, self.row_site(row))?;
             }
         }
-        for (row, (chunk, normalized)) in values
+        let row_writebacks = values
             .chunks_mut(row_len)
             .zip(self.widened.chunks(row_len))
-            .enumerate()
-        {
+            .enumerate();
+        for (row, (chunk, normalized)) in row_writebacks {
             if pass.selects(row) {
-                write_narrowed(normalized, chunk);
+                stats::write_narrowed(normalized, chunk);
             }
         }
         Ok(Outcome {

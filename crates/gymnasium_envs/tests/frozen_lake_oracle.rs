@@ -63,15 +63,21 @@ fn slippery_outcome_frequencies_match_configured_probability_masses() {
         (101, 0.2, [0.8, 0.1, 0.1]),
         (202, 2.0 / 3.0, [1.0 / 3.0; 3]),
     ] {
-        let mut env = FrozenLakeEnv::new(config(0, seed, rate)).unwrap();
-        env.reset().unwrap();
+        let mut env = FrozenLakeEnv::new(config(0, seed, rate)).expect("FrozenLake constructs");
+        env.reset().expect("reset succeeds");
         let mut counts = [0usize; 3];
 
         for _ in 0..SAMPLES {
             env.reset_with(ResetOptions::new().with_initial_state(vec![0.0]))
-                .unwrap();
-            let step = env.step(FrozenLakeEnv::action(2).unwrap()).unwrap();
-            let position = observation_position(step.observation.as_slice_memory_order().unwrap());
+                .expect("reset with initial state succeeds");
+            let step = env
+                .step(FrozenLakeEnv::action(2).expect("action succeeds"))
+                .expect("step succeeds");
+            let position = observation_position(
+                step.observation
+                    .as_slice_memory_order()
+                    .expect("as_slice_memory_order succeeds"),
+            );
             let count = match position {
                 1 => &mut counts[0],
                 4 => &mut counts[1],
@@ -98,10 +104,16 @@ fn slippery_outcome_frequencies_match_configured_probability_masses() {
 fn deterministic_transitions_match_literal_board_for_every_cell_and_action() {
     for position in 0..16 {
         for action in 0..4 {
-            let mut env = FrozenLakeEnv::new(config(position, 17, 0.0)).unwrap();
-            let reset = env.reset().unwrap();
+            let mut env =
+                FrozenLakeEnv::new(config(position, 17, 0.0)).expect("FrozenLake constructs");
+            let reset = env.reset().expect("reset succeeds");
             assert_eq!(
-                observation_position(reset.observation.as_slice_memory_order().unwrap()),
+                observation_position(
+                    reset
+                        .observation
+                        .as_slice_memory_order()
+                        .expect("as_slice_memory_order succeeds")
+                ),
                 position
             );
 
@@ -111,9 +123,15 @@ fn deterministic_transitions_match_literal_board_for_every_cell_and_action() {
                 let next = oracle_move(position, action);
                 (next, f32::from(BOARD[next] == b'G'), terminal(next))
             };
-            let step = env.step(FrozenLakeEnv::action(action).unwrap()).unwrap();
+            let step = env
+                .step(FrozenLakeEnv::action(action).expect("action succeeds"))
+                .expect("step succeeds");
             assert_eq!(
-                observation_position(step.observation.as_slice_memory_order().unwrap()),
+                observation_position(
+                    step.observation
+                        .as_slice_memory_order()
+                        .expect("as_slice_memory_order succeeds")
+                ),
                 expected_position,
                 "from cell {position}, action {action}"
             );
@@ -125,7 +143,7 @@ fn deterministic_transitions_match_literal_board_for_every_cell_and_action() {
                 step.terminated, expected_terminated,
                 "from cell {position}, action {action}"
             );
-            assert!(!step.truncated);
+            assert!(!step.truncated, "from cell {position}, action {action}");
         }
     }
 }
@@ -136,15 +154,25 @@ fn slippery_steps_stay_within_the_three_independent_outcomes_and_replay_by_seed(
     // maps those moves to cells 1, 4, and 0. This checks the support, not RNG draw parity.
     let mut observed = Vec::new();
     for seed in 0..64 {
-        let mut first = FrozenLakeEnv::new(config(0, seed, 2.0 / 3.0)).unwrap();
-        let mut replay = FrozenLakeEnv::new(config(0, seed, 2.0 / 3.0)).unwrap();
-        first.reset().unwrap();
-        replay.reset().unwrap();
+        let mut first =
+            FrozenLakeEnv::new(config(0, seed, 2.0 / 3.0)).expect("FrozenLake constructs");
+        let mut replay =
+            FrozenLakeEnv::new(config(0, seed, 2.0 / 3.0)).expect("FrozenLake constructs");
+        first.reset().expect("reset succeeds");
+        replay.reset().expect("reset succeeds");
 
-        let first_step = first.step(FrozenLakeEnv::action(2).unwrap()).unwrap();
-        let replay_step = replay.step(FrozenLakeEnv::action(2).unwrap()).unwrap();
-        let position =
-            observation_position(first_step.observation.as_slice_memory_order().unwrap());
+        let first_step = first
+            .step(FrozenLakeEnv::action(2).expect("action succeeds"))
+            .expect("step succeeds");
+        let replay_step = replay
+            .step(FrozenLakeEnv::action(2).expect("action succeeds"))
+            .expect("step succeeds");
+        let position = observation_position(
+            first_step
+                .observation
+                .as_slice_memory_order()
+                .expect("as_slice_memory_order succeeds"),
+        );
         assert!(
             [0, 1, 4].contains(&position),
             "unexpected slippery cell {position}"
@@ -160,8 +188,12 @@ fn slippery_steps_stay_within_the_three_independent_outcomes_and_replay_by_seed(
         // Continue an action sequence and compare the complete seeded replay, including
         // absorbing terminal behavior if either trajectory reaches a hole or the goal.
         for action in [1, 2, 0, 3, 1, 2, 2, 1] {
-            let a = first.step(FrozenLakeEnv::action(action).unwrap()).unwrap();
-            let b = replay.step(FrozenLakeEnv::action(action).unwrap()).unwrap();
+            let a = first
+                .step(FrozenLakeEnv::action(action).expect("action succeeds"))
+                .expect("step succeeds");
+            let b = replay
+                .step(FrozenLakeEnv::action(action).expect("action succeeds"))
+                .expect("step succeeds");
             assert_eq!(a.observation, b.observation, "seed {seed}, action {action}");
             assert_eq!(a.reward, b.reward, "seed {seed}, action {action}");
             assert_eq!(a.terminated, b.terminated, "seed {seed}, action {action}");
@@ -178,8 +210,8 @@ fn slippery_steps_stay_within_the_three_independent_outcomes_and_replay_by_seed(
 
 #[test]
 fn invalid_initial_states_are_rejected_without_changing_live_state() {
-    let mut env = FrozenLakeEnv::new(config(2, 29, 0.0)).unwrap();
-    env.reset().unwrap();
+    let mut env = FrozenLakeEnv::new(config(2, 29, 0.0)).expect("FrozenLake constructs");
+    env.reset().expect("reset succeeds");
     let before = env.state();
 
     for invalid in [vec![1.5], vec![-1.0], vec![16.0], vec![f64::NAN]] {
@@ -198,24 +230,33 @@ fn invalid_initial_states_are_rejected_without_changing_live_state() {
 
 #[test]
 fn invalid_action_does_not_change_state_or_consume_slippery_rng() {
-    let mut env = FrozenLakeEnv::new(config(0, 41, 2.0 / 3.0)).unwrap();
-    let mut control = FrozenLakeEnv::new(config(0, 41, 2.0 / 3.0)).unwrap();
-    env.reset().unwrap();
-    control.reset().unwrap();
+    let mut env = FrozenLakeEnv::new(config(0, 41, 2.0 / 3.0)).expect("FrozenLake constructs");
+    let mut control = FrozenLakeEnv::new(config(0, 41, 2.0 / 3.0)).expect("FrozenLake constructs");
+    env.reset().expect("reset succeeds");
+    control.reset().expect("reset succeeds");
 
     let before = env.state();
-    assert!(env.step(FrozenLakeEnv::action(4).unwrap()).is_err());
+    assert!(
+        env.step(FrozenLakeEnv::action(4).expect("action succeeds"))
+            .is_err()
+    );
     assert_eq!(env.state(), before, "invalid action must preserve state");
     for malformed in [
-        <DiscreteAction as TensorLike<usize>>::from_shape_vec(&[], vec![2]).unwrap(),
-        <DiscreteAction as TensorLike<usize>>::from_shape_vec(&[1, 1], vec![2]).unwrap(),
+        <DiscreteAction as TensorLike<usize>>::from_shape_vec(&[], vec![2])
+            .expect("from_shape_vec succeeds"),
+        <DiscreteAction as TensorLike<usize>>::from_shape_vec(&[1, 1], vec![2])
+            .expect("from_shape_vec succeeds"),
     ] {
         assert!(env.step(malformed).is_err(), "wrong-rank action must fail");
         assert_eq!(env.state(), before, "rejected action must preserve state");
     }
 
-    let actual = env.step(FrozenLakeEnv::action(2).unwrap()).unwrap();
-    let expected = control.step(FrozenLakeEnv::action(2).unwrap()).unwrap();
+    let actual = env
+        .step(FrozenLakeEnv::action(2).expect("action succeeds"))
+        .expect("step succeeds");
+    let expected = control
+        .step(FrozenLakeEnv::action(2).expect("action succeeds"))
+        .expect("step succeeds");
     assert_eq!(actual.observation, expected.observation);
     assert_eq!(actual.reward, expected.reward);
     assert_eq!(actual.terminated, expected.terminated);

@@ -24,18 +24,21 @@
 use cubecl::prelude::*;
 #[cfg(test)]
 use cubecl::server::Handle;
-use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
+use gymnasium_core::{
+    CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
+};
 
 use super::flappy_params as param_layout;
 use super::flappy_params::{FLAPPY_PARAM_COUNT, FlappyParams};
+use super::resident;
 
 /// Flappy's per-lane scene, drawn from the resident state rather than from the rendered pixels.
 ///
 /// The pixel lease is a 16x16 raster; a scene is resolution-independent, so a terminal tile
 /// renders crisply at any size. Both views exist because they answer different questions: the
 /// raster is what a conv policy sees, the scene is what a person reads.
-impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentFlappy<R> {
-    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+impl<R: CubeClBackend> resident::ResidentSceneEnv for ResidentFlappy<R> {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "Flappy scene state")?;
         #[allow(
             unknown_lints,
@@ -61,7 +64,7 @@ use super::resident::family::{
 };
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv, autoreset_flag_index,
-    hash_draw, launch_dims,
+    hash_draw,
 };
 
 // ---- World layout (16×16 frame == coordinate system; y grows downward). -----------------------
@@ -295,6 +298,7 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use = "retain the resident environment for subsequent operations"]
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident Flappy configuration: {error}"))
@@ -345,7 +349,8 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
         family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
-    /// device selector used by this environment.
+    /// Device selector used by this environment.
+    #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
@@ -436,7 +441,8 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
-    pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
+    #[must_use]
+    pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
     }
 
@@ -549,7 +555,7 @@ fn launch_render<R: CubeClBackend>(
         * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_C
         * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_H
         * <ResidentFlappy<R> as ResidentPixelEnv<R>>::RENDER_W;
-    let (cubes, dim) = launch_dims(client, pixels as u32, RESIDENT_CUBE_BLOCK);
+    let (cubes, dim) = resident::launch_dims(client, pixels as u32, RESIDENT_CUBE_BLOCK);
     render_flappy::launch(client, cubes, dim, state, params, out);
 }
 
@@ -768,17 +774,19 @@ mod tests {
 
         let respawn_gaps = |env: &mut TestEnv, count: usize| -> Vec<f32> {
             env.core.engineer_mid_episode(&[episode, 0u32]);
-            (0..count)
-                .map(|_| {
-                    // Packed `[N, OBS_DIM]` lane-major state (N=1): bird_y=8 (rest), bird_vy=0,
-                    // pipe_x=0.5 (one step from a respawn), gap_y=8 (overwritten by the draw).
-                    env.core.state =
-                        client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 0.5f32, 8.0f32]));
-                    env.launch_step(&[0u32])
-                        .expect("valid Flappy host action row");
-                    f32::from_bytes(&client.read_one_unchecked(env.core.state.clone())).to_vec()[3]
-                })
-                .collect()
+            let mut gaps = Vec::with_capacity(count);
+            for _ in 0..count {
+                // Packed `[N, OBS_DIM]` lane-major state (N=1): bird_y=8 (rest), bird_vy=0,
+                // pipe_x=0.5 (one step from a respawn), gap_y=8 (overwritten by the draw).
+                env.core.state =
+                    client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 0.5f32, 8.0f32]));
+                env.launch_step(&[0u32])
+                    .expect("valid Flappy host action row");
+                gaps.push(
+                    f32::from_bytes(&client.read_one_unchecked(env.core.state.clone())).to_vec()[3],
+                );
+            }
+            gaps
         };
 
         let mut env = TestEnv::new(1, seed as u64);
@@ -846,8 +854,8 @@ mod tests {
                     .with_params(params)
                     .with_initial_state(state),
             )
-            .unwrap();
-            let reset = env.reset().unwrap();
+            .expect("valid Flappy twin test state");
+            let reset = env.reset().expect("Flappy twin test reset succeeds");
             (env, reset.observation)
         };
 
@@ -869,23 +877,39 @@ mod tests {
             terminated: None,
         };
         for (index, &action) in actions.iter().enumerate() {
-            let before = host.state().unwrap();
+            let before = host
+                .state()
+                .expect("Flappy host state exists before the parity step");
             let step = device
                 .launch_step(&[action])
-                .expect("valid Flappy action row");
+                .expect("Flappy resident test step accepts one action");
             let terminated = u32::from_bytes(
-                &client.read_one_unchecked(step.terminated_buffer().unwrap().into_handle()),
+                &client.read_one_unchecked(
+                    step.terminated_buffer()
+                        .expect("Flappy step exposes its termination buffer")
+                        .into_handle(),
+                ),
             )[0];
             let device_state =
                 f32::from_bytes(&client.read_one_unchecked(device.core.state.clone())).to_vec();
-            let device_pixels =
-                f32::from_bytes(&client.read_one_unchecked(device.render_packed_handle().unwrap()))
-                    .to_vec();
+            let device_pixels = f32::from_bytes(
+                &client.read_one_unchecked(
+                    device
+                        .render_packed_handle()
+                        .expect("Flappy resident exposes its packed render buffer"),
+                ),
+            )
+            .to_vec();
 
             let out = host
-                .step(FlappyEnv::action(action as usize).unwrap())
-                .unwrap();
-            let state = host.state().unwrap();
+                .step(
+                    FlappyEnv::action(action as usize)
+                        .expect("Flappy parity action is within the discrete action space"),
+                )
+                .expect("Flappy host parity step succeeds");
+            let state = host
+                .state()
+                .expect("Flappy host state exists after the parity step");
             assert_eq!(
                 terminated == 1,
                 out.terminated,
@@ -927,7 +951,9 @@ mod tests {
             };
             assert_eq!(
                 device_pixels,
-                host_observation.as_slice().unwrap(),
+                host_observation
+                    .as_slice()
+                    .expect("Flappy host observation is contiguous"),
                 "pixels after step {index}"
             );
             if out.terminated {

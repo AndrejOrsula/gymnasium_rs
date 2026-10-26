@@ -1,11 +1,12 @@
-use std::{f64::consts::PI, time::Duration};
+use std::f64::consts::PI;
+use std::time::Duration;
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
     ResetOptions, ResetReturn, Scene, StepReturn,
-    space::{BoxSpace, DiscreteSpace},
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
 use super::acrobot_params::AcrobotParams;
 use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
@@ -17,7 +18,9 @@ use super::{
     validate_state_field, write_f64_observation,
 };
 
+/// Canonical registry ID for the Rust Acrobot environment.
 pub const ACROBOT_ID: &str = "rs/classic_control/acrobot";
+/// Episode limit applied by the registry wrapper; bare `step` does not truncate.
 pub const ACROBOT_MAX_EPISODE_STEPS: u64 = 500;
 
 // Physics lives in `acrobot_params`, the single owner of every Acrobot constant.
@@ -99,10 +102,14 @@ impl ClassicState for AcrobotState {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Construction and reset settings for [`AcrobotEnv`].
+#[derive(Clone, Debug, Default)]
 pub struct AcrobotConfig {
+    /// Seed for the environment's reproducible reset stream.
     pub seed: Option<u64>,
+    /// Output mode used by [`Env::render`].
     pub render_mode: RenderMode,
+    /// Optional state used on construction and ordinary reset.
     pub initial_state: Option<AcrobotState>,
     /// Physics, reset distribution, and declared bounds, owned by [`AcrobotParams`].
     pub params: AcrobotParams,
@@ -117,19 +124,9 @@ impl AcrobotConfig {
     }
 }
 
-impl Default for AcrobotConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: AcrobotParams::default(),
-        }
-    }
-}
-
 impl_classic_config!(AcrobotConfig, AcrobotState, AcrobotParams);
 
+/// Scalar Rust Acrobot environment with a four-value state and six-value observation.
 #[derive(Debug)]
 pub struct AcrobotEnv {
     cfg: AcrobotConfig,
@@ -140,6 +137,7 @@ pub struct AcrobotEnv {
 }
 
 impl AcrobotEnv {
+    /// Copy of the current state, or `None` before the first successful reset.
     #[must_use]
     pub const fn state(&self) -> Option<AcrobotState> {
         self.state
@@ -345,6 +343,8 @@ impl_classic_parameterized! {
 }
 
 fn sample_initial_state(params: &AcrobotParams, rng: &mut StdRng) -> AcrobotState {
+    use rand::RngExt;
+
     let bound = params.reset_bound;
     // A singleton distribution needs no draw and rand rejects an empty range.
     if bound == 0.0 {

@@ -12,26 +12,28 @@
 
 use std::time::Duration;
 
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamMutability,
-    ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, Scene,
-    StepReturn, space::BoxSpace,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
+    ParamMutability, ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode, RenderOutput,
+    ResetOptions, ResetReturn, Scene, StepReturn,
 };
-use rand::{RngExt, rngs::StdRng};
-use rapier2d_f64::{
-    math::Vector,
-    prelude::{ColliderBuilder, RevoluteJointBuilder, RigidBodyBuilder, RigidBodyHandle},
+use rand::rngs::StdRng;
+use rapier2d_f64::math::Vector;
+use rapier2d_f64::prelude::{
+    ColliderBuilder, RevoluteJointBuilder, RigidBodyBuilder, RigidBodyHandle,
 };
 
-use crate::classic_control::contract::{ClassicState, reset_info, validate_write};
-use crate::classic_control::{
-    ContinuousAction, Observation, finish_spec, impl_classic_config, observation, render_frame,
-    seeded_rng,
-};
+use crate::classic_control;
+use crate::classic_control::contract::{self, ClassicState};
+use crate::classic_control::{ContinuousAction, Observation, RenderSize, impl_classic_config};
 
 use super::world::PhysicsWorld;
 
+/// Registration ID for the native Rapier Reacher environment.
 pub const REACHER_ID: &str = "rs/physics/reacher";
+/// Catalog episode limit, in environment steps.
 pub const REACHER_MAX_EPISODE_STEPS: u64 = 200;
 
 const DT: f64 = 1.0 / 60.0;
@@ -47,13 +49,17 @@ const EFFORT_WEIGHT: f64 = 0.01;
 
 /// Task-specific goal, torque and damping controls. Timestep and link geometry
 /// are static because changing them would require rebuilding the solver world.
+/// Schema defaults are 0.25 m for `goal_radius`, 2 N·m for `max_torque`, and
+/// 0.08 for `joint_damping`. Accepted ranges are `[0.05, 0.75]` m,
+/// `[0.1, 10]` N·m, and `[0, 10]`, respectively. All three parameters are
+/// dynamically mutable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReacherParams {
-    /// Radius of the disk from which reset targets are drawn, in link-length units.
+    /// Radius of the uniform-area reset target disk in meters; default 0.25, range `[0.05, 0.75]`.
     pub goal_radius: f64,
-    /// Maximum absolute torque applied by either joint, in N·m.
+    /// Maximum absolute torque applied by either joint, in N·m; default 2, range `[0.1, 10]`.
     pub max_torque: f64,
-    /// Rapier angular damping applied to both links.
+    /// Rapier angular damping applied to both links; default 0.08, range `[0, 10]`.
     pub joint_damping: f64,
 }
 
@@ -67,39 +73,24 @@ impl Default for ReacherParams {
     }
 }
 
-const PARAM_FIELDS: &[gymnasium_core::ParamField] = &[
-    gymnasium_core::ParamField::new(
-        "goal_radius",
-        gymnasium_core::ParamKind::F64,
-        0.25,
-        (0.05, MAX_GOAL_RADIUS),
-    )
-    .with_mutability(ParamMutability::Dynamic)
-    .with_default_range(0.05, 0.5)
-    .with_doc("radius of the uniform-area target reset disk"),
-    gymnasium_core::ParamField::new(
-        "max_torque",
-        gymnasium_core::ParamKind::F64,
-        2.0,
-        (0.1, 10.0),
-    )
-    .with_mutability(ParamMutability::Dynamic)
-    .with_default_range(0.5, 5.0)
-    .with_doc("maximum torque applied by either revolute joint"),
-    gymnasium_core::ParamField::new(
-        "joint_damping",
-        gymnasium_core::ParamKind::F64,
-        0.08,
-        (0.0, 10.0),
-    )
-    .with_mutability(ParamMutability::Dynamic)
-    .with_default_range(0.0, 1.0)
-    .with_doc("angular damping applied to both links"),
+const PARAM_FIELDS: &[ParamField] = &[
+    ParamField::new("goal_radius", ParamKind::F64, 0.25, (0.05, MAX_GOAL_RADIUS))
+        .with_mutability(ParamMutability::Dynamic)
+        .with_default_range(0.05, 0.5)
+        .with_doc("radius of the uniform-area target reset disk"),
+    ParamField::new("max_torque", ParamKind::F64, 2.0, (0.1, 10.0))
+        .with_mutability(ParamMutability::Dynamic)
+        .with_default_range(0.5, 5.0)
+        .with_doc("maximum torque applied by either revolute joint"),
+    ParamField::new("joint_damping", ParamKind::F64, 0.08, (0.0, 10.0))
+        .with_mutability(ParamMutability::Dynamic)
+        .with_default_range(0.0, 1.0)
+        .with_doc("angular damping applied to both links"),
 ];
 
 impl EnvParams for ReacherParams {
-    fn schema() -> gymnasium_core::ParamSchema {
-        gymnasium_core::ParamSchema::new(PARAM_FIELDS)
+    fn schema() -> ParamSchema {
+        ParamSchema::new(PARAM_FIELDS)
     }
 
     fn defaults() -> Self {
@@ -141,21 +132,24 @@ impl EnvParams for ReacherParams {
     }
 }
 
-/// Joint angles/rates and target position. The solver's full body state is
-/// reported separately in the observation.
+/// Reset state: joint angles/rates and target position. The solver's full body state is reported
+/// separately in the observation. Angles must be finite and in `[-π, π]`; initial angular
+/// velocities must be finite and in `[-10, 10]` rad/s. Target coordinates are meters and must
+/// lie within the configured `goal_radius` disk. These bounds are checked during construction
+/// and reset preflight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReacherState {
     /// Shoulder angle, radians in `[-π, π]`.
     pub shoulder_angle: f64,
     /// Elbow angle relative to link 1, radians in `[-π, π]`.
     pub elbow_angle: f64,
-    /// Shoulder angular velocity, radians/second.
+    /// Shoulder angular velocity in radians/second; reset values are in `[-10, 10]`.
     pub shoulder_velocity: f64,
-    /// Elbow angular velocity relative to link 1, radians/second.
+    /// Elbow angular velocity relative to link 1, in radians/second; reset values are in `[-10, 10]`.
     pub elbow_velocity: f64,
-    /// Target x coordinate.
+    /// Target x coordinate in meters; the target must lie within `goal_radius` of the origin.
     pub target_x: f64,
-    /// Target y coordinate.
+    /// Target y coordinate in meters; the target must lie within `goal_radius` of the origin.
     pub target_y: f64,
 }
 
@@ -282,23 +276,20 @@ impl ReacherState {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Construction options for Reacher. `new` validates `params` and any `initial_state`; reset
+/// preflight checks option overrides without changing the environment. A reset option seed
+/// overrides this construction seed for that reset.
+#[derive(Clone, Debug, Default)]
 pub struct ReacherConfig {
+    /// Optional seed for the environment's reset generator; a seed supplied to `reset_with`
+    /// takes precedence for that reset.
     pub seed: Option<u64>,
+    /// Requested render output.
     pub render_mode: RenderMode,
+    /// Optional pinned reset state; `new` validates it against `params`.
     pub initial_state: Option<ReacherState>,
+    /// Reacher parameters; validated during construction and reset preflight.
     pub params: ReacherParams,
-}
-
-impl Default for ReacherConfig {
-    fn default() -> Self {
-        Self {
-            seed: None,
-            render_mode: RenderMode::None,
-            initial_state: None,
-            params: ReacherParams::default(),
-        }
-    }
 }
 
 impl ReacherConfig {
@@ -323,6 +314,10 @@ struct ReacherEpisode {
     bodies: ReacherBodies,
 }
 
+/// Controls a two-link arm to bring its fingertip to a target.
+///
+/// Reward is the negative fingertip-to-target distance with a small penalty for
+/// applied action effort.
 #[derive(Debug)]
 pub struct ReacherEnv {
     cfg: ReacherConfig,
@@ -355,7 +350,7 @@ impl ReacherEnv {
     /// checked here; [`Env::step`] rejects non-finite components and clips finite
     /// ones to the action bounds.
     pub fn action(shoulder: f32, elbow: f32) -> GymnasiumResult<ContinuousAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![shoulder, elbow])
+        TensorLike::from_shape_vec(&[2], vec![shoulder, elbow])
     }
 
     /// Builds the registration [`EnvSpec`] for this environment.
@@ -370,7 +365,7 @@ impl ReacherEnv {
             .with_max_episode_steps(REACHER_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(DT))?
             .with_reward_range(Some(-2.0), Some(0.0))
-            .map(finish_spec)
+            .map(classic_control::finish_spec)
     }
 
     /// Build a scene from the documented 14-value observation. `params`, when
@@ -403,6 +398,8 @@ impl ReacherEnv {
     }
 
     fn sample_state(params: &ReacherParams, rng: &mut StdRng) -> ReacherState {
+        use rand::RngExt;
+
         let angle1 = rng.random_range(-std::f64::consts::PI..std::f64::consts::PI);
         let angle2 = rng.random_range(-std::f64::consts::PI..std::f64::consts::PI);
         let radial = params.goal_radius * rng.random::<f64>().sqrt();
@@ -515,7 +512,7 @@ impl ReacherEnv {
     ) -> GymnasiumResult<Observation> {
         let body1 = &bodies.world.bodies[bodies.link1];
         let body2 = &bodies.world.bodies[bodies.link2];
-        observation([
+        classic_control::observation([
             body1.translation().x,
             body1.translation().y,
             body1.rotation().angle(),
@@ -553,7 +550,7 @@ impl ReacherEnv {
         seed: Option<u64>,
         tag: Option<&str>,
     ) -> GymnasiumResult<ResetReturn<Self>> {
-        let mut seeded_candidate = seed.map(|seed| seeded_rng(Some(seed)));
+        let mut seeded_candidate = seed.map(|seed| classic_control::seeded_rng(Some(seed)));
         let state = requested.unwrap_or_else(|| match seeded_candidate.as_mut() {
             Some(rng) => Self::sample_state(&params, rng),
             None => Self::sample_state(&params, &mut self.rng),
@@ -566,7 +563,7 @@ impl ReacherEnv {
         }
         self.cfg.params = params;
         self.episode = Some(ReacherEpisode { state, bodies });
-        let info = reset_info(&params, tag);
+        let info = contract::reset_info(&params, tag);
         Ok(ResetReturn { observation, info })
     }
 
@@ -624,7 +621,7 @@ impl Env for ReacherEnv {
             (-MAX_GOAL_RADIUS as f32, MAX_GOAL_RADIUS as f32),
         ]);
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: classic_control::seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0)?,
             observation_space: BoxSpace::new_independent_bounds(vec![14], bounds)?,
@@ -711,10 +708,10 @@ impl Env for ReacherEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        classic_control::render_frame(
             &self.cfg.render_mode,
             "Reacher",
-            crate::classic_control::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 500,
                 height: 500,
             },
@@ -742,7 +739,7 @@ impl ParameterizedEnv for ReacherEnv {
     }
 
     fn validate_params(&self, params: &Self::Params) -> GymnasiumResult<()> {
-        validate_write(self.params(), params)?;
+        contract::validate_write(self.params(), params)?;
         if let Some(state) = self.cfg.initial_state {
             state.validate(params)?;
         }
@@ -827,7 +824,7 @@ fn draw_scene(values: &[f32], _params: &ReacherParams) -> Scene {
     let point = |x: f32, y: f32| (x * scale, y * scale);
     let half_width = 0.5 * LINK_WIDTH as f32 * scale;
     let mut primitives = Vec::with_capacity(7);
-    primitives.push(gymnasium_core::Primitive::Circle {
+    primitives.push(Primitive::Circle {
         x: 0.0,
         y: 0.0,
         radius: half_width,
@@ -845,7 +842,7 @@ fn draw_scene(values: &[f32], _params: &ReacherParams) -> Scene {
             values[offset] + half * angle.cos(),
             values[offset + 1] + half * angle.sin(),
         );
-        primitives.push(gymnasium_core::Primitive::Line {
+        primitives.push(Primitive::Line {
             x1,
             y1,
             x2,
@@ -853,7 +850,7 @@ fn draw_scene(values: &[f32], _params: &ReacherParams) -> Scene {
             width: LINK_WIDTH as f32 * scale,
             color,
         });
-        primitives.push(gymnasium_core::Primitive::Circle {
+        primitives.push(Primitive::Circle {
             x,
             y,
             radius: half_width,
@@ -864,13 +861,13 @@ fn draw_scene(values: &[f32], _params: &ReacherParams) -> Scene {
     let tip_x = values[6] + 0.5 * LINK_LENGTH as f32 * values[8].cos();
     let tip_y = values[7] + 0.5 * LINK_LENGTH as f32 * values[8].sin();
     let (tip_x, tip_y) = point(tip_x, tip_y);
-    primitives.push(gymnasium_core::Primitive::Circle {
+    primitives.push(Primitive::Circle {
         x: tx,
         y: ty,
         radius: 0.06 * scale,
         color: [60, 190, 80, 255],
     });
-    primitives.push(gymnasium_core::Primitive::Circle {
+    primitives.push(Primitive::Circle {
         x: tip_x,
         y: tip_y,
         radius: half_width,
@@ -983,8 +980,20 @@ mod tests {
             .step(ReacherEnv::action(0.5, 0.0).unwrap())
             .unwrap();
         elbow.step(ReacherEnv::action(0.0, 0.5).unwrap()).unwrap();
-        assert!(shoulder.state().unwrap().shoulder_velocity > 0.0);
-        assert!(elbow.state().unwrap().elbow_velocity > 0.0);
+        assert!(
+            shoulder
+                .state()
+                .expect("Reacher state should be available after reset and step")
+                .shoulder_velocity
+                > 0.0
+        );
+        assert!(
+            elbow
+                .state()
+                .expect("Reacher state should be available after reset and step")
+                .elbow_velocity
+                > 0.0
+        );
     }
 
     #[test]
@@ -1050,7 +1059,7 @@ mod tests {
     #[test]
     fn seeded_reset_geometry_matches_portable_libm_bits() {
         let params = ReacherParams::default();
-        let state = ReacherEnv::sample_state(&params, &mut seeded_rng(Some(2)));
+        let state = ReacherEnv::sample_state(&params, &mut classic_control::seeded_rng(Some(2)));
         let bodies = ReacherEnv::build_bodies(state, &params);
         let link1 = &bodies.world.bodies[bodies.link1];
         let link2 = &bodies.world.bodies[bodies.link2];

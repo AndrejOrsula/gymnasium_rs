@@ -1,3 +1,4 @@
+use crate::env::StepReturn;
 use crate::{Env, GymnasiumError, Result, Wrapper};
 
 /// Wrapper that always truncates the episode after a fixed number of [`Env::step`] calls.
@@ -79,11 +80,7 @@ impl<E: Env> Wrapper<E> for TimeLimit {
         Ok(())
     }
 
-    fn wrap_step_return(
-        &self,
-        _env: &E,
-        step_return: &mut crate::env::StepReturn<E>,
-    ) -> Result<()> {
+    fn wrap_step_return(&self, _env: &E, step_return: &mut StepReturn<E>) -> Result<()> {
         self.validate_budget()?;
         if self.current_step >= self.max_steps {
             step_return.truncated = true;
@@ -105,7 +102,8 @@ impl<E: Env> Wrapper<E> for TimeLimit {
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
-    use crate::{EnvConfig, Info, ResetReturn, StepReturn, space::BoxSpace};
+    use crate::space::BoxSpace;
+    use crate::{EnvConfig, Info, ResetReturn};
 
     type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
 
@@ -118,7 +116,12 @@ mod tests {
     #[test]
     fn max_steps_reports_the_configured_budget() {
         assert_eq!(TimeLimit::new(500).max_steps(), 500);
-        assert_eq!(TimeLimit::try_new(1).unwrap().max_steps(), 1);
+        assert_eq!(
+            TimeLimit::try_new(1)
+                .expect("positive time limit should construct")
+                .max_steps(),
+            1
+        );
     }
 
     impl Env for ProbeEnv {
@@ -160,22 +163,36 @@ mod tests {
 
     #[test]
     fn exhausted_time_limit_keeps_truncating_until_reset() {
-        let mut env = ProbeEnv::new(Config).unwrap();
+        let mut env = ProbeEnv::new(Config).expect("probe environment should construct");
         let mut wrapper = TimeLimit {
             max_steps: u64::MAX,
             current_step: u64::MAX - 1,
         };
         for _ in 0..3 {
-            let mut step = env.step(Tensor::zeros(ndarray::IxDyn(&[1]))).unwrap();
-            wrapper.post_step(&env).unwrap();
-            wrapper.wrap_step_return(&env, &mut step).unwrap();
+            let mut step = env
+                .step(Tensor::zeros(ndarray::IxDyn(&[1])))
+                .expect("probe step should succeed");
+            wrapper
+                .post_step(&env)
+                .expect("time limit should update after probe step");
+            wrapper
+                .wrap_step_return(&env, &mut step)
+                .expect("time limit should wrap probe step");
             assert!(step.truncated);
             assert!(!step.terminated);
         }
-        wrapper.post_reset(&env).unwrap();
-        let mut step = env.step(Tensor::zeros(ndarray::IxDyn(&[1]))).unwrap();
-        wrapper.post_step(&env).unwrap();
-        wrapper.wrap_step_return(&env, &mut step).unwrap();
+        wrapper
+            .post_reset(&env)
+            .expect("time limit should reset after probe reset");
+        let mut step = env
+            .step(Tensor::zeros(ndarray::IxDyn(&[1])))
+            .expect("probe step should succeed");
+        wrapper
+            .post_step(&env)
+            .expect("time limit should update after probe step");
+        wrapper
+            .wrap_step_return(&env, &mut step)
+            .expect("time limit should wrap probe step");
         assert!(!step.truncated);
         assert_eq!(wrapper.current_step, 1);
     }

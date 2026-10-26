@@ -11,10 +11,7 @@ use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumError, G
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::host::{read_device_values, read_device_values_async};
-use super::runtime::{
-    catch_provider_panic, kernel_array, launch_dims, stream_client, validate_buffer_bytes,
-};
+use super::{host, runtime};
 
 #[cfg(test)]
 use core::cell::Cell;
@@ -22,6 +19,23 @@ use core::cell::Cell;
 #[cfg(test)]
 thread_local! {
     static VALIDATION_PROVIDER_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Upload a host action row (`[N]` discrete `u32` or `[N, ACT_DIM]` continuous `f32`) as a
+/// typed device lease of `shape` and `dtype` on `device`.
+pub(super) fn upload_action_lease<R: CubeClBackend, E: CubeElement>(
+    actions: &[E],
+    shape: Vec<usize>,
+    dtype: DeviceDType,
+    device: &R::Device,
+) -> GymnasiumResult<CubeClBuffer<R>> {
+    let handle = runtime::catch_provider_panic("resident host action upload", || {
+        let client = runtime::runtime_client::<R>(device);
+        Ok(client.create_from_slice(E::as_bytes(actions)))
+    })?;
+    // SAFETY: the handle was just allocated from the runtime client for `device`, which is the
+    // selector recorded on the lease.
+    unsafe { resident_lease(handle, shape, dtype, device) }
 }
 
 /// Mint a typed lease over a handle a resident producer just allocated.
@@ -82,20 +96,28 @@ impl ActionValidationSpec {
                     ));
                 }
                 let elements = checked_action_elements(&[num_envs], "discrete action")?;
-                validate_buffer_bytes(elements, size_of::<u32>(), "action validation scratch")?;
+                runtime::validate_buffer_bytes(
+                    elements,
+                    size_of::<u32>(),
+                    "action validation scratch",
+                )?;
                 Ok(elements)
             }
             Self::Continuous { low, high } => {
                 validate_continuous_bounds(low, high)?;
                 let elements =
                     checked_action_elements(&[num_envs, low.len()], "continuous action")?;
-                validate_buffer_bytes(elements, size_of::<u32>(), "action validation scratch")?;
-                validate_buffer_bytes(
+                runtime::validate_buffer_bytes(
+                    elements,
+                    size_of::<u32>(),
+                    "action validation scratch",
+                )?;
+                runtime::validate_buffer_bytes(
                     low.len(),
                     size_of::<f32>(),
                     "continuous action lower bounds",
                 )?;
-                validate_buffer_bytes(
+                runtime::validate_buffer_bytes(
                     high.len(),
                     size_of::<f32>(),
                     "continuous action upper bounds",
@@ -191,9 +213,10 @@ impl ActionValidationCache {
 
     /// The client every validation launch and read uses, on the owning environment's stream.
     fn client<R: CubeClBackend>(&self, device: &R::Device) -> GymnasiumResult<Client> {
-        self.provider_result(catch_provider_panic("action validation client", || {
-            Ok(stream_client::<R>(device, self.stream))
-        }))
+        self.provider_result(runtime::catch_provider_panic(
+            "action validation client",
+            || Ok(runtime::stream_client::<R>(device, self.stream)),
+        ))
     }
 
     fn provider_result<T>(&self, result: GymnasiumResult<T>) -> GymnasiumResult<T> {
@@ -210,7 +233,7 @@ impl ActionValidationCache {
 
     #[cfg(test)]
     fn read_failure_hook(&self) -> GymnasiumResult<()> {
-        self.provider_result(catch_provider_panic(
+        self.provider_result(runtime::catch_provider_panic(
             "action validation read",
             || match self.failure.take() {
                 Some(true) => panic!("resident validation provider failure injection"),
@@ -560,19 +583,19 @@ fn launch_discrete_validation(
     elements: usize,
     n_actions: u32,
 ) -> GymnasiumResult<Handle> {
-    catch_provider_panic("discrete action validation", || {
+    runtime::catch_provider_panic("discrete action validation", || {
         let snapshot_handle = snapshot_empty(client, elements);
-        let (cubes, dim) = launch_dims(client, elements as u32, 64);
+        let (cubes, dim) = runtime::launch_dims(client, elements as u32, 64);
         // `discrete_validation_inputs` checked the action lease's shape against `elements`, which
         // also equals the cache's invalid-flag scratch length; the snapshot was just allocated for
-        // `elements` `u32` values on this client. `kernel_array` re-checks each extent.
+        // `elements` `u32` values on this client. `runtime::kernel_array` re-checks each extent.
         validate_u32_action_values::launch(
             client,
             cubes,
             dim,
-            kernel_array::<u32>(action_handle, elements),
-            kernel_array::<u32>(invalid_handle.clone(), elements),
-            kernel_array::<u32>(snapshot_handle.clone(), elements),
+            runtime::kernel_array::<u32>(action_handle, elements),
+            runtime::kernel_array::<u32>(invalid_handle.clone(), elements),
+            runtime::kernel_array::<u32>(snapshot_handle.clone(), elements),
             n_actions,
         );
         Ok(snapshot_handle)
@@ -606,7 +629,7 @@ pub(crate) fn validate_device_discrete_action_buffer<R: CubeClBackend>(
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
-    let invalid = cache.provider_result(read_device_values::<R, u32>(
+    let invalid = cache.provider_result(host::read_device_values::<R, u32>(
         &client,
         invalid_handle,
         elements,
@@ -641,7 +664,7 @@ pub(crate) async fn validate_device_discrete_action_buffer_async<R: CubeClBacken
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
-    let invalid = read_device_values_async::<R, u32>(
+    let invalid = host::read_device_values_async::<R, u32>(
         &client,
         invalid_handle,
         elements,
@@ -718,23 +741,23 @@ fn launch_continuous_validation(
     elements: usize,
     low_len: usize,
 ) -> GymnasiumResult<Handle> {
-    catch_provider_panic("continuous action validation", || {
+    runtime::catch_provider_panic("continuous action validation", || {
         let snapshot_handle = snapshot_empty(client, elements);
-        let (cubes, dim) = launch_dims(client, elements as u32, 64);
+        let (cubes, dim) = runtime::launch_dims(client, elements as u32, 64);
         // `continuous_validation_inputs` checked the action lease's shape against `elements`,
         // which also equals the cache's invalid-flag scratch length; the bound handles were
         // uploaded from the cache's `low`/`high` slices, whose shared length is `low_len`; and the
-        // snapshot was just allocated for `elements` `u32` values on this client. `kernel_array`
+        // snapshot was just allocated for `elements` `u32` values on this client. `runtime::kernel_array`
         // re-checks each extent.
         validate_f32_action_values::launch(
             client,
             cubes,
             dim,
-            kernel_array::<f32>(action_handle, elements),
-            kernel_array::<f32>(low_handle, low_len),
-            kernel_array::<f32>(high_handle, low_len),
-            kernel_array::<u32>(invalid_handle.clone(), elements),
-            kernel_array::<u32>(snapshot_handle.clone(), elements),
+            runtime::kernel_array::<f32>(action_handle, elements),
+            runtime::kernel_array::<f32>(low_handle, low_len),
+            runtime::kernel_array::<f32>(high_handle, low_len),
+            runtime::kernel_array::<u32>(invalid_handle.clone(), elements),
+            runtime::kernel_array::<u32>(snapshot_handle.clone(), elements),
         );
         Ok(snapshot_handle)
     })
@@ -778,7 +801,7 @@ pub(crate) fn validate_device_continuous_action_buffer<R: CubeClBackend>(
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
-    let invalid = cache.provider_result(read_device_values::<R, u32>(
+    let invalid = cache.provider_result(host::read_device_values::<R, u32>(
         &client,
         invalid_handle,
         elements,
@@ -815,7 +838,7 @@ pub(crate) async fn validate_device_continuous_action_buffer_async<R: CubeClBack
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
-    let invalid = read_device_values_async::<R, u32>(
+    let invalid = host::read_device_values_async::<R, u32>(
         &client,
         invalid_handle,
         elements,

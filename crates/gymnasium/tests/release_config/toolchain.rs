@@ -18,9 +18,12 @@ fn assert_workflow_runs_on_default_branch(name: &str, workflow: &str) {
 #[test]
 fn docker_defaults_follow_workspace_release_policy() {
     let root = workspace_root();
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
-    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    let cargo_toml =
+        std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
+    let dockerfile =
+        std::fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
 
     let rust_version = quoted_value(&cargo_toml, "rust-version");
     let ci_msrv = quoted_value(&workflow, "MSRV");
@@ -51,15 +54,18 @@ fn docker_defaults_follow_workspace_release_policy() {
 #[test]
 fn github_action_pins_track_current_release_gate_lines() {
     let root = workspace_root();
-    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
-    let python_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
+    let python_workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
     let pre_commit_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml")).unwrap();
-    let docker_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+        std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml"))
+            .expect(".github/workflows/pre-commit.yml should be readable");
+    let docker_workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml"))
+        .expect(".github/workflows/docker.yml should be readable");
     let dependabot_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/dependabot.yml")).unwrap();
+        std::fs::read_to_string(root.join(".github/workflows/dependabot.yml"))
+            .expect(".github/workflows/dependabot.yml should be readable");
 
     let setup_python_pins = [&rust_workflow, &python_workflow, &pre_commit_workflow]
         .into_iter()
@@ -132,9 +138,12 @@ fn github_action_pins_track_current_release_gate_lines() {
 #[test]
 fn remote_ci_tooling_matches_current_dependency_floor() {
     let root = workspace_root();
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
-    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    let cargo_toml =
+        std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
+    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
+    let dockerfile =
+        std::fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
     let deny_toml =
         std::fs::read_to_string(root.join("deny.toml")).expect("deny.toml should exist");
     let pyproject =
@@ -269,8 +278,8 @@ fn deny_graph_targets_cover_documented_release_wheels() {
     let root = workspace_root();
     let deny_toml =
         std::fs::read_to_string(root.join("deny.toml")).expect("deny.toml should exist");
-    let python_workflow =
-        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let python_workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect(".github/workflows/python.yml should be readable");
     let graph = deny_toml
         .split_once("[graph]\n")
         .expect("deny.toml should define graph targets")
@@ -318,7 +327,8 @@ fn deny_graph_targets_cover_documented_release_wheels() {
 #[test]
 fn python_bridge_dependencies_track_current_pair() {
     let root = workspace_root();
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let cargo_toml =
+        std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
 
     assert!(
         cargo_toml.contains("pyo3 = { version = \"0.30.1\""),
@@ -333,7 +343,8 @@ fn python_bridge_dependencies_track_current_pair() {
 #[test]
 fn arrow_dependencies_track_current_release_line() {
     let root = workspace_root();
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let cargo_toml =
+        std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
 
     for package in ["arrow-array", "arrow-ipc", "arrow-schema"] {
         let expected = format!("{package} = {{ version = \"60.0.0\"");

@@ -5,23 +5,18 @@
 //! rules ([`apply_vector_worker_update`]) that reject mismatched reset
 //! semantics without mutating worker state.
 
-use std::{num::NonZeroU32, time::Duration};
+use std::num::NonZeroU32;
+use std::time::Duration;
 
-use gymnasium::{
-    VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind,
-    split_batched_tensor,
-};
-use gymnasium_tui::{
-    EpisodeProgress, TileStatus, TileVisual,
-    rendering::{Buffer, Rect},
-    runner::{RunnerMode, RunnerState, TerminalApp},
-};
-use rand::{SeedableRng, rngs::StdRng};
+use gymnasium::{VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind};
+use gymnasium_tui::EpisodeProgress;
+use gymnasium_tui::TileStatus;
+use gymnasium_tui::TileVisual;
+use gymnasium_tui::rendering::{Buffer, Rect};
+use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
+use rand::rngs::StdRng;
 
-use super::support::{
-    Presentation, close_after_initialization_error, close_once, render_interval, render_tiles,
-    tile_seed, tile_title, visual_from_output,
-};
+use super::support;
 use crate::{CliError, CliResult};
 
 struct VectorWorker {
@@ -53,7 +48,7 @@ pub(super) struct VectorLiveApp {
     single_observation_shape: Vec<usize>,
     workers: Vec<VectorWorker>,
     step_interval: Duration,
-    presentation: Presentation,
+    presentation: support::Presentation,
     closed: bool,
 }
 
@@ -74,7 +69,7 @@ impl VectorLiveApp {
             base_seed,
             params,
             fallback_fps,
-            Presentation::default(),
+            support::Presentation::default(),
         )
     }
 
@@ -85,8 +80,10 @@ impl VectorLiveApp {
         base_seed: u64,
         params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
         fallback_fps: NonZeroU32,
-        presentation: Presentation,
+        presentation: support::Presentation,
     ) -> CliResult<Self> {
+        use rand::SeedableRng;
+
         if count == 0 {
             return Err(CliError::unsupported(
                 "vector live view requires at least one worker",
@@ -94,7 +91,7 @@ impl VectorLiveApp {
         }
         let env_id = env_id.into();
         let seeds = (0..count)
-            .map(|index| tile_seed(base_seed, index))
+            .map(|index| support::tile_seed(base_seed, index))
             .collect::<CliResult<Vec<_>>>()?;
         let mut env = catalog.make_family_vector(
             gymnasium::envs::NativeVectorEnvConfig::new(&env_id, count)
@@ -117,7 +114,7 @@ impl VectorLiveApp {
             ));
             return Err(close_after_vector_initialization_error(env, error));
         }
-        let observations = match split_batched_tensor::<f32, gymnasium::envs::Observation>(
+        let observations = match gymnasium::split_batched_tensor::<f32, gymnasium::envs::Observation>(
             reset.observations(),
             count,
             &single_observation_shape,
@@ -140,7 +137,7 @@ impl VectorLiveApp {
             .enumerate()
             .map(|(index, ((observation, visual), seed))| VectorWorker {
                 index,
-                title: tile_title(&env_id, index),
+                title: support::tile_title(&env_id, index),
                 observation,
                 rng: StdRng::seed_from_u64(seed),
                 progress: EpisodeProgress::new(),
@@ -148,7 +145,7 @@ impl VectorLiveApp {
             })
             .collect();
 
-        let step_interval = render_interval(env.render_fps(), fallback_fps);
+        let step_interval = support::render_interval(env.render_fps(), fallback_fps);
         Ok(Self {
             env,
             single_observation_shape,
@@ -167,7 +164,7 @@ impl VectorLiveApp {
             .step_sampled_per_worker(self.workers.iter_mut().map(|worker| &mut worker.rng))?;
         let count = self.workers.len();
         let semantics = step.worker_steps(count)?;
-        let observations = split_batched_tensor::<f32, gymnasium::envs::Observation>(
+        let observations = gymnasium::split_batched_tensor::<f32, gymnasium::envs::Observation>(
             step.observations(),
             count,
             &self.single_observation_shape,
@@ -188,9 +185,10 @@ impl VectorLiveApp {
     }
 
     pub(super) fn close_vector(&mut self) -> CliResult<()> {
-        close_once(&mut self.closed, || self.env.close().map_err(Into::into))
+        support::close_once(&mut self.closed, || self.env.close().map_err(Into::into))
     }
 
+    #[must_use]
     fn fixed_width_error(&self) -> CliError {
         CliError::unsupported(format!(
             "vector width fixed at {}; restart with --count to change it",
@@ -221,7 +219,7 @@ impl TerminalApp for VectorLiveApp {
     }
 
     fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
-        render_tiles(
+        support::render_tiles(
             self.workers
                 .iter()
                 .map(|worker| (worker.title.as_str(), &worker.visual, worker.status())),
@@ -303,16 +301,19 @@ fn vector_visuals(
     outputs
         .into_iter()
         .enumerate()
-        .map(|(index, output)| visual_from_output(output, &format!("vector worker {index}")))
+        .map(|(index, output)| {
+            support::visual_from_output(output, &format!("vector worker {index}"))
+        })
         .collect()
 }
 
-/// [`close_after_initialization_error`] for the vector environment.
+/// [`support::close_after_initialization_error`] for the vector environment.
+#[must_use]
 fn close_after_vector_initialization_error(
     env: gymnasium::envs::AnyNativeFamilyVectorEnv,
     primary: CliError,
 ) -> CliError {
-    close_after_initialization_error(
+    support::close_after_initialization_error(
         env,
         primary,
         gymnasium::envs::AnyNativeFamilyVectorEnv::close,
@@ -321,10 +322,11 @@ fn close_after_vector_initialization_error(
 
 #[cfg(test)]
 mod tests {
-    use gymnasium::{TensorLike, batch_tensors};
+    use gymnasium::TensorLike;
 
     use super::*;
-    use crate::{cleanup, view::support::DEFAULT_FALLBACK_FPS};
+    use crate::cleanup;
+    use crate::view::support::DEFAULT_FALLBACK_FPS;
 
     #[test]
     fn vector_live_catalog_is_seeded_next_step_and_deterministic() {
@@ -504,18 +506,21 @@ mod tests {
         )
         .unwrap();
         let split_error =
-            split_batched_tensor::<f32, gymnasium::envs::Observation>(&batched, 3, &[2])
+            gymnasium::split_batched_tensor::<f32, gymnasium::envs::Observation>(&batched, 3, &[2])
                 .unwrap_err();
         assert!(split_error.to_string().contains("wrong shape"));
 
         let actions = Vec::<gymnasium::envs::DiscreteAction>::new();
         let batch_error =
-            batch_tensors::<usize, gymnasium::envs::DiscreteAction>(actions.iter()).unwrap_err();
+            gymnasium::batch_tensors::<usize, gymnasium::envs::DiscreteAction>(actions.iter())
+                .unwrap_err();
         assert!(batch_error.to_string().contains("empty tensor collection"));
     }
 
     #[test]
     fn vector_same_step_semantics_are_rejected_without_state_mutation() {
+        use rand::SeedableRng;
+
         let observation =
             <gymnasium::envs::Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![0.0])
                 .unwrap();
@@ -550,6 +555,8 @@ mod tests {
 
     #[test]
     fn vector_transition_preserves_terminated_and_truncated_independently() {
+        use rand::SeedableRng;
+
         let initial =
             <gymnasium::envs::Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![0.0])
                 .unwrap();

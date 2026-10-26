@@ -193,7 +193,8 @@ fn is_bird_column(col: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{FLAPPY_FEATURES_V1_ID, FlappyFeaturesV1};
-    use crate::classic_control::{FlappyState, flappy_params::FlappyParams};
+    use crate::classic_control::FlappyState;
+    use crate::classic_control::flappy_params::FlappyParams;
     use gymnasium_core::GymnasiumError;
 
     fn frame(state: FlappyState, params: &FlappyParams) -> Vec<f32> {
@@ -207,7 +208,9 @@ mod tests {
         let pixels = frame(FlappyState::new(8.0, 0.0, 16.0, 8.0), &params);
         let mut adapter = FlappyFeaturesV1::new();
         assert_eq!(
-            adapter.reset(&pixels).unwrap(),
+            adapter
+                .reset(&pixels)
+                .expect("reset accepts a valid pixel frame"),
             [0.5, 0.0, 0.75, 0.3125, 0.6875, 1.0]
         );
     }
@@ -218,11 +221,11 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(5.2, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
         assert_eq!(
             adapter
                 .observe(&frame(FlappyState::new(7.2, 0.0, 16.0, 8.0), &params))
-                .unwrap(),
+                .expect("observe accepts a valid pixel frame"),
             [0.4375, 0.5, 0.75, 0.3125, 0.6875, 1.0]
         );
     }
@@ -233,9 +236,11 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(8.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
         let overlap = frame(FlappyState::new(2.0, 0.0, 4.0, 12.0), &params);
-        let features = adapter.observe(&overlap).unwrap();
+        let features = adapter
+            .observe(&overlap)
+            .expect("observe accepts a valid overlapping pixel frame");
         assert_eq!(features[0], 0.5);
         assert_eq!(features[1], 0.0);
         assert_eq!(features[5], 0.0);
@@ -250,10 +255,10 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(8.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
         let features = adapter
             .observe(&frame(FlappyState::new(8.0, 0.0, 4.0, 8.0), &params))
-            .unwrap();
+            .expect("observe accepts a valid overlapping pixel frame");
         assert_eq!(features, [0.5, 0.0, 0.0, 0.3125, 0.6875, 1.0]);
     }
 
@@ -263,7 +268,7 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(10.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
 
         for pipe_x in 0..=16 {
             assert_eq!(
@@ -272,7 +277,9 @@ mod tests {
                         FlappyState::new(10.0, 0.0, f64::from(pipe_x), 8.0),
                         &params
                     ))
-                    .unwrap(),
+                    .unwrap_or_else(|error| {
+                        panic!("observe accepts valid pixel frame at pipe_x {pipe_x}: {error:?}")
+                    }),
                 [
                     0.625,
                     0.0,
@@ -292,13 +299,13 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(10.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
 
         // Bird rows 3–5 overlap the pipe; only row 5 is visible at the prior gap's top edge.
         assert_eq!(
             adapter
                 .observe(&frame(FlappyState::new(4.0, 0.0, 4.0, 8.0), &params))
-                .unwrap(),
+                .expect("observe accepts a valid pixel frame at the gap edge"),
             [0.3125, -1.25, 0.0, 0.3125, 0.6875, 1.0]
         );
     }
@@ -309,11 +316,11 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         let top = adapter
             .reset(&frame(FlappyState::new(0.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid clipped pixel frame");
         assert_eq!(top, [0.03125, 0.0, 0.75, 0.3125, 0.6875, 1.0]);
         let next = adapter
             .observe(&frame(FlappyState::new(15.0, 0.0, 12.0, 4.0), &params))
-            .unwrap();
+            .expect("observe accepts a valid clipped pixel frame");
         // The clipped raster row centers move from 0.5 to 14.5, a 14-pixel shift / 4.
         assert_eq!(next, [0.90625, 3.5, 0.5, 0.0625, 0.4375, 1.0]);
     }
@@ -324,11 +331,11 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(12.0, 0.0, 4.0, 4.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
         assert_eq!(
             adapter
                 .reset(&frame(FlappyState::new(3.0, 0.0, 16.0, 8.0), &params))
-                .unwrap(),
+                .expect("reset accepts a valid pixel frame"),
             [0.1875, 0.0, 0.75, 0.3125, 0.6875, 1.0]
         );
     }
@@ -339,16 +346,21 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(8.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
         // With the pipe covering all bird columns and no previous gap, those pixels cannot
         // distinguish bird from pipe. Reset clears the hint and reports both as unknown.
         assert_eq!(
             adapter
                 .reset(&frame(FlappyState::new(8.0, 0.0, 4.0, 8.0), &params))
-                .unwrap(),
+                .expect("reset accepts a valid fully overlapped pixel frame"),
             [0.0; 6]
         );
-        assert_eq!(adapter.reset(&[0.0; 256]).unwrap(), [0.0; 6]);
+        assert_eq!(
+            adapter
+                .reset(&[0.0; 256])
+                .expect("reset accepts a valid all-zero pixel frame"),
+            [0.0; 6]
+        );
     }
 
     #[test]
@@ -357,7 +369,7 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(8.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
         let before = adapter.clone();
         let mut malformed = vec![0.0; 255];
         assert!(matches!(
@@ -386,13 +398,18 @@ mod tests {
         let mut adapter = FlappyFeaturesV1::new();
         adapter
             .reset(&frame(FlappyState::new(8.0, 0.0, 16.0, 8.0), &params))
-            .unwrap();
+            .expect("reset accepts a valid pixel frame");
         let occluded = frame(FlappyState::new(2.0, 0.0, 4.0, 12.0), &params);
-        assert_eq!(adapter.observe(&occluded).unwrap()[5], 0.0);
+        assert_eq!(
+            adapter
+                .observe(&occluded)
+                .expect("observe accepts a valid occluded pixel frame")[5],
+            0.0
+        );
         assert_eq!(
             adapter
                 .observe(&frame(FlappyState::new(10.0, 0.0, 16.0, 8.0), &params))
-                .unwrap()[1],
+                .expect("observe accepts a valid pixel frame after occlusion")[1],
             0.0
         );
     }

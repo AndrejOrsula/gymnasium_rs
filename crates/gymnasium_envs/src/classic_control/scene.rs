@@ -28,6 +28,10 @@ use super::mountain_car_continuous::MountainCarContinuousState;
 use super::pendulum::PendulumState;
 use super::point_mass::PointMassState;
 use super::visual;
+#[cfg(feature = "rapier")]
+use crate::physics::lander::LanderParams;
+#[cfg(test)]
+use crate::toy_text::grid_world::{GridWorldConfig, GridWorldEnv};
 
 /// Build a drawable [`Scene`] from an environment's NAME and its current observation vector —
 /// the stateless renderer the web frontend calls with a live training observation. Returns
@@ -98,7 +102,7 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
 #[cfg(feature = "rapier")]
 fn lander_scene(obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
     if let Some(values) = params {
-        crate::physics::lander::LanderParams::from_values_checked(values).ok()?;
+        LanderParams::from_values_checked(values).ok()?;
     }
     crate::physics::lander::scene_from_observation(obs, params)
 }
@@ -402,13 +406,11 @@ mod tests {
         assert!(scene_from_obs("Blackjack-v1", &blackjack).is_some());
         assert!(scene_from_obs("blackjack", &blackjack[..2]).is_none());
 
-        let grid_world = crate::toy_text::grid_world::GridWorldEnv::new(
-            crate::toy_text::grid_world::GridWorldConfig::default(),
-        )
-        .expect("default GridWorld")
-        .reset()
-        .expect("GridWorld reset")
-        .observation;
+        let grid_world = GridWorldEnv::new(GridWorldConfig::default())
+            .expect("default GridWorld")
+            .reset()
+            .expect("GridWorld reset")
+            .observation;
         let grid_world = grid_world
             .as_slice()
             .expect("contiguous GridWorld observation");

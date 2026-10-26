@@ -1,18 +1,14 @@
 //! Deterministic watch-format detection: the Arrow magic prefix first, then the first nonblank
 //! JSONL record classified by its top-level fields.
 
-use std::{
-    fs::File,
-    io::{BufReader, Read},
-    path::Path,
-};
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::Path;
 
 use serde_json::Value;
 
-use super::{
-    limits::{BoundedLineRead, WatchLimits, read_bounded_line, total_bytes_error},
-    metrics::scan_metrics_json,
-};
+use super::limits::{self, BoundedLineRead, WatchLimits};
+use super::metrics::scan_metrics_json;
 use crate::{CliError, CliResult, WatchFormat};
 
 const FORMAT_GUIDANCE: &str = "use --format trajectory|metrics|arrow to select it explicitly";
@@ -48,7 +44,7 @@ fn detect_format_with_limits(path: &Path, limits: WatchLimits) -> CliResult<Watc
     let mut line = Vec::new();
     let mut line_number = 0_usize;
     loop {
-        match read_bounded_line(&mut reader, &mut line, limits.metrics.max_record_bytes)? {
+        match limits::read_bounded_line(&mut reader, &mut line, limits.metrics.max_record_bytes)? {
             BoundedLineRead::Eof => {
                 return Err(CliError::unsupported(format!(
                     "cannot detect watch format at line 1 (EOF): input contains no nonblank record; {FORMAT_GUIDANCE}"
@@ -85,7 +81,7 @@ fn detect_format_with_limits(path: &Path, limits: WatchLimits) -> CliResult<Watc
 fn check_file_total_bytes(path: &Path, limit: u64) -> CliResult<()> {
     let observed = File::open(path)?.metadata()?.len();
     if observed > limit {
-        return Err(total_bytes_error(limit, observed));
+        return Err(limits::total_bytes_error(limit, observed));
     }
     Ok(())
 }
@@ -139,18 +135,25 @@ mod tests {
 
     #[test]
     fn watch_detection_classifies_complete_records_and_reports_exact_lines() {
-        let trajectory = TRAJECTORY_FIXTURE.lines().next().unwrap();
-        let metrics = METRICS_FIXTURE.lines().next().unwrap();
+        let trajectory = TRAJECTORY_FIXTURE
+            .lines()
+            .next()
+            .expect("trajectory fixture must contain a first record");
+        let metrics = METRICS_FIXTURE
+            .lines()
+            .next()
+            .expect("metrics fixture must contain a first record");
         assert_eq!(
-            classify_json_record(trajectory, 4).unwrap(),
+            classify_json_record(trajectory, 4).expect("trajectory fixture must classify"),
             WatchFormat::Trajectory
         );
         assert_eq!(
-            classify_json_record(metrics, 7).unwrap(),
+            classify_json_record(metrics, 7).expect("metrics fixture must classify"),
             WatchFormat::Metrics
         );
 
-        let ambiguous = classify_json_record(AMBIGUOUS_FIXTURE, 3).unwrap_err();
+        let ambiguous = classify_json_record(AMBIGUOUS_FIXTURE, 3)
+            .expect_err("ambiguous format fixture must be rejected");
         assert!(
             ambiguous
                 .to_string()
@@ -159,7 +162,8 @@ mod tests {
         );
         assert!(ambiguous.to_string().contains(FORMAT_GUIDANCE));
 
-        let unknown = classify_json_record(UNKNOWN_FIXTURE, 5).unwrap_err();
+        let unknown = classify_json_record(UNKNOWN_FIXTURE, 5)
+            .expect_err("unknown format fixture must be rejected");
         assert!(
             unknown
                 .to_string()
@@ -171,8 +175,11 @@ mod tests {
 
     #[test]
     fn watch_detection_keeps_the_json_error_as_source() {
-        let cause = serde_json::from_str::<Value>("{").unwrap_err().to_string();
-        let error = classify_json_record("{", 3).unwrap_err();
+        let cause = serde_json::from_str::<Value>("{")
+            .expect_err("malformed JSON fixture must be rejected")
+            .to_string();
+        let error =
+            classify_json_record("{", 3).expect_err("malformed JSON format must be rejected");
 
         assert_eq!(
             error.to_string(),
@@ -188,17 +195,24 @@ mod tests {
     #[test]
     fn watch_detection_uses_magic_not_extension_and_honors_override() {
         let path = temp_path("watch-misleading", "arrow");
-        std::fs::write(&path, METRICS_FIXTURE).unwrap();
+        std::fs::write(&path, METRICS_FIXTURE).expect("metrics fixture must be written");
 
-        assert_eq!(detect_format(&path).unwrap(), WatchFormat::Metrics);
         assert_eq!(
-            resolve_format(&path, Some(WatchFormat::Trajectory)).unwrap(),
+            detect_format(&path).expect("metrics fixture format must be detected"),
+            WatchFormat::Metrics
+        );
+        assert_eq!(
+            resolve_format(&path, Some(WatchFormat::Trajectory))
+                .expect("explicit trajectory format must resolve"),
             WatchFormat::Trajectory
         );
 
-        std::fs::write(&path, b"ARROW1synthetic").unwrap();
-        assert_eq!(detect_format(&path).unwrap(), WatchFormat::Arrow);
-        std::fs::remove_file(path).unwrap();
+        std::fs::write(&path, b"ARROW1synthetic").expect("Arrow magic fixture must be written");
+        assert_eq!(
+            detect_format(&path).expect("Arrow magic format must be detected"),
+            WatchFormat::Arrow
+        );
+        std::fs::remove_file(path).expect("format detection fixture must be removed");
     }
 
     #[test]
@@ -208,10 +222,10 @@ mod tests {
         let input = format!(
             "{{\"step\":1,\"phase\":\"train\",\"name\":\"{oversized_name}\",\"values\":{{\"v\":1.0}}}}\n"
         );
-        std::fs::write(&path, input).unwrap();
+        std::fs::write(&path, input).expect("oversized detection fixture must be written");
 
         let result = detect_format(&path);
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(path).expect("oversized detection fixture must be removed");
         let error = result.expect_err("automatic detection must bound its first-record buffer");
         assert!(error.to_string().contains("line 1"), "{error}");
         assert!(error.to_string().contains("1048576-byte"), "{error}");
@@ -221,7 +235,7 @@ mod tests {
     fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .expect("system clock must be after the Unix epoch")
             .as_nanos();
         std::env::temp_dir().join(format!(
             "{prefix}-{}-{nanos}.{extension}",

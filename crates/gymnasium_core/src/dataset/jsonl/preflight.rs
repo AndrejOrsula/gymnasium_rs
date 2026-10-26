@@ -1,10 +1,8 @@
 //! Non-materializing JSON preflight that applies the dataset budget to one
 //! JSONL record before `serde_json` allocates it.
 
-use crate::dataset::{
-    DatasetLimits,
-    limits::{bump, exceeded, to_u64_saturating},
-};
+use crate::dataset::DatasetLimits;
+use crate::dataset::limits;
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
 
 pub(super) fn limit_error(
@@ -13,7 +11,7 @@ pub(super) fn limit_error(
     observed: u64,
     line_number: Option<usize>,
 ) -> GymnasiumError {
-    exceeded(
+    limits::exceeded(
         resource,
         limit,
         observed,
@@ -26,8 +24,8 @@ fn check_record_bytes(
     limits: &DatasetLimits,
     line_number: Option<usize>,
 ) -> GymnasiumResult<()> {
-    let observed = to_u64_saturating(byte_len);
-    let limit = to_u64_saturating(limits.max_record_bytes());
+    let observed = limits::to_u64_saturating(byte_len);
+    let limit = limits::to_u64_saturating(limits.max_record_bytes());
     if byte_len > limits.max_record_bytes() {
         return Err(limit_error(
             DatasetLimit::RecordBytes,
@@ -96,10 +94,10 @@ struct JsonValueSummary {
     string_kind: JsonStringKind,
 }
 
-struct JsonPreflightScanner<'a> {
-    bytes: &'a [u8],
+struct JsonPreflightScanner<'line> {
+    bytes: &'line [u8],
     position: usize,
-    limits: &'a DatasetLimits,
+    limits: &'line DatasetLimits,
     line_number: Option<usize>,
     json_elements: usize,
     transition_elements: usize,
@@ -123,10 +121,10 @@ pub(super) fn preflight_json(
     Ok(first_pass)
 }
 
-impl<'a> JsonPreflightScanner<'a> {
+impl<'line> JsonPreflightScanner<'line> {
     fn new(
-        line: &'a str,
-        limits: &'a DatasetLimits,
+        line: &'line str,
+        limits: &'line DatasetLimits,
         line_number: Option<usize>,
         enforce_episode_paths: bool,
     ) -> Self {
@@ -208,7 +206,7 @@ impl<'a> JsonPreflightScanner<'a> {
         let depth = parent_depth.checked_add(1).ok_or_else(|| {
             limit_error(
                 DatasetLimit::JsonDepth,
-                to_u64_saturating(self.limits.max_json_depth()),
+                limits::to_u64_saturating(self.limits.max_json_depth()),
                 u64::MAX,
                 self.line_number,
             )
@@ -291,7 +289,7 @@ impl<'a> JsonPreflightScanner<'a> {
         let depth = parent_depth.checked_add(1).ok_or_else(|| {
             limit_error(
                 DatasetLimit::JsonDepth,
-                to_u64_saturating(self.limits.max_json_depth()),
+                limits::to_u64_saturating(self.limits.max_json_depth()),
                 u64::MAX,
                 self.line_number,
             )
@@ -327,7 +325,7 @@ impl<'a> JsonPreflightScanner<'a> {
             let next_length = length.checked_add(1).ok_or_else(|| {
                 limit_error(
                     DatasetLimit::JsonElements,
-                    to_u64_saturating(self.limits.max_json_elements()),
+                    limits::to_u64_saturating(self.limits.max_json_elements()),
                     u64::MAX,
                     self.line_number,
                 )
@@ -509,7 +507,7 @@ impl<'a> JsonPreflightScanner<'a> {
         let next = decoded_bytes.checked_add(amount).ok_or_else(|| {
             limit_error(
                 DatasetLimit::StringBytes,
-                to_u64_saturating(self.limits.max_string_bytes()),
+                limits::to_u64_saturating(self.limits.max_string_bytes()),
                 u64::MAX,
                 self.line_number,
             )
@@ -517,8 +515,8 @@ impl<'a> JsonPreflightScanner<'a> {
         if next > self.limits.max_string_bytes() {
             return Err(limit_error(
                 DatasetLimit::StringBytes,
-                to_u64_saturating(self.limits.max_string_bytes()),
-                to_u64_saturating(next),
+                limits::to_u64_saturating(self.limits.max_string_bytes()),
+                limits::to_u64_saturating(next),
                 self.line_number,
             ));
         }
@@ -575,7 +573,7 @@ impl<'a> JsonPreflightScanner<'a> {
     }
 
     fn bump_json_elements(&mut self) -> GymnasiumResult<()> {
-        bump(
+        limits::bump(
             &mut self.json_elements,
             self.limits.max_json_elements(),
             DatasetLimit::JsonElements,
@@ -587,7 +585,7 @@ impl<'a> JsonPreflightScanner<'a> {
         let next = self.transition_elements.checked_add(1).ok_or_else(|| {
             limit_error(
                 DatasetLimit::TransitionsPerEpisode,
-                to_u64_saturating(self.limits.max_transitions_per_episode()),
+                limits::to_u64_saturating(self.limits.max_transitions_per_episode()),
                 u64::MAX,
                 self.line_number,
             )
@@ -605,8 +603,8 @@ impl<'a> JsonPreflightScanner<'a> {
         if observed > limit {
             return Err(limit_error(
                 resource,
-                to_u64_saturating(limit),
-                to_u64_saturating(observed),
+                limits::to_u64_saturating(limit),
+                limits::to_u64_saturating(observed),
                 self.line_number,
             ));
         }

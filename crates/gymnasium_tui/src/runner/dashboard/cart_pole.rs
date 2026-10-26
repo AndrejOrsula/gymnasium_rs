@@ -1,12 +1,9 @@
 //! Catalog CartPole behind the producer's environment seam, acting under a
 //! seeded uniform random policy.
 
-use gymnasium::{
-    Env, RenderMode, RenderOutput, Scene,
-    envs::{AnyNativeEnv, CART_POLE_ID, NativeEnvCatalog, NativeEnvConfig},
-    space::SpaceSampleUniform,
-};
-use rand::{SeedableRng, rngs::StdRng};
+use gymnasium::envs::{AnyNativeEnv, CART_POLE_ID, NativeEnvCatalog, NativeEnvConfig};
+use gymnasium::{Env, RenderMode, RenderOutput, Scene};
+use rand::rngs::StdRng;
 
 use super::producer::{ProducedStep, ProducerEnvironment};
 
@@ -19,7 +16,9 @@ pub(super) struct CartPoleProducerEnvironment {
 }
 
 impl CartPoleProducerEnvironment {
-    pub(super) fn new() -> Result<Self, String> {
+    pub(super) fn try_new() -> Result<Self, String> {
+        use rand::SeedableRng;
+
         NativeEnvCatalog::new()
             .and_then(|catalog| {
                 catalog.make(
@@ -36,17 +35,21 @@ impl CartPoleProducerEnvironment {
     }
 
     fn scene(&mut self) -> Result<Scene, String> {
-        match self
+        let kind_name = match self
             .env
             .render()
             .map_err(|error| format!("render CartPole: {error}"))?
         {
-            RenderOutput::Scene(scene) => Ok(scene),
-            output => Err(format!(
-                "CartPole returned '{}' instead of scene output",
-                output.kind_name()
-            )),
-        }
+            RenderOutput::Scene(scene) => return Ok(scene),
+            RenderOutput::None => "none",
+            RenderOutput::Text(_) => "text",
+            RenderOutput::RgbArray { .. } => "rgb_array",
+            RenderOutput::Opaque(output) => output.type_name(),
+            output => output.kind_name(),
+        };
+        Err(format!(
+            "CartPole returned '{kind_name}' instead of scene output"
+        ))
     }
 }
 
@@ -59,6 +62,8 @@ impl ProducerEnvironment for CartPoleProducerEnvironment {
     }
 
     fn step(&mut self) -> Result<ProducedStep, String> {
+        use gymnasium::space::SpaceSampleUniform;
+
         let action = self
             .env
             .action_space()
@@ -92,8 +97,8 @@ mod tests {
 
     #[test]
     fn catalog_cartpole_factory_is_seeded_and_time_limited() {
-        let mut first = CartPoleProducerEnvironment::new().expect("first CartPole");
-        let mut second = CartPoleProducerEnvironment::new().expect("second CartPole");
+        let mut first = CartPoleProducerEnvironment::try_new().expect("first CartPole");
+        let mut second = CartPoleProducerEnvironment::try_new().expect("second CartPole");
         assert_eq!(
             first.env.spec().max_episode_steps(),
             Some(CART_POLE_MAX_EPISODE_STEPS)

@@ -84,7 +84,8 @@ impl ActionDomain {
                         action.len()
                     ));
                 }
-                for (dim, ((value, low), high)) in action.iter().zip(low).zip(high).enumerate() {
+                let dimensions = action.iter().zip(low).zip(high);
+                for (dim, ((value, low), high)) in dimensions.enumerate() {
                     if !(value.is_finite() && low <= value && value <= high) {
                         return refuse(format!(
                             "action {dim} must lie in [{low}, {high}], got {value}"
@@ -139,10 +140,9 @@ pub(super) fn fill_resident_actions(
             }
         }
         ActionDomain::Box { low, high } => {
-            for ((value, low), high) in actions
-                .chunks_exact(low.len())
-                .flat_map(|row| row.iter().zip(low).zip(high))
-            {
+            let rows = actions.chunks_exact(low.len());
+            let values = rows.flat_map(|row| row.iter().zip(low).zip(high));
+            for ((value, low), high) in values {
                 if value.is_finite() {
                     validated.push(value.clamp(*low, *high));
                 } else {

@@ -1,29 +1,28 @@
 //! The streamed doors: completed-episode chunks written through a caller's writer, summaries
 //! only as transient observer views.
 
+use gymnasium_core::space::SpaceSampleUniform;
+use gymnasium_core::telemetry::{RunId, TELEMETRY_SCHEMA_VERSION};
 use gymnasium_core::{
-    DatasetMetadata, GymnasiumError, GymnasiumResult, RecorderOptions, ScalarTrajectoryRecorder,
-    TensorRecord, TrajectoryWriter, VectorTrajectoryRecorder, VectorWorkerStep,
-    space::SpaceSampleUniform,
-    telemetry::{RunId, TELEMETRY_SCHEMA_VERSION},
+    DType, DatasetMetadata, GymnasiumError, GymnasiumResult, RecorderOptions,
+    ScalarTrajectoryRecorder, TensorRecord, TrajectoryWriter, VectorTrajectoryRecorder,
+    VectorWorkerStep,
 };
 
+use super::driver::{self, RolloutSink};
+use super::family::RecordableInstanceMetadata;
+use super::metadata;
+use super::progress::{ChunkSource, StreamObserverMode, StreamProgress};
 use super::{
     NativeRecordedStep, NativeRecordedVectorStep, NativeRolloutChunking, NativeRolloutConfig,
     NativeRolloutRecorder, NativeStreamedRolloutReport, NativeVectorRolloutConfig,
     RecordableScalarEnv, RecordableVectorEnv,
-    driver::{RolloutSink, drive_scalar, drive_vector},
-    family::RecordableInstanceMetadata,
-    metadata::{dataset_auto_reset_mode, recorded_params_tag},
-    progress::{ChunkSource, StreamObserverMode, StreamProgress},
 };
-use crate::{
-    catalog::{
-        AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
-        NativeCapability,
-    },
-    cleanup::run_with_cleanup,
+use crate::catalog::{
+    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
+    NativeCapability,
 };
+use crate::cleanup;
 
 /// Admits a streamed door by its declared capability; `execution` is `scalar` or `vector`.
 fn require_streaming(
@@ -49,17 +48,17 @@ fn require_streaming(
 
 /// Forwards transient summaries to caller observers and publishes completed-episode chunks
 /// after every recorded step.
-struct StreamSink<'a, W, OnReset, OnStep, OnWorkerSteps> {
+struct StreamSink<'stream, W, Reset, Step, WorkerStep> {
     mode: StreamObserverMode,
-    progress: &'a mut StreamProgress,
-    writer: &'a mut W,
-    metadata: &'a DatasetMetadata,
-    on_reset: OnReset,
-    on_step: OnStep,
-    on_worker_steps: OnWorkerSteps,
+    progress: &'stream mut StreamProgress,
+    writer: &'stream mut W,
+    metadata: &'stream DatasetMetadata,
+    on_reset: Reset,
+    on_step: Step,
+    on_worker_steps: WorkerStep,
 }
 
-impl<W, OnReset, OnStep, OnWorkerSteps> StreamSink<'_, W, OnReset, OnStep, OnWorkerSteps> {
+impl<W, Reset, Step, WorkerStep> StreamSink<'_, W, Reset, Step, WorkerStep> {
     fn observe<R: ChunkSource>(&mut self, recorder: &R) {
         self.progress.observe_recorder(recorder);
     }
@@ -74,14 +73,14 @@ impl<W, OnReset, OnStep, OnWorkerSteps> StreamSink<'_, W, OnReset, OnStep, OnWor
     }
 }
 
-impl<E, W, OnReset, OnStep, OnWorkerSteps>
+impl<E, W, Reset, Step, WorkerStep>
     RolloutSink<ScalarTrajectoryRecorder<E>, String, NativeRecordedStep<E::ActionDType>>
-    for StreamSink<'_, W, OnReset, OnStep, OnWorkerSteps>
+    for StreamSink<'_, W, Reset, Step, WorkerStep>
 where
     E: RecordableScalarEnv,
     W: TrajectoryWriter<f32, E::ActionDType, f32>,
-    OnReset: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
-    OnStep: FnMut(&NativeRecordedStep<E::ActionDType>) -> GymnasiumResult<()>,
+    Reset: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
+    Step: FnMut(&NativeRecordedStep<E::ActionDType>) -> GymnasiumResult<()>,
 {
     fn mode(&self) -> StreamObserverMode {
         self.mode
@@ -104,15 +103,15 @@ where
     }
 }
 
-impl<A, W, OnReset, OnStep, OnWorkerSteps>
+impl<A, W, Reset, Step, WorkerStep>
     RolloutSink<VectorTrajectoryRecorder<f32, A, f32>, Vec<String>, NativeRecordedVectorStep<A>>
-    for StreamSink<'_, W, OnReset, OnStep, OnWorkerSteps>
+    for StreamSink<'_, W, Reset, Step, WorkerStep>
 where
-    A: gymnasium_core::DType,
+    A: DType,
     W: TrajectoryWriter<f32, A, f32>,
-    OnReset: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
-    OnStep: FnMut(&NativeRecordedVectorStep<A>) -> GymnasiumResult<()>,
-    OnWorkerSteps: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
+    Reset: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
+    Step: FnMut(&NativeRecordedVectorStep<A>) -> GymnasiumResult<()>,
+    WorkerStep: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
 {
     fn mode(&self) -> StreamObserverMode {
         self.mode
@@ -205,18 +204,18 @@ impl NativeRolloutRecorder<'_> {
     /// support needs a disabled Cargo feature, an active-episode bound violation under `chunking`,
     /// an error from `writer`'s [`TrajectoryWriter::write_batch`], or an error returned by an
     /// observer callback.
-    pub fn record_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+    pub fn record_rollout_to_with_observer<W, Reset, Step>(
         &self,
         cfg: NativeRolloutConfig,
         chunking: NativeRolloutChunking,
         writer: &mut W,
-        observe_reset: ResetObserver,
-        observe_step: StepObserver,
+        observe_reset: Reset,
+        observe_step: Step,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
         W: TrajectoryWriter<f32, usize, f32>,
-        ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
-        StepObserver: FnMut(&NativeRecordedStep) -> GymnasiumResult<()>,
+        Reset: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
+        Step: FnMut(&NativeRecordedStep) -> GymnasiumResult<()>,
     {
         self.record_rollout_to_with_observer_inner::<AnyNativeEnv, _, _, _>(
             cfg,
@@ -239,18 +238,18 @@ impl NativeRolloutRecorder<'_> {
     /// if that support needs a disabled Cargo feature, an active-episode bound violation under
     /// `chunking`, an error from `writer`'s [`TrajectoryWriter::write_batch`], or an error returned
     /// by an observer callback.
-    pub fn record_continuous_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+    pub fn record_continuous_rollout_to_with_observer<W, Reset, Step>(
         &self,
         cfg: NativeRolloutConfig,
         chunking: NativeRolloutChunking,
         writer: &mut W,
-        observe_reset: ResetObserver,
-        observe_step: StepObserver,
+        observe_reset: Reset,
+        observe_step: Step,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
         W: TrajectoryWriter<f32, f32, f32>,
-        ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
-        StepObserver: FnMut(&NativeRecordedStep<f32>) -> GymnasiumResult<()>,
+        Reset: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
+        Step: FnMut(&NativeRecordedStep<f32>) -> GymnasiumResult<()>,
     {
         self.record_rollout_to_with_observer_inner::<AnyNativeContinuousEnv, _, _, _>(
             cfg,
@@ -262,13 +261,13 @@ impl NativeRolloutRecorder<'_> {
         )
     }
 
-    fn record_rollout_to_with_observer_inner<E, W, ResetObserver, StepObserver>(
+    fn record_rollout_to_with_observer_inner<E, W, Reset, Step>(
         &self,
         cfg: NativeRolloutConfig,
         chunking: NativeRolloutChunking,
         writer: &mut W,
-        observe_reset: ResetObserver,
-        observe_step: StepObserver,
+        observe_reset: Reset,
+        observe_step: Step,
         observer_mode: StreamObserverMode,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
@@ -276,8 +275,8 @@ impl NativeRolloutRecorder<'_> {
         E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
         E::ActionTensorLike: Clone,
         W: TrajectoryWriter<f32, E::ActionDType, f32>,
-        ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
-        StepObserver: FnMut(&NativeRecordedStep<E::ActionDType>) -> GymnasiumResult<()>,
+        Reset: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
+        Step: FnMut(&NativeRecordedStep<E::ActionDType>) -> GymnasiumResult<()>,
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
@@ -308,13 +307,13 @@ impl NativeRolloutRecorder<'_> {
             "scalar",
         )
         .map_err(|error| progress.abort_error(error))?;
-        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())
+        let params_tag = metadata::recorded_params_tag(&cfg, &descriptor.params_schema())
             .map_err(|error| progress.abort_error(error))?;
         let env = E::make_from_catalog(self.catalog, cfg.env_config())
             .map_err(|error| progress.abort_error(error))?;
         let spec = env.instance_spec().clone();
         let metadata = cfg.metadata(&spec, &params_tag);
-        let result = run_with_cleanup(
+        let result = cleanup::run_with_cleanup(
             env,
             |env| {
                 let mut recorder = ScalarTrajectoryRecorder::<E>::new(
@@ -333,7 +332,7 @@ impl NativeRolloutRecorder<'_> {
                     on_step: observe_step,
                     on_worker_steps: (),
                 };
-                let recorded_steps = drive_scalar(env, &cfg, &mut recorder, &mut sink)?;
+                let recorded_steps = driver::drive_scalar(env, &cfg, &mut recorder, &mut sink)?;
 
                 let final_active_episodes = recorder.active_episode_count();
                 let final_batch = recorder.into_trajectory_batch(metadata.clone());
@@ -448,18 +447,18 @@ impl NativeRolloutRecorder<'_> {
     /// that support needs a disabled Cargo feature, an active-episode bound violation under
     /// `chunking`, an error from `writer`'s [`TrajectoryWriter::write_batch`], or an error returned
     /// by an observer callback.
-    pub fn record_vector_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+    pub fn record_vector_rollout_to_with_observer<W, Reset, Step>(
         &self,
         cfg: NativeVectorRolloutConfig,
         chunking: NativeRolloutChunking,
         writer: &mut W,
-        observe_reset: ResetObserver,
-        observe_step: StepObserver,
+        observe_reset: Reset,
+        observe_step: Step,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
         W: TrajectoryWriter<f32, usize, f32>,
-        ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
-        StepObserver: FnMut(&NativeRecordedVectorStep) -> GymnasiumResult<()>,
+        Reset: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
+        Step: FnMut(&NativeRecordedVectorStep) -> GymnasiumResult<()>,
     {
         self.record_vector_rollout_to_with_observer_inner::<AnyNativeVectorEnv, _, _, _, _>(
             cfg,
@@ -483,18 +482,18 @@ impl NativeRolloutRecorder<'_> {
     /// vector recording, [`GymnasiumError::DependencyError`] if that support needs a disabled Cargo
     /// feature, an active-episode bound violation under `chunking`, an error from `writer`'s
     /// [`TrajectoryWriter::write_batch`], or an error returned by an observer callback.
-    pub fn record_continuous_vector_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+    pub fn record_continuous_vector_rollout_to_with_observer<W, Reset, Step>(
         &self,
         cfg: NativeVectorRolloutConfig,
         chunking: NativeRolloutChunking,
         writer: &mut W,
-        observe_reset: ResetObserver,
-        observe_step: StepObserver,
+        observe_reset: Reset,
+        observe_step: Step,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
         W: TrajectoryWriter<f32, f32, f32>,
-        ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
-        StepObserver: FnMut(&NativeRecordedVectorStep<f32>) -> GymnasiumResult<()>,
+        Reset: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
+        Step: FnMut(&NativeRecordedVectorStep<f32>) -> GymnasiumResult<()>,
     {
         self.record_vector_rollout_to_with_observer_inner::<AnyNativeContinuousVectorEnv, _, _, _, _>(
             cfg,
@@ -511,20 +510,14 @@ impl NativeRolloutRecorder<'_> {
         clippy::too_many_arguments,
         reason = "the shared recorder threads every public entry point's options"
     )]
-    fn record_vector_rollout_to_with_observer_inner<
-        E,
-        W,
-        ResetObserver,
-        FullStepObserver,
-        StepObserver,
-    >(
+    fn record_vector_rollout_to_with_observer_inner<E, W, Reset, Step, WorkerStep>(
         &self,
         cfg: NativeVectorRolloutConfig,
         chunking: NativeRolloutChunking,
         writer: &mut W,
-        observe_reset: ResetObserver,
-        observe_full_step: FullStepObserver,
-        observe_step: StepObserver,
+        observe_reset: Reset,
+        observe_full_step: Step,
+        observe_step: WorkerStep,
         observer_mode: StreamObserverMode,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
@@ -532,9 +525,9 @@ impl NativeRolloutRecorder<'_> {
         E::BatchedActionSpace: SpaceSampleUniform<E::ActionDType, E::BatchedActionTensorLike>,
         E::BatchedActionTensorLike: Clone,
         W: TrajectoryWriter<f32, E::ActionDType, f32>,
-        ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
-        FullStepObserver: FnMut(&NativeRecordedVectorStep<E::ActionDType>) -> GymnasiumResult<()>,
-        StepObserver: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
+        Reset: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
+        Step: FnMut(&NativeRecordedVectorStep<E::ActionDType>) -> GymnasiumResult<()>,
+        WorkerStep: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
@@ -572,17 +565,17 @@ impl NativeRolloutRecorder<'_> {
             "vector",
         )
         .map_err(|error| progress.abort_error(error))?;
-        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())
+        let params_tag = metadata::recorded_params_tag(&cfg, &descriptor.params_schema())
             .map_err(|error| progress.abort_error(error))?;
         let env = E::make_from_catalog(self.catalog, cfg.vector_env_config())
             .map_err(|error| progress.abort_error(error))?;
         let spec = env.instance_spec().clone();
         let metadata = cfg.metadata(&spec, &params_tag);
-        let result = run_with_cleanup(
+        let result = cleanup::run_with_cleanup(
             env,
             |env| {
                 let recorder_options = RecorderOptions::default()
-                    .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode()))
+                    .with_auto_reset_mode(metadata::dataset_auto_reset_mode(cfg.auto_reset_mode()))
                     .with_max_active_episode_transitions(chunking.max_active_episode_transitions())
                     .with_max_active_episode_bytes(chunking.max_active_episode_bytes());
                 let mut recorder = VectorTrajectoryRecorder::<f32, E::ActionDType, f32>::new(
@@ -598,7 +591,7 @@ impl NativeRolloutRecorder<'_> {
                     on_step: observe_full_step,
                     on_worker_steps: observe_step,
                 };
-                let recorded_steps = drive_vector(env, &cfg, &mut recorder, &mut sink)?;
+                let recorded_steps = driver::drive_vector(env, &cfg, &mut recorder, &mut sink)?;
 
                 let final_active_episodes = recorder.active_episode_count();
                 let final_batch = recorder.into_trajectory_batch(metadata.clone());

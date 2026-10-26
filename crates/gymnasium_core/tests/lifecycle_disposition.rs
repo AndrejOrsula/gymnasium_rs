@@ -1,21 +1,18 @@
 #![cfg(feature = "ndarray")]
 
-use std::{
-    cell::{Cell, RefCell},
-    panic::AssertUnwindSafe,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-};
+use std::cell::{Cell, RefCell};
+use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use gymnasium_core::backend::TensorLike;
+use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState, EnvironmentOperation, GymnasiumError,
     GymnasiumResult, Info, MutationDisposition, RenderOutput, ResetOptions, ResetReturn,
     StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorOperation, VectorResetOptions,
-    VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper, backend::TensorLike,
-    space::BoxSpace,
+    VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper,
 };
 
 type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
@@ -138,7 +135,9 @@ fn first_action_clone_unwind_preserves_healthy_repeat_without_provider_call() {
         3,
     )
     .unwrap();
-    repeated.reset().unwrap();
+    repeated
+        .reset()
+        .expect("environment resets before injected clone failure");
     clones.fail_at.set(Some(1));
     let result =
         std::panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
@@ -172,7 +171,9 @@ fn later_action_clone_unwind_requires_repeat_recovery() {
             4,
         )
         .unwrap();
-        repeated.reset().unwrap();
+        repeated
+            .reset()
+            .expect("the environment reset succeeds before the injected clone failure");
         clones.fail_at.set(Some(failed_clone));
         let result =
             std::panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
@@ -197,8 +198,12 @@ fn later_action_clone_unwind_requires_repeat_recovery() {
         );
         assert_eq!(control.borrow().steps, failed_clone - 1);
         clones.fail_at.set(None);
-        repeated.reset().unwrap();
-        repeated.step(clone_action(&clones)).unwrap();
+        repeated
+            .reset()
+            .expect("environment recovers after clone failure");
+        repeated
+            .step(clone_action(&clones))
+            .expect("recovered repeat step succeeds");
         assert_eq!(control.borrow().steps, 4);
     }
 }

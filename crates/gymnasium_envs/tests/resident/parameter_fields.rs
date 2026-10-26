@@ -481,8 +481,16 @@ fn pendulum_dynamic_fields_reach_the_kernel_independently() {
         ..defaults
     });
     for lane in 0..8 {
-        assert!((theta_pinned[lane * 3] - 1.0).abs() < 1.0e-5);
-        assert!(theta_pinned[lane * 3 + 1].abs() < 1.0e-5);
+        assert!(
+            (theta_pinned[lane * 3] - 1.0).abs() < 1.0e-5,
+            "lane {lane}: pinned theta is {}, expected 1",
+            theta_pinned[lane * 3]
+        );
+        assert!(
+            theta_pinned[lane * 3 + 1].abs() < 1.0e-5,
+            "lane {lane}: pinned sine component is {}, expected 0",
+            theta_pinned[lane * 3 + 1]
+        );
     }
     assert!(
         default_reset
@@ -498,7 +506,11 @@ fn pendulum_dynamic_fields_reach_the_kernel_independently() {
         ..defaults
     });
     for lane in 0..8 {
-        assert!(thetadot_pinned[lane * 3 + 2].abs() < 1.0e-5);
+        assert!(
+            thetadot_pinned[lane * 3 + 2].abs() < 1.0e-5,
+            "lane {lane}: pinned angular velocity is {}, expected 0",
+            thetadot_pinned[lane * 3 + 2]
+        );
     }
     assert!(
         default_reset
@@ -681,7 +693,12 @@ fn point_mass_dynamic_fields_reach_the_kernel_independently() {
         ..defaults
     });
     for lane in 0..8 {
-        assert!(radius(&inner_pushed, lane) >= 2.4 - 1.0e-5);
+        let observed_radius = radius(&inner_pushed, lane);
+        assert!(
+            observed_radius >= 2.4 - 1.0e-5,
+            "lane {lane}: inner radius {observed_radius} must be at least {}",
+            2.4 - 1.0e-5
+        );
     }
     assert!(
         (0..8).any(|lane| radius(&default_reset, lane) < 2.4 - 1.0e-5),
@@ -693,7 +710,12 @@ fn point_mass_dynamic_fields_reach_the_kernel_independently() {
         ..defaults
     });
     for lane in 0..8 {
-        assert!(radius(&outer_pulled, lane) < 1.6 + 1.0e-5);
+        let observed_radius = radius(&outer_pulled, lane);
+        assert!(
+            observed_radius < 1.6 + 1.0e-5,
+            "lane {lane}: outer radius {observed_radius} must be below {}",
+            1.6 + 1.0e-5
+        );
     }
     assert!(
         (0..8).any(|lane| radius(&default_reset, lane) >= 1.6 + 1.0e-5),

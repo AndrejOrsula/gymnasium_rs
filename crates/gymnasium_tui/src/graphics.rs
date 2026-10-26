@@ -16,33 +16,26 @@
 //! the state survives shutdown) and as a `tracing` warning, in both cases
 //! stating what was cleaned up and what was not.
 
-use std::{
-    fmt,
-    panic::{self, AssertUnwindSafe},
-    sync::{
-        Arc, Mutex, Weak,
-        mpsc::{self, Receiver, SyncSender, TryRecvError},
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
-};
+use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use gymnasium::RenderFrame;
 use image::{DynamicImage, ImageBuffer, Rgb};
-use ratatui_core::{
-    buffer::Buffer,
-    layout::Rect,
-    widgets::{StatefulWidget, Widget},
-};
-use ratatui_image::{
-    Resize, StatefulImage,
-    picker::Picker,
-    protocol::StatefulProtocol,
-    thread::{ResizeRequest, ResizeResponse, ThreadProtocol},
-};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::widgets::{StatefulWidget, Widget};
+use ratatui_image::picker::Picker;
+use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::thread::{ResizeRequest, ResizeResponse, ThreadProtocol};
+use ratatui_image::{Resize, StatefulImage};
 use thiserror::Error;
 
-use crate::{FrameWidget, FrameWidgetError, event::lock_recover};
+use crate::event;
+use crate::{FrameWidget, FrameWidgetError};
 
 /// Per-worker shutdown join policy: after a worker's channels are closed,
 /// joins wait at most this long before detaching the thread. Channel teardown
@@ -99,7 +92,7 @@ impl GraphicsContext {
                 join_timeout: WORKER_JOIN_TIMEOUT,
             }),
         });
-        lock_recover(&session.states).push(Arc::downgrade(&shared));
+        event::lock_recover(&session.states).push(Arc::downgrade(&shared));
         Ok(GraphicsFrameState { shared })
     }
 }
@@ -119,6 +112,7 @@ impl GraphicsContext {
 /// runner drains worker responses every loop iteration), so applications can
 /// surface the failure or fall back to portable rendering such as
 /// [`crate::ImageWidget`] instead of showing a silently blank tile.
+#[must_use]
 #[derive(Clone)]
 pub struct GraphicsFrameState {
     shared: Arc<GraphicsFrameShared>,
@@ -140,6 +134,8 @@ impl PartialEq for GraphicsFrameState {
     }
 }
 
+impl Eq for GraphicsFrameState {}
+
 impl GraphicsFrameState {
     /// Replaces the source frame while preserving this tile's worker.
     ///
@@ -157,11 +153,11 @@ impl GraphicsFrameState {
             .upgrade()
             .ok_or(GraphicsError::SessionClosed)?;
         self.shared.drain_responses();
-        if !lock_recover(&self.shared.inner).is_active() {
+        if !event::lock_recover(&self.shared.inner).is_active() {
             return Err(GraphicsError::WorkerStopped);
         }
         let protocol = session.picker.new_resize_protocol(dynamic_image(frame)?);
-        let mut inner = lock_recover(&self.shared.inner);
+        let mut inner = event::lock_recover(&self.shared.inner);
         inner.replace_protocol(protocol)
     }
 
@@ -169,14 +165,14 @@ impl GraphicsFrameState {
     #[must_use]
     pub fn last_error(&self) -> Option<String> {
         self.shared.drain_responses();
-        lock_recover(&self.shared.inner).last_error.clone()
+        event::lock_recover(&self.shared.inner).last_error.clone()
     }
 
     /// Reports whether the runner session still owns an active protocol worker.
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.shared.drain_responses();
-        lock_recover(&self.shared.inner).is_active()
+        event::lock_recover(&self.shared.inner).is_active()
     }
 }
 
@@ -187,12 +183,13 @@ impl Widget for &GraphicsFrameState {
         }
 
         self.shared.drain_responses();
-        let mut inner = lock_recover(&self.shared.inner);
+        let mut inner = event::lock_recover(&self.shared.inner);
         inner.render(area, buf);
     }
 }
 
 /// Failure while preparing optional terminal graphics state.
+#[must_use]
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum GraphicsError {
@@ -232,7 +229,7 @@ impl GraphicsSession {
 
     pub(crate) fn service(&self) -> bool {
         let states = {
-            let mut registry = lock_recover(&self.inner.states);
+            let mut registry = event::lock_recover(&self.inner.states);
             let mut states = Vec::with_capacity(registry.len());
             registry.retain(|weak| match weak.upgrade() {
                 Some(state) => {
@@ -277,11 +274,11 @@ struct GraphicsFrameShared {
 
 impl GraphicsFrameShared {
     fn drain_responses(&self) -> bool {
-        lock_recover(&self.inner).drain_responses()
+        event::lock_recover(&self.inner).drain_responses()
     }
 
     fn shutdown(&self) {
-        lock_recover(&self.inner).shutdown();
+        event::lock_recover(&self.inner).shutdown();
     }
 }
 
@@ -673,7 +670,7 @@ mod tests {
                 join_timeout: WORKER_JOIN_TIMEOUT,
             }),
         });
-        lock_recover(&session.inner.states).push(Arc::downgrade(&shared));
+        event::lock_recover(&session.inner.states).push(Arc::downgrade(&shared));
         (
             GraphicsFrameState { shared },
             ControlledWorker {
@@ -718,7 +715,7 @@ mod tests {
                 join_timeout: Duration::from_millis(100),
             }),
         });
-        lock_recover(&session.inner.states).push(Arc::downgrade(&shared));
+        event::lock_recover(&session.inner.states).push(Arc::downgrade(&shared));
         (GraphicsFrameState { shared }, release_tx)
     }
 
@@ -765,7 +762,7 @@ mod tests {
                 .unwrap_err(),
             GraphicsError::Frame(FrameWidgetError::WrongVariant { actual: "None" })
         );
-        assert!(lock_recover(&session.inner.states).is_empty());
+        assert!(event::lock_recover(&session.inner.states).is_empty());
     }
 
     #[test]
@@ -829,12 +826,12 @@ mod tests {
         (&state).render(requested, &mut buffer);
         assert_eq!(buffer, before);
         assert!(matches!(worker.events.try_recv(), Err(TryRecvError::Empty)));
-        assert!(!lock_recover(&state.shared.inner).in_flight);
+        assert!(!event::lock_recover(&state.shared.inner).in_flight);
 
         (&state).render(Rect::new(0, 0, u16::MAX, u16::MAX), &mut buffer);
         assert_eq!(buffer, before);
         assert!(matches!(worker.events.try_recv(), Err(TryRecvError::Empty)));
-        assert!(!lock_recover(&state.shared.inner).in_flight);
+        assert!(!event::lock_recover(&state.shared.inner).in_flight);
     }
 
     #[test]

@@ -10,13 +10,9 @@
 
 use num_traits::Float;
 
-use crate::{
-    Result,
-    wrappers::stats::{
-        ReturnScaler, ReturnStep, RewardSite, checked_reward_from_f64, checked_reward_to_f64,
-        validate_epsilon, validate_gamma,
-    },
-};
+use crate::Result;
+use crate::wrappers::stats;
+use crate::wrappers::stats::{ReturnScaler, ReturnStep, RewardSite};
 
 /// Configuration and shared statistics of one reward normalizer.
 #[derive(Debug)]
@@ -48,7 +44,7 @@ impl RewardNormalizer {
 
     /// Store `gamma` after validating it.
     pub(super) fn try_set_gamma(&mut self, gamma: f64) -> Result<()> {
-        validate_gamma(gamma)?;
+        stats::validate_gamma(gamma)?;
         self.gamma = gamma;
         Ok(())
     }
@@ -60,14 +56,14 @@ impl RewardNormalizer {
 
     /// Store `epsilon` after validating it.
     pub(super) fn try_set_epsilon(&mut self, epsilon: f64) -> Result<()> {
-        validate_epsilon(epsilon)?;
+        stats::validate_epsilon(epsilon)?;
         self.epsilon = epsilon;
         Ok(())
     }
 
     pub(super) fn validate_configuration(&self) -> Result<()> {
-        validate_gamma(self.gamma)?;
-        validate_epsilon(self.epsilon)
+        stats::validate_gamma(self.gamma)?;
+        stats::validate_epsilon(self.epsilon)
     }
 
     /// The shared statistics, for a state snapshot.
@@ -115,7 +111,7 @@ impl RewardNormalizer {
         reward: R,
         lane: usize,
     ) -> Result<(ReturnStep, R)> {
-        let widened = checked_reward_to_f64(reward, lane, self.site)?;
+        let widened = stats::checked_reward_to_f64(reward, lane, self.site)?;
         let step = scaler.step(
             previous_return,
             widened,
@@ -123,7 +119,7 @@ impl RewardNormalizer {
             self.epsilon,
             self.update_running_mean,
         )?;
-        let narrowed = checked_reward_from_f64(step.normalized, lane, self.site)?;
+        let narrowed = stats::checked_reward_from_f64(step.normalized, lane, self.site)?;
         Ok((step, narrowed))
     }
 

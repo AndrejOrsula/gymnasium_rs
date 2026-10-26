@@ -1,18 +1,16 @@
 //! Stepping: admission, next-step reset preparation, the per-worker step and autoreset pass, and
 //! publication of the assembled batch.
 
-use num_traits::Zero;
+use std::fmt::{Debug, Formatter, Result as FmtResult};
 
 use super::{
     SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetPreparationPhase,
-    VectorStepReturn, WorkerState, batch_tensors, refuse, split_batched_tensor,
-    vector_operation_error,
+    VectorStepReturn, WorkerState,
 };
 use crate::env::{Env, ResetReturn, StepReturn};
+use crate::utils::error;
 use crate::{
-    EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, Space,
-    VectorOperation,
-    utils::error::{catch_provider_call, reports_unchanged},
+    EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, VectorOperation,
 };
 
 /// Per-worker results gathered by one step, published together only once every worker has
@@ -105,8 +103,8 @@ impl<E: Env> Default for StepScratch<E> {
     }
 }
 
-impl<E: Env> std::fmt::Debug for StepScratch<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<E: Env> Debug for StepScratch<E> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         f.debug_struct("StepScratch")
             .field("observations_capacity", &self.observations.capacity())
             .field("infos_capacity", &self.infos.capacity())
@@ -131,7 +129,7 @@ where
 {
     fn ensure_step_allowed(&self) -> Result<()> {
         if self.close_started {
-            return Err(vector_operation_error(
+            return Err(super::super::validation::vector_operation_error(
                 VectorOperation::Step,
                 None,
                 Vec::new(),
@@ -140,7 +138,7 @@ where
             ));
         }
         if self.poisoned {
-            return Err(vector_operation_error(
+            return Err(super::super::validation::vector_operation_error(
                 VectorOperation::Step,
                 None,
                 Vec::new(),
@@ -163,9 +161,11 @@ where
     where
         E: Env<InfoType = Info>,
     {
+        use crate::space::Space;
+
         self.ensure_step_allowed()?;
         if let Some(issue) = self.batched_action_space.check(actions).issue() {
-            return Err(refuse(
+            return Err(super::sync_vector_env::refuse(
                 VectorOperation::Step,
                 None,
                 GymnasiumError::SpaceError(format!(
@@ -177,7 +177,7 @@ where
         for (worker_index, state) in self.states.iter().copied().enumerate() {
             match (state, self.auto_reset_mode) {
                 (WorkerState::NeedsReset, _) => {
-                    return Err(refuse(
+                    return Err(super::sync_vector_env::refuse(
                         VectorOperation::Step,
                         Some(worker_index),
                         GymnasiumError::EnvLifecycleError(format!(
@@ -186,7 +186,7 @@ where
                     ));
                 }
                 (WorkerState::Closed, _) => {
-                    return Err(vector_operation_error(
+                    return Err(super::super::validation::vector_operation_error(
                         VectorOperation::Step,
                         Some(worker_index),
                         Vec::new(),
@@ -195,7 +195,7 @@ where
                     ));
                 }
                 (WorkerState::Done, VectorAutoResetMode::Disabled) => {
-                    return Err(refuse(
+                    return Err(super::sync_vector_env::refuse(
                         VectorOperation::Step,
                         Some(worker_index),
                         GymnasiumError::EnvLifecycleError(format!(
@@ -205,7 +205,7 @@ where
                     ));
                 }
                 (WorkerState::Done, VectorAutoResetMode::SameStep) => {
-                    return Err(refuse(
+                    return Err(super::sync_vector_env::refuse(
                         VectorOperation::Step,
                         Some(worker_index),
                         GymnasiumError::EnvLifecycleError(format!(
@@ -221,12 +221,12 @@ where
             }
         }
 
-        split_batched_tensor::<E::ActionDType, E::ActionTensorLike>(
+        super::super::batching::split_batched_tensor::<E::ActionDType, E::ActionTensorLike>(
             actions,
             self.num_envs(),
             self.action_space.shape(),
         )
-        .map_err(|source| refuse(VectorOperation::Step, None, source))
+        .map_err(|source| super::sync_vector_env::refuse(VectorOperation::Step, None, source))
     }
 
     /// Prepare one candidate per worker that ended on an earlier step, in worker order, before any
@@ -248,16 +248,16 @@ where
         if next_indices.is_empty() {
             return Ok(Vec::new());
         }
-        let prepared = catch_provider_call(EnvironmentOperation::SetParams, || {
+        let prepared = error::catch_provider_call(EnvironmentOperation::SetParams, || {
             prepare(
                 &self.envs,
                 &next_indices,
                 VectorResetPreparationPhase::NextStep,
             )
         })
-        .map_err(|source| refuse(VectorOperation::Step, None, source))?;
+        .map_err(|source| super::sync_vector_env::refuse(VectorOperation::Step, None, source))?;
         if prepared.len() != next_indices.len() {
-            return Err(refuse(
+            return Err(super::sync_vector_env::refuse(
                 VectorOperation::Step,
                 None,
                 GymnasiumError::ValueError(format!(
@@ -288,7 +288,7 @@ where
     where
         C: FnMut(usize, &mut E, &P) -> Result<bool>,
     {
-        let committed = match catch_provider_call(EnvironmentOperation::SetParams, || {
+        let committed = match error::catch_provider_call(EnvironmentOperation::SetParams, || {
             commit(worker_index, &mut self.envs[worker_index], candidate)
         }) {
             Ok(committed) => committed,
@@ -304,14 +304,18 @@ where
         if committed && !already_recorded {
             committed_workers.push(worker_index);
         }
-        let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+        let reset = match error::catch_provider_call(EnvironmentOperation::Reset, || {
             self.envs[worker_index].reset()
         }) {
             Ok(reset) => reset,
             // Nothing has been committed and the worker says it changed nothing: the vector is
             // as it was, and the worker stays pending its autoreset.
-            Err(source) if committed_workers.is_empty() && reports_unchanged(&source) => {
-                return Err(refuse(VectorOperation::Step, Some(worker_index), source));
+            Err(source) if committed_workers.is_empty() && error::reports_unchanged(&source) => {
+                return Err(super::sync_vector_env::refuse(
+                    VectorOperation::Step,
+                    Some(worker_index),
+                    source,
+                ));
             }
             Err(source) => {
                 return Err(self.poison(
@@ -341,7 +345,7 @@ where
         F: FnMut(&[E], &[usize], VectorResetPreparationPhase) -> Result<Vec<P>>,
         C: FnMut(usize, &mut E, &P) -> Result<bool>,
     {
-        let prepared = match catch_provider_call(EnvironmentOperation::SetParams, || {
+        let prepared = match error::catch_provider_call(EnvironmentOperation::SetParams, || {
             prepare(
                 &self.envs,
                 &[worker_index],
@@ -413,6 +417,8 @@ where
         F: FnMut(&[E], &[usize], VectorResetPreparationPhase) -> Result<Vec<P>>,
         C: FnMut(usize, &mut E, &P) -> Result<bool>,
     {
+        use num_traits::Zero;
+
         let num_envs = self.num_envs();
         let mut batch = StepBatch::<E>::new(std::mem::take(&mut self.step_scratch), num_envs);
         let mut next_cursor = 0_usize;
@@ -463,7 +469,7 @@ where
                 WorkerState::Ready => {
                     let step = match worker_step {
                         WorkerStep::Pending(action) => {
-                            catch_provider_call(EnvironmentOperation::Step, || {
+                            error::catch_provider_call(EnvironmentOperation::Step, || {
                                 self.envs[worker_index].step(action)
                             })
                         }
@@ -555,26 +561,31 @@ where
         } = batch;
         let num_envs = self.num_envs();
 
-        let batched_observations = match catch_provider_call(EnvironmentOperation::Step, || {
-            batch_tensors::<E::DType, E::TensorLike>(observations.iter())
-        }) {
-            Ok(observations) => observations,
-            Err(source) => {
-                return Err(self.poison_unpublished(
-                    VectorOperation::Step,
-                    committed_workers,
-                    source,
-                ));
-            }
-        };
+        let batched_observations =
+            match error::catch_provider_call(EnvironmentOperation::Step, || {
+                super::super::batching::batch_tensors::<E::DType, E::TensorLike>(
+                    observations.iter(),
+                )
+            }) {
+                Ok(observations) => observations,
+                Err(source) => {
+                    return Err(self.poison_unpublished(
+                        VectorOperation::Step,
+                        committed_workers,
+                        source,
+                    ));
+                }
+            };
         let final_observations = if any_final_observation {
-            match catch_provider_call(EnvironmentOperation::Step, || {
-                batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
-                    final_observation_values
-                        .get(worker_index)
-                        .and_then(Option::as_ref)
-                        .unwrap_or(&observations[worker_index])
-                }))
+            match error::catch_provider_call(EnvironmentOperation::Step, || {
+                super::super::batching::batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(
+                    |worker_index| {
+                        final_observation_values
+                            .get(worker_index)
+                            .and_then(Option::as_ref)
+                            .unwrap_or(&observations[worker_index])
+                    },
+                ))
             }) {
                 Ok(observations) => Some(observations),
                 Err(source) => {
@@ -622,7 +633,7 @@ where
             final_observations,
             final_infos: vector_final_infos,
         };
-        if let Err(source) = catch_provider_call(EnvironmentOperation::Step, || {
+        if let Err(source) = error::catch_provider_call(EnvironmentOperation::Step, || {
             step_return.validate_for(self)
         }) {
             return Err(self.poison_unpublished(VectorOperation::Step, committed_workers, source));

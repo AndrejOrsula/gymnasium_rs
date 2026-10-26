@@ -1,5 +1,6 @@
 use crate::{GymnasiumError, Result};
 
+use std::collections::btree_map::{IntoIter, Iter};
 use std::collections::{BTreeMap, HashMap};
 
 pub(crate) const MAX_DIAGNOSTIC_NAME_BYTES: usize = 64;
@@ -86,6 +87,11 @@ impl Info {
         Self { values }
     }
 
+    #[must_use]
+    pub fn from_hash_map(values: HashMap<String, InfoValue>) -> Self {
+        Self::from_map(values.into_iter().collect())
+    }
+
     pub fn insert(
         &mut self,
         key: impl Into<String>,
@@ -132,7 +138,7 @@ impl From<BTreeMap<String, InfoValue>> for Info {
 
 impl From<HashMap<String, InfoValue>> for Info {
     fn from(value: HashMap<String, InfoValue>) -> Self {
-        Self::from_map(value.into_iter().collect())
+        Self::from_hash_map(value)
     }
 }
 
@@ -143,11 +149,20 @@ impl FromIterator<(String, InfoValue)> for Info {
 }
 
 impl IntoIterator for Info {
-    type IntoIter = std::collections::btree_map::IntoIter<String, InfoValue>;
+    type IntoIter = IntoIter<String, InfoValue>;
     type Item = (String, InfoValue);
 
     fn into_iter(self) -> Self::IntoIter {
         self.values.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Info {
+    type IntoIter = Iter<'a, String, InfoValue>;
+    type Item = (&'a String, &'a InfoValue);
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.iter()
     }
 }
 
@@ -308,21 +323,18 @@ impl IntoInfo for HashMap<String, InfoValue> {
 #[cfg(feature = "python")]
 mod python {
     use super::{Info, InfoValue, IntoInfo};
-    use crate::backend::python::limits::{PythonConversionBudget, extract_shape};
+    use crate::backend::python::limits::{self, PythonConversionBudget};
     use crate::{GymnasiumError, Result};
 
-    use pyo3::{
-        Bound,
-        types::{
-            PyAny, PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyDictMethods, PyFloat, PyInt,
-            PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
-            PyTypeMethods,
-        },
+    use pyo3::types::{
+        PyAny, PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyDictMethods, PyFloat, PyInt, PyList,
+        PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods, PyTypeMethods,
     };
+    use pyo3::{Bound, Py, Python};
 
-    impl IntoInfo for pyo3::Py<PyDict> {
+    impl IntoInfo for Py<PyDict> {
         fn into_info(self) -> Result<Info> {
-            pyo3::Python::attach(|py| {
+            Python::attach(|py| {
                 let mut budget = PythonConversionBudget::default();
                 py_dict_to_info(self.bind(py), &mut budget)
             })
@@ -464,7 +476,7 @@ mod python {
                 .map(Some);
         }
         if value.is_instance(&numpy.getattr("ndarray")?)? {
-            let shape = extract_shape(&value.getattr("shape")?, "info", budget)?;
+            let shape = limits::extract_shape(&value.getattr("shape")?, "info", budget)?;
             budget.validate_nested_shape(&shape, "info")?;
             let list = value.call_method0("tolist")?;
             return budget

@@ -7,40 +7,38 @@
     reason = "the backend trait is an implementation detail and is not re-exported"
 )]
 
-use super::env_backend::{
-    ObsElement, ObsTensor, action_to_py, extract_box_bounds, extract_obs, render_output,
-    snapshot_action, validate_obs, wrap_action_err,
-};
-use super::space_extract::{
-    extract_box_space, extract_discrete_space, extract_multibinary_space,
-    extract_multidiscrete_space, extract_python_env_space,
-};
-use super::transition::{
-    call_reset, close_env, close_on_build_error, expect_step_output, extract_reset_info,
-    extract_step_metadata, from_py_env as bind_py_env, make_env, python_render_fps,
-    validate_python_action,
-};
+use super::env_backend::{ObsElement, ObsTensor};
+use super::{env_backend, space_extract, transition};
+use crate::backend::TensorLike;
+use crate::space::{DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace};
+use crate::utils::error;
 use crate::{
-    DynSpaceSampleUniform, Env, EnvConfig, EnvironmentOperation, GymnasiumError, InfoValue,
+    DType, DynSpaceSampleUniform, Env, EnvConfig, EnvironmentOperation, GymnasiumError, InfoValue,
     MutationDisposition, RenderMode, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
-    backend::TensorLike,
-    space::{DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
-    utils::error::{environment_operation_error as operation_error, provider_unknown},
 };
-use pyo3::types::PyAnyMethods;
+use pyo3::types::{PyAny, PyAnyMethods, PyDict};
+use pyo3::{Bound, Py, Python};
 use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::marker::PhantomData;
 
 type ObsDynSpace<T> = DynSpaceSampleUniform<T, ObsTensor<T>>;
-type PythonResetOutput<T> = (ObsTensor<T>, pyo3::Py<pyo3::types::PyDict>);
-type PythonStepOutput<T> = (ObsTensor<T>, f32, bool, bool, pyo3::Py<pyo3::types::PyDict>);
+type PythonResetOutput<T> = (ObsTensor<T>, Py<PyDict>);
+type PythonStepOutput<T> = (ObsTensor<T>, f32, bool, bool, Py<PyDict>);
 
 #[derive(Debug)]
-pub struct PythonEnv<T: crate::DType + ObsElement> {
+/// Python-backed environment with a tensor-valued action and observation space.
+pub struct PythonEnv<T: DType + ObsElement> {
+    /// Adapter settings, including the environment ID, initial seed, and render mode.
     pub cfg: PythonEnvConfig,
-    pub env: pyo3::Py<pyo3::types::PyAny>,
+    /// Owned handle to the Python Gymnasium environment provider.
+    pub env: Py<PyAny>,
+    /// Extracted action-space bounds and sampling configuration.
     pub action_space: ObsDynSpace<T>,
+    /// Extracted observation-space bounds and sampling configuration.
     pub observation_space: ObsDynSpace<T>,
-    pub dtype: std::marker::PhantomData<T>,
+    /// Element type marker for the adapter's tensor values.
+    pub dtype: PhantomData<T>,
     /// The configured seed, cleared by the first reset that reaches the
     /// provider. Mirrors Python Gymnasium: the configured seed applies only to
     /// the first reset; subsequent resets advance the environment's own
@@ -50,60 +48,78 @@ pub struct PythonEnv<T: crate::DType + ObsElement> {
 }
 
 #[derive(Debug)]
-pub struct PythonDiscreteActionEnv<T: crate::DType + ObsElement> {
+/// Python-backed environment with a discrete Rust action and tensor observation.
+pub struct PythonDiscreteActionEnv<T: DType + ObsElement> {
+    /// Adapter settings, including the environment ID, initial seed, and render mode.
     pub cfg: PythonEnvConfig,
-    pub env: pyo3::Py<pyo3::types::PyAny>,
+    /// Owned handle to the Python Gymnasium environment provider.
+    pub env: Py<PyAny>,
+    /// Extracted discrete action space.
     pub action_space: DiscreteSpace,
+    /// Extracted observation-space bounds and sampling configuration.
     pub observation_space: ObsDynSpace<T>,
-    pub dtype: std::marker::PhantomData<T>,
+    /// Element type marker for the adapter's tensor values.
+    pub dtype: PhantomData<T>,
     /// See [`PythonEnv::pending_seed`].
     pending_seed: Option<u64>,
 }
 
 #[derive(Debug)]
-pub struct PythonMultiDiscreteActionEnv<T: crate::DType + ObsElement> {
+/// Python-backed environment with a multidiscrete Rust action and tensor observation.
+pub struct PythonMultiDiscreteActionEnv<T: DType + ObsElement> {
+    /// Adapter settings, including the environment ID, initial seed, and render mode.
     pub cfg: PythonEnvConfig,
-    pub env: pyo3::Py<pyo3::types::PyAny>,
+    /// Owned handle to the Python Gymnasium environment provider.
+    pub env: Py<PyAny>,
+    /// Extracted multidiscrete action space.
     pub action_space: MultiDiscreteSpace<usize>,
+    /// Extracted observation-space bounds and sampling configuration.
     pub observation_space: ObsDynSpace<T>,
-    pub dtype: std::marker::PhantomData<T>,
+    /// Element type marker for the adapter's tensor values.
+    pub dtype: PhantomData<T>,
     /// See [`PythonEnv::pending_seed`].
     pending_seed: Option<u64>,
 }
 
 #[derive(Debug)]
-pub struct PythonMultiBinaryActionEnv<T: crate::DType + ObsElement> {
+/// Python-backed environment with a multibinary Rust action and tensor observation.
+pub struct PythonMultiBinaryActionEnv<T: DType + ObsElement> {
+    /// Adapter settings, including the environment ID, initial seed, and render mode.
     pub cfg: PythonEnvConfig,
-    pub env: pyo3::Py<pyo3::types::PyAny>,
+    /// Owned handle to the Python Gymnasium environment provider.
+    pub env: Py<PyAny>,
+    /// Extracted multibinary action space.
     pub action_space: MultiBinarySpace,
+    /// Extracted observation-space bounds and sampling configuration.
     pub observation_space: ObsDynSpace<T>,
-    pub dtype: std::marker::PhantomData<T>,
+    /// Element type marker for the adapter's tensor values.
+    pub dtype: PhantomData<T>,
     /// See [`PythonEnv::pending_seed`].
     pending_seed: Option<u64>,
 }
 
 fn extract_adapter_spaces<T, A, F>(
-    env: &pyo3::Bound<'_, pyo3::PyAny>,
+    env: &Bound<'_, PyAny>,
     extract_action_space: F,
 ) -> Result<(A, ObsDynSpace<T>)>
 where
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
-    F: FnOnce(&pyo3::Bound<'_, pyo3::PyAny>, &str) -> Result<A>,
+    F: FnOnce(&Bound<'_, PyAny>, &str) -> Result<A>,
 {
     let action_space = extract_action_space(
-        &extract_python_env_space(env, "action_space")?,
+        &space_extract::extract_python_env_space(env, "action_space")?,
         "action_space",
     )?;
     let observation_space = PythonEnv::<T>::extract_space(
-        &extract_python_env_space(env, "observation_space")?,
+        &space_extract::extract_python_env_space(env, "observation_space")?,
         "observation_space",
     )?;
 
@@ -115,7 +131,7 @@ where
 /// Returned as a plain tuple (rather than [`ResetReturn`]) so this stays
 /// generic over `T` alone; call sites convert via [`Into::into`].
 fn python_reset<T>(
-    env: &pyo3::Py<pyo3::types::PyAny>,
+    env: &Py<PyAny>,
     pending_seed: &mut Option<u64>,
     obs_space: &ObsDynSpace<T>,
     label: &str,
@@ -124,11 +140,11 @@ fn python_reset<T>(
 where
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
@@ -137,7 +153,7 @@ where
 }
 
 fn python_reset_attempt<T>(
-    env: &pyo3::Py<pyo3::types::PyAny>,
+    env: &Py<PyAny>,
     pending_seed: &mut Option<u64>,
     obs_space: &ObsDynSpace<T>,
     label: &str,
@@ -147,25 +163,26 @@ fn python_reset_attempt<T>(
 where
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
-    let result = pyo3::Python::attach(|py| {
+    let result = Python::attach(|py| {
         let env = env.bind(py);
-        let output = call_reset(env, seed, info)?;
+        let output = transition::call_reset(env, seed, info)?;
 
-        let observation = extract_obs(&output, 0, format_args!("{label} reset observation"))
-            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-        let info = extract_reset_info(&output)
-            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        let observation =
+            env_backend::extract_obs(&output, 0, format_args!("{label} reset observation"))
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Reset, err))?;
+        let info = transition::extract_reset_info(&output)
+            .map_err(|err| error::provider_unknown(EnvironmentOperation::Reset, err))?;
 
-        validate_obs(obs_space, &observation, label, "reset")
-            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        env_backend::validate_obs(obs_space, &observation, label, "reset")
+            .map_err(|err| error::provider_unknown(EnvironmentOperation::Reset, err))?;
 
         Ok((observation, info))
     });
@@ -189,7 +206,7 @@ where
 /// takes precedence over the configured pending seed and is consumed by this
 /// reset; reset metadata is forwarded as Python's `options` dictionary.
 fn python_reset_with_options<T>(
-    env: &pyo3::Py<pyo3::types::PyAny>,
+    env: &Py<PyAny>,
     pending_seed: &mut Option<u64>,
     obs_space: &ObsDynSpace<T>,
     label: &str,
@@ -198,11 +215,11 @@ fn python_reset_with_options<T>(
 where
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
@@ -217,27 +234,28 @@ where
 /// of the transition. Returned as a plain tuple; call sites convert via
 /// [`Into::into`].
 fn python_step_tail<T>(
-    output: pyo3::Bound<'_, pyo3::PyAny>,
+    output: Bound<'_, PyAny>,
     obs_space: &ObsDynSpace<T>,
     label: &str,
 ) -> Result<PythonStepOutput<T>>
 where
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
-    let output = expect_step_output(output)?;
+    let output = transition::expect_step_output(output)?;
 
-    let observation = extract_obs(&output, 0, format_args!("{label} step observation"))?;
-    let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
+    let observation =
+        env_backend::extract_obs(&output, 0, format_args!("{label} step observation"))?;
+    let (reward, terminated, truncated, info) = transition::extract_step_metadata(&output)?;
 
-    validate_obs(obs_space, &observation, label, "step")?;
+    env_backend::validate_obs(obs_space, &observation, label, "step")?;
 
     Ok((observation, reward, terminated, truncated, info))
 }
@@ -247,29 +265,19 @@ where
 /// only `action_space`/`observation_space` differ per adapter.
 fn python_env_ctor_fields<T>(
     cfg: PythonEnvConfig,
-    env: &pyo3::Bound<'_, pyo3::PyAny>,
-) -> (
-    Option<u64>,
-    PythonEnvConfig,
-    pyo3::Py<pyo3::types::PyAny>,
-    std::marker::PhantomData<T>,
-) {
-    (
-        cfg.seed,
-        cfg,
-        env.clone().unbind(),
-        std::marker::PhantomData,
-    )
+    env: &Bound<'_, PyAny>,
+) -> (Option<u64>, PythonEnvConfig, Py<PyAny>, PhantomData<T>) {
+    (cfg.seed, cfg, env.clone().unbind(), PhantomData)
 }
 
 impl<
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
 > Env for PythonEnv<T>
 where
@@ -283,7 +291,7 @@ where
     type ActionSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
     type ObservationSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
     type RewardType = f32;
-    type InfoType = pyo3::Py<pyo3::types::PyDict>;
+    type InfoType = Py<PyDict>;
 
     fn action_space(&self) -> &Self::ActionSpace {
         &self.action_space
@@ -297,10 +305,10 @@ where
     where
         Self: Sized,
     {
-        pyo3::Python::initialize();
-        pyo3::Python::attach(|py| {
-            let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
+        Python::initialize();
+        Python::attach(|py| {
+            let env = transition::make_env(py, &cfg.env_id, &cfg.render_mode)?;
+            transition::close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -308,25 +316,27 @@ where
     where
         Self: Sized,
     {
-        let action = snapshot_action(action).map_err(|err| {
-            operation_error(
+        let action = env_backend::snapshot_action(action).map_err(|err| {
+            error::environment_operation_error(
                 EnvironmentOperation::Step,
                 MutationDisposition::Unchanged,
-                wrap_action_err(err, "PythonEnv step action"),
+                env_backend::wrap_action_err(err, "PythonEnv step action"),
             )
         })?;
-        validate_python_action(&self.action_space, &action, "PythonEnv").map_err(|err| {
-            operation_error(
-                EnvironmentOperation::Step,
-                MutationDisposition::Unchanged,
-                wrap_action_err(err, "PythonEnv step action"),
-            )
-        })?;
+        transition::validate_python_action(&self.action_space, &action, "PythonEnv").map_err(
+            |err| {
+                error::environment_operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::Unchanged,
+                    env_backend::wrap_action_err(err, "PythonEnv step action"),
+                )
+            },
+        )?;
 
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let env = self.env.bind(py);
-            let action = action_to_py(&action, env).map_err(|err| {
-                operation_error(
+            let action = env_backend::action_to_py(&action, env).map_err(|err| {
+                error::environment_operation_error(
                     EnvironmentOperation::Step,
                     MutationDisposition::Unchanged,
                     err,
@@ -335,9 +345,9 @@ where
             let output = env
                 .call_method1("step", (action,))
                 .map_err(GymnasiumError::from)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(output, &self.observation_space, "PythonEnv")
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -371,26 +381,26 @@ where
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        render_output(&self.env, &self.cfg.render_mode, "PythonEnv")
+        env_backend::render_output(&self.env, &self.cfg.render_mode, "PythonEnv")
     }
 
     fn render_fps(&self) -> Option<u32> {
-        python_render_fps(&self.env)
+        transition::python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
-        close_env(&self.env)
+        transition::close_env(&self.env)
     }
 }
 
 impl<
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
 > Env for PythonMultiBinaryActionEnv<T>
 where
@@ -404,7 +414,7 @@ where
     type ActionSpace = MultiBinarySpace;
     type ObservationSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
     type RewardType = f32;
-    type InfoType = pyo3::Py<pyo3::types::PyDict>;
+    type InfoType = Py<PyDict>;
 
     fn action_space(&self) -> &Self::ActionSpace {
         &self.action_space
@@ -418,10 +428,10 @@ where
     where
         Self: Sized,
     {
-        pyo3::Python::initialize();
-        pyo3::Python::attach(|py| {
-            let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
+        Python::initialize();
+        Python::attach(|py| {
+            let env = transition::make_env(py, &cfg.env_id, &cfg.render_mode)?;
+            transition::close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -429,27 +439,30 @@ where
     where
         Self: Sized,
     {
-        let action = snapshot_action(action).map_err(|err| {
-            operation_error(
+        let action = env_backend::snapshot_action(action).map_err(|err| {
+            error::environment_operation_error(
                 EnvironmentOperation::Step,
                 MutationDisposition::Unchanged,
-                wrap_action_err(err, "PythonMultiBinaryActionEnv step action"),
+                env_backend::wrap_action_err(err, "PythonMultiBinaryActionEnv step action"),
             )
         })?;
-        validate_python_action(&self.action_space, &action, "PythonMultiBinaryActionEnv").map_err(
-            |err| {
-                operation_error(
-                    EnvironmentOperation::Step,
-                    MutationDisposition::Unchanged,
-                    wrap_action_err(err, "PythonMultiBinaryActionEnv step action"),
-                )
-            },
-        )?;
+        transition::validate_python_action(
+            &self.action_space,
+            &action,
+            "PythonMultiBinaryActionEnv",
+        )
+        .map_err(|err| {
+            error::environment_operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                env_backend::wrap_action_err(err, "PythonMultiBinaryActionEnv step action"),
+            )
+        })?;
 
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let env = self.env.bind(py);
-            let action = action_to_py(&action, env).map_err(|err| {
-                operation_error(
+            let action = env_backend::action_to_py(&action, env).map_err(|err| {
+                error::environment_operation_error(
                     EnvironmentOperation::Step,
                     MutationDisposition::Unchanged,
                     err,
@@ -458,13 +471,13 @@ where
             let output = env
                 .call_method1("step", (action,))
                 .map_err(GymnasiumError::from)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(
                 output,
                 &self.observation_space,
                 "PythonMultiBinaryActionEnv",
             )
-            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
+            .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -498,7 +511,7 @@ where
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        render_output(
+        env_backend::render_output(
             &self.env,
             &self.cfg.render_mode,
             "PythonMultiBinaryActionEnv",
@@ -506,22 +519,22 @@ where
     }
 
     fn render_fps(&self) -> Option<u32> {
-        python_render_fps(&self.env)
+        transition::python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
-        close_env(&self.env)
+        transition::close_env(&self.env)
     }
 }
 
 impl<
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
 > Env for PythonDiscreteActionEnv<T>
 where
@@ -535,7 +548,7 @@ where
     type ActionSpace = DiscreteSpace;
     type ObservationSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
     type RewardType = f32;
-    type InfoType = pyo3::Py<pyo3::types::PyDict>;
+    type InfoType = Py<PyDict>;
 
     fn action_space(&self) -> &Self::ActionSpace {
         &self.action_space
@@ -549,10 +562,10 @@ where
     where
         Self: Sized,
     {
-        pyo3::Python::initialize();
-        pyo3::Python::attach(|py| {
-            let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
+        Python::initialize();
+        Python::attach(|py| {
+            let env = transition::make_env(py, &cfg.env_id, &cfg.render_mode)?;
+            transition::close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -561,34 +574,33 @@ where
         Self: Sized,
     {
         let action_context = "PythonDiscreteActionEnv step action";
-        let action = snapshot_action(action).map_err(|err| {
-            operation_error(
+        let action = env_backend::snapshot_action(action).map_err(|err| {
+            error::environment_operation_error(
                 EnvironmentOperation::Step,
                 MutationDisposition::Unchanged,
-                wrap_action_err(err, action_context),
+                env_backend::wrap_action_err(err, action_context),
             )
         })?;
-        validate_python_action(&self.action_space, &action, "PythonDiscreteActionEnv").map_err(
-            |err| {
-                operation_error(
+        transition::validate_python_action(&self.action_space, &action, "PythonDiscreteActionEnv")
+            .map_err(|err| {
+                error::environment_operation_error(
                     EnvironmentOperation::Step,
                     MutationDisposition::Unchanged,
-                    wrap_action_err(err, action_context),
+                    env_backend::wrap_action_err(err, action_context),
                 )
-            },
-        )?;
+            })?;
         let action_values = action.to_vec().map_err(|err| {
-            operation_error(
+            error::environment_operation_error(
                 EnvironmentOperation::Step,
                 MutationDisposition::Unchanged,
-                wrap_action_err(err, action_context),
+                env_backend::wrap_action_err(err, action_context),
             )
         })?;
         let action_value = *action_values.first().ok_or_else(|| {
-            operation_error(
+            error::environment_operation_error(
                 EnvironmentOperation::Step,
                 MutationDisposition::Unchanged,
-                wrap_action_err(
+                env_backend::wrap_action_err(
                     GymnasiumError::ValueError(
                         "Discrete Python action tensor must contain one value".to_string(),
                     ),
@@ -597,14 +609,14 @@ where
             )
         })?;
 
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env
                 .call_method1("step", (action_value,))
                 .map_err(GymnasiumError::from)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(output, &self.observation_space, "PythonDiscreteActionEnv")
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -638,26 +650,26 @@ where
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        render_output(&self.env, &self.cfg.render_mode, "PythonDiscreteActionEnv")
+        env_backend::render_output(&self.env, &self.cfg.render_mode, "PythonDiscreteActionEnv")
     }
 
     fn render_fps(&self) -> Option<u32> {
-        python_render_fps(&self.env)
+        transition::python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
-        close_env(&self.env)
+        transition::close_env(&self.env)
     }
 }
 
 impl<
     T: Copy
         + num_traits::FromPrimitive
-        + crate::DType
+        + DType
         + ObsElement
         + rand::distr::uniform::SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
 > Env for PythonMultiDiscreteActionEnv<T>
 where
@@ -671,7 +683,7 @@ where
     type ActionSpace = MultiDiscreteSpace<usize>;
     type ObservationSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
     type RewardType = f32;
-    type InfoType = pyo3::Py<pyo3::types::PyDict>;
+    type InfoType = Py<PyDict>;
 
     fn action_space(&self) -> &Self::ActionSpace {
         &self.action_space
@@ -685,10 +697,10 @@ where
     where
         Self: Sized,
     {
-        pyo3::Python::initialize();
-        pyo3::Python::attach(|py| {
-            let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
+        Python::initialize();
+        Python::attach(|py| {
+            let env = transition::make_env(py, &cfg.env_id, &cfg.render_mode)?;
+            transition::close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -696,26 +708,30 @@ where
     where
         Self: Sized,
     {
-        let action = snapshot_action(action).map_err(|err| {
-            operation_error(
+        let action = env_backend::snapshot_action(action).map_err(|err| {
+            error::environment_operation_error(
                 EnvironmentOperation::Step,
                 MutationDisposition::Unchanged,
-                wrap_action_err(err, "PythonMultiDiscreteActionEnv step action"),
+                env_backend::wrap_action_err(err, "PythonMultiDiscreteActionEnv step action"),
             )
         })?;
-        validate_python_action(&self.action_space, &action, "PythonMultiDiscreteActionEnv")
-            .map_err(|err| {
-                operation_error(
-                    EnvironmentOperation::Step,
-                    MutationDisposition::Unchanged,
-                    wrap_action_err(err, "PythonMultiDiscreteActionEnv step action"),
-                )
-            })?;
+        transition::validate_python_action(
+            &self.action_space,
+            &action,
+            "PythonMultiDiscreteActionEnv",
+        )
+        .map_err(|err| {
+            error::environment_operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                env_backend::wrap_action_err(err, "PythonMultiDiscreteActionEnv step action"),
+            )
+        })?;
 
-        pyo3::Python::attach(|py| {
+        Python::attach(|py| {
             let env = self.env.bind(py);
-            let action = action_to_py(&action, env).map_err(|err| {
-                operation_error(
+            let action = env_backend::action_to_py(&action, env).map_err(|err| {
+                error::environment_operation_error(
                     EnvironmentOperation::Step,
                     MutationDisposition::Unchanged,
                     err,
@@ -724,13 +740,13 @@ where
             let output = env
                 .call_method1("step", (action,))
                 .map_err(GymnasiumError::from)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+                .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(
                 output,
                 &self.observation_space,
                 "PythonMultiDiscreteActionEnv",
             )
-            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
+            .map_err(|err| error::provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -764,7 +780,7 @@ where
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        render_output(
+        env_backend::render_output(
             &self.env,
             &self.cfg.render_mode,
             "PythonMultiDiscreteActionEnv",
@@ -772,15 +788,15 @@ where
     }
 
     fn render_fps(&self) -> Option<u32> {
-        python_render_fps(&self.env)
+        transition::python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
-        close_env(&self.env)
+        transition::close_env(&self.env)
     }
 }
 
-impl<T: crate::DType + ObsElement> PythonEnv<T> {
+impl<T: DType + ObsElement> PythonEnv<T> {
     /// Bind an existing Python Gymnasium environment whose action and
     /// observation spaces are both `Box` spaces of `T`.
     ///
@@ -799,38 +815,35 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
     /// classified or its values converted to the element type. On any of these
     /// failures `env.close()` is called once; if it also raises, the result is
     /// [`GymnasiumError::PrimaryAndCleanupError`].
-    pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
+    pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
-        bind_py_env(cfg, env, Self::from_bound_env)
+        transition::from_py_env(cfg, env, Self::from_bound_env)
     }
 
-    fn from_bound_env<'py>(
-        cfg: PythonEnvConfig,
-        env: &'py pyo3::Bound<'py, pyo3::PyAny>,
-    ) -> Result<Self>
+    fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
         let action_space = Self::extract_space(
-            &extract_python_env_space(env, "action_space")?,
+            &space_extract::extract_python_env_space(env, "action_space")?,
             "action_space",
         )?;
         let observation_space = Self::extract_space(
-            &extract_python_env_space(env, "observation_space")?,
+            &space_extract::extract_python_env_space(env, "observation_space")?,
             "observation_space",
         )?;
 
@@ -847,7 +860,7 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
     }
 
     fn extract_space<'py>(
-        space: &'py pyo3::Bound<'py, pyo3::PyAny>,
+        space: &'py Bound<'py, PyAny>,
         space_label: &str,
     ) -> Result<ObsDynSpace<T>>
     where
@@ -855,17 +868,21 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
-        let space = extract_box_space(space, space_label, extract_box_bounds::<T>)?;
+        let space = space_extract::extract_box_space(
+            space,
+            space_label,
+            env_backend::extract_box_bounds::<T>,
+        )?;
 
         Ok(DynSpaceSampleUniform::new(space))
     }
 }
 
-impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
+impl<T: DType + ObsElement> PythonDiscreteActionEnv<T> {
     /// Bind an existing Python Gymnasium environment with a `Discrete` action
     /// space and a `Box` observation space of `T`.
     ///
@@ -887,29 +904,26 @@ impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
     /// classified or its values converted to the element type. On any of these
     /// failures `env.close()` is called once; if it also raises, the result is
     /// [`GymnasiumError::PrimaryAndCleanupError`].
-    pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
+    pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
-        bind_py_env(cfg, env, Self::from_bound_env)
+        transition::from_py_env(cfg, env, Self::from_bound_env)
     }
 
-    fn from_bound_env<'py>(
-        cfg: PythonEnvConfig,
-        env: &'py pyo3::Bound<'py, pyo3::PyAny>,
-    ) -> Result<Self>
+    fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
@@ -928,15 +942,12 @@ impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
         })
     }
 
-    fn extract_action_space(
-        space: &pyo3::Bound<'_, pyo3::PyAny>,
-        space_label: &str,
-    ) -> Result<DiscreteSpace> {
-        extract_discrete_space(space, space_label, "PythonDiscreteActionEnv")
+    fn extract_action_space(space: &Bound<'_, PyAny>, space_label: &str) -> Result<DiscreteSpace> {
+        space_extract::extract_discrete_space(space, space_label, "PythonDiscreteActionEnv")
     }
 }
 
-impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
+impl<T: DType + ObsElement> PythonMultiBinaryActionEnv<T> {
     /// Bind an existing Python Gymnasium environment with a `MultiBinary`
     /// action space and a `Box` observation space of `T`.
     ///
@@ -958,29 +969,26 @@ impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
     /// classified or its values converted to the element type. On any of these
     /// failures `env.close()` is called once; if it also raises, the result is
     /// [`GymnasiumError::PrimaryAndCleanupError`].
-    pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
+    pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
-        bind_py_env(cfg, env, Self::from_bound_env)
+        transition::from_py_env(cfg, env, Self::from_bound_env)
     }
 
-    fn from_bound_env<'py>(
-        cfg: PythonEnvConfig,
-        env: &'py pyo3::Bound<'py, pyo3::PyAny>,
-    ) -> Result<Self>
+    fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
@@ -1000,14 +1008,14 @@ impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
     }
 
     fn extract_action_space(
-        space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space: &Bound<'_, PyAny>,
         space_label: &str,
     ) -> Result<MultiBinarySpace> {
-        extract_multibinary_space(space, space_label, "PythonMultiBinaryActionEnv")
+        space_extract::extract_multibinary_space(space, space_label, "PythonMultiBinaryActionEnv")
     }
 }
 
-impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
+impl<T: DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
     /// Bind an existing Python Gymnasium environment with a `MultiDiscrete`
     /// action space and a `Box` observation space of `T`.
     ///
@@ -1029,29 +1037,26 @@ impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
     /// classified or its values converted to the element type. On any of these
     /// failures `env.close()` is called once; if it also raises, the result is
     /// [`GymnasiumError::PrimaryAndCleanupError`].
-    pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
+    pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
-        bind_py_env(cfg, env, Self::from_bound_env)
+        transition::from_py_env(cfg, env, Self::from_bound_env)
     }
 
-    fn from_bound_env<'py>(
-        cfg: PythonEnvConfig,
-        env: &'py pyo3::Bound<'py, pyo3::PyAny>,
-    ) -> Result<Self>
+    fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
         T: Copy
             + num_traits::FromPrimitive
             + rand::distr::uniform::SampleUniform
             + PartialOrd
-            + std::fmt::Debug
+            + Debug
             + 'static,
         <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
@@ -1071,17 +1076,27 @@ impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
     }
 
     fn extract_action_space(
-        space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space: &Bound<'_, PyAny>,
         space_label: &str,
     ) -> Result<MultiDiscreteSpace<usize>> {
-        extract_multidiscrete_space(space, space_label, "PythonMultiDiscreteActionEnv")
+        space_extract::extract_multidiscrete_space(
+            space,
+            space_label,
+            "PythonMultiDiscreteActionEnv",
+        )
     }
 }
 
 #[derive(Debug)]
+/// Configuration for constructing a Python Gymnasium environment adapter.
 pub struct PythonEnvConfig {
+    /// Gymnasium registration identifier passed to the Python factory.
     pub env_id: String,
+    /// Seed used by the first reset that reaches the provider unless that reset
+    /// supplies an explicit seed, which takes precedence; the configured seed is
+    /// then consumed.
     pub seed: Option<u64>,
+    /// Render mode used when constructing the provider and when rendering.
     pub render_mode: RenderMode,
 }
 

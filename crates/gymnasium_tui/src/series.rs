@@ -1,10 +1,13 @@
 //! Generic bounded scalar-series storage.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 use thiserror::Error;
 
+/// Default maximum number of newest samples retained at full detail.
 pub const DEFAULT_RECENT_CAPACITY: usize = 1_000;
+/// Default maximum number of older samples retained in decimated history.
 pub const DEFAULT_HISTORY_CAPACITY: usize = 250;
 
 /// Structural identity for one scalar stream.
@@ -12,6 +15,7 @@ pub const DEFAULT_HISTORY_CAPACITY: usize = 250;
 pub struct SeriesKey(Arc<[String]>);
 
 impl SeriesKey {
+    /// Builds a structural key from its ordered path components.
     #[must_use]
     pub fn from_parts<I, S>(parts: I) -> Self
     where
@@ -21,6 +25,7 @@ impl SeriesKey {
         Self(parts.into_iter().map(Into::into).collect())
     }
 
+    /// Returns the key's ordered path components.
     #[must_use]
     pub fn parts(&self) -> &[String] {
         &self.0
@@ -36,11 +41,14 @@ impl<const N: usize> From<[&str; N]> for SeriesKey {
 /// One accepted scalar sample.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScalarPoint {
+    /// Strictly increasing sample coordinate supplied to [`ScalarSeries::push`].
     pub x: u64,
+    /// Finite sample value supplied to [`ScalarSeries::push`].
     pub value: f64,
 }
 
 /// Invalid bounded-series configuration.
+#[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum ScalarSeriesError {
     #[error("recent capacity must be at least one")]
@@ -50,6 +58,7 @@ pub enum ScalarSeriesError {
 }
 
 /// Result of attempting to append one sample.
+#[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushOutcome {
     Accepted,
@@ -135,52 +144,63 @@ impl ScalarSeries {
         })
     }
 
+    /// Returns the stream's structural identity.
     #[must_use]
     pub fn key(&self) -> &SeriesKey {
         &self.key
     }
 
+    /// Returns the display label associated with this stream.
     #[must_use]
     pub fn label(&self) -> &str {
         &self.label
     }
 
+    /// Returns the maximum number of newest samples retained at full detail.
     #[must_use]
     pub fn recent_capacity(&self) -> usize {
         self.recent_capacity
     }
 
+    /// Returns the maximum number of older samples retained after decimation.
     #[must_use]
     pub fn history_capacity(&self) -> usize {
         self.history_capacity
     }
 
+    /// Returns the current ordinal interval used to retain decimated history samples.
     #[must_use]
     pub fn history_stride(&self) -> u64 {
         self.history_stride
     }
 
+    /// Returns the saturating sum of rejected non-finite and non-monotone samples.
     #[must_use]
     pub fn warning_count(&self) -> u64 {
         self.non_finite_warnings
             .saturating_add(self.monotonic_warnings)
     }
 
+    /// Returns how many non-finite samples have been rejected.
     #[must_use]
     pub fn non_finite_warning_count(&self) -> u64 {
         self.non_finite_warnings
     }
 
+    /// Returns how many samples with a non-increasing coordinate have been rejected.
     #[must_use]
     pub fn monotonic_warning_count(&self) -> u64 {
         self.monotonic_warnings
     }
 
+    /// Returns lifetime minimum and maximum values across accepted samples, including samples
+    /// that have since been removed from storage by decimation.
     #[must_use]
     pub fn bounds(&self) -> Option<(f64, f64)> {
         self.bounds
     }
 
+    /// Returns the newest accepted sample, if any.
     #[must_use]
     pub fn latest(&self) -> Option<ScalarPoint> {
         self.recent
@@ -189,11 +209,13 @@ impl ScalarSeries {
             .map(|sample| sample.point)
     }
 
+    /// Returns the number of retained samples across history and recent storage.
     #[must_use]
     pub fn len(&self) -> usize {
         self.history.len() + self.recent.len()
     }
 
+    /// Returns whether the series has no retained samples.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.history.is_empty() && self.recent.is_empty()
@@ -253,6 +275,7 @@ impl ScalarSeries {
             .map(|sample| &sample.point)
     }
 
+    /// Iterates over full-detail recent samples in increasing coordinate order.
     pub fn recent_points(&self) -> impl Iterator<Item = ScalarPoint> + '_ {
         self.recent.iter().map(|sample| sample.point)
     }
@@ -272,7 +295,7 @@ impl ScalarSeries {
             };
             self.history_stride = next_stride;
             let last = self.history.len() - 1;
-            self.history.retain_with_index(|index, sample| {
+            retain_with_index(&mut self.history, |index, sample| {
                 index == 0 || index == last || sample.ordinal % next_stride == 0
             });
         }
@@ -288,19 +311,13 @@ impl ScalarSeries {
     }
 }
 
-trait RetainWithIndex<T> {
-    fn retain_with_index(&mut self, keep: impl FnMut(usize, &T) -> bool);
-}
-
-impl<T> RetainWithIndex<T> for Vec<T> {
-    fn retain_with_index(&mut self, mut keep: impl FnMut(usize, &T) -> bool) {
-        let mut index = 0;
-        self.retain(|value| {
-            let result = keep(index, value);
-            index += 1;
-            result
-        });
-    }
+fn retain_with_index<T>(values: &mut Vec<T>, mut keep: impl FnMut(usize, &T) -> bool) {
+    let mut index = 0;
+    values.retain(|value| {
+        let result = keep(index, value);
+        index += 1;
+        result
+    });
 }
 
 #[cfg(test)]
@@ -314,7 +331,7 @@ mod tests {
             recent,
             history,
         )
-        .unwrap()
+        .expect("series fixture capacities are valid")
     }
 
     #[test]
@@ -328,11 +345,13 @@ mod tests {
     #[test]
     fn capacities_are_validated() {
         assert_eq!(
-            ScalarSeries::with_capacities(SeriesKey::from(["x"]), "x", 0, 2).unwrap_err(),
+            ScalarSeries::with_capacities(SeriesKey::from(["x"]), "x", 0, 2)
+                .expect_err("zero recent capacity is invalid"),
             ScalarSeriesError::RecentCapacityTooSmall
         );
         assert_eq!(
-            ScalarSeries::with_capacities(SeriesKey::from(["x"]), "x", 1, 1).unwrap_err(),
+            ScalarSeries::with_capacities(SeriesKey::from(["x"]), "x", 1, 1)
+                .expect_err("history capacity below two is invalid"),
             ScalarSeriesError::HistoryCapacityTooSmall
         );
     }
@@ -376,14 +395,36 @@ mod tests {
     fn repeated_compaction_is_bounded_monotone_and_preserves_endpoints() {
         let mut values = series(7, 9);
         for x in 0..100_000 {
-            assert_eq!(values.push(x, x as f64), PushOutcome::Accepted);
-            assert!(values.recent.len() <= 7);
-            assert!(values.history.len() <= 9);
+            assert_eq!(
+                values.push(x, x as f64),
+                PushOutcome::Accepted,
+                "sample x={x}"
+            );
+            assert!(
+                values.recent.len() <= 7,
+                "recent storage exceeded capacity at x={x}: len={}",
+                values.recent.len()
+            );
+            assert!(
+                values.history.len() <= 9,
+                "history storage exceeded capacity at x={x}: len={}",
+                values.history.len()
+            );
         }
         let points = values.points();
-        assert_eq!(points.first().unwrap().x, 0);
-        assert_eq!(points.last().unwrap().x, 99_999);
-        assert!(points.windows(2).all(|pair| pair[0].x < pair[1].x));
+        assert_eq!(points.first().expect("series retains its first point").x, 0);
+        assert_eq!(
+            points.last().expect("series retains its latest point").x,
+            99_999
+        );
+        let first_non_increasing_pair = points
+            .windows(2)
+            .find(|pair| pair[0].x >= pair[1].x)
+            .map(|pair| (pair[0].x, pair[1].x));
+        assert!(
+            first_non_increasing_pair.is_none(),
+            "points must have strictly increasing x coordinates; first violating pair: {first_non_increasing_pair:?}"
+        );
         assert!(values.history_stride().is_power_of_two());
         assert_eq!(values.bounds(), Some((0.0, 99_999.0)));
     }
@@ -394,8 +435,8 @@ mod tests {
         let mut right = series(3, 4);
         for x in 0..10_000 {
             let value = (x % 17) as f64 - 8.0;
-            left.push(x, value);
-            right.push(x, value);
+            assert_eq!(left.push(x, value), PushOutcome::Accepted);
+            assert_eq!(right.push(x, value), PushOutcome::Accepted);
         }
         assert_eq!(left.points(), right.points());
         assert_eq!(left.history_stride(), right.history_stride());
@@ -405,11 +446,17 @@ mod tests {
     fn tiny_valid_capacities_keep_first_and_latest_without_overlap() {
         let mut values = series(1, 2);
         for x in 10..100 {
-            values.push(x, x as f64);
+            assert_eq!(values.push(x, x as f64), PushOutcome::Accepted);
         }
         let points = values.points();
-        assert_eq!(points.first().unwrap().x, 10);
-        assert_eq!(points.last().unwrap().x, 99);
+        assert_eq!(
+            points.first().expect("series retains its first point").x,
+            10
+        );
+        assert_eq!(
+            points.last().expect("series retains its latest point").x,
+            99
+        );
         assert!(points.len() <= 3);
         assert!(points.windows(2).all(|pair| pair[0].x < pair[1].x));
     }

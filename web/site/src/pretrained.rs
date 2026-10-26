@@ -75,6 +75,7 @@ pub(crate) struct PretrainedPolicy {
 
 impl PretrainedPolicy {
     /// Number of values accepted from the environment before feature extraction.
+    #[must_use]
     pub(crate) fn raw_input_dim(&self) -> usize {
         match self.preprocessing {
             Preprocessing::Identity => self.feature_input_dim(),
@@ -84,11 +85,13 @@ impl PretrainedPolicy {
     }
 
     /// Number of values consumed by dense inference after preprocessing.
+    #[must_use]
     pub(crate) fn feature_input_dim(&self) -> usize {
         self.layers.first().map_or(0, |layer| layer.input)
     }
 
     /// Required length of reusable activation storage. Each lane reuses the same two buffers.
+    #[must_use]
     pub(crate) fn scratch_len(&self) -> usize {
         self.layers
             .iter()
@@ -99,6 +102,7 @@ impl PretrainedPolicy {
     }
 
     /// Number of values in the action output buffer.
+    #[must_use]
     pub(crate) fn action_dim(&self) -> usize {
         match self.action_rule {
             ActionRule::Argmax => 1,
@@ -108,6 +112,7 @@ impl PretrainedPolicy {
     }
 
     /// Static provenance and cost metadata, encoded as JSON during the build.
+    #[must_use]
     pub(crate) fn info_json(&self) -> &'static str {
         self.info_json
     }
@@ -115,6 +120,7 @@ impl PretrainedPolicy {
     /// Evaluate one observation without allocating. `scratch` and `action` must have the lengths
     /// returned by [`scratch_len`](Self::scratch_len) and [`action_dim`](Self::action_dim).
     /// Returns `false` for incompatible dimensions or non-finite inputs/results.
+    #[must_use = "false means the observation or output was refused"]
     #[expect(
         clippy::too_many_lines,
         reason = "one forward pass over every supported layer and preprocessing kind"
@@ -264,6 +270,7 @@ fn activate(value: f32, activation: Activation) -> f32 {
 include!(concat!(env!("OUT_DIR"), "/pretrained_generated.rs"));
 
 /// Look up the shipped actor by the web catalog's short environment name.
+#[must_use]
 pub(crate) fn for_env(short_name: &str) -> Option<&'static PretrainedPolicy> {
     SHIPPED
         .iter()
@@ -288,6 +295,7 @@ mod tests {
         ActionRule, Activation, DenseLayer, ObsNorm, Preprocessing, PretrainedPolicy,
         artifact_validation,
     };
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     type Mutation = (&'static str, fn(&mut serde_json::Value));
@@ -949,11 +957,7 @@ mod tests {
                 policy.short_name
             );
             assert_eq!(
-                policy
-                    .eval_seeds
-                    .iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len(),
+                policy.eval_seeds.iter().collect::<BTreeSet<_>>().len(),
                 5,
                 "{} held-out seeds must be unique",
                 policy.short_name
@@ -976,10 +980,10 @@ mod tests {
         gate_returns: &[f64],
         held_out_returns: &[f64],
     ) {
-        for (seed, episode_return) in (0..10)
+        let seed_returns = (0..10)
             .chain(policy.eval_seeds.iter().copied())
-            .zip(gate_returns.iter().chain(held_out_returns))
-        {
+            .zip(gate_returns.iter().chain(held_out_returns));
+        for (seed, episode_return) in seed_returns {
             if let Some(floor) = floor {
                 assert!(
                     *episode_return >= floor,

@@ -4,19 +4,23 @@
 //! cleanup composition, and the render-cadence rule that turns a native or
 //! fallback FPS into a step interval.
 
-use std::{fmt::Display, num::NonZeroU32, time::Duration};
+use std::fmt::Display;
+use std::num::NonZeroU32;
+use std::time::Duration;
 
 use gymnasium::{GymnasiumResult, RenderOutput};
+use gymnasium_tui::rendering::{Buffer, Rect};
+use gymnasium_tui::runner::RunnerState;
 use gymnasium_tui::{
     ColorMode, EnvGrid, EnvTile, PixelMode, TileStatus, TileVisual, TileVisualError,
-    rendering::{Buffer, Rect, Widget},
-    runner::RunnerState,
 };
 
-use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
+use crate::formatting;
+use crate::{CliError, CliResult, cleanup};
 
 #[cfg(test)]
-pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 = NonZeroU32::new(20).unwrap();
+pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 =
+    NonZeroU32::new(20).expect("fallback FPS must be nonzero");
 
 #[derive(Clone)]
 pub(super) struct Presentation {
@@ -47,7 +51,7 @@ pub(super) fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
 
 /// The escaped title of tile or lane `index` of `env_id`, shared by every view family.
 pub(super) fn tile_title(env_id: &str, index: usize) -> String {
-    escape_terminal_text(&format!("{env_id} #{index}"))
+    formatting::escape_terminal_text(&format!("{env_id} #{index}"))
 }
 
 /// Draws the live grid of host tiles shared by the scalar and vector models: each tile shows its
@@ -60,6 +64,8 @@ pub(super) fn render_tiles<'a>(
     area: Rect,
     buffer: &mut Buffer,
 ) {
+    use gymnasium_tui::rendering::Widget;
+
     let tiles = tiles
         .into_iter()
         .map(|(title, visual, status)| {
@@ -84,7 +90,17 @@ pub(super) fn visual_for(env: &mut gymnasium::envs::AnyNativeFamilyEnv) -> CliRe
 /// Scene and RGB frame outputs both become tile visuals; the selected pixel
 /// mode controls how any RGB frame appears in the terminal.
 pub(super) fn visual_from_output(output: RenderOutput, context: &str) -> CliResult<TileVisual> {
-    match TileVisual::from_render_output(output) {
+    let result = TileVisual::from_render_output(output);
+    let unsupported = || {
+        CliError::unsupported(format!(
+            "{context} returned a future unsupported render output"
+        ))
+    };
+    if matches!(&result, Err(TileVisualError::Unsupported)) {
+        return Err(unsupported());
+    }
+
+    match result {
         Ok(visual) => Ok(visual),
         Err(TileVisualError::NoOutput) => Err(CliError::unsupported(format!(
             "{context} returned no visual output"
@@ -92,14 +108,13 @@ pub(super) fn visual_from_output(output: RenderOutput, context: &str) -> CliResu
         Err(TileVisualError::Opaque { type_name }) => Err(CliError::unsupported(format!(
             "{context} returned unsupported opaque output '{type_name}'"
         ))),
-        Err(_) => Err(CliError::unsupported(format!(
-            "{context} returned a future unsupported render output"
-        ))),
+        Err(_) => Err(unsupported()),
     }
 }
 
 /// Closes a partially initialized environment after `primary`, keeping both errors when the
 /// close fails too.
+#[must_use]
 pub(super) fn close_after_initialization_error<R>(
     env: R,
     primary: CliError,
@@ -120,6 +135,7 @@ pub(super) fn close_once<E>(
     close()
 }
 
+#[must_use]
 pub(super) fn attempt_all<T, E>(
     items: &mut [T],
     mut operation: impl FnMut(&mut T) -> Result<(), E>,
@@ -136,6 +152,7 @@ where
     errors
 }
 
+#[must_use]
 pub(super) fn with_cleanup(primary: CliError, cleanup: Vec<String>) -> CliError {
     if cleanup.is_empty() {
         primary
@@ -160,7 +177,8 @@ mod tests {
     use gymnasium_tui::runner::TerminalApp;
 
     use super::*;
-    use crate::view::{scalar::ScalarLiveApp, vector::VectorLiveApp};
+    use crate::view::scalar::ScalarLiveApp;
+    use crate::view::vector::VectorLiveApp;
 
     #[test]
     fn live_view_scalar_and_vector_cadence_match_native_fps_and_configured_fallback() {

@@ -17,16 +17,14 @@
 //! Without that, every seeded comparison across a randomization boundary would differ for a
 //! reason unrelated to the parameters.
 
-use super::{
-    domain_randomization_shared::{Guard, reset_candidate, staged_stream},
-    param_sampler::{ParamSampler, SamplerRng, sampler_rng},
+use super::domain_randomization_shared::{Guard, reset_candidate, staged_stream};
+use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
+use crate::env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
+use crate::utils::error::{
+    catch_provider_call, environment_operation_error, provider_unknown, reports_unchanged,
 };
 use crate::{
     EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
-    env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
-    utils::error::{
-        catch_provider_call, environment_operation_error, provider_unknown, reports_unchanged,
-    },
 };
 
 /// An environment that draws a fresh parameter set at every reset.
@@ -69,16 +67,19 @@ where
     }
 
     /// The wrapped environment.
+    #[must_use]
     pub const fn env(&self) -> &E {
         &self.env
     }
 
     /// The wrapped environment, mutably.
+    #[must_use]
     pub const fn env_mut(&mut self) -> &mut E {
         &mut self.env
     }
 
     /// Unwrap, returning the environment with whatever level it was last given.
+    #[must_use]
     pub fn into_inner(self) -> E {
         self.env
     }
@@ -89,11 +90,13 @@ where
     /// current level: the next reset that draws starts from this base again, so a field the
     /// sampler does not draw returns to its construction value. A reset's params map overlays
     /// one draw; to change a field for every later draw, wrap an environment built with it.
+    #[must_use]
     pub const fn base_params(&self) -> &E::Params {
         &self.base
     }
 
     /// The sampler this wrapper draws with.
+    #[must_use]
     pub const fn sampler(&self) -> &ParamSampler<E::Params> {
         &self.sampler
     }

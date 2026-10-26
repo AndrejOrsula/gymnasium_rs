@@ -1,18 +1,15 @@
 //! Episode-statistics-recording [`Wrapper`].
 
-use core::{marker::PhantomData, slice};
+use core::marker::PhantomData;
+use core::slice;
 
 // Named by the docs and, through `use super::*`, by the unit tests.
 #[cfg(any(doc, all(test, feature = "ndarray")))]
 use crate::GymnasiumError;
-use crate::{
-    Result,
-    env::{Env, Info, StepReturn},
-    wrappers::{
-        Wrapper,
-        record_episode_statistics_shared::{Recorder, accumulated, episode_info},
-    },
-};
+use crate::Result;
+use crate::env::{Env, Info, StepReturn};
+use crate::wrappers::Wrapper;
+use crate::wrappers::record_episode_statistics_shared::{self as statistics, Recorder};
 
 /// A [`Wrapper`] that accumulates the per-episode return and length, injecting them into the
 /// step [`Info`] as a nested `"episode"` map with `"r"`/`"l"` entries on the step that ends the
@@ -135,15 +132,15 @@ impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
             // step's reward. Read it straight off `step_return` instead of reporting a total
             // that is one step stale; `wrap_reward` below never mutates the reward value, so
             // this read observes the same value `wrap_reward` will accumulate moments later.
-            let episode_return = accumulated(self.episode_return, &step_return.reward);
-            let episode = episode_info(episode_return, self.episode_length);
+            let episode_return = statistics::accumulated(self.episode_return, &step_return.reward);
+            let episode = statistics::episode_info(episode_return, self.episode_length);
             step_return.info.insert("episode", episode);
         }
         Ok(())
     }
 
     fn wrap_reward(&mut self, _env: &E, reward: &mut E::RewardType) -> Result<()> {
-        self.episode_return = accumulated(self.episode_return, reward);
+        self.episode_return = statistics::accumulated(self.episode_return, reward);
         Ok(())
     }
 
@@ -159,6 +156,7 @@ mod tests {
     use super::*;
     use crate::env::{EnvConfig, InfoValue, ResetReturn};
     use crate::space::BoxSpace;
+    use ndarray::{Array, IxDyn};
 
     #[derive(Clone, Copy)]
     struct TestEnvConfig;
@@ -166,7 +164,7 @@ mod tests {
     impl EnvConfig for TestEnvConfig {}
 
     #[cfg(feature = "ndarray")]
-    type Obs = ndarray::Array<f32, ndarray::IxDyn>;
+    type Obs = Array<f32, IxDyn>;
 
     /// Minimal [`Env`] used to exercise [`RecordEpisodeStatistics`] directly against hand-built
     /// [`StepReturn`] values; its `step`/`reset` are never called. `InfoType = Info` matches the
@@ -224,7 +222,7 @@ mod tests {
 
     #[cfg(feature = "ndarray")]
     fn obs() -> Obs {
-        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[1]), vec![0.0]).expect("valid test array")
+        Array::from_shape_vec(IxDyn(&[1]), vec![0.0]).expect("valid test array")
     }
 
     #[test]

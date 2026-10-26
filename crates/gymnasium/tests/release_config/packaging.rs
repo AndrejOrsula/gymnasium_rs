@@ -1,12 +1,11 @@
 //! Owned policy: workspace layout, per-crate manifest/publish metadata, and
 //! Python package metadata match the release target.
 
-use crate::{quoted_value, workspace_root};
-
 #[test]
 fn workspace_packages_live_under_crates_directory() {
-    let root = workspace_root();
-    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let root = crate::workspace_root();
+    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("workspace Cargo.toml should be readable");
 
     for package in [
         "gymnasium",
@@ -45,7 +44,8 @@ fn workspace_packages_live_under_crates_directory() {
 /// the host interpreter.
 #[test]
 fn root_release_profile_matches_the_recorded_decision() {
-    let manifest = std::fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+    let manifest = std::fs::read_to_string(crate::workspace_root().join("Cargo.toml"))
+        .expect("workspace Cargo.toml should be readable");
     let mut profile: Vec<&str> = manifest_section(&manifest, "[profile.release]")
         .into_iter()
         .map(str::trim)
@@ -70,8 +70,9 @@ fn root_release_profile_matches_the_recorded_decision() {
 
 #[test]
 fn wheel_and_container_builds_do_not_override_the_release_profile() {
-    let root = workspace_root();
-    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap();
+    let root = crate::workspace_root();
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml"))
+        .expect("pyproject.toml should be readable");
     let maturin_tables: Vec<_> = pyproject
         .lines()
         .map(str::trim)
@@ -99,7 +100,8 @@ fn wheel_and_container_builds_do_not_override_the_release_profile() {
     }
 
     for path in [".github/workflows/python.yml", "Dockerfile"] {
-        let contents = std::fs::read_to_string(root.join(path)).unwrap();
+        let contents = std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
         for marker in [
             "CARGO_PROFILE_RELEASE_",
             "MATURIN_STRIP",
@@ -117,7 +119,7 @@ fn wheel_and_container_builds_do_not_override_the_release_profile() {
 
 #[test]
 fn crate_descriptions_are_publish_specific() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
 
     for (manifest, description) in [
         (
@@ -156,8 +158,9 @@ fn crate_descriptions_are_publish_specific() {
 
 #[test]
 fn gymnasium_tui_manifest_matches_supported_feature_policy() {
-    let root = workspace_root();
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let root = crate::workspace_root();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("workspace Cargo.toml should be readable");
     let tui_manifest = std::fs::read_to_string(root.join("crates/gymnasium_tui/Cargo.toml"))
         .expect("gymnasium_tui manifest should exist");
 
@@ -211,10 +214,11 @@ fn gymnasium_tui_manifest_matches_supported_feature_policy() {
 
 #[test]
 fn cli_owns_optional_tui_routing_and_legacy_ratatui_surfaces_are_removed() {
-    let root = workspace_root();
-    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let cli_manifest =
-        std::fs::read_to_string(root.join("crates/gymnasium_cli/Cargo.toml")).unwrap();
+    let root = crate::workspace_root();
+    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("workspace Cargo.toml should be readable");
+    let cli_manifest = std::fs::read_to_string(root.join("crates/gymnasium_cli/Cargo.toml"))
+        .expect("gymnasium_cli Cargo.toml should be readable");
 
     for required in [
         "gymnasium_tui = { workspace = true, optional = true, default-features = false }",
@@ -244,14 +248,16 @@ fn cli_owns_optional_tui_routing_and_legacy_ratatui_surfaces_are_removed() {
         "crates/gymnasium_envs/Cargo.toml",
         "crates/gymnasium/Cargo.toml",
     ] {
-        let contents = std::fs::read_to_string(root.join(manifest)).unwrap();
+        let contents = std::fs::read_to_string(root.join(manifest))
+            .unwrap_or_else(|error| panic!("cannot read {manifest}: {error}"));
         assert!(
             !contents.contains("ratatui"),
             "{manifest} must not retain legacy Ratatui dependencies or features"
         );
     }
 
-    let envs_lib = std::fs::read_to_string(root.join("crates/gymnasium_envs/src/lib.rs")).unwrap();
+    let envs_lib = std::fs::read_to_string(root.join("crates/gymnasium_envs/src/lib.rs"))
+        .expect("gymnasium_envs lib.rs should be readable");
     assert!(
         !envs_lib.contains("pub mod ratatui"),
         "gymnasium_envs must not export the removed Ratatui module"
@@ -264,13 +270,14 @@ fn cli_owns_optional_tui_routing_and_legacy_ratatui_surfaces_are_removed() {
 
 #[test]
 fn python_project_metadata_matches_release_target() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let pyproject =
         std::fs::read_to_string(root.join("pyproject.toml")).expect("pyproject.toml should exist");
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("workspace Cargo.toml should be readable");
 
     assert_eq!(
-        quoted_value(&cargo_toml, "version"),
+        crate::quoted_value(&cargo_toml, "version"),
         "0.1.0",
         "workspace package version should match the 0.1 release target"
     );
@@ -318,10 +325,11 @@ fn python_project_metadata_matches_release_target() {
 
 #[test]
 fn source_artifacts_exclude_repository_policy_tests() {
-    let root = workspace_root();
-    let facade_manifest =
-        std::fs::read_to_string(root.join("crates/gymnasium/Cargo.toml")).unwrap();
-    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap();
+    let root = crate::workspace_root();
+    let facade_manifest = std::fs::read_to_string(root.join("crates/gymnasium/Cargo.toml"))
+        .expect("gymnasium Cargo.toml should be readable");
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml"))
+        .expect("pyproject.toml should be readable");
 
     assert!(
         facade_manifest.contains("exclude = [\"tests/release_config/**\"]"),
@@ -346,14 +354,15 @@ fn source_artifacts_exclude_repository_policy_tests() {
 
 #[test]
 fn manifest_versions_match_release_target() {
-    let root = workspace_root();
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let root = crate::workspace_root();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("workspace Cargo.toml should be readable");
     let readme = std::fs::read_to_string(root.join("README.md")).expect("README.md should exist");
 
     let release_version = "0.1.0";
 
     assert_eq!(
-        quoted_value(&cargo_toml, "version"),
+        crate::quoted_value(&cargo_toml, "version"),
         release_version,
         "workspace package version should match the 0.1 release target"
     );
@@ -390,10 +399,11 @@ fn manifest_section<'a>(manifest: &'a str, header: &str) -> Vec<&'a str> {
 
 #[test]
 fn docs_rs_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     for package in ["gymnasium", "gymnasium_core", "gymnasium_envs"] {
         let manifest =
-            std::fs::read_to_string(root.join("crates").join(package).join("Cargo.toml")).unwrap();
+            std::fs::read_to_string(root.join("crates").join(package).join("Cargo.toml"))
+                .unwrap_or_else(|error| panic!("cannot read {package} Cargo.toml: {error}"));
         let mut declared: Vec<&str> = manifest_section(&manifest, "[features]")
             .into_iter()
             .filter_map(|line| line.split_once(" = [").map(|(name, _)| name.trim()))
@@ -427,15 +437,17 @@ fn docs_rs_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
 
 #[test]
 fn docker_image_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
-    let root = workspace_root();
-    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let root = crate::workspace_root();
+    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("workspace Cargo.toml should be readable");
     let mut declared = Vec::new();
-    for member in workspace_manifest
+    let workspace_members = workspace_manifest
         .lines()
         .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
-        .filter(|member| member.starts_with("crates/"))
-    {
-        let manifest = std::fs::read_to_string(root.join(member).join("Cargo.toml")).unwrap();
+        .filter(|member| member.starts_with("crates/"));
+    for member in workspace_members {
+        let manifest = std::fs::read_to_string(root.join(member).join("Cargo.toml"))
+            .unwrap_or_else(|error| panic!("cannot read {member} Cargo.toml: {error}"));
         let package = manifest_section(&manifest, "[package]")
             .into_iter()
             .find_map(|line| Some(line.strip_prefix("name = \"")?.trim_end_matches('"')))
@@ -455,7 +467,8 @@ fn docker_image_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
         "workspace members should declare features"
     );
 
-    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    let dockerfile =
+        std::fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
     let joined = dockerfile.replace("\\\n", " ");
     let build = joined
         .lines()

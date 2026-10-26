@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use gymnasium_core::{InfoValue, ResetOptions, VectorEnv, VectorResetOptions};
+use gymnasium_core::{InfoValue, ResetOptions, VectorAutoResetMode, VectorEnv, VectorResetOptions};
 use gymnasium_envs::{NativeEnvCatalog, NativeVectorEnvConfig};
+use ndarray::{Array, ArrayD, IxDyn};
 
 fn catalog() -> NativeEnvCatalog {
     NativeEnvCatalog::new().expect("native catalog registers")
 }
 
-fn actions() -> ndarray::ArrayD<f32> {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![0.25, -0.25])
+fn actions() -> ArrayD<f32> {
+    Array::from_shape_vec(IxDyn(&[2, 1]), vec![0.25, -0.25])
         .expect("one continuous action per lane")
 }
 
@@ -22,7 +23,7 @@ fn invalid_later_lane_reset_preserves_earlier_lane_state_parameters_and_rng() {
             .make_continuous_vector(
                 NativeVectorEnvConfig::new("rs/classic_control/cart_pole_swing_up", 2)
                     .with_seed(0x51_1A_6E)
-                    .with_auto_reset_mode(gymnasium_core::VectorAutoResetMode::Disabled),
+                    .with_auto_reset_mode(VectorAutoResetMode::Disabled),
             )
             .expect("CartPoleSwingUp vector")
     };

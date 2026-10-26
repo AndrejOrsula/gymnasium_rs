@@ -1,3 +1,4 @@
+use gymnasium_core::reward::RewardContribution;
 use gymnasium_core::reward::{
     MAX_REWARD_COMPONENTS, MAX_REWARD_NAME_BYTES, REWARD_BREAKDOWN_KEY, RewardComponent,
     RewardComposer, RewardInput, RewardNormalization, RewardShape, RewardTerm, RewardTiming,
@@ -7,7 +8,8 @@ use gymnasium_core::{GymnasiumError, Info, InfoValue};
 fn constant(name: &str, weight: f64, timing: RewardTiming) -> RewardComponent {
     RewardComponent::new(
         name,
-        RewardTerm::new(weight, RewardShape::Constant).unwrap(),
+        RewardTerm::new(weight, RewardShape::Constant)
+            .expect("a finite weight constructs a constant reward term"),
         timing,
     )
     .unwrap()
@@ -117,7 +119,7 @@ fn composition_normalizers_have_distinct_closed_form_semantics() {
             result
                 .contributions()
                 .iter()
-                .map(gymnasium_core::reward::RewardContribution::reward)
+                .map(RewardContribution::reward)
                 .sum::<f64>()
                 .to_bits()
         );

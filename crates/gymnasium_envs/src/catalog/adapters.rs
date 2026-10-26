@@ -4,18 +4,21 @@ use gymnasium_core::{
     Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv, WrappedEnv,
 };
 
+use crate::classic_control::acrobot_params::AcrobotParams;
 use crate::classic_control::batch::HostBatchEnv;
+use crate::classic_control::cart_pole_params::CartPoleParams;
+use crate::classic_control::flappy_params::FlappyParams;
 use crate::classic_control::lanes::LaneDynamics;
+use crate::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
+use crate::classic_control::mountain_car_params::MountainCarParams;
+use crate::classic_control::pendulum_params::PendulumParams;
+use crate::classic_control::point_mass_params::PointMassParams;
 use crate::classic_control::{
     ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CLASSIC_CONTROL_RENDER_MODES, CartPoleEnv, ClassicConfig,
     FLAPPY_ID, FlappyEnv, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarContinuousEnv,
-    MountainCarEnv, PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv,
-    acrobot_params::AcrobotParams, cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
-    mountain_car_continuous_params::MountainCarContinuousParams,
-    mountain_car_params::MountainCarParams, pendulum_params::PendulumParams,
-    point_mass_params::PointMassParams, register_acrobot, register_cart_pole, register_flappy,
-    register_mountain_car, register_mountain_car_continuous, register_pendulum,
-    register_point_mass,
+    MountainCarEnv, PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv, register_acrobot,
+    register_cart_pole, register_flappy, register_mountain_car, register_mountain_car_continuous,
+    register_pendulum, register_point_mass,
 };
 use crate::toy_text::{
     BLACKJACK_ID, BlackjackEnv, BlackjackParams, CLIFF_WALKING_ID, CliffWalkingEnv,

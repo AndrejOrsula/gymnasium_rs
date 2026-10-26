@@ -2,15 +2,15 @@
 
 use crate::{
     CounterEnv, GymnasiumError, GymnasiumResult, Obs, SyncVectorEnv, VectorAutoResetMode,
-    VectorEnv, VectorResetOptions, VectorStepReturn, actions,
+    VectorEnv, VectorResetOptions, VectorStepReturn,
 };
 use gymnasium_core::{
     AsyncVectorEnv, CheckOptions, MutationDisposition, WrappedEnv, Wrapper, check_vector_env,
 };
-use std::sync::{
-    Arc, Condvar, Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 const MODES: [VectorAutoResetMode; 3] = [
@@ -21,7 +21,9 @@ const MODES: [VectorAutoResetMode; 3] = [
 
 fn workers(lanes: usize) -> Vec<CounterEnv> {
     (0..lanes)
-        .map(|lane| CounterEnv::with(lane, 2 + lane % 3).unwrap())
+        .map(|lane| {
+            CounterEnv::with(lane, 2 + lane % 3).expect("counter worker configuration is valid")
+        })
         .collect()
 }
 fn bits(obs: &Obs) -> Vec<u32> {
@@ -65,7 +67,8 @@ fn bitwise_parity_all_modes_and_widths() {
             assert_eq!(a.infos, b.infos);
             let mut ended = 0;
             for step in 0..16 {
-                let action = actions(&(0..lanes).map(|lane| (lane + step) % 2).collect::<Vec<_>>());
+                let action =
+                    crate::actions(&(0..lanes).map(|lane| (lane + step) % 2).collect::<Vec<_>>());
                 let a = sync.step(action.clone()).unwrap();
                 let b = asynchronous.step(action).unwrap();
                 let mask = a.final_observation_mask.clone();
@@ -132,7 +135,7 @@ fn conformance_and_reset_plan_admission() {
 
 #[derive(Default)]
 struct Control {
-    owner: Mutex<Option<std::thread::ThreadId>>,
+    owner: Mutex<Option<ThreadId>>,
     reset_only: AtomicUsize,
     step_fault: AtomicUsize,
     reset_fault: AtomicUsize,
@@ -245,7 +248,7 @@ fn first_middle_last_provider_errors_and_panics_poison_then_recover() {
                     let serial_error = if reset {
                         sync.reset(VectorResetOptions::new()).unwrap_err()
                     } else {
-                        sync.step(actions(&[0; 8])).unwrap_err()
+                        sync.step(crate::actions(&[0; 8])).unwrap_err()
                     };
                     let GymnasiumError::VectorOperationError {
                         failed_worker: serial_worker,
@@ -267,7 +270,7 @@ fn first_middle_last_provider_errors_and_panics_poison_then_recover() {
                     let error = if reset {
                         env.reset(VectorResetOptions::new()).unwrap_err()
                     } else {
-                        env.step(actions(&[0; 8])).unwrap_err()
+                        env.step(crate::actions(&[0; 8])).unwrap_err()
                     };
                     match error {
                         GymnasiumError::VectorOperationError {
@@ -287,7 +290,7 @@ fn first_middle_last_provider_errors_and_panics_poison_then_recover() {
                         other => panic!("{other}"),
                     }
                     assert_eq!(env.disposition(), MutationDisposition::Poisoned);
-                    assert!(env.step_async(actions(&[0; 8])).is_err());
+                    assert!(env.step_async(crate::actions(&[0; 8])).is_err());
                     assert!(
                         env.reset_async(VectorResetOptions::new().with_reset_mask(vec![
                             true, false, false, false, false, false, false, false
@@ -300,8 +303,8 @@ fn first_middle_last_provider_errors_and_panics_poison_then_recover() {
                     env.reset(VectorResetOptions::new()).unwrap();
                     assert_eq!(env.disposition(), MutationDisposition::Unchanged);
                     assert_step(
-                        sync.step(actions(&[0; 8])).unwrap(),
-                        env.step(actions(&[0; 8])).unwrap(),
+                        sync.step(crate::actions(&[0; 8])).unwrap(),
+                        env.step(crate::actions(&[0; 8])).unwrap(),
                     );
                     sync.close().unwrap();
                     env.close().unwrap();
@@ -332,11 +335,11 @@ fn pending_errors_and_wait_deadlines_retain_step_and_reset() {
         if reset {
             env.reset_async(VectorResetOptions::new()).unwrap();
         } else {
-            env.step_async(actions(&[0, 1])).unwrap();
+            env.step_async(crate::actions(&[0, 1])).unwrap();
         }
         controls[1].entered();
         assert!(matches!(
-            env.step_async(actions(&[0, 1])),
+            env.step_async(crate::actions(&[0, 1])),
             Err(GymnasiumError::AlreadyPendingCall(_))
         ));
         assert!(matches!(
@@ -369,7 +372,7 @@ fn close_timeout_then_join_and_drop_pending_close_exactly_once() {
             if reset {
                 env.reset_async(VectorResetOptions::new()).unwrap();
             } else {
-                env.step_async(actions(&[0, 0])).unwrap();
+                env.step_async(crate::actions(&[0, 0])).unwrap();
             }
             controls[1].entered();
             assert!(matches!(
@@ -394,7 +397,7 @@ fn close_timeout_then_join_and_drop_pending_close_exactly_once() {
         }
     }
     let (mut env, controls) = controlled(2, VectorAutoResetMode::NextStep);
-    env.step_async(actions(&[0, 0])).unwrap();
+    env.step_async(crate::actions(&[0, 0])).unwrap();
     drop(env);
     assert!(
         controls
@@ -406,11 +409,11 @@ fn close_timeout_then_join_and_drop_pending_close_exactly_once() {
 #[test]
 fn same_step_reset_timeout_is_resumable_and_lowest_failure_wins() {
     let (mut env, controls) = controlled(8, VectorAutoResetMode::SameStep);
-    env.step(actions(&[0; 8])).unwrap();
+    env.step(crate::actions(&[0; 8])).unwrap();
     controls[0].reset_only.store(1, Ordering::SeqCst);
     controls[0].block();
     let release = Release(Arc::clone(&controls[0]));
-    env.step_async(actions(&[0; 8])).unwrap();
+    env.step_async(crate::actions(&[0; 8])).unwrap();
     assert!(matches!(
         env.step_wait(Some(Duration::from_millis(50))),
         Err(GymnasiumError::AsyncTimeout(_))
@@ -424,10 +427,10 @@ fn same_step_reset_timeout_is_resumable_and_lowest_failure_wins() {
 
     // Worker 0's autoreset fails while later worker steps also fail. Report worker 0.
     env.reset(VectorResetOptions::new()).unwrap();
-    env.step(actions(&[0; 8])).unwrap();
+    env.step(crate::actions(&[0; 8])).unwrap();
     controls[0].reset_fault.store(2, Ordering::SeqCst);
     controls[7].step_fault.store(1, Ordering::SeqCst);
-    match env.step(actions(&[0; 8])).unwrap_err() {
+    match env.step(crate::actions(&[0; 8])).unwrap_err() {
         GymnasiumError::VectorOperationError {
             failed_worker,
             committed_workers,
@@ -449,7 +452,7 @@ fn failed_publication_poisons_and_constructor_failure_closes_acquired_workers() 
     let mut env = AsyncVectorEnv::from_envs(envs, VectorAutoResetMode::NextStep).unwrap();
     env.reset(VectorResetOptions::new()).unwrap();
     assert!(
-        matches!(env.step(actions(&[0; 8])), Err(GymnasiumError::VectorOperationError {
+        matches!(env.step(crate::actions(&[0; 8])), Err(GymnasiumError::VectorOperationError {
         disposition: MutationDisposition::Poisoned, committed_workers, ..
     }) if committed_workers == (0..8).collect::<Vec<_>>())
     );
@@ -504,7 +507,7 @@ fn drop_queues_all_shutdowns_before_joining_a_blocked_first_worker() {
     let (mut env, controls) = controlled(2, VectorAutoResetMode::NextStep);
     controls[0].block();
     let release = Release(Arc::clone(&controls[0]));
-    env.step_async(actions(&[0, 0])).unwrap();
+    env.step_async(crate::actions(&[0, 0])).unwrap();
     controls[0].entered();
     let dropping = std::thread::spawn(move || drop(env));
     let gate = controls[1].gate.lock().unwrap();
@@ -529,13 +532,13 @@ fn drop_queues_all_shutdowns_before_joining_a_blocked_first_worker() {
 fn each_provider_keeps_its_own_thread_through_reset_step_and_close() {
     let (mut env, controls) = controlled(8, VectorAutoResetMode::SameStep);
     for _ in 0..8 {
-        env.step(actions(&[0; 8])).unwrap();
+        env.step(crate::actions(&[0; 8])).unwrap();
     }
     env.close().unwrap();
     let owners = controls
         .iter()
         .map(|c| c.owner.lock().unwrap().unwrap())
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<HashSet<_>>();
     assert_eq!(owners.len(), 8);
     assert!(!owners.contains(&std::thread::current().id()));
 }

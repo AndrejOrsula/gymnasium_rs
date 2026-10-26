@@ -15,7 +15,7 @@
 //! any `gymnasium_rs` crate.
 //!
 //! Modules: `swarm` holds the simulator, its catalog, its policies, statistics and resident bridge,
-//! one submodule per concern; `host_adapter` adapts catalog scalar lanes for rows without host
+//! one submodule per concern; `host_vector` adapts catalog scalar lanes for rows without host
 //! batches; the adapter applies `SameStep` resets while preserving catalog-registered time limits.
 //! `device` holds the WebGPU connection and the resident batch; `lane` one lane's seed, action
 //! stream and statistics;
@@ -33,7 +33,7 @@ mod bindings;
 #[cfg(target_arch = "wasm32")]
 mod device;
 mod editable;
-mod host_adapter;
+mod host_vector;
 mod lane;
 mod params;
 mod pretrained;

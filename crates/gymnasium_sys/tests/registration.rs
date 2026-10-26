@@ -8,18 +8,21 @@
 #[path = "../examples/generate_registration/provenance.rs"]
 mod provenance;
 
+use gymnasium_sys::registration::VectorizeMode;
 use pyo3::types::PyAnyMethods;
-use std::{env, path::Path};
+use pyo3::{PyResult, Python};
+use std::env;
+use std::path::Path;
 
-fn gymnasium_registration_available(py: pyo3::Python<'_>) -> bool {
+fn gymnasium_registration_available(py: Python<'_>) -> bool {
     py.import("gymnasium.envs.registration").is_ok()
 }
 
 #[test]
-fn generated_registration_bindings_run() -> pyo3::PyResult<()> {
-    pyo3::Python::initialize();
+fn generated_registration_bindings_run() -> PyResult<()> {
+    Python::initialize();
 
-    pyo3::Python::attach(|py| {
+    Python::attach(|py| {
         if !gymnasium_registration_available(py) {
             eprintln!(
                 "Skipping generated Gymnasium smoke because Python Gymnasium is not installed"
@@ -27,7 +30,7 @@ fn generated_registration_bindings_run() -> pyo3::PyResult<()> {
             return Ok(());
         }
 
-        let mode = gymnasium_sys::registration::VectorizeMode::Sync.into_py_any(py)?;
+        let mode = VectorizeMode::Sync.into_py_any(py)?;
         let mode_name: String = mode.getattr("name")?.extract()?;
         assert_eq!(mode_name, "SYNC");
 
@@ -40,7 +43,7 @@ fn generated_registration_bindings_run() -> pyo3::PyResult<()> {
             py,
             "CartPole-v1",
             2,
-            gymnasium_sys::registration::VectorizeMode::Sync,
+            VectorizeMode::Sync,
             None,
             None,
             None,

@@ -1,9 +1,6 @@
 //! Python env adapters over the object backend: space-translation and conversion rejection diagnostics with context-rich errors.
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
-use gymnasium_core::IntoInfo;
-
-#[cfg(all(feature = "python", not(feature = "numpy")))]
 struct InfoPythonEnv(gymnasium_core::PythonEnv<f32>);
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
@@ -40,6 +37,8 @@ impl gymnasium_core::Env for InfoPythonEnv {
     where
         Self: Sized,
     {
+        use gymnasium_core::IntoInfo;
+
         let step = self.0.step(action)?;
         Ok(gymnasium_core::StepReturn {
             observation: step.observation,
@@ -54,6 +53,8 @@ impl gymnasium_core::Env for InfoPythonEnv {
     where
         Self: Sized,
     {
+        use gymnasium_core::IntoInfo;
+
         let reset = self.0.reset()?;
         Ok(gymnasium_core::ResetReturn {
             observation: reset.observation,
@@ -68,6 +69,8 @@ impl gymnasium_core::Env for InfoPythonEnv {
     where
         Self: Sized,
     {
+        use gymnasium_core::IntoInfo;
+
         let reset = self.0.reset_with(options)?;
         Ok(gymnasium_core::ResetReturn {
             observation: reset.observation,
@@ -92,10 +95,8 @@ impl gymnasium_core::Env for InfoPythonEnv {
 #[test]
 fn python_object_env_reports_observation_tensor_conversion_context() {
     use gymnasium_core::{Env, PyTensor, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -210,10 +211,8 @@ fn python_object_discrete_action_env_consumes_one_owned_action_snapshot() {
     use gymnasium_core::{
         Env, PyTensor, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode, TensorLike,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -298,10 +297,8 @@ fn python_object_action_adapters_consume_one_snapshot_per_family() {
         Env, PyTensor, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig,
         PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode, TensorLike,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAny, PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAny, PyAnyMethods, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -477,10 +474,8 @@ fn python_object_snapshot_survives_wrapper_and_sync_vector_ingress() {
         ActionClipping, PyTensor, PythonEnv, PythonEnvConfig, RenderMode, SyncVectorEnv,
         TensorLike, VectorAutoResetMode, VectorEnv, VectorResetOptions, WrappedEnv,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAny, PyAnyMethods, PyDict, PyDictMethods, PyListMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAny, PyAnyMethods, PyDict, PyDictMethods, PyListMethods};
 
     pyo3::Python::initialize();
 
@@ -581,10 +576,8 @@ vector_action = ChangingAction([[0.0], [0.0]], [[99.0], [99.0]], (2, 1))
 #[test]
 fn python_object_observations_keep_live_reads() {
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -660,10 +653,8 @@ env = Env()
 #[test]
 fn python_object_discrete_action_env_rejects_negative_start() {
     use gymnasium_core::{PythonDiscreteActionEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -727,10 +718,8 @@ env.observation_space = observation_space
 #[test]
 fn python_object_env_reports_box_bound_conversion_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -788,10 +777,8 @@ env = Env()
 #[test]
 fn python_object_env_rejects_box_bounds_that_do_not_match_shape() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -846,10 +833,8 @@ env = Env()
 #[test]
 fn python_object_env_bounds_space_class_metadata() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -949,10 +934,8 @@ mro_env.observation_space = Combined()
 #[test]
 fn python_string_admission_bounds_space_names_without_subclass_hooks() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {
@@ -1044,10 +1027,8 @@ env = Env()
 #[test]
 fn python_object_env_reports_observation_box_shape_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1105,10 +1086,8 @@ env = Env()
 #[test]
 fn python_object_env_reports_observation_box_low_attr_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1162,10 +1141,8 @@ env = Env()
 #[test]
 fn python_object_env_reports_missing_observation_space_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1219,10 +1196,8 @@ env = Env()
 #[test]
 fn python_object_env_reports_space_classification_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1324,10 +1299,8 @@ bad_observation_env = BadObservationEnv()
 #[test]
 fn python_object_env_reports_typed_integer_action_adapter_for_multibinary_and_multidiscrete() {
     use gymnasium_core::{GymnasiumError, PythonEnv, PythonEnvConfig, PythonSpaceKind, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1435,10 +1408,8 @@ multidiscrete_env = MultiDiscreteEnv()
 #[test]
 fn python_object_multibinary_scalar_n_enforces_conversion_budget() {
     use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1491,10 +1462,8 @@ env = Env()
 #[test]
 fn python_object_multibinary_array_dimensions_enforce_conversion_budget() {
     use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1557,10 +1526,8 @@ tuple_env = Env((usize_max,))
 #[test]
 fn python_object_multidiscrete_action_env_reports_nvec_attr_context() {
     use gymnasium_core::{PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1653,10 +1620,8 @@ fn python_object_integer_action_envs_reject_failing_start_accessors() {
     use gymnasium_core::{
         PythonDiscreteActionEnv, PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1763,10 +1728,8 @@ fn python_object_integer_action_envs_report_missing_action_attr_context() {
     use gymnasium_core::{
         PythonDiscreteActionEnv, PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1859,10 +1822,8 @@ fn python_object_integer_action_envs_report_tolist_failure_context() {
     use gymnasium_core::{
         PythonEnvConfig, PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode,
     };
-    use pyo3::{
-        ffi::c_str,
-        types::{PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -2009,10 +1970,8 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
 #[test]
 fn python_object_multidiscrete_nvec_preflights_zero_product_shape_before_tolist() {
     use gymnasium_core::{PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode};
-    use pyo3::{
-        ffi::c_str,
-        types::{PyAnyMethods, PyDict, PyDictMethods},
-    };
+    use pyo3::ffi::c_str;
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 

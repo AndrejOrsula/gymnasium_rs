@@ -10,15 +10,15 @@
 //! only at the reset boundary that starts the next episode, so a live episode is never changed by
 //! preparation for a future reset.
 
-use super::{
-    domain_randomization_shared::{Guard, reset_candidate, staged_stream},
-    param_sampler::{ParamSampler, SamplerRng, sampler_rng},
-};
+use super::domain_randomization_shared;
+use super::domain_randomization_shared::Guard;
+use super::param_sampler;
+use super::param_sampler::{ParamSampler, SamplerRng};
 use crate::env::VectorResetPlan;
+use crate::env::{Env, Info, RenderOutput};
 use crate::{
     BatchSpace, NativeResetRequest, ParameterizedEnv, Result, SyncVectorEnv, VectorAutoResetMode,
     VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
-    env::{Env, Info, RenderOutput},
 };
 
 /// A batched environment whose lanes each carry their own randomized level.
@@ -83,21 +83,24 @@ where
             envs,
             sampler,
             bases,
-            rng: sampler_rng(None),
+            rng: param_sampler::sampler_rng(None),
         })
     }
 
     /// The wrapped batch.
+    #[must_use]
     pub const fn envs(&self) -> &SyncVectorEnv<E> {
         &self.envs
     }
 
     /// The wrapped batch, mutably.
+    #[must_use]
     pub const fn envs_mut(&mut self) -> &mut SyncVectorEnv<E> {
         &mut self.envs
     }
 
     /// Unwrap, returning the batch with whatever levels its lanes were last given.
+    #[must_use]
     pub fn into_inner(self) -> SyncVectorEnv<E> {
         self.envs
     }
@@ -144,7 +147,7 @@ where
 
         // The whole batch draws from one staged stream, published only after
         // every candidate passes, so each draw advances it in place.
-        let mut staged_rng = staged_stream(
+        let mut staged_rng = domain_randomization_shared::staged_stream(
             rng,
             indices
                 .iter()
@@ -153,7 +156,7 @@ where
 
         let mut prepared = vec![None; envs.len()];
         for (worker_index, request) in indices.into_iter().zip(&requests) {
-            prepared[worker_index] = reset_candidate(
+            prepared[worker_index] = domain_randomization_shared::reset_candidate(
                 &envs[worker_index],
                 sampler,
                 &bases[worker_index],
@@ -175,13 +178,13 @@ where
     ) -> Result<Vec<Option<E::Params>>> {
         // As in `prepare_candidates`: one staged stream, published only on success. An
         // automatic reset carries no request, and an empty sampler stages nothing at all.
-        let mut staged_rng = staged_stream(rng, None);
+        let mut staged_rng = domain_randomization_shared::staged_stream(rng, None);
         let mut prepared = Vec::with_capacity(indices.len());
         for &worker_index in indices {
             prepared.push(if sampler.is_empty() {
                 None
             } else {
-                reset_candidate(
+                domain_randomization_shared::reset_candidate(
                     &envs[worker_index],
                     sampler,
                     &bases[worker_index],

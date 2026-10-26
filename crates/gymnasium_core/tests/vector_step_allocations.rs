@@ -14,10 +14,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvConfig, GymnasiumResult, Info, ResetReturn, StepReturn, SyncVectorEnv,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorStepReturn,
-    space::{BoxSpace, DiscreteSpace},
 };
 use ndarray::{Array, IxDyn};
 

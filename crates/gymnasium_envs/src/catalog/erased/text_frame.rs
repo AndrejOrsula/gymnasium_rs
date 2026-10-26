@@ -13,13 +13,13 @@ use crate::catalog::unsupported_capability;
 /// diagnostic. The failed conversion only discards the returned render value;
 /// it never mutates environment state.
 pub(super) fn text_frame(environment_id: &str, output: RenderOutput) -> GymnasiumResult<String> {
-    match output {
-        RenderOutput::Text(text) => Ok(text),
-        other => Err(unsupported_capability(
+    let RenderOutput::Text(text) = output else {
+        return Err(unsupported_capability(
             environment_id,
-            text_conversion_capability(&other),
-        )),
-    }
+            text_conversion_capability(&output),
+        ));
+    };
+    Ok(text)
 }
 
 /// Exact per-kind capability description for a failed text conversion. Each
@@ -47,10 +47,17 @@ const fn text_conversion_capability(output: &RenderOutput) -> &'static str {
              text-producing render mode ('ansi' or 'human'). The render output was discarded and \
              no environment state was mutated"
         }
+        RenderOutput::Text(_) => generic_text_conversion_capability(),
         _ => {
             "text conversion of its non-text render output; construct it with a text-producing \
              render mode ('ansi' or 'human'). The render output was discarded and no environment \
              state was mutated"
         }
     }
+}
+
+const fn generic_text_conversion_capability() -> &'static str {
+    "text conversion of its non-text render output; construct it with a text-producing \
+     render mode ('ansi' or 'human'). The render output was discarded and no environment \
+     state was mutated"
 }

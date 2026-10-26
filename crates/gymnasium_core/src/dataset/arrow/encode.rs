@@ -1,17 +1,18 @@
 //! Trajectory batch to Arrow record batch encoding.
 
+use super::schema;
 use super::schema::{
     ACTION_SHAPE, ACTION_VALUES, AUTO_RESET_MODE, EPISODE_INDEX, FINAL_OBSERVATION_SHAPE,
     FINAL_OBSERVATION_VALUES, INFO, OBSERVATION_SHAPE, OBSERVATION_VALUES, RESET_INFO,
     RESET_OBSERVATION_SHAPE, RESET_OBSERVATION_VALUES, REWARD, ROW_TYPE, STEP_INDEX, TERMINATED,
-    TRUNCATED, WORKER_INDEX, arrow_schema, column_name,
+    TRUNCATED, WORKER_INDEX,
 };
 use crate::backend::DType;
 use crate::dataset::TrajectoryBatch;
+use crate::dataset::finite_json::Finite;
 use crate::{GymnasiumError, GymnasiumResult};
-use arrow_array::{
-    ArrayRef, BooleanArray, Float64Array, RecordBatch, UInt64Array, builder::StringBuilder,
-};
+use arrow_array::builder::StringBuilder;
+use arrow_array::{ArrayRef, BooleanArray, Float64Array, RecordBatch, UInt64Array};
 use arrow_schema::Schema;
 use std::sync::Arc;
 
@@ -89,10 +90,9 @@ impl JsonColumn {
         scratch: &mut Vec<u8>,
     ) -> GymnasiumResult<()> {
         scratch.clear();
-        serde_json::to_writer(&mut *scratch, &crate::dataset::finite_json::Finite(&value))
-            .map_err(|err| {
-                GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}"))
-            })?;
+        serde_json::to_writer(&mut *scratch, &Finite(&value)).map_err(|err| {
+            GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}"))
+        })?;
         let json = std::str::from_utf8(scratch).map_err(|err| {
             GymnasiumError::ValueError(format!("Serialized Arrow field is not UTF-8: {err}"))
         })?;
@@ -145,7 +145,7 @@ where
     /// a column cannot be allocated, a JSON column exceeds Arrow's `Utf8` offset
     /// range, or Arrow rejects the assembled columns.
     pub fn to_arrow_record_batch(&self) -> GymnasiumResult<RecordBatch> {
-        self.to_arrow_record_batch_with_schema(Arc::new(arrow_schema(self)?))
+        self.to_arrow_record_batch_with_schema(Arc::new(schema::arrow_schema(self)?))
     }
 
     pub(super) fn to_arrow_record_batch_with_schema(
@@ -163,24 +163,31 @@ where
             })?;
         let json_column = |name| JsonColumn::new(name, row_count, ARROW_UTF8_MAX_COLUMN_BYTES);
         let mut scratch = Vec::new();
-        let mut episode_indices = reserve_arrow_column(row_count, column_name(EPISODE_INDEX))?;
-        let mut step_indices = reserve_arrow_column(row_count, column_name(STEP_INDEX))?;
-        let mut row_types = reserve_arrow_column(row_count, column_name(ROW_TYPE))?;
-        let mut worker_indices = reserve_arrow_column(row_count, column_name(WORKER_INDEX))?;
-        let mut auto_reset_modes = reserve_arrow_column(row_count, column_name(AUTO_RESET_MODE))?;
-        let mut reset_observation_shapes = json_column(column_name(RESET_OBSERVATION_SHAPE));
-        let mut reset_observation_values = json_column(column_name(RESET_OBSERVATION_VALUES));
-        let mut reset_infos = json_column(column_name(RESET_INFO));
-        let mut rewards = reserve_arrow_column(row_count, column_name(REWARD))?;
-        let mut terminated = reserve_arrow_column(row_count, column_name(TERMINATED))?;
-        let mut truncated = reserve_arrow_column(row_count, column_name(TRUNCATED))?;
-        let mut observation_shapes = json_column(column_name(OBSERVATION_SHAPE));
-        let mut observation_values = json_column(column_name(OBSERVATION_VALUES));
-        let mut action_shapes = json_column(column_name(ACTION_SHAPE));
-        let mut action_values = json_column(column_name(ACTION_VALUES));
-        let mut final_observation_shapes = json_column(column_name(FINAL_OBSERVATION_SHAPE));
-        let mut final_observation_values = json_column(column_name(FINAL_OBSERVATION_VALUES));
-        let mut infos = json_column(column_name(INFO));
+        let mut episode_indices =
+            reserve_arrow_column(row_count, schema::column_name(EPISODE_INDEX))?;
+        let mut step_indices = reserve_arrow_column(row_count, schema::column_name(STEP_INDEX))?;
+        let mut row_types = reserve_arrow_column(row_count, schema::column_name(ROW_TYPE))?;
+        let mut worker_indices =
+            reserve_arrow_column(row_count, schema::column_name(WORKER_INDEX))?;
+        let mut auto_reset_modes =
+            reserve_arrow_column(row_count, schema::column_name(AUTO_RESET_MODE))?;
+        let mut reset_observation_shapes =
+            json_column(schema::column_name(RESET_OBSERVATION_SHAPE));
+        let mut reset_observation_values =
+            json_column(schema::column_name(RESET_OBSERVATION_VALUES));
+        let mut reset_infos = json_column(schema::column_name(RESET_INFO));
+        let mut rewards = reserve_arrow_column(row_count, schema::column_name(REWARD))?;
+        let mut terminated = reserve_arrow_column(row_count, schema::column_name(TERMINATED))?;
+        let mut truncated = reserve_arrow_column(row_count, schema::column_name(TRUNCATED))?;
+        let mut observation_shapes = json_column(schema::column_name(OBSERVATION_SHAPE));
+        let mut observation_values = json_column(schema::column_name(OBSERVATION_VALUES));
+        let mut action_shapes = json_column(schema::column_name(ACTION_SHAPE));
+        let mut action_values = json_column(schema::column_name(ACTION_VALUES));
+        let mut final_observation_shapes =
+            json_column(schema::column_name(FINAL_OBSERVATION_SHAPE));
+        let mut final_observation_values =
+            json_column(schema::column_name(FINAL_OBSERVATION_VALUES));
+        let mut infos = json_column(schema::column_name(INFO));
 
         for (episode_index, episode) in self.episodes().iter().enumerate() {
             let episode_index = u64::try_from(episode_index).map_err(|_| {
@@ -256,13 +263,13 @@ where
             Arc::new(UInt64Array::from(episode_indices)),
             Arc::new(UInt64Array::from(step_indices)),
             string_column(
-                column_name(ROW_TYPE),
+                schema::column_name(ROW_TYPE),
                 row_types.into_iter().map(Some),
                 ARROW_UTF8_MAX_COLUMN_BYTES,
             )?,
             Arc::new(UInt64Array::from(worker_indices)),
             string_column(
-                column_name(AUTO_RESET_MODE),
+                schema::column_name(AUTO_RESET_MODE),
                 auto_reset_modes.into_iter().map(Some),
                 ARROW_UTF8_MAX_COLUMN_BYTES,
             )?,
@@ -289,12 +296,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow_array::{Array, StringArray};
+    use arrow_array::StringArray;
 
     /// A JSON column holds exactly the text and nulls of `StringArray` built from one
     /// `serde_json::to_string` per cell, and keeps `string_column`'s byte accounting.
     #[test]
     fn a_json_column_matches_a_string_array_of_serialized_cells() {
+        use arrow_array::Array;
+
         let cells = [
             Some(vec![1.5_f64, -0.0]),
             None,
@@ -305,25 +314,35 @@ mod tests {
         let mut scratch = Vec::new();
         for cell in &cells {
             match cell {
-                Some(values) => column.push_json(values, &mut scratch).unwrap(),
+                Some(values) => column
+                    .push_json(values, &mut scratch)
+                    .expect("serialize a JSON column cell"),
                 None => column.push_null(),
             }
         }
         let expected = cells
             .iter()
             .map(|cell| {
-                cell.as_ref()
-                    .map(|values| serde_json::to_string(values).unwrap())
+                cell.as_ref().map(|values| {
+                    serde_json::to_string(values).expect("serialize expected JSON cell")
+                })
             })
             .collect::<StringArray>();
-        assert_eq!(column.finish().unwrap().to_data(), expected.to_data());
+        assert_eq!(
+            column.finish().expect("finish the JSON column").to_data(),
+            expected.to_data()
+        );
 
         // `"abc"` and `"de"` total 9 bytes: a 9-byte limit holds them and 8 refuses the column,
         // but only at `finish`, after every cell has serialized.
         for (max_bytes, fits) in [(9, true), (8, false)] {
             let mut column = JsonColumn::new("info", 2, max_bytes);
-            column.push_json("abc", &mut scratch).unwrap();
-            column.push_json("de", &mut scratch).unwrap();
+            column
+                .push_json("abc", &mut scratch)
+                .expect("serialize first test cell");
+            column
+                .push_json("de", &mut scratch)
+                .expect("serialize second test cell");
             let error = column
                 .push_json(f64::NAN, &mut scratch)
                 .unwrap_err()
@@ -344,9 +363,15 @@ mod tests {
 
     #[test]
     fn a_string_column_past_the_offset_range_is_an_error_not_a_panic() {
+        use arrow_array::Array;
+
         let values = [Some("abc".to_string()), None, Some("de".to_string())];
-        let column = string_column("info", values.clone(), 5).unwrap();
-        let column = column.as_any().downcast_ref::<StringArray>().unwrap();
+        let column = string_column("info", values.clone(), 5)
+            .expect("build a string column within its byte limit");
+        let column = column
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("downcast the string column to StringArray");
         assert_eq!(
             column,
             &StringArray::from(vec![Some("abc"), None, Some("de")])

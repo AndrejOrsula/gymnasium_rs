@@ -10,10 +10,9 @@
 //! whole preparation inside one guard ([`Guard`]).
 
 use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
-use crate::{
-    EnvironmentOperation, NativeResetRequest, ParameterizedEnv, Result, env::EnvParams,
-    utils::error::catch_provider_call,
-};
+use crate::env::EnvParams;
+use crate::utils::error::catch_provider_call;
+use crate::{EnvironmentOperation, NativeResetRequest, ParameterizedEnv, Result};
 
 /// How a provider call made while staging a candidate is guarded against panics.
 #[derive(Debug, Clone, Copy)]

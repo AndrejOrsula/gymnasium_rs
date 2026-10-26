@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use ndarray::{Array, IxDyn};
+
 use gymnasium_core::{
     Env, InfoValue, ParameterizedEnv, ResetOptions, VectorAutoResetMode, VectorEnv,
     VectorResetOptions,
@@ -30,37 +32,56 @@ fn values(params: &[(&str, f64)], initial_state: &[f64]) -> ResetOptions {
 }
 
 fn reject_discrete_lander_reset() {
-    let catalog = NativeEnvCatalog::new().unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
     let mut tested = catalog
         .make_discrete_vector(config("rs/physics/lander"))
-        .unwrap();
+        .expect("make_discrete_vector succeeds");
     let mut reference = catalog
         .make_discrete_vector(config("rs/physics/lander"))
-        .unwrap();
-    tested.reset(VectorResetOptions::new()).unwrap();
-    reference.reset(VectorResetOptions::new()).unwrap();
+        .expect("make_discrete_vector succeeds");
+    tested
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
+    reference
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
 
-    let before_params = tested.worker_params_map(0).unwrap();
+    let before_params = tested
+        .worker_params_map(0)
+        .expect("worker_params_map succeeds");
     let invalid = VectorResetOptions::new().with_worker_options([
         values(&[("gravity", 10.0)], &[0.2, 4.0, 0.1, 0.0, 0.0, 0.0]),
         values(&[("gravity", 12.0)], &[0.0, 16.0, 0.0, 0.0, 0.0, 0.0]),
     ]);
     assert!(tested.reset(invalid).is_err());
-    assert_eq!(tested.worker_params_map(0).unwrap(), before_params);
     assert_eq!(
-        tested.worker_params_map(1).unwrap(),
-        reference.worker_params_map(1).unwrap()
+        tested
+            .worker_params_map(0)
+            .expect("worker_params_map succeeds"),
+        before_params
+    );
+    assert_eq!(
+        tested
+            .worker_params_map(1)
+            .expect("worker_params_map succeeds"),
+        reference
+            .worker_params_map(1)
+            .expect("worker_params_map succeeds")
     );
 
-    let actions = || ndarray::Array::zeros(ndarray::IxDyn(&[2, 1]));
-    let tested_step = tested.step(actions()).unwrap();
-    let reference_step = reference.step(actions()).unwrap();
+    let actions = || Array::zeros(IxDyn(&[2, 1]));
+    let tested_step = tested.step(actions()).expect("step succeeds");
+    let reference_step = reference.step(actions()).expect("step succeeds");
     assert_eq!(tested_step.observations, reference_step.observations);
     assert_eq!(tested_step.rewards, reference_step.rewards);
     assert_eq!(tested_step.terminations, reference_step.terminations);
 
-    let tested_reset = tested.reset(VectorResetOptions::new()).unwrap();
-    let reference_reset = reference.reset(VectorResetOptions::new()).unwrap();
+    let tested_reset = tested
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
+    let reference_reset = reference
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
     assert_eq!(tested_reset.observations, reference_reset.observations);
 }
 
@@ -71,28 +92,48 @@ fn reject_continuous_reset(
     lane_one_params: &[(&str, f64)],
     lane_one_state: &[f64],
 ) {
-    let catalog = NativeEnvCatalog::new().unwrap();
-    let mut tested = catalog.make_continuous_vector(config(id)).unwrap();
-    let mut reference = catalog.make_continuous_vector(config(id)).unwrap();
-    tested.reset(VectorResetOptions::new()).unwrap();
-    reference.reset(VectorResetOptions::new()).unwrap();
+    let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
+    let mut tested = catalog
+        .make_continuous_vector(config(id))
+        .expect("make_continuous_vector succeeds");
+    let mut reference = catalog
+        .make_continuous_vector(config(id))
+        .expect("make_continuous_vector succeeds");
+    tested
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
+    reference
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
 
-    let before_params = tested.worker_params_map(0).unwrap();
+    let before_params = tested
+        .worker_params_map(0)
+        .expect("worker_params_map succeeds");
     let invalid = VectorResetOptions::new().with_worker_options([
         values(lane_zero_params, lane_zero_state),
         values(lane_one_params, lane_one_state),
     ]);
     assert!(tested.reset(invalid).is_err(), "{id}");
-    assert_eq!(tested.worker_params_map(0).unwrap(), before_params, "{id}");
     assert_eq!(
-        tested.worker_params_map(1).unwrap(),
-        reference.worker_params_map(1).unwrap(),
+        tested
+            .worker_params_map(0)
+            .expect("worker_params_map succeeds"),
+        before_params,
+        "{id}"
+    );
+    assert_eq!(
+        tested
+            .worker_params_map(1)
+            .expect("worker_params_map succeeds"),
+        reference
+            .worker_params_map(1)
+            .expect("worker_params_map succeeds"),
         "{id}"
     );
 
-    let actions = || ndarray::Array::zeros(ndarray::IxDyn(&[2, 2]));
-    let tested_step = tested.step(actions()).unwrap();
-    let reference_step = reference.step(actions()).unwrap();
+    let actions = || Array::zeros(IxDyn(&[2, 2]));
+    let tested_step = tested.step(actions()).expect("step succeeds");
+    let reference_step = reference.step(actions()).expect("step succeeds");
     assert_eq!(
         tested_step.observations, reference_step.observations,
         "{id}"
@@ -103,8 +144,12 @@ fn reject_continuous_reset(
         "{id}"
     );
 
-    let tested_reset = tested.reset(VectorResetOptions::new()).unwrap();
-    let reference_reset = reference.reset(VectorResetOptions::new()).unwrap();
+    let tested_reset = tested
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
+    let reference_reset = reference
+        .reset(VectorResetOptions::new())
+        .expect("reset succeeds");
     assert_eq!(
         tested_reset.observations, reference_reset.observations,
         "{id}"
@@ -159,8 +204,8 @@ fn configured_physics_pins_are_validated_with_candidate_params() {
             })
             .with_initial_state(ReacherState::new(0.0, 0.0, 0.0, 0.0, 0.6, 0.0)),
     )
-    .unwrap();
-    reacher.reset().unwrap();
+    .expect("environment construction succeeds");
+    reacher.reset().expect("reset succeeds");
     let reacher_params = BTreeMap::from([("goal_radius".to_owned(), InfoValue::F64(0.4))]);
     let reacher_options = ResetOptions::new().with_params(reacher_params);
     assert!(reacher.preflight_reset_with(&reacher_options).is_err());
@@ -173,8 +218,8 @@ fn configured_physics_pins_are_validated_with_candidate_params() {
     let mut pusher = PusherEnv::new(PusherConfig::default().with_initial_state(PusherState::new(
         [-1.0, -1.0, 0.0, 0.0, 0.6, -1.0, 0.0, 0.0, 0.0, -1.0],
     )))
-    .unwrap();
-    pusher.reset().unwrap();
+    .expect("Pusher constructs");
+    pusher.reset().expect("reset succeeds");
     let pusher_params = BTreeMap::from([("success_radius".to_owned(), InfoValue::F64(0.7))]);
     let pusher_options = ResetOptions::new().with_params(pusher_params);
     assert!(pusher.preflight_reset_with(&pusher_options).is_err());

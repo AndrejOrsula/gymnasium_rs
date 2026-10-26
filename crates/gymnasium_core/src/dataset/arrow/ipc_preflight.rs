@@ -1,12 +1,15 @@
 //! Pre-decode Arrow IPC framing checks: footer, schema, block spans, and
 //! record-batch descriptors are validated before Arrow decodes any array.
 
-use super::arrow_limit_error;
-use super::schema::{COLUMNS, ColumnType, validate_ipc_metadata_entries, validate_ipc_schema};
-use crate::dataset::{DatasetLimits, limits::to_u64_saturating};
+use super::schema::{COLUMNS, ColumnType};
+use crate::dataset::DatasetLimits;
+use crate::dataset::limits;
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
-use arrow_ipc::reader::read_footer_length;
-use std::{fs::File, io::Read};
+use arrow_ipc::{Block, Buffer, Message, MetadataVersion, RecordBatch};
+use std::any::Any;
+use std::fmt::Display;
+use std::fs::File;
+use std::panic::AssertUnwindSafe;
 
 #[derive(Debug)]
 pub(super) struct ArrowPreflight {
@@ -19,6 +22,8 @@ pub(super) struct ArrowBatchHeader {
 }
 
 pub(super) fn read_arrow_snapshot(file: File, file_len: u64) -> GymnasiumResult<Vec<u8>> {
+    use std::io::Read;
+
     let expected_len = usize::try_from(file_len).map_err(|_| {
         GymnasiumError::ValueError(
             "Arrow IPC file is too large for this target's address space".to_string(),
@@ -44,7 +49,7 @@ pub(super) fn catch_arrow_dependency<T, F>(operation: &str, call: F) -> Gymnasiu
 where
     F: FnOnce() -> T,
 {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|payload| {
+    std::panic::catch_unwind(AssertUnwindSafe(call)).map_err(|payload| {
         GymnasiumError::ValueError(format!(
             "Arrow dependency panicked while {operation}: {}",
             arrow_panic_message(payload.as_ref())
@@ -52,7 +57,7 @@ where
     })
 }
 
-fn arrow_panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+fn arrow_panic_message(payload: &(dyn Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&'static str>() {
         (*message).to_string()
     } else if let Some(message) = payload.downcast_ref::<String>() {
@@ -62,10 +67,7 @@ fn arrow_panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-pub(super) fn arrow_dependency_error(
-    operation: &str,
-    error: impl std::fmt::Display,
-) -> GymnasiumError {
+pub(super) fn arrow_dependency_error(operation: &str, error: impl Display) -> GymnasiumError {
     GymnasiumError::ValueError(format!(
         "Arrow dependency failed while {operation}: {error}"
     ))
@@ -76,7 +78,7 @@ pub(super) fn check_arrow_total_bytes(
     limits: &DatasetLimits,
 ) -> GymnasiumResult<()> {
     if file_len > limits.max_total_bytes() {
-        return Err(arrow_limit_error(
+        return Err(super::arrow_limit_error(
             DatasetLimit::TotalBytes,
             limits.max_total_bytes(),
             file_len,
@@ -93,7 +95,7 @@ pub(super) fn preflight_arrow_file(
     data: &[u8],
     limits: &DatasetLimits,
 ) -> GymnasiumResult<ArrowPreflight> {
-    let file_len = to_u64_saturating(data.len());
+    let file_len = limits::to_u64_saturating(data.len());
     if data.len() < 10 {
         return Err(GymnasiumError::ValueError(
             "Arrow IPC file is shorter than its 10-byte trailer".to_string(),
@@ -109,10 +111,10 @@ pub(super) fn preflight_arrow_file(
     let trailer: [u8; 10] = data[trailer_start..]
         .try_into()
         .map_err(|_| GymnasiumError::ValueError("Invalid Arrow IPC trailer".to_string()))?;
-    let footer_len = read_footer_length(trailer).map_err(|err| {
+    let footer_len = arrow_ipc::reader::read_footer_length(trailer).map_err(|err| {
         GymnasiumError::ValueError(format!("Failed to read Arrow IPC footer length: {err}"))
     })?;
-    let footer_len_u64 = to_u64_saturating(footer_len);
+    let footer_len_u64 = limits::to_u64_saturating(footer_len);
     let footer_span = footer_len_u64.checked_add(10).ok_or_else(|| {
         GymnasiumError::ValueError("Arrow IPC footer length overflows the file span".to_string())
     })?;
@@ -122,7 +124,7 @@ pub(super) fn preflight_arrow_file(
         )));
     }
     if footer_span > limits.max_total_bytes() {
-        return Err(arrow_limit_error(
+        return Err(super::arrow_limit_error(
             DatasetLimit::TotalBytes,
             limits.max_total_bytes(),
             footer_span,
@@ -150,9 +152,15 @@ pub(super) fn preflight_arrow_file(
         )));
     }
     catch_arrow_dependency("validating the Arrow footer schema", || {
-        validate_ipc_schema(&schema, limits)
+        super::schema::validate_ipc_schema(&schema, limits)
     })??;
-    validate_ipc_metadata_entries(footer.custom_metadata(), "footer", limits, false, None)?;
+    super::schema::validate_ipc_metadata_entries(
+        footer.custom_metadata(),
+        "footer",
+        limits,
+        false,
+        None,
+    )?;
     if footer
         .dictionaries()
         .is_some_and(|dictionaries| !dictionaries.is_empty())
@@ -166,10 +174,10 @@ pub(super) fn preflight_arrow_file(
         GymnasiumError::ValueError("Arrow IPC footer has no record-batch blocks".to_string())
     })?;
     if blocks.len() > limits.max_batches() {
-        return Err(arrow_limit_error(
+        return Err(super::arrow_limit_error(
             DatasetLimit::Batches,
-            to_u64_saturating(limits.max_batches()),
-            to_u64_saturating(blocks.len()),
+            limits::to_u64_saturating(limits.max_batches()),
+            limits::to_u64_saturating(blocks.len()),
             Some(limits.max_batches()),
             None,
         ));
@@ -213,7 +221,7 @@ pub(super) fn preflight_arrow_file(
         previous_offset = Some(span.offset);
         previous_end = Some(span.end);
         consumed_bytes = consumed_bytes.checked_add(span.total_len).ok_or_else(|| {
-            arrow_limit_error(
+            super::arrow_limit_error(
                 DatasetLimit::TotalBytes,
                 limits.max_total_bytes(),
                 u64::MAX,
@@ -222,7 +230,7 @@ pub(super) fn preflight_arrow_file(
             )
         })?;
         if consumed_bytes > limits.max_total_bytes() {
-            return Err(arrow_limit_error(
+            return Err(super::arrow_limit_error(
                 DatasetLimit::TotalBytes,
                 limits.max_total_bytes(),
                 consumed_bytes,
@@ -239,7 +247,7 @@ pub(super) fn preflight_arrow_file(
             .get(span.offset..metadata_end)
             .ok_or_else(|| arrow_block_error(batch_index, "metadata span is outside the file"))?;
         let message = parse_arrow_message(metadata, batch_index)?;
-        if footer_version != arrow_ipc::MetadataVersion::V1 && message.version() != footer_version {
+        if footer_version != MetadataVersion::V1 && message.version() != footer_version {
             return Err(arrow_block_error(
                 batch_index,
                 format!(
@@ -249,7 +257,7 @@ pub(super) fn preflight_arrow_file(
                 ),
             ));
         }
-        validate_ipc_metadata_entries(
+        super::schema::validate_ipc_metadata_entries(
             message.custom_metadata(),
             &format!("batch {batch_index} message"),
             limits,
@@ -269,19 +277,19 @@ pub(super) fn preflight_arrow_file(
             )
         })?;
         let next_total_rows = total_rows.checked_add(row_count).ok_or_else(|| {
-            arrow_limit_error(
+            super::arrow_limit_error(
                 DatasetLimit::Rows,
-                to_u64_saturating(limits.max_rows()),
+                limits::to_u64_saturating(limits.max_rows()),
                 u64::MAX,
                 Some(batch_index),
                 None,
             )
         })?;
         if next_total_rows > limits.max_rows() {
-            return Err(arrow_limit_error(
+            return Err(super::arrow_limit_error(
                 DatasetLimit::Rows,
-                to_u64_saturating(limits.max_rows()),
-                to_u64_saturating(next_total_rows),
+                limits::to_u64_saturating(limits.max_rows()),
+                limits::to_u64_saturating(next_total_rows),
                 Some(batch_index),
                 None,
             ));
@@ -324,13 +332,11 @@ struct ArrowBlockSpan {
 fn validate_arrow_eos(
     data: &[u8],
     footer_start: usize,
-    version: arrow_ipc::MetadataVersion,
+    version: MetadataVersion,
     last_block_end: Option<usize>,
 ) -> GymnasiumResult<usize> {
-    let modern_end = if matches!(
-        version,
-        arrow_ipc::MetadataVersion::V4 | arrow_ipc::MetadataVersion::V5
-    ) && footer_start >= 8
+    let modern_end = if matches!(version, MetadataVersion::V4 | MetadataVersion::V5)
+        && footer_start >= 8
         && data
             .get(footer_start - 8..footer_start)
             .is_some_and(|eos| eos[..4] == [0xff; 4] && eos[4..] == [0; 4])
@@ -339,7 +345,7 @@ fn validate_arrow_eos(
     } else {
         None
     };
-    let legacy_end = if version == arrow_ipc::MetadataVersion::V4
+    let legacy_end = if version == MetadataVersion::V4
         && footer_start >= 4
         && data
             .get(footer_start - 4..footer_start)
@@ -374,7 +380,7 @@ fn validate_arrow_eos(
 }
 
 fn validate_block_span(
-    block: &arrow_ipc::Block,
+    block: &Block,
     file_len: usize,
     data_end: usize,
     batch_index: usize,
@@ -436,10 +442,7 @@ fn validate_block_span(
     })
 }
 
-fn parse_arrow_message(
-    metadata: &[u8],
-    batch_index: usize,
-) -> GymnasiumResult<arrow_ipc::Message<'_>> {
+fn parse_arrow_message(metadata: &[u8], batch_index: usize) -> GymnasiumResult<Message<'_>> {
     let prefix_len = if metadata.len() >= 4 && metadata[..4] == [0xff; 4] {
         8
     } else {
@@ -480,7 +483,7 @@ fn parse_arrow_message(
 fn validate_record_batch_descriptors(
     data: &[u8],
     span: &ArrowBlockSpan,
-    batch: arrow_ipc::RecordBatch<'_>,
+    batch: RecordBatch<'_>,
     row_count: usize,
     batch_index: usize,
 ) -> GymnasiumResult<()> {
@@ -739,7 +742,7 @@ fn validate_record_batch_descriptors(
 }
 
 fn validate_buffer_descriptor(
-    buffer: &arrow_ipc::Buffer,
+    buffer: &Buffer,
     body_len: usize,
     batch_index: usize,
     field_name: &str,
@@ -829,6 +832,6 @@ fn validate_utf8_offsets(
     Ok(())
 }
 
-fn arrow_block_error(batch_index: usize, message: impl std::fmt::Display) -> GymnasiumError {
+fn arrow_block_error(batch_index: usize, message: impl Display) -> GymnasiumError {
     GymnasiumError::ValueError(format!("Arrow batch {batch_index}: {message}"))
 }

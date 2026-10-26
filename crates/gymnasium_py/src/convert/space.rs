@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::limits::PythonConversionBudget;
-use super::numpy::numpy_array_f32;
+use super::numpy;
 
 #[cfg(feature = "envs")]
 pub(crate) fn discrete_space_to_py(py: Python<'_>, space: &DiscreteSpace) -> PyResult<Py<PyAny>> {
@@ -55,8 +55,8 @@ pub(crate) fn box_space_f32_to_py(py: Python<'_>, space: &BoxSpace<f32>) -> PyRe
         BoxBounds::Independent(bounds) => bounds.iter().copied().unzip(),
     };
 
-    let low = numpy_array_f32(py, shape, low)?;
-    let high = numpy_array_f32(py, shape, high)?;
+    let low = numpy::numpy_array_f32(py, shape, &low)?;
+    let high = numpy::numpy_array_f32(py, shape, &high)?;
     let numpy = PyModule::import(py, "numpy")?;
     let gymnasium = PyModule::import(py, "gymnasium")?;
     let spaces = gymnasium.getattr("spaces")?;
@@ -94,8 +94,8 @@ pub(crate) fn batched_box_space_f32_to_py(
         high.extend_from_slice(&single_high);
     }
 
-    let low = numpy_array_f32(py, &batched_shape, low)?;
-    let high = numpy_array_f32(py, &batched_shape, high)?;
+    let low = numpy::numpy_array_f32(py, &batched_shape, &low)?;
+    let high = numpy::numpy_array_f32(py, &batched_shape, &high)?;
     let numpy = PyModule::import(py, "numpy")?;
     let gymnasium = PyModule::import(py, "gymnasium")?;
     let spaces = gymnasium.getattr("spaces")?;

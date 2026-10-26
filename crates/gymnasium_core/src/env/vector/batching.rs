@@ -1,11 +1,9 @@
 //! Tensor layout owners: stacking per-worker tensors into one batch and splitting a batch back
 //! into per-worker tensors along the leading dimension.
 
-use crate::{
-    GymnasiumError, Result,
-    backend::{DType, TensorLike},
-    space::{checked_element_count, try_reserve_space},
-};
+use crate::backend::{DType, TensorLike};
+use crate::space::{checked_element_count, try_reserve_space};
+use crate::{GymnasiumError, Result};
 
 /// Stack equally shaped per-worker tensors along a new leading dimension.
 ///
@@ -50,7 +48,8 @@ where
     let mut upper_capacity_reserved = false;
     let mut worker_count = 0usize;
 
-    for tensor in std::iter::once(first).chain(tensors) {
+    let worker_tensors = std::iter::once(first).chain(tensors);
+    for tensor in worker_tensors {
         let worker_index = worker_count;
         worker_count = worker_count.checked_add(1).ok_or_else(|| {
             GymnasiumError::SpaceError("Batched tensor worker count overflows usize".to_string())

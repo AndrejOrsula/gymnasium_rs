@@ -5,18 +5,17 @@
 //! each transition to a [`RolloutSink`]. The materialized doors collect summaries; the streamed
 //! doors forward them to caller observers and publish completed-episode chunks.
 
+use super::progress::StreamObserverMode;
+use super::{
+    NativeRecordedStep, NativeRecordedVectorStep, NativeRolloutConfig, NativeVectorRolloutConfig,
+    RecordableScalarEnv, RecordableVectorEnv,
+};
+use crate::classic_control;
+use gymnasium_core::space::SpaceSampleUniform;
 use gymnasium_core::{
     Env, GymnasiumResult, RenderMode, ScalarTrajectoryRecorder, TensorRecord, VectorAutoResetMode,
     VectorEnv, VectorResetOptions, VectorTrajectoryRecorder, VectorWorkerStep,
-    space::SpaceSampleUniform,
 };
-use rand::SeedableRng;
-
-use super::{
-    NativeRecordedStep, NativeRecordedVectorStep, NativeRolloutConfig, NativeVectorRolloutConfig,
-    RecordableScalarEnv, RecordableVectorEnv, progress::StreamObserverMode,
-};
-use crate::classic_control::render_mode_produces_text;
 
 /// Receives what the driver produces for one rollout. `Frames` is one text frame (scalar) or one
 /// per lane (vector); `Step` is the matching per-step summary.
@@ -58,7 +57,7 @@ fn render_frame<E: RecordableScalarEnv>(
     env: &mut E,
     render_mode: &RenderMode,
 ) -> GymnasiumResult<String> {
-    if render_mode_produces_text(render_mode) {
+    if classic_control::render_mode_produces_text(render_mode) {
         env.render_text_frame()
     } else {
         Ok(String::new())
@@ -70,7 +69,7 @@ fn render_frames<E: RecordableVectorEnv>(
     render_mode: &RenderMode,
     num_envs: usize,
 ) -> GymnasiumResult<Vec<String>> {
-    if render_mode_produces_text(render_mode) {
+    if classic_control::render_mode_produces_text(render_mode) {
         env.render_text_frames()
     } else {
         Ok(vec![String::new(); num_envs])
@@ -92,6 +91,8 @@ where
     E::ActionTensorLike: Clone,
     S: RolloutSink<ScalarTrajectoryRecorder<E>, String, NativeRecordedStep<E::ActionDType>>,
 {
+    use rand::SeedableRng;
+
     let full = sink.mode() == StreamObserverMode::Full;
     let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
 
@@ -171,6 +172,8 @@ where
             NativeRecordedVectorStep<E::ActionDType>,
         >,
 {
+    use rand::SeedableRng;
+
     let mode = sink.mode();
     let num_envs = cfg.num_envs();
     let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());

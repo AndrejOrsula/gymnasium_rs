@@ -12,8 +12,6 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
-use super::seeded_rng;
-
 /// Hard domain shared by the physics magnitudes of the classic-control parameter schemas.
 ///
 /// The bound is wide rather than physical on purpose: an environment-design loop is allowed to
@@ -102,7 +100,7 @@ pub(crate) fn validate_write<P: EnvParams>(current: &P, next: &P) -> GymnasiumRe
 /// A reset request for an environment whose configured initial state stands in for a missing
 /// requested one, decoded and validated but not yet published.
 #[cfg(feature = "rapier")]
-pub(crate) struct ConfiguredReset<'a, S: ClassicState> {
+pub(crate) struct ConfiguredReset<'request, S: ClassicState> {
     /// The current parameters with the request's partial map applied.
     pub(crate) params: S::Params,
     /// Whether the request carried a parameter map.
@@ -110,7 +108,7 @@ pub(crate) struct ConfiguredReset<'a, S: ClassicState> {
     /// The requested state, else the configured one.
     pub(crate) state: Option<S>,
     pub(crate) seed: Option<u64>,
-    pub(crate) tag: Option<&'a str>,
+    pub(crate) tag: Option<&'request str>,
 }
 
 /// Decode and validate a scalar reset request against `current` parameters, falling back to the
@@ -146,21 +144,25 @@ pub(crate) fn decode_configured_reset<S: ClassicState>(
 }
 
 /// A scalar reset request that has been decoded and validated but not yet published.
-pub(crate) struct ResetCandidate<'a, S, P> {
+pub(crate) struct ResetCandidate<'request, S, P> {
     seed: Option<u64>,
     /// `Some` only when the request carried a parameter map.
     params: Option<P>,
     pinned: Option<S>,
-    tag: Option<&'a str>,
+    tag: Option<&'request str>,
 }
 
-impl<'a, S, P> ResetCandidate<'a, S, P> {
+impl<'request, S, P> ResetCandidate<'request, S, P> {
     /// Publish the candidate: reseed, then install the parameters it was validated with.
     ///
     /// Returns the pinned state and the tag for the environment's own reset.
-    pub(crate) fn commit(self, rng: &mut StdRng, params: &mut P) -> (Option<S>, Option<&'a str>) {
+    pub(crate) fn commit(
+        self,
+        rng: &mut StdRng,
+        params: &mut P,
+    ) -> (Option<S>, Option<&'request str>) {
         if let Some(seed) = self.seed {
-            *rng = seeded_rng(Some(seed));
+            *rng = super::seeded_rng(Some(seed));
         }
         if let Some(candidate) = self.params {
             // Validated with the candidate, against these same current parameters.
@@ -273,11 +275,12 @@ mod tests {
     #[test]
     fn a_matching_length_decodes_in_field_order() {
         assert_eq!(
-            CartPoleState::from_values(&[1.0, 2.0, 3.0, 4.0]).unwrap(),
+            CartPoleState::from_values(&[1.0, 2.0, 3.0, 4.0])
+                .expect("valid CartPole state field layout"),
             CartPoleState::new(1.0, 2.0, 3.0, 4.0)
         );
         assert_eq!(
-            PendulumState::from_values(&[1.0, 2.0]).unwrap(),
+            PendulumState::from_values(&[1.0, 2.0]).expect("valid Pendulum state field layout"),
             PendulumState::new(1.0, 2.0)
         );
     }

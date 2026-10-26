@@ -11,7 +11,7 @@ use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::EnvParams;
 
 use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams, IDX_LENGTH};
-use super::super::resident::launch_dims;
+use super::super::resident;
 use super::kernels::{CARTPOLE_CUBE_BLOCK, render_pixels, render_pixels_reference};
 
 const OBS_DIM: usize = 4;
@@ -219,7 +219,7 @@ fn render_all(client: &Client, state: &[f32], params: &[f32]) -> (Vec<u8>, [Vec<
     let params_h = client.create_from_slice(f32::as_bytes(params));
 
     let ref_out = client.empty(bytes);
-    let (cubes, dim) = launch_dims(client, elems as u32, CARTPOLE_CUBE_BLOCK);
+    let (cubes, dim) = resident::launch_dims(client, elems as u32, CARTPOLE_CUBE_BLOCK);
     // SAFETY: every handle was allocated by `client` with exactly the element counts passed
     // here, the kernels length-guard their units, and no launch aliases an input with its output.
     unsafe {
@@ -239,7 +239,7 @@ fn render_all(client: &Client, state: &[f32], params: &[f32]) -> (Vec<u8>, [Vec<
             elems
         };
         let out = client.empty(bytes);
-        let (cubes, dim) = launch_dims(client, units as u32, CARTPOLE_CUBE_BLOCK);
+        let (cubes, dim) = resident::launch_dims(client, units as u32, CARTPOLE_CUBE_BLOCK);
         // SAFETY: as for the reference launch above.
         unsafe {
             render_pixels::launch(

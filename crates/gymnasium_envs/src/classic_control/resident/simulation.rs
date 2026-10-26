@@ -9,16 +9,14 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl_environment::stream::StreamId;
 use gymnasium_core::{
-    CubeClBackend, EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition,
+    CubeClBackend, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
+    MutationDisposition,
 };
 use std::collections::HashSet;
 
 use super::DeviceStep;
 use super::lease::{ActionValidationCache, ActionValidationSpec};
-use super::runtime::{
-    catch_provider_panic, fold_seed, fresh_u32_flag_buffer, launch_dims, stream_client,
-    validate_buffer_bytes, validate_launch_elements,
-};
+use super::runtime;
 
 /// A nominal uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
 /// WGSL has no u64), drawing a fresh on-device init/respawn value at each episode reset (or, for
@@ -206,9 +204,7 @@ fn injected_failure(stage: ResidentFailureStage) -> GymnasiumError {
 /// `Static` field that differed from the schema default would make the published space a lie
 /// about the environment behind it. Every `Static` field must therefore stay at its default,
 /// at construction and afterwards; the `Dynamic` fields are free.
-pub(crate) fn check_resident_params<P: gymnasium_core::EnvParams>(
-    params: &P,
-) -> GymnasiumResult<()> {
+pub(crate) fn check_resident_params<P: EnvParams>(params: &P) -> GymnasiumResult<()> {
     let schema = P::schema();
     let values = params.to_values();
     schema.check_values(&values)?;
@@ -284,7 +280,7 @@ pub(crate) struct ResidentCore<R: CubeClBackend> {
     /// Device selector used for every allocation and launch owned by this environment.
     device: R::Device,
     /// The CubeCL stream this environment was built on, which queues all of its work (see
-    /// [`stream_client`]).
+    /// [`runtime::stream_client`]).
     stream: StreamId,
     /// Shared resident provider-health owner. All five families route stateful operation gating
     /// and failure disposition through this field.
@@ -341,20 +337,26 @@ impl<R: CubeClBackend> ResidentCore<R> {
             ));
         }
         let param_count = lane_params.len();
-        let param_elements = validate_launch_elements(num_envs, param_count, "parameters")?;
-        validate_buffer_bytes(param_elements, size_of::<f32>(), "resident parameters")?;
-        let counter_elements = validate_launch_elements(num_envs, counter_slots + 1, "counters")?;
-        validate_buffer_bytes(counter_elements, size_of::<u32>(), "resident lane counters")?;
+        let param_elements =
+            runtime::validate_launch_elements(num_envs, param_count, "parameters")?;
+        runtime::validate_buffer_bytes(param_elements, size_of::<f32>(), "resident parameters")?;
+        let counter_elements =
+            runtime::validate_launch_elements(num_envs, counter_slots + 1, "counters")?;
+        runtime::validate_buffer_bytes(
+            counter_elements,
+            size_of::<u32>(),
+            "resident lane counters",
+        )?;
         // All action-shape, bound, and launch arithmetic checks happen before the provider client
         // is acquired. The cache constructor repeats the pure checks defensively while creating
         // its handles inside the panic-containing provider boundary.
         let action_elements = action_validation.validate(num_envs)?;
-        let action_validation_bytes = validate_buffer_bytes(
+        let action_validation_bytes = runtime::validate_buffer_bytes(
             action_elements,
             size_of::<u32>(),
             "action validation scratch",
         )?;
-        let state_elements = validate_launch_elements(num_envs, state_dim, "state")?;
+        let state_elements = runtime::validate_launch_elements(num_envs, state_dim, "state")?;
         let state_bytes = state_elements
             .checked_mul(size_of::<f32>())
             .ok_or_else(|| {
@@ -362,12 +364,12 @@ impl<R: CubeClBackend> ResidentCore<R> {
                     "resident state shape [{num_envs}, {state_dim}] overflows byte count"
                 ))
             })?;
-        validate_buffer_bytes(num_envs, size_of::<u32>(), "resident lane flags")?;
-        catch_provider_panic(
+        runtime::validate_buffer_bytes(num_envs, size_of::<u32>(), "resident lane flags")?;
+        runtime::catch_provider_panic(
             "resident runtime acquisition and initial allocation",
             || {
                 let stream = StreamId::current();
-                let client = stream_client::<R>(&device, stream);
+                let client = runtime::stream_client::<R>(&device, stream);
                 let zeros_state = vec![0u8; state_bytes];
                 // One lane's parameters, tiled across every lane. A per-lane write is a later
                 // step's door; construction gives every lane the same level.
@@ -387,13 +389,13 @@ impl<R: CubeClBackend> ResidentCore<R> {
                     state_dim,
                     state: client.create_from_slice(&zeros_state),
                     spare_state: None,
-                    done: fresh_u32_flag_buffer(&client, num_envs, 1),
-                    zero_flags: fresh_u32_flag_buffer(&client, num_envs, 0),
+                    done: runtime::fresh_u32_flag_buffer(&client, num_envs, 1),
+                    zero_flags: runtime::fresh_u32_flag_buffer(&client, num_envs, 0),
                     counters: fresh_counters(&client, num_envs, counter_slots),
                     counter_slots,
                     params: client.create_from_slice(f32::as_bytes(&tiled_params)),
                     host_params: tiled_params,
-                    seed: fold_seed(seed),
+                    seed: runtime::fold_seed(seed),
                     action_validation,
                     device,
                     stream,
@@ -416,9 +418,9 @@ impl<R: CubeClBackend> ResidentCore<R> {
     }
 
     /// Runtime client for this environment's selected device, queuing on this environment's own
-    /// stream from any thread (see [`stream_client`]).
+    /// stream from any thread (see [`runtime::stream_client`]).
     pub(crate) fn client(&self) -> Client {
-        stream_client::<R>(&self.device, self.stream)
+        runtime::stream_client::<R>(&self.device, self.stream)
     }
 
     /// Device selector used by this environment.
@@ -592,7 +594,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
     ) -> GymnasiumResult<DeviceStep<R>> {
         #[cfg(test)]
         if self.take_failure_if(ResidentFailureStage::FamilyPostCommitPanic) {
-            let caught: GymnasiumResult<()> = catch_provider_panic(operation, || {
+            let caught: GymnasiumResult<()> = runtime::catch_provider_panic(operation, || {
                 panic!("resident family post-commit failure injection");
             });
             return match caught {
@@ -616,9 +618,9 @@ impl<R: CubeClBackend> ResidentCore<R> {
         self.ensure_ready(EnvironmentOperation::Reset)?;
         #[cfg(test)]
         let failure = self.take_failure();
-        let result = catch_provider_panic("resident reset flag allocation", || {
+        let result = runtime::catch_provider_panic("resident reset flag allocation", || {
             let client = self.client();
-            let done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+            let done = runtime::fresh_u32_flag_buffer(&client, self.num_envs, 1);
             let counters = fresh_counters(&client, self.num_envs, self.counter_slots);
             #[cfg(test)]
             if matches!(failure, Some(ResidentFailureStage::ResetProvider)) {
@@ -799,7 +801,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
         }
         #[cfg(test)]
         let failure = self.take_failure();
-        let uploaded = catch_provider_panic("resident parameter upload", || {
+        let uploaded = runtime::catch_provider_panic("resident parameter upload", || {
             let client = self.client();
             let handle = client.create_from_slice(f32::as_bytes(&values));
             #[cfg(test)]
@@ -861,7 +863,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
         let mut values = lane_counters.to_vec();
         values.resize(self.num_envs * (self.counter_slots + 1), 0);
         self.counters = client.create_from_slice(u32::as_bytes(&values));
-        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+        self.done = runtime::fresh_u32_flag_buffer(&client, self.num_envs, 0);
     }
 
     /// Clone the immutable `[N]` all-zero transition signal.
@@ -904,35 +906,36 @@ impl<R: CubeClBackend> ResidentCore<R> {
         } else {
             self.state_allocations += 1;
         }
-        let outputs = catch_provider_panic("resident step allocation and provider launch", || {
-            let client = self.client();
-            let out_state = reused_state.unwrap_or_else(|| client.empty(state_bytes));
-            let out_terminated = client.empty(n * size_of::<u32>());
-            let out_reward = client.empty(n * size_of::<f32>());
-            let (cubes, dim) = launch_dims(&client, n as u32, block);
-            let buffers = StepBuffers {
-                in_state: self.state.clone(),
-                state_len: self.state_len(),
-                seed: self.seed,
-                counters: self.counters.clone(),
-                counter_len: n * (self.counter_slots + 1),
-                params: self.params.clone(),
-                params_len: self.params_len(),
-                out_state: out_state.clone(),
-                out_terminated: out_terminated.clone(),
-                out_reward: out_reward.clone(),
-            };
-            launch(&client, cubes, dim, &buffers);
-            #[cfg(test)]
-            if matches!(failure, Some(ResidentFailureStage::Provider)) {
-                return Err(injected_failure(ResidentFailureStage::Provider));
-            }
-            #[cfg(test)]
-            if matches!(failure, Some(ResidentFailureStage::ProviderPanic)) {
-                panic!("resident provider failure injection");
-            }
-            Ok((out_state, out_terminated, out_reward))
-        });
+        let outputs =
+            runtime::catch_provider_panic("resident step allocation and provider launch", || {
+                let client = self.client();
+                let out_state = reused_state.unwrap_or_else(|| client.empty(state_bytes));
+                let out_terminated = client.empty(n * size_of::<u32>());
+                let out_reward = client.empty(n * size_of::<f32>());
+                let (cubes, dim) = runtime::launch_dims(&client, n as u32, block);
+                let buffers = StepBuffers {
+                    in_state: self.state.clone(),
+                    state_len: self.state_len(),
+                    seed: self.seed,
+                    counters: self.counters.clone(),
+                    counter_len: n * (self.counter_slots + 1),
+                    params: self.params.clone(),
+                    params_len: self.params_len(),
+                    out_state: out_state.clone(),
+                    out_terminated: out_terminated.clone(),
+                    out_reward: out_reward.clone(),
+                };
+                launch(&client, cubes, dim, &buffers);
+                #[cfg(test)]
+                if matches!(failure, Some(ResidentFailureStage::Provider)) {
+                    return Err(injected_failure(ResidentFailureStage::Provider));
+                }
+                #[cfg(test)]
+                if matches!(failure, Some(ResidentFailureStage::ProviderPanic)) {
+                    panic!("resident provider failure injection");
+                }
+                Ok((out_state, out_terminated, out_reward))
+            });
         let (out_state, out_terminated, out_reward) = match outputs {
             Ok(outputs) => outputs,
             Err(source) => {
@@ -959,7 +962,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
         #[cfg(test)]
         {
             let post_commit =
-                catch_provider_panic("resident post-commit transition assembly", || {
+                runtime::catch_provider_panic("resident post-commit transition assembly", || {
                     if matches!(failure, Some(ResidentFailureStage::PostCommit)) {
                         return Err(injected_failure(ResidentFailureStage::PostCommit));
                     }

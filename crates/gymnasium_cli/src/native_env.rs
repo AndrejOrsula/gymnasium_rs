@@ -1,19 +1,18 @@
-use gymnasium::{
-    CheckOptions, Env, EnvExt, GymnasiumResult, RenderMode, envs::AnyNativeFamilyEnv,
-    space::SpaceSampleUniform,
-};
+use std::collections::BTreeMap;
 
-use crate::{
-    CliResult,
-    availability::python_envs_unavailable,
-    cleanup::run_with_cleanup,
-    formatting::escape_terminal_text,
-    params::{self, ParamAssignment},
-    rollout::{print_check_report, print_random_rollout},
-};
+use gymnasium::envs::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig, Observation};
+use gymnasium::space::SpaceSampleUniform;
+use gymnasium::{CheckOptions, CheckReport, Env, EnvExt, GymnasiumResult, InfoValue, RenderMode};
 
-pub(super) fn catalog() -> CliResult<gymnasium::envs::NativeEnvCatalog> {
-    Ok(gymnasium::envs::NativeEnvCatalog::new()?)
+use crate::CliResult;
+use crate::availability::python_envs_unavailable;
+use crate::cleanup::run_with_cleanup;
+use crate::formatting::escape_terminal_text;
+use crate::params::{self, ParamAssignment};
+use crate::rollout::{print_check_report, print_random_rollout};
+
+pub(super) fn catalog() -> CliResult<NativeEnvCatalog> {
+    Ok(NativeEnvCatalog::new()?)
 }
 
 pub(super) fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
@@ -44,11 +43,7 @@ pub(super) fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
 ///
 /// Indentation is what separates a schema line from an ID line, so a consumer
 /// that only wants IDs keeps reading `list` exactly as before.
-fn print_listed_schema(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
-    id: &str,
-    schemas: bool,
-) -> CliResult<()> {
+fn print_listed_schema(catalog: &NativeEnvCatalog, id: &str, schemas: bool) -> CliResult<()> {
     if !schemas {
         return Ok(());
     }
@@ -82,12 +77,12 @@ pub(super) fn print_params(env_id: &str, all: bool) -> CliResult<()> {
 /// override never leaves a half-built environment or a partially written
 /// dataset behind.
 pub(super) fn resolve_overrides(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
+    catalog: &NativeEnvCatalog,
     canonical_id: &str,
     overrides: &[ParamAssignment],
-) -> CliResult<std::collections::BTreeMap<String, gymnasium::InfoValue>> {
+) -> CliResult<BTreeMap<String, InfoValue>> {
     if overrides.is_empty() {
-        return Ok(std::collections::BTreeMap::new());
+        return Ok(BTreeMap::new());
     }
     let descriptor = catalog.descriptor(canonical_id)?;
     params::override_map(canonical_id, &descriptor.params_schema(), overrides)
@@ -113,7 +108,7 @@ pub(super) fn check_env(
     .with_seed(seed);
     // The checker drives the typed `Env`, so the family handle is opened back up here.
     let report = match catalog.make_family(
-        gymnasium::envs::NativeEnvConfig::new(env_id)
+        NativeEnvConfig::new(env_id)
             .with_seed(seed)
             .with_params_map(param_overrides),
     )? {
@@ -144,7 +139,7 @@ pub(super) fn rollout(
             &param_overrides,
         ))
     };
-    let cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
+    let cfg = NativeEnvConfig::new(env_id)
         .with_seed(seed)
         .with_render_mode(render_mode.clone())
         .with_params_map(param_overrides);
@@ -160,7 +155,7 @@ pub(super) fn rollout(
     }
 }
 
-fn check_typed_env<E>(env: E, options: CheckOptions) -> GymnasiumResult<gymnasium::CheckReport>
+fn check_typed_env<E>(env: E, options: CheckOptions) -> GymnasiumResult<CheckReport>
 where
     E: Env,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
@@ -178,7 +173,7 @@ fn rollout_typed_env<E>(
     param_line: Option<&str>,
 ) -> CliResult<()>
 where
-    E: Env<DType = f32, TensorLike = gymnasium::envs::Observation, RewardType = f32>,
+    E: Env<DType = f32, TensorLike = Observation, RewardType = f32>,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
     run_with_cleanup(
@@ -193,20 +188,14 @@ where
 /// [`canonical_env_id`] resolves through the registry, which is the right door for anything that
 /// then constructs a host environment. A surface that only needs the row — a schema, a
 /// device-resident view — uses this one instead.
-pub(super) fn discovered_env_id(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
-    env_id: &str,
-) -> CliResult<String> {
+pub(super) fn discovered_env_id(catalog: &NativeEnvCatalog, env_id: &str) -> CliResult<String> {
     if !catalog.owns_env_id(env_id) {
         return Err(python_envs_unavailable(env_id));
     }
     Ok(catalog.descriptor(env_id)?.id().to_string())
 }
 
-pub(super) fn canonical_env_id(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
-    env_id: &str,
-) -> CliResult<String> {
+pub(super) fn canonical_env_id(catalog: &NativeEnvCatalog, env_id: &str) -> CliResult<String> {
     match catalog.spec(env_id) {
         Ok(spec) => Ok(spec.id().to_string()),
         Err(_) if !catalog.owns_env_id(env_id) => Err(python_envs_unavailable(env_id)),
