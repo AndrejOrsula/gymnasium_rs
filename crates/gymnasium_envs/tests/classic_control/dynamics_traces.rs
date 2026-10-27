@@ -1029,8 +1029,9 @@ fn pendulum_gravity_and_out_of_bounds_torques_match_python_gymnasium() {
 /// after every step (and under NumPy 2 steps in float32) and groups the velocity update as
 /// `v + (force * power - 0.0025 * cos(3p))`. This is the preserved f32-state difference. The
 /// drift is bounded at 1e-4 (observed maximum on this trace: 2.6e-6; survey over 300 episodes:
-/// 5.4e-5), while termination must happen on the same step with identical flags on every step. If
-/// a change makes the termination step or a flag differ, report it rather than loosening this test.
+/// 5.4e-5), while termination must happen on the same step with identical flags on every step.
+/// If a change makes the termination step or a flag differ, report it rather than loosening this
+/// test.
 #[test]
 fn mountain_car_continuous_long_energy_pumping_run_matches_python_gymnasium_within_f32_state_drift()
 {

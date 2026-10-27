@@ -11,13 +11,13 @@
 //! lane count times the row's nominal serial cost per lane-step.
 //!
 //! The nominal costs, [`SPAWN_NS`] and [`MIN_SPLIT_WORKERS`] were measured on the reference host
-//! (a desktop CPU with 8 performance and 16 efficiency cores, release build). One worker
-//! per 512 lanes made the cheapest classic rows 0.38 to 0.88 times as fast as one thread for 1,024
-//! to 4,096 lanes, and every available thread made the eight-lane lander 0.42 to 0.67 times as
-//! fast. On all 32 CPUs two workers still lost on 270 µs of serial work and three on 110 µs, while
-//! four won from about 160 µs (MountainCar at 16,384 lanes). The costs only size the split: every
-//! output, draw and error is identical for every worker count, so a host where the estimate is off
-//! loses speed, never correctness.
+//! (a desktop CPU with 8 performance and 16 efficiency cores, release build). One
+//! worker per 512 lanes made the cheapest classic rows 0.38 to 0.88 times as fast as one thread
+//! for 1,024 to 4,096 lanes, and every available thread made the eight-lane lander 0.42 to 0.67
+//! times as fast. On all 32 CPUs two workers still lost on 270 µs of serial work and three on 110
+//! µs, while four won from about 160 µs (MountainCar at 16,384 lanes). The costs only size the
+//! split: every output, draw and error is identical for every worker count, so a host where the
+//! estimate is off loses speed, never correctness.
 
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
