@@ -321,6 +321,16 @@ static HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
 #[cfg(unix)]
 static TERMINATION_SIGNALS_INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 
+/// Signals whose default action terminates the process while the terminal is in raw mode. Raw
+/// mode delivers a typed Ctrl-C as a key press, so SIGINT here only comes from outside (for
+/// example `kill -INT`); it still must restore the terminal before the default action runs.
+#[cfg(unix)]
+const TERMINATION_SIGNALS: [std::ffi::c_int; 3] = [
+    signal_hook::consts::signal::SIGHUP,
+    signal_hook::consts::signal::SIGINT,
+    signal_hook::consts::signal::SIGTERM,
+];
+
 pub(super) struct TerminalSession {
     pub(super) state: Arc<RestoreSession>,
     registry: &'static ActiveRegistry,
@@ -374,11 +384,10 @@ fn install_once(cell: &OnceLock<()>, install: impl FnOnce()) {
 pub(super) fn install_termination_signal_handler() -> Result<(), String> {
     TERMINATION_SIGNALS_INSTALLED
         .get_or_init(|| {
-            use signal_hook::consts::signal::{SIGHUP, SIGTERM};
             use signal_hook::iterator::Signals;
             use signal_hook::low_level::emulate_default_handler;
 
-            let mut signals = Signals::new([SIGHUP, SIGTERM])
+            let mut signals = Signals::new(TERMINATION_SIGNALS)
                 .map_err(|error| format!("register terminal termination signals: {error}"))?;
             thread::Builder::new()
                 .name("gymnasium-tui-signals".to_string())
@@ -539,6 +548,25 @@ mod tests {
 
     use super::super::test_support::{FakeTerminalOps, restore_session};
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn termination_signals_include_sigint_sighup_and_sigterm() {
+        use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+
+        for signal in [SIGHUP, SIGINT, SIGTERM] {
+            assert!(
+                TERMINATION_SIGNALS.contains(&signal),
+                "signal {signal} must restore the terminal before its default action"
+            );
+        }
+        for signal in TERMINATION_SIGNALS {
+            assert!(
+                !signal_hook::consts::FORBIDDEN.contains(&signal),
+                "signal {signal} cannot be registered"
+            );
+        }
+    }
 
     #[test]
     fn setup_prearms_each_mutation_and_restores_every_partial_failure() {

@@ -431,3 +431,254 @@ impl Default for WatchLimitArgs {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    fn parse_error(argv: &[&str]) -> clap::Error {
+        Args::try_parse_from(argv).expect_err("fixture arguments must be rejected")
+    }
+
+    #[test]
+    fn unknown_render_modes_parse_through_for_environment_validation() {
+        // `RenderMode::from_str` is infallible, so the CLI parser cannot reject a mode; the
+        // environment validates it at construction instead.
+        let args =
+            Args::try_parse_from(["gymnasium", "rollout", "id", "--render-mode", "hologram"])
+                .expect("render modes are validated by the environment, not the parser");
+
+        match args.command {
+            Command::Rollout { render_mode, .. } => {
+                assert_eq!(render_mode, RenderMode::Other("hologram".to_string()));
+            }
+            other => panic!("expected rollout command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_param_assignments() {
+        for (assignment, message) in [
+            ("gravity", "expected NAME=VALUE"),
+            ("=9.8", "with both sides non-empty"),
+            ("gravity=", "with both sides non-empty"),
+            (" = ", "with both sides non-empty"),
+        ] {
+            let error = parse_error(&["gymnasium", "check", "id", "--param", assignment]);
+
+            assert_eq!(error.kind(), ErrorKind::ValueValidation, "{assignment:?}");
+            assert!(
+                error.to_string().contains(message),
+                "{assignment:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_value_enum_choices() {
+        for argv in [
+            &["gymnasium", "watch", "run.jsonl", "--format", "csv"][..],
+            &["gymnasium", "watch", "run.jsonl", "--render", "svg"],
+            &["gymnasium", "watch", "run.jsonl", "--pixels", "sixel"],
+            &["gymnasium", "view", "id", "--color", "cmyk"],
+            &["gymnasium", "view", "id", "--runtime", "cuda"],
+        ] {
+            assert_eq!(
+                parse_error(argv).kind(),
+                ErrorKind::InvalidValue,
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unparsable_and_out_of_range_numbers() {
+        for argv in [
+            &["gymnasium", "rollout", "id", "--steps", "five"][..],
+            &["gymnasium", "check", "id", "--seed", "1.5"],
+            &["gymnasium", "view", "id", "--width", "65536"],
+            &["gymnasium", "view", "id", "--count", "lots"],
+            &[
+                "gymnasium",
+                "record",
+                "id",
+                "out.jsonl",
+                "--num-envs",
+                "many",
+            ],
+            &[
+                "gymnasium",
+                "watch",
+                "run.jsonl",
+                "--max-total-bytes",
+                "1e9",
+            ],
+        ] {
+            assert_eq!(
+                parse_error(argv).kind(),
+                ErrorKind::ValueValidation,
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_missing_positionals_and_subcommands() {
+        for argv in [
+            &["gymnasium", "check"][..],
+            &["gymnasium", "record", "id"],
+            &["gymnasium", "watch"],
+            &["gymnasium", "params"],
+            &["gymnasium", "dataset", "inspect"],
+        ] {
+            assert_eq!(
+                parse_error(argv).kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{argv:?}"
+            );
+        }
+        for argv in [&["gymnasium"][..], &["gymnasium", "dataset"]] {
+            assert_eq!(
+                parse_error(argv).kind(),
+                ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            parse_error(&["gymnasium", "frobnicate"]).kind(),
+            ErrorKind::InvalidSubcommand
+        );
+        assert_eq!(
+            parse_error(&["gymnasium", "dataset", "summarize", "run.arrow"]).kind(),
+            ErrorKind::InvalidSubcommand
+        );
+    }
+
+    #[test]
+    fn rejects_repeated_single_value_flags_and_foreign_flags() {
+        assert_eq!(
+            parse_error(&["gymnasium", "rollout", "id", "--steps", "1", "--steps", "2",]).kind(),
+            ErrorKind::ArgumentConflict
+        );
+        // `--num-envs` belongs to `record`; `rollout` must not silently accept it.
+        assert_eq!(
+            parse_error(&["gymnasium", "rollout", "id", "--num-envs", "2",]).kind(),
+            ErrorKind::UnknownArgument
+        );
+        assert_eq!(
+            parse_error(&["gymnasium", "list", "extra"]).kind(),
+            ErrorKind::UnknownArgument
+        );
+    }
+
+    #[test]
+    fn command_names_match_their_subcommands() {
+        for argv in [
+            &["gymnasium", "list"][..],
+            &["gymnasium", "check", "id"],
+            &["gymnasium", "rollout", "id"],
+            &["gymnasium", "record", "id", "out.jsonl"],
+            &["gymnasium", "dataset", "inspect", "run.arrow"],
+            &["gymnasium", "watch", "run.jsonl"],
+            &["gymnasium", "view", "id"],
+            &["gymnasium", "params", "id"],
+        ] {
+            let args = Args::try_parse_from(argv).expect("fixture arguments should parse");
+            assert_eq!(args.command.name(), argv[1]);
+        }
+    }
+
+    #[test]
+    fn rollout_recording_bounds_stay_unset_until_given_by_name_or_alias() {
+        let unset = Args::try_parse_from(["gymnasium", "rollout", "id"])
+            .expect("fixture arguments should parse");
+        match unset.command {
+            Command::Rollout {
+                chunk_episodes,
+                max_active_episode_transitions,
+                max_active_episode_bytes,
+                ..
+            } => {
+                assert_eq!(chunk_episodes, None);
+                assert_eq!(max_active_episode_transitions, None);
+                assert_eq!(max_active_episode_bytes, None);
+            }
+            other => panic!("expected rollout command, got {other:?}"),
+        }
+
+        let aliased = Args::try_parse_from([
+            "gymnasium",
+            "rollout",
+            "id",
+            "--max-episode-transitions",
+            "9",
+            "--max-episode-bytes",
+            "512",
+        ])
+        .expect("fixture arguments should parse");
+        match aliased.command {
+            Command::Rollout {
+                max_active_episode_transitions,
+                max_active_episode_bytes,
+                ..
+            } => {
+                assert_eq!(max_active_episode_transitions, Some(9));
+                assert_eq!(max_active_episode_bytes, Some(512));
+            }
+            other => panic!("expected rollout command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn record_defaults_match_the_published_constants() {
+        let args = Args::try_parse_from(["gymnasium", "record", "id", "out.jsonl"])
+            .expect("fixture arguments should parse");
+        match args.command {
+            Command::Record {
+                chunk_episodes,
+                max_active_episode_transitions,
+                max_active_episode_bytes,
+                num_envs,
+                auto_reset_mode,
+                ..
+            } => {
+                assert_eq!(chunk_episodes, DEFAULT_RECORD_CHUNK_EPISODES);
+                assert_eq!(
+                    max_active_episode_transitions,
+                    DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS
+                );
+                assert_eq!(
+                    max_active_episode_bytes,
+                    DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES
+                );
+                assert_eq!(num_envs, 1);
+                assert_eq!(auto_reset_mode, VectorAutoResetMode::NextStep);
+            }
+            other => panic!("expected record command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn watch_limit_defaults_match_default_and_accept_aliases() {
+        let args = Args::try_parse_from(["gymnasium", "watch", "run.jsonl"])
+            .expect("fixture arguments should parse");
+        let Command::Watch { limits, .. } = args.command else {
+            panic!("expected watch command");
+        };
+        assert_eq!(
+            format!("{limits:?}"),
+            format!("{:?}", WatchLimitArgs::default())
+        );
+
+        for alias in ["--max-record-bytes", "--max-row-bytes", "--max-line-bytes"] {
+            let args = Args::try_parse_from(["gymnasium", "watch", "run.jsonl", alias, "17"])
+                .expect("fixture arguments should parse");
+            let Command::Watch { limits, .. } = args.command else {
+                panic!("expected watch command");
+            };
+            assert_eq!(limits.max_record_bytes, 17, "{alias}");
+        }
+    }
+}

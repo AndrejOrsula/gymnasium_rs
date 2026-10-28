@@ -340,10 +340,10 @@ Rust/dataset/PTY evidence is Linux-only.
   `fuel_used` info field accumulates main-engine impulse only.
 - Ragged Text batches and heterogeneous Tuple/Dict tensors are unsupported;
   `record --num-envs` has no upper cap.
-- On Unix the TUI runner restores the terminal before SIGTERM or SIGHUP ends
-  the process. Its first session claims both signals for the rest of the
-  process, so a SIGHUP ignored under `nohup` then ends it too; other signals
-  and Windows consoles get no restore. Debug stderr tracing can draw over it.
+- On Unix the TUI runner restores the terminal before SIGTERM, SIGHUP or an
+  external SIGINT ends the process. Its first session claims all three signals
+  for the rest of the process, so a SIGHUP ignored under `nohup`, or a SIGINT
+  an embedding application handles itself, then ends the process; other signals and Windows consoles get no restore. Debug stderr tracing can draw over it.
 
 ## License
 

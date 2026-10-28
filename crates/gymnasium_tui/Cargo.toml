@@ -24,7 +24,7 @@ ratatui-widgets = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
-# The runner restores the terminal when SIGTERM or SIGHUP ends the process.
+# The runner restores the terminal when SIGTERM, SIGHUP or SIGINT ends the process.
 [target.'cfg(unix)'.dependencies]
 signal-hook = { workspace = true, optional = true }
 

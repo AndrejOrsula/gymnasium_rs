@@ -358,7 +358,7 @@ impl PtyHarness {
         let pid = libc::pid_t::try_from(pid).expect("PTY child process ID fits pid_t");
         // SAFETY: pid is the live child process owned by this PTY harness. portable-pty 0.9.0
         // exposes Child::kill without a signal argument, so libc::kill is required to send the
-        // requested SIGTERM or SIGHUP signal.
+        // requested SIGTERM, SIGHUP or SIGINT signal.
         let result = unsafe { libc::kill(pid, signal) };
         assert_eq!(result, 0, "failed to send signal {signal} to PTY child");
     }
@@ -557,6 +557,7 @@ fn run_parent_test() {
     {
         run_termination_signal_test(libc::SIGTERM, "SIGTERM");
         run_termination_signal_test(libc::SIGHUP, "SIGHUP");
+        run_termination_signal_test(libc::SIGINT, "SIGINT");
     }
 }
 
