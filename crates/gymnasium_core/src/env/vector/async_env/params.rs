@@ -108,7 +108,6 @@ where
                 })?,
                 None,
             )?;
-            committed.push(index);
             if let Err(source) = result {
                 self.inner.poisoned = true;
                 return Err(super::super::validation::vector_operation_error(
@@ -119,6 +118,7 @@ where
                     source,
                 ));
             }
+            committed.push(index);
         }
         Ok(())
     }

@@ -1,6 +1,7 @@
 #![cfg(feature = "ndarray")]
 
 // Seam map: one integration-test binary (`--test vector_env`), split per owned contract:
+// - access: SyncVectorEnv mutable-access doors, cached-space refresh, refusal after close.
 // - action_repeat: ActionRepeat elapsed-steps emission travelling the final_infos/infos split.
 // - conformance: check_vector_env acceptance + VectorResetReturn/VectorStepReturn validator.
 // - reset_plan: VectorResetOptions resolution + reset atomicity and worker-context errors.
@@ -13,11 +14,13 @@
 // - record_episode_statistics: per-lane episode return/length bookkeeping.
 // - metrics: bounded selected-value summaries and transactional scalar/vector observers.
 // - threaded: SyncVectorEnv::step_threaded parity with the serial step and its failure reports.
+// - transform: closure Transform{Action,Observation,Reward} and vector transform wrappers.
 // - wrapper_seam: scalar/vector wrapper-pair transcript (error text and order, arithmetic bits).
 // - wrapper_stack: composed stack order + checkpoint/restore.
 // Shared fixtures (CounterEnv, NativeCounterVectorEnv, env builders, helpers) live below and are
 // reached from modules via `use crate::...`.
 
+mod access;
 mod action_repeat;
 #[cfg(not(target_arch = "wasm32"))]
 mod async_env;
@@ -32,6 +35,7 @@ mod normalize_reward;
 mod record_episode_statistics;
 mod reset_plan;
 mod threaded;
+mod transform;
 mod wrapper_seam;
 mod wrapper_stack;
 

@@ -797,8 +797,58 @@ fn construction_drop_closes_acquired_workers_after_factory_panic() {
     assert_eq!(*close_log.lock().unwrap(), vec!["inner:0"]);
 }
 
+const DOUBLE_PANIC_PROBE_CHILD: &str = "GYMNASIUM_RS_DOUBLE_PANIC_PROBE_CHILD";
+const DOUBLE_PANIC_PROBE_MARKER: &str = "double-panic probe close log:";
+
+/// A close panic during construction-drop unwinding is a double panic unless the
+/// drop path catches it; an uncaught double panic aborts the process. The case
+/// therefore runs in a child process so an abort fails this test with the child's
+/// status and output instead of killing the whole test binary.
 #[test]
 fn construction_drop_catches_a_close_panic_and_continues() {
+    let output = std::process::Command::new(
+        std::env::current_exe().expect("test executable should resolve"),
+    )
+    .args([
+        "--exact",
+        "construction_drop_close_panic_probe_child",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(DOUBLE_PANIC_PROBE_CHILD, "1")
+    .output()
+    .expect("double-panic probe subprocess should start");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let details = format!(
+        "double-panic probe child exited with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    assert!(output.status.success(), "{details}");
+    assert!(
+        stdout.contains("test construction_drop_close_panic_probe_child ...")
+            && stdout.contains("test result: ok. 1 passed;"),
+        "child test did not run: {details}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "{DOUBLE_PANIC_PROBE_MARKER} [\"inner:0\", \"inner:1\"]"
+        )),
+        "{details}"
+    );
+    assert!(stderr.contains("factory panic"), "{details}");
+    assert!(stderr.contains("worker 0 close panicked"), "{details}");
+}
+
+/// Internal child entrypoint for `construction_drop_catches_a_close_panic_and_continues`;
+/// not standalone evidence, and a no-op without the child marker.
+#[test]
+#[ignore = "internal probe child; construction_drop_catches_a_close_panic_and_continues runs it in an isolated process"]
+fn construction_drop_close_panic_probe_child() {
+    if std::env::var_os(DOUBLE_PANIC_PROBE_CHILD).is_none() {
+        return;
+    }
     let close_log = Arc::new(Mutex::new(Vec::new()));
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let factories = (0..3).map({
@@ -820,5 +870,7 @@ fn construction_drop_catches_a_close_panic_and_continues() {
             SyncVectorEnv::from_env_fns(factories, VectorAutoResetMode::Disabled);
     }));
     assert!(result.is_err());
-    assert_eq!(*close_log.lock().unwrap(), vec!["inner:0", "inner:1"]);
+    let close_log = close_log.lock().unwrap().clone();
+    println!("{DOUBLE_PANIC_PROBE_MARKER} {close_log:?}");
+    assert_eq!(close_log, vec!["inner:0", "inner:1"]);
 }

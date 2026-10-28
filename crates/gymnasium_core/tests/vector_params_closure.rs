@@ -1,6 +1,7 @@
 #![cfg(feature = "ndarray")]
 
-//! Closure coverage for the per-worker parameter doors on [`SyncVectorEnv`].
+//! Closure coverage for the per-worker parameter doors on [`SyncVectorEnv`] and the map doors on
+//! `AsyncVectorEnv`.
 //!
 //! The probe environment records provider writes and owns a deterministic reset stream. That
 //! makes preflight errors observable even when the candidate is rejected before a provider call,
@@ -707,4 +708,194 @@ fn non_parameterized_vectors_keep_the_ordinary_vector_contract() {
     )
     .unwrap();
     assert_eq!(step.rewards, vec![0.25, -0.5]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn async_vector_with_faults(faults: &[Fault]) -> gymnasium_core::AsyncVectorEnv<ProbeEnv> {
+    gymnasium_core::AsyncVectorEnv::from_envs(
+        faults.iter().copied().map(ProbeEnv::with_fault).collect(),
+        VectorAutoResetMode::NextStep,
+    )
+    .expect("async probe vector construction")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn async_parameter_map_doors_read_and_retarget_requested_lanes() {
+    let mut vector = async_vector_with_faults(&[Fault::None; 3]);
+    let defaults = vector.worker_params_map(0).unwrap();
+    assert_eq!(defaults.get("gain"), Some(&InfoValue::F64(1.0)));
+    assert_eq!(defaults.get("bias"), Some(&InfoValue::F64(0.0)));
+
+    vector
+        .set_worker_params_map(
+            1,
+            &BTreeMap::from([("gain".to_string(), InfoValue::F64(2.5))]),
+        )
+        .unwrap();
+    assert_eq!(
+        vector.worker_params_map(1).unwrap().get("gain"),
+        Some(&InfoValue::F64(2.5))
+    );
+    assert_eq!(
+        vector.worker_params_map(0).unwrap().get("gain"),
+        Some(&InfoValue::F64(1.0))
+    );
+
+    vector
+        .set_all_params_map(&BTreeMap::from([(
+            "bias".to_string(),
+            InfoValue::F64(-1.0),
+        )]))
+        .unwrap();
+    for lane in 0..3 {
+        assert_eq!(
+            vector.worker_params_map(lane).unwrap().get("bias"),
+            Some(&InfoValue::F64(-1.0))
+        );
+    }
+    assert_eq!(vector.disposition(), MutationDisposition::Unchanged);
+    VectorEnv::close(&mut vector).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn async_parameter_preflight_refusals_leave_every_lane_unchanged() {
+    let mut vector = async_vector_with_faults(&[Fault::None; 3]);
+
+    match vector.worker_params_map(3).unwrap_err() {
+        GymnasiumError::ValueError(message) => {
+            assert_eq!(message, "worker index 3 is out of range for 3 workers");
+        }
+        other => panic!("expected an out-of-range read error, got {other:?}"),
+    }
+
+    let assert_refused = |result: GymnasiumResult<()>, worker: usize| match result.unwrap_err() {
+        GymnasiumError::VectorOperationError {
+            operation: VectorOperation::SetParams,
+            failed_worker,
+            committed_workers,
+            disposition: MutationDisposition::Unchanged,
+            ..
+        } => {
+            assert_eq!(failed_worker, Some(worker));
+            assert_eq!(committed_workers, [] as [usize; 0]);
+        }
+        other => panic!("expected an unchanged SetParams refusal, got {other:?}"),
+    };
+    assert_refused(vector.set_worker_params_map(3, &BTreeMap::new()), 3);
+    // Static field: rejected by the provider preflight on the requested lane.
+    assert_refused(
+        vector.set_worker_params_map(
+            1,
+            &BTreeMap::from([("lanes".to_string(), InfoValue::I64(2))]),
+        ),
+        1,
+    );
+    // Out of the declared range: rejected on the first lane before any write.
+    assert_refused(
+        vector.set_all_params_map(&BTreeMap::from([(
+            "gain".to_string(),
+            InfoValue::F64(100.0),
+        )])),
+        0,
+    );
+    for lane in 0..3 {
+        let map = vector.worker_params_map(lane).unwrap();
+        assert_eq!(map.get("gain"), Some(&InfoValue::F64(1.0)));
+        assert_eq!(map.get("lanes"), Some(&InfoValue::I64(1)));
+    }
+    assert_eq!(vector.disposition(), MutationDisposition::Unchanged);
+    VectorEnv::close(&mut vector).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn async_parameter_doors_refuse_pending_and_closed_vectors() {
+    let mut vector = async_vector_with_faults(&[Fault::None; 2]);
+    vector.reset_async(VectorResetOptions::new()).unwrap();
+    assert!(matches!(
+        vector.worker_params_map(0),
+        Err(GymnasiumError::AlreadyPendingCall("reset"))
+    ));
+    assert!(matches!(
+        vector.set_worker_params_map(0, &BTreeMap::new()),
+        Err(GymnasiumError::AlreadyPendingCall("reset"))
+    ));
+    assert!(matches!(
+        vector.set_all_params_map(&BTreeMap::new()),
+        Err(GymnasiumError::AlreadyPendingCall("reset"))
+    ));
+    vector.reset_wait(None).unwrap();
+    vector.worker_params_map(0).unwrap();
+
+    VectorEnv::close(&mut vector).unwrap();
+    assert_eq!(vector.disposition(), MutationDisposition::Closed);
+    for result in [
+        vector.worker_params_map(0).map(|_| ()),
+        vector.set_worker_params_map(0, &BTreeMap::new()),
+        vector.set_all_params_map(&BTreeMap::new()),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(GymnasiumError::EnvLifecycleError(message))
+                    if message == "call after close began"
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn async_provider_refusal_and_panic_poison_later_parameter_writes() {
+    for fault in [Fault::Refuse, Fault::Panic] {
+        let mut vector = async_vector_with_faults(&[Fault::None, fault, Fault::None]);
+        let error = vector
+            .set_all_params_map(&BTreeMap::from([("gain".to_string(), InfoValue::F64(4.0))]))
+            .unwrap_err();
+        match error {
+            GymnasiumError::VectorOperationError {
+                operation: VectorOperation::SetParams,
+                failed_worker: Some(1),
+                committed_workers,
+                disposition: MutationDisposition::ProviderUnknown,
+                ..
+            } => {
+                // Like the sync writers: only lanes whose write succeeded are committed.
+                assert_eq!(committed_workers, vec![0], "{fault:?}");
+            }
+            other => panic!("expected a provider-unknown SetParams error, got {other:?}"),
+        }
+        assert_eq!(vector.disposition(), MutationDisposition::Poisoned);
+        assert_eq!(
+            vector.worker_params_map(0).unwrap().get("gain"),
+            Some(&InfoValue::F64(4.0))
+        );
+        assert_eq!(
+            vector.worker_params_map(2).unwrap().get("gain"),
+            Some(&InfoValue::F64(1.0))
+        );
+
+        match vector
+            .set_worker_params_map(2, &BTreeMap::new())
+            .unwrap_err()
+        {
+            GymnasiumError::VectorOperationError {
+                operation: VectorOperation::SetParams,
+                failed_worker: None,
+                disposition: MutationDisposition::Poisoned,
+                source,
+                ..
+            } => assert!(
+                source
+                    .to_string()
+                    .contains("parameter write requires a healthy vector environment"),
+                "{source}"
+            ),
+            other => panic!("expected a poisoned SetParams refusal, got {other:?}"),
+        }
+        VectorEnv::close(&mut vector).unwrap();
+    }
 }
