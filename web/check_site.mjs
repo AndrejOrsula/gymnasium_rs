@@ -526,9 +526,21 @@ async function checkSimulators(page, log, label) {
     const settled = await page
       .waitForFunction(() => window.__lab.resident || window.__lab.sim === "rust", null, { timeout: 30000 })
       .then(() => true, () => false);
-    await page.waitForTimeout(500);
+    // Predicate waits, not fixed sleeps: the resident swarm must advance past `from` within the
+    // timeout, then two animation frames let the canvas draw that state before it is sampled.
     const from = await page.evaluate(() => window.__lab.swarm?.totalSteps() ?? 0);
-    await page.waitForTimeout(1500);
+    const advanceStarted = Date.now();
+    const advanced = await page
+      .waitForFunction((steps) => (window.__lab.swarm?.totalSteps() ?? 0) > steps, from, { timeout: 15000 })
+      .then(() => true, () => false);
+    const advanceMs = Date.now() - advanceStarted;
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+          setTimeout(resolve, 5000); // upper bound if frames stall; px then fails the check
+        }),
+    );
     const run = await page.evaluate(() => ({
       sim: window.__lab.sim,
       resident: window.__lab.resident,
@@ -545,8 +557,8 @@ async function checkSimulators(page, log, label) {
     await page.locator(".lab").screenshot({ path: join(evidence, `03-lab-${label}-${sim}.png`) });
     check(
       name,
-      settled && run.sim === sim && run.resident && run.error === null && run.steps > from && px > 2000 && kept && faults(log).length === 0,
-      `${JSON.stringify(run)}; ${run.steps - from} steps in 1.5 s; ${px} px; physics kept ${kept}; ${evidenceKind}; ${faults(log).join(" | ")}`,
+      settled && advanced && run.sim === sim && run.resident && run.error === null && run.steps > from && px > 2000 && kept && faults(log).length === 0,
+      `${JSON.stringify(run)}; ${run.steps - from} steps, first advance after ${advanceMs} ms; ${px} px; physics kept ${kept}; ${evidenceKind}; ${faults(log).join(" | ")}`,
     );
   }
   await page.click('#lab-sim button[data-value="rust"]');

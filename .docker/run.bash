@@ -260,7 +260,7 @@ if [[ "${ENABLE_GUI,,}" = true ]]; then
     # GUI-enabling volumes
     GUI_VOLUMES=(
         "/tmp/.X11-unix:/tmp/.X11-unix"
-        "/dev/input:/dev/input"
+        "/dev/input:/dev/input:ro"
     )
     # GUI-enabling environment variables
     GUI_ENVS=(
@@ -285,8 +285,39 @@ DOCKER_RUN_CMD+=(
     "${IMAGE_NAME}"
     "${CMD[@]}"
 )
+# Echo the command with environment values redacted (NAME=***): they may be
+# secrets, and terminals and CI logs keep this line. Only Docker options before
+# the image are inspected; the container command prints unchanged.
+print_redacted_env() {
+    if [[ "${1}" == *=* ]]; then
+        printf '%q=*** ' "${1%%=*}"
+    else
+        printf '%q ' "${1}" # NAME alone forwards the host value without showing it
+    fi
+}
+IMAGE_INDEX=$(( ${#DOCKER_RUN_CMD[@]} - ${#CMD[@]} - 1 ))
+REDACT_NEXT=false
 printf '\033[1;90m'
-printf '%q ' "${DOCKER_RUN_CMD[@]}"
+for index in "${!DOCKER_RUN_CMD[@]}"; do
+    word="${DOCKER_RUN_CMD[index]}"
+    if (( index >= IMAGE_INDEX )); then
+        printf '%q ' "${word}"
+    elif [[ "${REDACT_NEXT}" == true ]]; then
+        print_redacted_env "${word}"
+        REDACT_NEXT=false
+    elif [[ "${word}" == -e || "${word}" == --env ]]; then
+        printf '%q ' "${word}"
+        REDACT_NEXT=true
+    elif [[ "${word}" == --env=* ]]; then
+        printf -- '--env='
+        print_redacted_env "${word#--env=}"
+    elif [[ "${word}" == -e?* ]]; then
+        printf -- '-e'
+        print_redacted_env "${word#-e}"
+    else
+        printf '%q ' "${word}"
+    fi
+done
 printf '\033[0m\n'
 if [[ "${ENABLE_GUI,,}" != true ]]; then
     exec "${DOCKER_RUN_CMD[@]}"

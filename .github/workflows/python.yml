@@ -20,6 +20,10 @@ concurrency:
   group: "${{ github.workflow }} @ ${{ github.event_name }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
+# The workflow token is read-only; PyPI publication uses its own token.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # No Actions caches; rust-cache used to set this.
@@ -29,10 +33,10 @@ env:
   PACKAGE_VERSION: "0.1.0"
 
 jobs:
-  # Release publication is fail-closed.  This job has no checkout/build work,
-  # so a published-release event with no PyPI credential stops before artifact
-  # jobs start.  The two accepted tag spellings keep the package version check
-  # deterministic while allowing a v-prefixed tag.
+  # Release publication is fail-closed.  This job has no build work, so a
+  # published-release event with no PyPI credential, or whose tag is not on
+  # dev, stops before artifact jobs start.  The two accepted tag spellings keep
+  # the package version check deterministic while allowing a v-prefixed tag.
   # On workflow_dispatch this job deliberately succeeds without reading a
   # credential, enabling non-publishing self-hosted wheel evidence.
   release_credentials:
@@ -57,6 +61,24 @@ jobs:
               exit 1
               ;;
           esac
+      # A release tag must name a commit already on dev. Full history makes
+      # both the tag and origin/dev resolvable without a credentialed fetch.
+      - name: Check out release history
+        if: ${{ github.event_name == 'release' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the release tag on dev
+        if: ${{ github.event_name == 'release' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tagged="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          if ! git merge-base --is-ancestor "${tagged}" refs/remotes/origin/dev; then
+            echo "::error::release tag ${RELEASE_TAG} (${tagged}) is not an ancestor of origin/dev"
+            exit 1
+          fi
 
   pytest:
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]

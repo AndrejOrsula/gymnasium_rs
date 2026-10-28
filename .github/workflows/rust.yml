@@ -14,6 +14,10 @@ concurrency:
   group: "${{ github.workflow }} @ ${{ github.event_name }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
+# The workflow token is read-only; crates.io publication uses its own token.
+permissions:
+  contents: read
+
 env:
   MSRV: "1.95"
   PYTHON_VERSION: "3.10"
@@ -539,8 +543,9 @@ jobs:
           arguments: --all-features --locked
 
   # The release event must fail explicitly when crates.io credentials are not
-  # configured.  This preflight has no checkout/build work and is a required
-  # dependency of publication; it is not a token-conditioned success skip.
+  # configured or the tagged commit is not on dev.  This preflight has no build
+  # work and is a required dependency of publication; it is not a
+  # token-conditioned success skip.
   release_credentials:
     if: ${{ github.event_name == 'release' }}
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
@@ -562,6 +567,22 @@ jobs:
               exit 1
               ;;
           esac
+      # A release tag must name a commit already on dev. Full history makes
+      # both the tag and origin/dev resolvable without a credentialed fetch.
+      - name: Check out release history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the release tag on dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          tagged="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          if ! git merge-base --is-ancestor "${tagged}" refs/remotes/origin/dev; then
+            echo "::error::release tag ${RELEASE_TAG} (${tagged}) is not an ancestor of origin/dev"
+            exit 1
+          fi
 
   publish:
     if: ${{ github.event_name == 'release' }}

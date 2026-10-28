@@ -19,6 +19,13 @@ unmaintained = "all"
 # advisory exceptions are therefore expected to be unused in the default
 # graph; the all-feature gate proves that they still match their owners.
 unused-ignored-advisory = "allow"
+# Not ignored, because cargo-deny never reaches them: `zip` 0.6.6
+# (RUSTSEC-2026-0367/0368/0369), `zstd-safe` 5.0.2 and `zstd-sys` 2.0.16 are
+# in Cargo.lock only through burn-dispatch -> burn-tch -> tch (and
+# torch-sys), which no workspace feature enables;
+# `cargo tree --locked --all-features --target all -i zip@0.6.6` prints
+# nothing. Lockfile-only scanners such as `cargo audit` still report them.
+# Drop this note when Burn stops locking them.
 ignore = [
     # Author-accepted 2026-08-14: `paste` is an unmaintained compile-time
     # proc-macro reached only transitively through `burn-ndarray`/`macerator`;
@@ -55,8 +62,8 @@ allow = [
 ]
 # Author-accepted 2026-08-17: narrow per-crate exceptions for the two
 # licenses reached only through the optional cubecl/burn capability graph
-# (visible under `--all-features`); neither license enters the default
-# graph. Revisit if either crate spreads.
+# (visible under `--all-features`); neither license enters the default graph.
+# Revisit if either crate spreads.
 exceptions = [
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["BSL-1.0"], crate = "xxhash-rust" },
