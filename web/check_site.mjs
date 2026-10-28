@@ -383,6 +383,36 @@ async function stepLabOnce(page) {
   await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, before, { timeout: 15000 });
   return labSnapshot(page);
 }
+// Predicate waits, not fixed sleeps: each resolves once the state its caller reads next holds. A
+// timeout (or a predicate that throws) resolves false, so the caller's check still runs and
+// reports what it observed. The few remaining fixed waits are commented where they stand: each
+// measures that something does not happen during an interval, or is a timing window by design.
+const waitState = (page, predicate, arg = null, timeout = 10000) =>
+  page.waitForFunction(predicate, arg, { timeout, polling: 50 }).then(() => true, () => false);
+// The same for a Node-side condition (painted pixels, the console log).
+async function until(condition, timeout, interval = 100) {
+  const deadline = Date.now() + timeout;
+  while (!(await condition())) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, interval));
+  }
+  return true;
+}
+// Two animation frames, so the page has drawn the state just reached; bounded if frames stall
+// (the caller's pixel or layout check then fails).
+const drawn = (page) =>
+  page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+    setTimeout(resolve, 15000);
+  }));
+// A resized viewport has been laid out: the window reports the new width and a frame has passed.
+async function resized(page, width) {
+  await waitState(page, (w) => window.innerWidth === w, width, 15000);
+  await drawn(page);
+}
+// No CSS transition is still running (the page's infinite decorative animations are not transitions).
+const transitionsSettled = (page) =>
+  waitState(page, () => document.getAnimations().every((a) => !(a instanceof CSSTransition) || a.playState !== "running"), null, 15000);
 async function expectedLabShareHash(page) {
   return page.evaluate(() => {
     const params = new URLSearchParams();
@@ -562,7 +592,7 @@ async function checkSimulators(page, log, label) {
     );
   }
   await page.click('#lab-sim button[data-value="rust"]');
-  await page.waitForTimeout(500);
+  await waitState(page, () => window.__lab.sim === "rust" && !window.__lab.resident && window.__lab.swarm != null, null, 30000);
   const back = await page.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, error: window.__lab.error, id: document.getElementById("lab-id").textContent }));
   const kept = (await physics()) === start;
   check(
@@ -580,9 +610,11 @@ async function checkSimulators(page, log, label) {
     await page
       .waitForFunction((env) => window.__lab.env === env && (window.__lab.resident || window.__lab.error !== null || window.__lab.sim === "rust"), env, { timeout: 30000 })
       .catch(() => {});
-    await page.waitForTimeout(300);
     const from = await page.evaluate(() => window.__lab.swarm?.totalSteps() ?? 0);
-    await page.waitForTimeout(1000);
+    const advanceStarted = Date.now();
+    await waitState(page, (steps) => (window.__lab.swarm?.totalSteps() ?? 0) > steps, from, 15000);
+    await until(async () => (await painted(page, "#lab-canvas")) > 2000, 10000);
+    const advanceMs = Date.now() - advanceStarted;
     const run = await page.evaluate(() => ({
       env: window.__lab.env,
       sim: window.__lab.sim,
@@ -595,12 +627,12 @@ async function checkSimulators(page, log, label) {
     check(
       `${label}: ${sweep} steps ${env}`,
       run.env === env && run.sim === sweep && run.resident && run.error === null && run.steps > from && px > 2000 && faults(log).length === 0,
-      `${JSON.stringify(run)}; ${run.steps - from} steps in 1 s; ${px} px; ${faults(log).join(" | ")}`,
+      `${JSON.stringify(run)}; ${run.steps - from} steps, drawn within ${advanceMs} ms; ${px} px; ${faults(log).join(" | ")}`,
     );
   }
   await page.selectOption("#lab-env", "cartpole");
   await page.click('#lab-sim button[data-value="rust"]');
-  await page.waitForTimeout(500);
+  await waitState(page, () => window.__lab.env === "cartpole" && window.__lab.sim === "rust" && !window.__lab.resident && window.__lab.swarm != null, null, 30000);
 }
 
 if (socialCard) {
@@ -644,7 +676,11 @@ try {
   const response = await page.goto(origin + BASE, { waitUntil: "load" });
   check("landing page responds 200", response?.status() === 200, String(response?.status()));
   await page.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  await page.waitForTimeout(2500);
+  // The lists and catalog cards the next checks read are built, and the wall has drawn.
+  await waitState(page, () => document.querySelectorAll(".card .toggle").length > 0 &&
+    document.querySelectorAll("#lab-env option").length > 0 && document.querySelectorAll("#map-env option").length > 0 &&
+    window.__lab?.swarm != null && window.__map?.swarm != null, null, 30000);
+  await drawn(page);
   const policyDetailsInitiallyClosed = await page.evaluate(() =>
     ["lab-policy-details", "map-policy-details"].every((id) => document.getElementById(id)?.open === false));
   check("Lab and map policy controls start collapsed on a fresh page", policyDetailsInitiallyClosed,
@@ -960,7 +996,7 @@ try {
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
-  await page.waitForTimeout(1500);
+  await waitState(page, (before) => document.getElementById("stat-steps").textContent !== before, steps1, 15000);
   const steps2 = await page.textContent("#stat-steps");
   check("step counter advances", steps1 !== steps2, `${steps1} -> ${steps2}`);
   const wallPixels = await painted(page, "#wall");
@@ -1318,7 +1354,13 @@ try {
   );
 
   await reveal(page, "#arcade");
-  await page.waitForTimeout(1500);
+  // The catalog starts drawing once on screen; the per-card sampling below takes peaks.
+  await waitState(page, () => [...document.querySelectorAll(".card canvas")].some((c) => {
+    if (!c.width || !c.height) return false;
+    const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 16) return true;
+    return false;
+  }), null, 15000);
   const cards = page.locator(".card");
   const cardPixels = [];
   const CARD_PAINT_SAMPLES = 24;
@@ -1389,7 +1431,9 @@ try {
 
   // ------------------------------------------------------------ vector lab
   await reveal(page, "#lab");
-  await page.waitForTimeout(1500);
+  // The lab's title and grid readout are written by its on-screen tick.
+  await waitState(page, () => window.__lab.swarm != null && /environments/.test(document.getElementById("lab-id").textContent) &&
+    / grid/.test(document.getElementById("lab-rate").textContent), null, 15000);
   const labDefault = await page.evaluate(() => [
     document.getElementById("lab-env").value,
     document.getElementById("lab-id").textContent,
@@ -1433,8 +1477,13 @@ try {
   check("the default lab moves on every frame under a steady readout", motion.changed >= motion.frames * 0.8 && motion.texts.length === 1, `${motion.changed}/${motion.frames} frames changed; ${motion.texts.join(" | ")}`);
   await page.click(`#lab-policy button[data-value="${labExpected}"]`);
   for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
+    // The observation panel is rebuilt for the new environment on its next stats render, which
+    // stamps the panel with that environment's id (Flappy's pixel frame has no bars).
     await page.selectOption("#lab-env", env);
-    await page.waitForTimeout(700);
+    await waitState(page, (id) => window.__lab.env === id && window.__lab.swarm?.lanes() > 0 &&
+      document.querySelectorAll("#lab-params .param").length > 0 &&
+      document.getElementById("lab-obs").dataset.env === id, env, 15000);
+    await until(async () => (await painted(page, "#lab-canvas")) > 2000, 10000);
     const px = await painted(page, "#lab-canvas");
     const params = await page.$$eval("#lab-params .param", (els) => els.length);
     const shown = await page.evaluate(() => [window.__lab.env, window.__lab.swarm.lanes(), window.__lab.error]);
@@ -1812,6 +1861,7 @@ try {
     weightsUnchanged: JSON.stringify(Array.from(window.__lab.swarm.editableWeights())) === JSON.stringify(before.weights),
   }), { value: lateDraft, before: lateAppliedBefore });
   await policyPage.evaluate(() => window.__resolveLatePolicy());
+  // Fixed: the stale import must NOT land, and dropping it leaves no signal to wait on.
   await policyPage.waitForTimeout(50);
   const lateDraftPreserved = await policyPage.evaluate(({ value, before }) => ({
     value: Number(document.querySelector("#lab-policy-editor .policy-editor__number").value),
@@ -2411,6 +2461,7 @@ try {
     await page.click('#lab-policy button[data-value="manual"]');
     await page.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm.lanes() === 1, env, { timeout: 10000 });
     let idleBefore = await page.evaluate(() => window.__lab.swarm.totalSteps());
+    // Fixed: an idle manual toy must NOT step during this interval.
     await page.waitForTimeout(300);
     const idleAfter = await page.evaluate(() => window.__lab.swarm.totalSteps());
     const controls = await page.$$eval("#lab-keys button[data-action]", (buttons) => buttons.map((button) => ({ action: Number(button.dataset.action), key: button.dataset.key, label: button.getAttribute("aria-label") })));
@@ -2425,6 +2476,7 @@ try {
       const state = await labSnapshot(page);
       requested.push(control.action);
       actionResults.push({ action: state.transition[4], reward: state.transition[0], label: control.label });
+      // Fixed: no further step may follow during this interval (exactly one action, no idle move).
       await page.waitForTimeout(100);
       const afterIdle = await page.evaluate(() => window.__lab.swarm.totalSteps());
       actionResults.at(-1).exactlyOne = state.steps === before + 1 && afterIdle === state.steps;
@@ -2443,6 +2495,7 @@ try {
         await page.keyboard.press(keyName);
         await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeCanvasKey, { timeout: 10000 });
         const canvasKeyState = await labSnapshot(page);
+        // Fixed: no further step may follow during this interval (exactly one action, no idle move).
         await page.waitForTimeout(100);
         const afterCanvasKey = await page.evaluate(() => window.__lab.swarm.totalSteps());
         const canvasKeyOnce = canvasKeyState.steps === beforeCanvasKey + 1 && afterCanvasKey === canvasKeyState.steps && canvasKeyState.transition[4] === control.action;
@@ -2453,6 +2506,7 @@ try {
         await button.click();
         await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeClick, { timeout: 10000 });
         const clickState = await labSnapshot(page);
+        // Fixed: no further step may follow during this interval (exactly one action, no idle move).
         await page.waitForTimeout(100);
         const afterClickIdle = await page.evaluate(() => window.__lab.swarm.totalSteps());
         const clickOnce = clickState.steps === beforeClick + 1 && afterClickIdle === clickState.steps && clickState.transition[4] === control.action;
@@ -2460,6 +2514,7 @@ try {
         await page.keyboard.press(keyName);
         await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: 10000 });
         const keyState = await labSnapshot(page);
+        // Fixed: no further step may follow during this interval (exactly one action, no idle move).
         await page.waitForTimeout(100);
         const afterKeyIdle = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length }));
         const buttonKeepsFocus = await button.evaluate((element) => document.activeElement === element);
@@ -2472,6 +2527,7 @@ try {
       await page.keyboard.press(keyName);
       await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: 10000 });
       const keyState = await labSnapshot(page);
+      // Fixed: no further step may follow during this interval (exactly one action, no idle move).
       await page.waitForTimeout(100);
       const afterKeyIdle = await page.evaluate(() => window.__lab.swarm.totalSteps());
       const matched = keyState.steps === beforeKey + 1 && afterKeyIdle === keyState.steps && keyState.transition[4] === control.action && Number.isFinite(keyState.transition[0]);
@@ -2488,6 +2544,7 @@ try {
     await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
     const beforeQueue = await page.evaluate(() => window.__lab.swarm.totalSteps());
     const emptyQueueDisabled = await page.locator("#lab-once").isDisabled();
+    // Fixed: no further step may follow during this interval (exactly one action, no idle move).
     await page.waitForTimeout(100);
     const emptyQueueSteps = await page.evaluate(() => window.__lab.swarm.totalSteps());
     const chosen = controls.at(-1);
@@ -2496,6 +2553,7 @@ try {
     await page.click("#lab-once");
     await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeQueue, { timeout: 10000 });
     const queuedState = await labSnapshot(page);
+    // Fixed: no further step may follow during this interval (exactly one action, no idle move).
     await page.waitForTimeout(100);
     const queueIdleSteps = await page.evaluate(() => window.__lab.swarm.totalSteps());
     check(`${env} paused Step once requires and consumes the selected action`, emptyQueueDisabled && emptyQueueSteps === beforeQueue && queuedButtonEnabled && queuedState.transition[4] === chosen.action && queueIdleSteps === beforeQueue + 1 && await page.locator("#lab-once").isDisabled(), JSON.stringify({ chosen, emptyQueueDisabled, emptyQueueSteps, queuedButtonEnabled, transition: queuedState.transition, steps: queueIdleSteps }));
@@ -2544,6 +2602,7 @@ try {
         await page.keyboard.down(keyName);
         const afterRepeatDown = await page.evaluate(() => ({ queued: window.__lab.manualQueue.length, clicks: window.__activationProbe.clicks }));
         await page.keyboard.up(keyName);
+        // Fixed: releasing the key must NOT activate the button a second time during this interval.
         await page.waitForTimeout(50);
         const afterRelease = await page.evaluate(() => ({ queued: window.__lab.manualQueue.length, clicks: window.__activationProbe.clicks, events: [...window.__activationProbe.events], steps: window.__lab.swarm.totalSteps() }));
         const keyEvents = afterRelease.events.slice(-2);
@@ -2564,6 +2623,7 @@ try {
       await page.keyboard.press("Enter");
       await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeEnter, { timeout: 10000 });
       const enterState = await labSnapshot(page);
+      // Fixed: no further step may follow during this interval (exactly one action, no idle move).
       await page.waitForTimeout(100);
       const enterIdle = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length, held: window.__lab.held }));
       check("focused Enter activates Blackjack Step once for queued Hit only", enterState.transition[4] === 1 && enterState.steps === beforeEnter + 1 && enterIdle.steps === enterState.steps && enterIdle.queued === 0 && enterIdle.held && await page.locator("#lab-once").isDisabled(), JSON.stringify({ transition: enterState.transition, beforeEnter, enterIdle }));
@@ -2571,6 +2631,7 @@ try {
       await page.locator("#lab-pause").focus();
       await page.keyboard.press("Space");
       await page.waitForFunction(() => !window.__lab.held, null, { timeout: 10000 });
+      // Fixed: no further step may follow during this interval (exactly one action, no idle move).
       await page.waitForTimeout(100);
       const afterSpace = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length, held: window.__lab.held }));
       await page.keyboard.press("Enter");
@@ -2696,7 +2757,13 @@ try {
   await page.selectOption("#lab-env", "cartpole");
   await setLanes(page, 64);
   await page.click("#lab-randomize");
-  await page.waitForTimeout(1200);
+  // The readout's grid matches the 64 copies once the lab has redrawn them.
+  const gridMatches = (lanes) => {
+    const m = /(\d+) × (\d+) grid/.exec(document.getElementById("lab-rate").textContent);
+    return window.__lab.swarm?.lanes() === lanes && Boolean(m) && Number(m[1]) * Number(m[2]) === lanes;
+  };
+  await waitState(page, gridMatches, 64, 15000);
+  await drawn(page);
   await page.locator(".lab").screenshot({ path: join(evidence, "03-lab-grid.png") });
   // The grid is full: its tiles are exactly the copies, laid out as cols x rows.
   const gridOf = async () => {
@@ -2709,26 +2776,34 @@ try {
   await setLanes(page, 1024);
   await page.click("#lab-view >> text=Overlay");
   await page.selectOption("#lab-env", "acrobot");
-  await page.waitForTimeout(2000);
+  await waitState(page, () => window.__lab.env === "acrobot" && window.__lab.swarm?.lanes() === 1024 &&
+    /overlaying/.test(document.getElementById("lab-rate").textContent), null, 30000);
+  await until(async () => (await painted(page, "#lab-canvas")) > 10000, 30000);
   const rate = await page.textContent("#lab-rate");
   const overlayPixels = await painted(page, "#lab-canvas");
   check("overlay draws 1,024 environments", /overlaying 1,024 environments/.test(rate) && overlayPixels > 10000, `${rate}; ${overlayPixels} px`);
   await page.locator(".lab").screenshot({ path: join(evidence, "04-lab-ghost.png") });
   await page.click("#lab-view >> text=Long exposure");
-  await page.waitForTimeout(2000);
+  await waitState(page, () => /exposing/.test(document.getElementById("lab-rate").textContent), null, 15000);
+  // Trails accumulate frame by frame; wait until they cover the area the check asks for.
+  await until(async () => (await painted(page, "#lab-canvas")) > 40000, 30000);
   const exposure = await page.textContent("#lab-rate");
   const exposurePixels = await painted(page, "#lab-canvas");
   check("long exposure accumulates the swarm's trails", /exposing/.test(exposure) && exposurePixels > 40000, `${exposure}; ${exposurePixels} px`);
   await page.locator(".lab").screenshot({ path: join(evidence, "04b-lab-exposure.png") });
   await page.locator("#lab-speed").fill("17");
-  await page.waitForTimeout(1500);
+  await waitState(page, () => {
+    const m = /· ([\d.]+)[kMB]? steps\/s/.exec(document.getElementById("lab-rate").textContent);
+    return Boolean(m) && Number(m[1]) > 0;
+  }, null, 15000);
   const turbo = await page.textContent("#lab-rate");
   const turboRate = /· ([\d.]+)[kMB]? steps\/s/.exec(turbo);
   check("max speed reports a live step rate", Boolean(turboRate) && Number(turboRate[1]) > 0, turbo);
   await page.locator("#lab-speed").fill("1");
   await page.click("#lab-view >> text=Grid");
   await setLanes(page, 16384);
-  await page.waitForTimeout(3000);
+  await waitState(page, gridMatches, 16384, BIG_LAB_OPERATIONAL_TIMEOUT_MS);
+  await until(async () => (await painted(page, "#lab-canvas")) > 20000, BIG_LAB_OPERATIONAL_TIMEOUT_MS, 500);
   const gridMax = await gridOf();
   const bigPixels = await painted(page, "#lab-canvas");
   // Frame interval with 16,384 copies stepping and drawing (CPU WebAssembly and software canvas
@@ -2753,7 +2828,6 @@ try {
   await page.click("#lab-policy >> text=You");
   const manualBefore = await page.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
   await page.keyboard.down("ArrowRight");
-  await page.waitForTimeout(800);
   // Keys act on the next frame, and one software-rendered frame after the 16,384-copy grid can
   // outlast a fixed wait; keep the key held until the copies move.
   await page
@@ -2778,7 +2852,7 @@ try {
   await slider.focus();
   const sliderStart = await slider.inputValue();
   await page.keyboard.press("End");
-  await page.waitForTimeout(300);
+  await waitState(page, () => Object.keys(window.__lab.overrides).length > 0, null, 15000);
   const sliderEnd = await slider.inputValue();
   const written = await page.evaluate(() => Object.keys(window.__lab.overrides));
   // The slider's end is the field's reach, two default spans past its randomization range.
@@ -2799,7 +2873,11 @@ try {
   check("arrow keys on a focused slider stay with the slider", held === 0 && Number(sliderBack) < Number(sliderEnd), `${held} keys held; ${sliderEnd} -> ${sliderBack}`);
 
   // The address bar follows the lab; a fresh page opened on that link restores it.
-  await page.waitForTimeout(300);
+  await waitState(page, () => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(window.__lab.state())) params.set(key, String(value));
+    return location.hash === `#lab?${params}`;
+  }, null, 15000);
   const labLink = await page.evaluate(() => location.href);
   check("lab changes are mirrored into a share link", /#lab\?env=pendulum&lanes=16&policy=manual/.test(labLink), labLink);
   // Moving the variation slider redraws the copies at once.
@@ -2816,10 +2894,12 @@ try {
   await page.click("#lab-pause");
   await frameEffect(() => / · paused$/.test(document.getElementById("lab-rate").textContent));
   const pausedFrom = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), t: Array.from(window.__lab.swarm.lastTransition(0)) }));
+  // Fixed: a paused lab must NOT step during this interval.
   await page.waitForTimeout(600);
   const pausedTo = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), rate: document.getElementById("lab-rate").textContent }));
   await page.click("#lab-once");
   await frameEffect((from) => window.__lab.swarm.totalSteps() > from, pausedTo.steps);
+  // Fixed: Step once must NOT take a second step during this interval.
   await page.waitForTimeout(200);
   const stepped = await page.evaluate(() => ({
     steps: window.__lab.swarm.totalSteps(),
@@ -2943,7 +3023,7 @@ try {
   // The terrain view is the desktop default: it paints, picks the cell under the pointer and orbits on drag.
   const terrainPixels = await painted(page, "#map-canvas");
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
-  await page.waitForTimeout(400);
+  await waitState(page, () => window.__map.hover >= 0 && /over \d+ episodes?$/.test(document.getElementById("map-readout").textContent), null, 10000);
   const terrainPick = await page.evaluate(() => [window.__map.view, window.__map.hover, document.getElementById("map-readout").textContent]);
   check(
     "terrain view paints and picks the hovered cell",
@@ -2980,7 +3060,8 @@ try {
   );
   await page.click("#map-view >> text=Flat");
   await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.3);
-  await page.waitForTimeout(400);
+  await waitState(page, () => window.__map.view === "flat" && window.__map.hover >= 0 &&
+    /mean return -?[\d.]+ over \d+ episodes?$/.test(document.getElementById("map-readout").textContent), null, 10000);
   const readout = await page.textContent("#map-readout");
   check("hovering a cell reports its parameters and return", /force = .* gravity = .* mean return -?[\d.]+ over \d+ episodes?$/.test(readout), readout);
   // The legend spans the scored cells' actual worst and best mean returns.
@@ -3007,10 +3088,12 @@ try {
   check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=default&policy=heuristic&view=flat&cells=64$/.test(mapLink), mapLink);
   // "Watch in the lab" puts every lab copy on the shown cell's physics.
   const shown = await page.evaluate(() => (window.__map.pinned = 3 * window.__map.cells + 27));
-  await page.waitForTimeout(100);
+  // Pinning is a plain assignment; one drawn frame lets the map show the pinned cell.
+  await drawn(page);
   const cell = await page.evaluate((lane) => ({ force: window.__map.swarm.laneParam(lane, "force"), goal: window.__map.swarm.laneParam(lane, "goal_position") }), shown);
   await page.click("#map-watch");
-  await page.waitForTimeout(800);
+  await waitState(page, () => window.__lab.env === "mountaincar" && window.__lab.swarm != null && window.__lab.appliedSpread === 0 &&
+    /^#lab\?/.test(location.hash), null, 15000);
   const watched = await page.evaluate(() => {
     const s = window.__lab.swarm;
     const lanes = s.lanes();
@@ -3139,7 +3222,9 @@ try {
   const restHover = await page.evaluate(() => window.__map.hover);
   await page.focus("#map-cells");
   await page.keyboard.press("Home");
-  await page.waitForTimeout(800);
+  // The coarse grid is in place and the map has ticked on it under the resting pointer.
+  await waitState(page, () => window.__map.cells === 2 && window.__map.swarm?.lanes() === 4 && (window.__map.hover < 4 || window.__map.error !== null), null, 10000);
+  await drawn(page);
   const coarse = await page.evaluate(() => ({
     cells: window.__map.cells,
     hover: window.__map.hover,
@@ -3153,7 +3238,8 @@ try {
   );
   await page.mouse.move(0, 0);
   await setCells(page, 2);
-  await page.waitForTimeout(800);
+  await waitState(page, () => window.__map.cells === 2 && window.__map.swarm?.lanes() === 4 &&
+    document.getElementById("map-cells-out").textContent === "2 × 2", null, 10000);
   const tiny = await page.evaluate(() => {
     const m = window.__map;
     const s = m.swarm;
@@ -3176,7 +3262,10 @@ try {
   // canvas).
   await setCells(page, 128);
   await page.click("#map-view >> text=3D terrain");
-  await page.waitForTimeout(1500);
+  // The 128 × 128 terrain has been built and drawn before its frame interval is measured.
+  await waitState(page, () => window.__map.cells === 128 && window.__map.swarm?.lanes() === 16384 && window.__map.view === "terrain" &&
+    window.__map.faces.length >= 16384, null, BIG_LAB_OPERATIONAL_TIMEOUT_MS);
+  await drawn(page);
   const terrainMs = await page.evaluate(
     () =>
       new Promise((done) => {
@@ -3220,7 +3309,7 @@ try {
   // moved, the other axis keeps its ends, and the link carries all four.
   const before = await page.evaluate(() => ({ xb: [...window.__map.xb], yb: [...window.__map.yb] }));
   await setSlider(page, "map-x-lo", 375);
-  await page.waitForTimeout(400);
+  await waitState(page, (lo) => window.__map.range === "custom" && window.__map.xb[0] !== lo && window.__map.swarm != null, before.xb[0], 10000);
   const custom = await page.evaluate(() => {
     const m = window.__map;
     const s = m.swarm;
@@ -3249,7 +3338,8 @@ try {
   // The ends cannot cross: dragging "from" past "to" stops it one position short.
   const hiPos = Number(await page.inputValue("#map-x-hi"));
   await setSlider(page, "map-x-lo", 1000);
-  await page.waitForTimeout(400);
+  await waitState(page, () => Number(document.getElementById("map-x-lo").value) < Number(document.getElementById("map-x-hi").value) &&
+    window.__map.xb[0] < window.__map.xb[1], null, 10000);
   const crossed = await page.evaluate(() => ({ range: window.__map.range, error: window.__map.error, note: window.__map.note, xb: window.__map.xb, lo: document.getElementById("map-x-lo").value }));
   check(
     "a range's ends cannot cross",
@@ -3258,10 +3348,10 @@ try {
   );
   // "Custom" alone keeps the ends on screen and the scores already gathered.
   await page.click("#map-range >> text=Default");
-  await page.waitForTimeout(400);
+  await waitState(page, () => window.__map.range === "default" && window.__map.swarm != null, null, 10000);
   const kept = await page.evaluate(() => [window.__map.range, window.__map.swarm.episodes(), [...window.__map.xb]]);
   await page.click("#map-range >> text=Custom");
-  await page.waitForTimeout(200);
+  await waitState(page, () => window.__map.range === "custom", null, 10000);
   const pinned = await page.evaluate(() => [window.__map.range, window.__map.swarm.episodes(), window.__map.limits[window.__map.x]]);
   check(
     "Default restores the default span and Custom alone keeps it",
@@ -3273,7 +3363,8 @@ try {
   await page.selectOption("#map-env", "flappy");
   await page.selectOption("#map-x", "gap_draw_low");
   await page.selectOption("#map-y", "gap_draw_span");
-  await page.waitForTimeout(400);
+  await waitState(page, () => window.__map.env === "flappy" && window.__map.x === "gap_draw_low" && window.__map.y === "gap_draw_span" &&
+    window.__map.swarm != null, null, 10000);
   await setSlider(page, "map-x-hi", 1000);
   await setSlider(page, "map-y-hi", 1000);
   // The progress line and status are written by the map's tick, which runs only on screen.
@@ -3296,6 +3387,7 @@ try {
   // The trainer stage never starts by itself, even fully on screen at desktop widths; Start runs
   // the first preset, and the page's own simulations pause only while it is visible.
   await reveal(page, "#oniro-frame");
+  // Fixed: the trainer must NOT start by itself while on screen during this interval.
   await page.waitForTimeout(1500);
   const idle = await page.evaluate(() => ({
     running: window.__oniro.running(),
@@ -3317,8 +3409,9 @@ try {
   // driving the page again (slow CI runners are still training after 20 s).
   const trainStart = Date.now();
   const complete = () => log.find((l) => /run complete: iterations=400/.test(l));
-  while (!complete() && Date.now() - trainStart < 180000) await page.waitForTimeout(1000);
-  await page.waitForTimeout(1500);
+  await until(() => Boolean(complete()), 180000, 1000);
+  // The capture shows a frame the trainer drew after its run finished.
+  await waitState(page, (from) => window.__oniro.frames().forwarded > from, (await page.evaluate(() => window.__oniro.frames().forwarded)), 15000);
   await page.screenshot({ path: join(evidence, "06-train.png") });
   const started = log.find((l) => /run started: algo=ppo env=cartpole seed=1 iterations=400 envs=16/.test(l));
   check("the embedded trainer accepted the PPO preset", Boolean(started), started ?? log.filter((l) => /oniro/i.test(l)).slice(-3).join(" | "));
@@ -3337,6 +3430,7 @@ try {
   // to finish and request the next one, which is the one that gets parked; wait for it.
   await page.waitForFunction(() => window.__oniro.frames().parked === 1, null, { timeout: 5000 }).catch(() => {});
   const heldFrom = await page.evaluate(() => ({ ...window.__oniro.frames(), below: Math.round(document.getElementById("oniro-frame").getBoundingClientRect().top - window.innerHeight) }));
+  // Fixed: an off-screen trainer must NOT forward a frame during this interval.
   await page.waitForTimeout(1500);
   const heldTo = await page.evaluate(() => window.__oniro.frames());
   const resumed = await page.evaluate(() => !document.body.classList.contains("paused"));
@@ -3356,7 +3450,7 @@ try {
   const woken = await page.evaluate(() => window.__oniro.frames());
   check("the trainer draws again once it is back on screen", woken.parked === 0 && woken.forwarded > heldTo.forwarded + 5, JSON.stringify(woken));
   await reveal(page, "#code");
-  await page.waitForTimeout(300);
+  await drawn(page);
   await page.screenshot({ path: join(evidence, "07-code.png") });
   // The code tabs and each radio group are one Tab stop whose choice the arrow keys move.
   const keyed = async (selector, key) => {
@@ -3468,7 +3562,9 @@ try {
   const rlog = watch(restored, "share-links");
   await restored.goto(origin + BASE + "?visit=1#lab?env=acrobot&lanes=256&policy=random&view=ghost&speed=4&spread=50&roll=3&p.gravity=12", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  await restored.waitForTimeout(500);
+  // The linked lab is built and its parameter rows are drawn.
+  await waitState(restored, () => window.__lab.env === "acrobot" && window.__lab.swarm?.lanes() === 256 &&
+    document.querySelectorAll("#lab-params .param output").length > 0, null, 15000);
   const labState = await restored.evaluate(() => ({
     id: document.getElementById("lab-id").textContent,
     env: document.getElementById("lab-env").value,
@@ -3492,7 +3588,7 @@ try {
   check("a lab link reproduces its randomized lanes", JSON.stringify(lanesA) === JSON.stringify(lanesB) && new Set(lanesA).size === 3, `${lanesA} / ${lanesB}`);
   await restored.goto(origin + BASE + "?visit=3#map?env=pendulum&x=length&y=gravity&range=default&policy=random&view=flat", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  await restored.waitForTimeout(500);
+  await waitState(restored, () => window.__map.env === "pendulum" && window.__map.swarm?.lanes() === window.__map.cells ** 2, null, 15000);
   const mapState = await restored.evaluate(() => [
     document.getElementById("map-env").value,
     document.getElementById("map-x").value,
@@ -3592,14 +3688,15 @@ try {
   check("an invalid 129-cell Rapier map link clamps to the 8 × 8 default", rapierMapInvalid.cells === 8 && rapierMapInvalid.lanes === 64 && rapierMapInvalid.max === 32 && rapierMapInvalid.error === null, JSON.stringify(rapierMapInvalid));
   // Editing the address bar by hand restores that state without a reload.
   await restored.evaluate(() => (location.hash = "#lab?env=cartpole&lanes=64&policy=random"));
-  await restored.waitForTimeout(500);
+  await waitState(restored, () => window.__lab.env === "cartpole" && window.__lab.lanes === 64 && window.__lab.policy === "random", null, 10000);
   const rehashed = await restored.evaluate(() => [window.__lab.env, window.__lab.lanes, window.__lab.policy]);
   check("a hand-edited link is restored in place", rehashed.join("|") === "cartpole|64|random", rehashed.join("|"));
   // Without a shipped CartPole actor, an explicit RL choice uses its untrained network.
   if (!("cartpole" in (pretrainedPolicies ?? {}))) {
     await restored.goto(origin + BASE + "?visit=8#lab?env=cartpole&lanes=64&policy=rl", { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-    await restored.waitForTimeout(500);
+    await waitState(restored, () => window.__lab.policy === "rl" && window.__lab.swarm != null &&
+      document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value === "rl", null, 10000);
     const unavailablePretrained = await restored.evaluate(() => ({
       policy: window.__lab.policy,
       selected: document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value,
@@ -3615,6 +3712,7 @@ try {
   const oddLanes = [];
   for (const lanes of ["100", "32768", "0"]) {
     await restored.evaluate((n) => (location.hash = `#lab?env=cartpole&lanes=${n}&policy=random`), lanes);
+    // Fixed: an unusable lane count must NOT change the lab during this interval.
     await restored.waitForTimeout(300);
     oddLanes.push(await restored.evaluate(() => [window.__lab.lanes, document.getElementById("lab-lanes").value].join("/")));
   }
@@ -3634,6 +3732,7 @@ try {
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     const startupTimeout = lanes === 16384 ? BIG_LAB_OPERATIONAL_TIMEOUT_MS : 30000;
     await restored.waitForFunction(() => window.__lab?.swarm?.totalSteps() > 0, null, { timeout: startupTimeout });
+    // Fixed by design: a warm-up interval before the frame-timing window, the same for every run.
     await restored.waitForTimeout(1500);
     const timing = await restored.evaluate(
       () =>
@@ -4080,7 +4179,7 @@ try {
     await document.fonts.ready;
   });
   await capturePage.evaluate(() => document.body.classList.remove("still"));
-  await capturePage.waitForTimeout(100);
+  await drawn(capturePage);
   const heroLight = await capturePage.evaluate(() => ({
     theme: window.demoTheme(),
     seed: window.__wall.seed,
@@ -4093,7 +4192,7 @@ try {
   await capturePage.locator(".hero").screenshot({ path: join(evidence, "12-theme-light-hero.png"), animations: "disabled" });
   await capturePage.evaluate(() => { location.hash = "#dark"; });
   await capturePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
-  await capturePage.waitForTimeout(100);
+  await drawn(capturePage);
   const heroDark = await capturePage.evaluate(() => ({ theme: window.demoTheme(), seed: window.__wall.seed, still: document.body.classList.contains("still"), font: getComputedStyle(document.body).fontFamily, title: document.querySelector(".hero h1")?.textContent.trim() }));
   const heroDarkPixels = await painted(capturePage, "#wall");
   check("fixed dark desktop hero is ready for capture", heroDark.theme === "dark" && heroDark.seed === 0 && !heroDark.still && /^['"]?Inter Site['"]?(?:,|$)/.test(heroDark.font) && heroDarkPixels > 20000 && Boolean(heroDark.title), `${JSON.stringify(heroDark)}; ${heroDarkPixels} painted pixels`);
@@ -4109,7 +4208,7 @@ try {
   await capturePage.evaluate(() => { window.__lab.swarm.reset(); window.__lab.tick(0); });
   await capturePage.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   for (const theme of ["light", "dark"]) {
-    await capturePage.waitForTimeout(180);
+    await transitionsSettled(capturePage);
     await capturePage.evaluate((value) => { location.hash = `#${value}`; }, theme);
     await capturePage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
     await capturePage.evaluate(() => window.__lab.tick(0));
@@ -4195,16 +4294,18 @@ try {
   await mobile.addInitScript(() => delete Navigator.prototype.gpu);
   await mobile.goto(origin + BASE, { waitUntil: "load" });
   await mobile.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  await mobile.waitForTimeout(1500);
+  // Layout is final once the web font has loaded and a frame has been laid out with it.
+  await mobile.evaluate(() => document.fonts.ready);
+  await drawn(mobile);
   const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("mobile layout has no horizontal overflow", overflow <= 1, `${overflow}px`);
   await mobile.setViewportSize({ width: 320, height: 640 });
-  await mobile.waitForTimeout(300);
+  await resized(mobile, 320);
   const narrow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("a 320 px screen has no horizontal overflow", narrow <= 1, `${narrow}px`);
   check("every heading fits on one line at 320 px", ...(await oneLineHeadings(mobile)));
   await mobile.setViewportSize({ width: 390, height: 844 });
-  await mobile.waitForTimeout(300);
+  await resized(mobile, 390);
   const phoneMap = await mobile.evaluate(() => ({ view: window.__map.view, terrain: document.getElementById("map-canvas").classList.contains("terrain") }));
   check("a phone opens the map flat", phoneMap.view === "flat" && !phoneMap.terrain, JSON.stringify(phoneMap));
   await mobile.screenshot({ path: join(evidence, "08-mobile.png") });
@@ -4232,7 +4333,7 @@ try {
     await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
     for (const width of [320, 390]) {
       await mobile.setViewportSize({ width, height: width === 320 ? 640 : 844 });
-      await mobile.waitForTimeout(150);
+      await resized(mobile, width);
       const pageLayout = await mobile.evaluate(() => ({
         theme: window.demoTheme?.(),
         overflow: document.documentElement.scrollWidth - window.innerWidth,
@@ -4246,7 +4347,7 @@ try {
         await setLanes(mobile, 1);
         await mobile.click('#lab-policy button[data-value="manual"]');
         await mobile.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm?.lanes() === 1, env, { timeout: 10000 });
-        await mobile.waitForTimeout(180);
+        await transitionsSettled(mobile);
         await mobile.evaluate((value) => { location.hash = `#${value}`; }, theme);
         await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
         await reveal(mobile, ".lab-stage");
@@ -4302,6 +4403,7 @@ try {
         JSON.stringify(controlsLayout),
       );
       const before = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
+      // Fixed: a paused manual toy must NOT step during this interval.
       await mobileToy.waitForTimeout(120);
       const idleSteps = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
       const mobileLayout = await mobileToy.evaluate(() => {
@@ -4371,6 +4473,7 @@ try {
           onceDisabled: document.getElementById("lab-once").disabled,
           error: window.__lab.error,
         }));
+        // Fixed: Step once must NOT take a second step during this interval.
         await mobileToy.waitForTimeout(120);
         const stableSteps = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
         check(
@@ -4386,6 +4489,7 @@ try {
   phase("mobile-taxi-controls-error-check-and-context-close-complete");
   await mobile.locator(".lab").screenshot({ path: join(evidence, "08c-mobile-envs.png") });
   await reveal(mobile, "#oniro-frame");
+  // Fixed: the trainer must NOT start by itself on a small screen during this interval.
   await mobile.waitForTimeout(500);
   const mobileTrainer = await mobile.evaluate(() => ({
     running: window.__oniro.running(),
@@ -4413,7 +4517,7 @@ try {
     await mobilePolicy.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
     for (const width of [320, 390]) {
       await mobilePolicy.setViewportSize({ width, height: width === 320 ? 640 : 844 });
-      await mobilePolicy.waitForTimeout(150);
+      await resized(mobilePolicy, width);
       const mobileEditorLayout = await mobilePolicy.evaluate(() => {
         const inputs = [...document.querySelectorAll("#lab-policy-editor .policy-editor__number")];
         const rects = inputs.map((input) => {
@@ -4480,9 +4584,12 @@ try {
     if (from.length > 1) await touchAt("touchStart", place(from, 0));
     for (let i = 1; i <= 12; i++) {
       await touchAt("touchMove", place(from, i / 12));
+      // Fixed by design: paces the gesture at about one move per 60 Hz frame.
       await touchPage.waitForTimeout(16);
     }
     await touchAt("touchEnd", []);
+    // Fixed: the gesture's scroll (fling included) is measured over a set interval, and a tap
+    // must NOT scroll during it.
     await touchPage.waitForTimeout(300);
     const after = await touchPage.evaluate(() => ({ yaw: __map.yaw, pitch: __map.pitch, scroll: scrollY, pinned: __map.pinned }));
     return { yaw: +(after.yaw - before.yaw).toFixed(3), pitch: +(after.pitch - before.pitch).toFixed(3), scroll: Math.round(after.scroll - before.scroll), pinned: after.pinned };
@@ -4519,9 +4626,9 @@ try {
     const seen = () => olog.slice(from).some((l) => l.includes(want) && l.includes("envs=16"));
     const opened = Date.now();
     await oniro.goto(origin + BASE + `oniro/?${query}`, { waitUntil: "load" });
-    while (!seen() && Date.now() - opened < 90000) await oniro.waitForTimeout(500);
+    await until(seen, 90000, 500);
     if (i === 0) {
-      // The capture shows the first preset some seconds into training.
+      // Fixed by design: the capture shows the first preset some seconds into training.
       await oniro.waitForTimeout(Math.max(0, 20000 - (Date.now() - opened)));
       await oniro.screenshot({ path: join(evidence, "09-oniro-cpu.png") });
     }

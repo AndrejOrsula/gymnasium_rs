@@ -20,6 +20,9 @@ pub(crate) fn validate_dataset_metadata_version(
 }
 
 /// Identifies a dataset and records its schema, producer versions, creation time, and tags.
+///
+/// Deserialization ignores unknown keys, so files from a newer writer stay readable; a
+/// misspelled key is therefore dropped, not rejected.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 pub struct DatasetMetadata {
     name: String,

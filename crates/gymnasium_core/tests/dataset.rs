@@ -752,6 +752,19 @@ fn tensor_record_rejects_non_contiguous_views() {
 }
 
 #[test]
+fn metadata_deserialization_ignores_unknown_keys() {
+    // Newer writers may add keys; readers keep the fields they know.
+    let metadata = DatasetMetadata::new("unknown-keys", "CartPole-v1");
+    let mut value = serde_json::to_value(&metadata).unwrap();
+    value.as_object_mut().unwrap().insert(
+        "added_by_a_newer_writer".to_string(),
+        serde_json::json!(true),
+    );
+    let read: DatasetMetadata = serde_json::from_value(value).unwrap();
+    assert_eq!(read, metadata);
+}
+
+#[test]
 fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
     let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::default();
     recorder

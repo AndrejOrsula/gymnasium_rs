@@ -3047,7 +3047,8 @@ function makeOniro() {
   // Off screen, the trainer stops: the same-origin playground shares this page's main thread. Its
   // eframe loop keeps one animation frame requested at a time and trains inside it, so parking that
   // request while no part of the stage shows pauses drawing and CPU training, without a hook in
-  // Oniro.
+  // Oniro. This reach into the frame is one reason its sandbox keeps allow-same-origin; see the
+  // trust boundary noted at the iframe in index.html.
   let shown = false;
   let parked = new Map();
   let forwarded = 0;

@@ -7,7 +7,7 @@ REPOSITORY_DIR="$(dirname "${SCRIPT_DIR}")"
 DEV_VOLUME_HOST_DIR="${DEV_VOLUME_HOST_DIR:-"${REPOSITORY_DIR}"}"
 
 ## Determine the docker directory where the development volume will be mounted
-DEV_VOLUME_DOCKER_DIR="${DEV_VOLUME_DOCKER_DIR:-"/root/ws"}"
+DEV_VOLUME_DOCKER_DIR="${DEV_VOLUME_DOCKER_DIR:-"/workspace"}"
 
 ## Run the docker container with the development volume mounted
 printf '\033[2;37mDevelopment volume: %s -> %s\033[0m\n' "${DEV_VOLUME_HOST_DIR}" "${DEV_VOLUME_DOCKER_DIR}"

@@ -5,8 +5,13 @@
 		"dockerfile": "${localWorkspaceFolder}/Dockerfile",
 		"cacheFrom": "andrejorsula/gymnasium_rs"
 	},
-	"workspaceFolder": "/root/ws",
-	"workspaceMount": "type=bind,source=${localWorkspaceFolder},target=/root/ws",
+	"workspaceFolder": "/workspace",
+	"workspaceMount": "type=bind,source=${localWorkspaceFolder},target=/workspace",
+	// Run as the image's non-root user (Dockerfile `DEV_USER`), remapped to the
+	// host user's UID/GID so the bind-mounted checkout stays writable.
+	"containerUser": "gymnasium",
+	"remoteUser": "gymnasium",
+	"updateRemoteUserUID": true,
 	// The image matches the Docker CI build: every workspace feature except
 	// `cubecl-cpu`, whose build downloads an LLVM bundle (see Dockerfile);
 	// build it on demand with `--features cubecl-cpu` and network access.

@@ -2,6 +2,13 @@
 <html lang="en">
 <head>
     <meta charset="utf-8" />
+    <!-- Trust boundary: everything this page runs or frames is first-party and same-origin (this
+         bundle, the demo kit copies, and Oniro's playground under oniro/); nothing comes from
+         another origin. Inline code is allowed only by hash: web/build_site.sh replaces the two
+         INLINE_..._HASHES markers with the SHA-256 hashes of the built page's inline script
+         (Trunk's WebAssembly loader) and style elements. 'wasm-unsafe-eval' compiles the
+         WebAssembly. A meta policy cannot set frame-ancestors; Pages sends no CSP header. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' INLINE_SCRIPT_HASHES; style-src 'self' INLINE_STYLE_HASHES; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>gymnasium_rs — Rust reinforcement-learning environments, live in your browser</title>
     <meta name="description" content="Rust-first Gymnasium environments compiled to WebAssembly: step, render and randomize native environments live in the browser, then train agents on them with Oniro." />
@@ -278,7 +285,13 @@
                     </span>
                 </div>
                 <div class="frame-body">
-                    <iframe id="oniro-iframe" title="Oniro training playground" allow="fullscreen" hidden></iframe>
+                    <!-- The sandbox removes what the trainer never uses (popups, top-level navigation,
+                         forms, modal dialogs, downloads). It is not isolation: the trainer needs
+                         allow-same-origin for its own fetches, storage and the host's theme, and
+                         this page parks its animation frames off screen (assets/app.js makeOniro),
+                         and same-origin script can reach this page. Oniro is trusted first-party
+                         code, built from the commit pinned in web/oniro.revision. -->
+                    <iframe id="oniro-iframe" title="Oniro training playground" sandbox="allow-scripts allow-same-origin" allow="fullscreen" hidden></iframe>
                     <div class="frame-poster" id="oniro-poster">
                         <button class="btn primary play" id="oniro-start" type="button"><span aria-hidden="true">&#9654;</span> <span id="oniro-start-label">Start training</span></button>
                         <p class="muted">Loads Oniro's 10&nbsp;MB WebAssembly trainer. The rest of this page pauses while

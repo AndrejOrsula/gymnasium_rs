@@ -154,7 +154,45 @@ build_bundle() {
     [ -f "$dist/index.html" ] || fail "$name produced no index.html"
     compgen -G "$dist/*_bg.wasm" >/dev/null || fail "$name produced no WASM"
 }
+
+# The page's Content-Security-Policy (web/site/index.html) admits inline code only by hash, and
+# Trunk writes its WebAssembly loader inline with content-hashed file names. Prints the CSP hash
+# source of every inline (src-less) element named $2 in the page text $1, space-separated.
+inline_hashes() {
+    local rest=$1 tag=$2 open body digest sources=
+    while [[ $rest == *"<$tag"* ]]; do
+        rest=${rest#*"<$tag"}
+        open=${rest%%">"*}
+        rest=${rest#*">"}
+        [[ $rest == *"</$tag>"* ]] || fail "unterminated <$tag> in the built page"
+        body=${rest%%"</$tag>"*}
+        rest=${rest#*"</$tag>"}
+        if [[ $open == *src=* ]]; then continue; fi
+        digest=$(printf '%s' "$body" | sha256sum) || fail "could not hash an inline <$tag>"
+        digest=$(printf '%b' "$(printf '%s' "${digest%% *}" | sed 's/../\\x&/g')" | base64 -w0) ||
+        fail "could not encode an inline <$tag> hash"
+        sources="${sources:+$sources }'sha256-$digest'"
+    done
+    printf '%s' "$sources"
+}
+# Fills the policy's INLINE_SCRIPT_HASHES and INLINE_STYLE_HASHES markers (one each, required).
+fill_csp_hashes() {
+    local file=$1 page scripts styles marker
+    page=$(<"$file")
+    for marker in INLINE_SCRIPT_HASHES INLINE_STYLE_HASHES; do
+        [ "$(grep -o "$marker" "$file" | wc -l)" -eq 1 ] || fail "$file must name $marker exactly once"
+    done
+    scripts=$(inline_hashes "$page" script)
+    styles=$(inline_hashes "$page" style)
+    [ -n "$scripts" ] || fail "$file has no inline loader script to admit"
+    page=${page/INLINE_SCRIPT_HASHES/"$scripts"}
+    page=${page/INLINE_STYLE_HASHES/"$styles"}
+    printf '%s\n' "$page" > "$file"
+    printf 'build_site: CSP admits inline scripts %s; styles %s\n' "$scripts" "${styles:-none}" >&2
+}
+
 build_bundle "$WEB_DIR/site" "$staging/site" site
+fill_csp_hashes "$staging/site/index.html"
 build_bundle "$ONIRO_DIR/crates/oniro_web" "$staging/site/oniro" oniro_web
 
 printf '{"gymnasium_rs": "%s", "gymnasium_rs_dirty": %s, "oniro": "%s", "built": %s}\n' \
