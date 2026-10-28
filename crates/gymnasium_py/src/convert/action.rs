@@ -144,6 +144,10 @@ pub(crate) fn discrete_actions_from_py(
 /// Reads the values of an exact, C-contiguous, native-byte-order
 /// `numpy.ndarray` whose element type is `T`, with its shape.
 ///
+/// `accept_shape` sees the exported shape before any value is copied; when it
+/// returns `false` the read stops without allocating the value vector, so a
+/// rejected oversized batch never costs a transient copy.
+///
 /// Returns `None` for every other input, including buffers this direct read
 /// cannot reproduce faithfully; callers then use the generic conversion walk.
 /// Explicit byte-order prefixes are refused here rather than trusting the
@@ -151,6 +155,7 @@ pub(crate) fn discrete_actions_from_py(
 #[cfg(feature = "envs")]
 fn native_numpy_buffer<T: pyo3::buffer::Element>(
     actions: &Bound<'_, PyAny>,
+    accept_shape: impl FnOnce(&[usize]) -> bool,
 ) -> Option<(Vec<usize>, Vec<T>)> {
     if actions.is_instance_of::<PyList>()
         || actions.is_instance_of::<PyTuple>()
@@ -161,6 +166,7 @@ fn native_numpy_buffer<T: pyo3::buffer::Element>(
     let buffer = pyo3::buffer::PyBuffer::<T>::get(actions).ok()?;
     if matches!(buffer.format().to_bytes().first(), Some(b'<' | b'>' | b'!'))
         || !buffer.is_c_contiguous()
+        || !accept_shape(buffer.shape())
     {
         return None;
     }
@@ -182,14 +188,27 @@ fn discrete_actions_from_numpy(
     num_envs: usize,
     limits: PythonConversionLimits,
 ) -> Option<Vec<usize>> {
-    let (shape, values) = native_numpy_buffer::<i64>(actions)?;
-    if shape != [num_envs] || num_envs.checked_mul(2)? > limits.max_elements() {
-        return None;
-    }
+    let (_, values) = native_numpy_buffer::<i64>(actions, |shape| {
+        discrete_numpy_shape_accepted(shape, num_envs, limits)
+    })?;
     values
         .into_iter()
         .map(|value| usize::try_from(value).ok())
         .collect()
+}
+
+/// Shape and budget gate of [`discrete_actions_from_numpy`], decided from the
+/// exported shape alone so a rejected batch is never copied.
+#[cfg(feature = "envs")]
+fn discrete_numpy_shape_accepted(
+    shape: &[usize],
+    num_envs: usize,
+    limits: PythonConversionLimits,
+) -> bool {
+    shape == [num_envs]
+        && num_envs
+            .checked_mul(2)
+            .is_some_and(|charged| charged <= limits.max_elements())
 }
 
 #[cfg(feature = "envs")]
@@ -341,23 +360,41 @@ fn continuous_actions_from_numpy(
     action_elements: usize,
     limits: PythonConversionLimits,
 ) -> Option<Vec<f32>> {
-    let (shape, values) = native_numpy_buffer::<f32>(actions)?;
-    if shape.contains(&0)
-        || shape.len() >= limits.max_depth()
-        || values.len().checked_mul(shape.len() + 1)? > limits.max_elements()
-        || values.iter().any(|value| value.is_nan())
-    {
-        return None;
+    let (_, values) = native_numpy_buffer::<f32>(actions, |shape| {
+        continuous_numpy_shape_accepted(shape, num_envs, action_shape, action_elements, limits)
+    })?;
+    (!values.iter().any(|value| value.is_nan())).then_some(values)
+}
+
+/// Shape and budget gate of [`continuous_actions_from_numpy`], decided from
+/// the exported shape alone so a rejected batch is never copied. The element
+/// count of a C-contiguous buffer is the product of its shape.
+#[cfg(feature = "envs")]
+fn continuous_numpy_shape_accepted(
+    shape: &[usize],
+    num_envs: usize,
+    action_shape: &[usize],
+    action_elements: usize,
+    limits: PythonConversionLimits,
+) -> bool {
+    if shape.contains(&0) || shape.len() >= limits.max_depth() {
+        return false;
+    }
+    let charged = shape
+        .iter()
+        .try_fold(1_usize, |count, &dimension| count.checked_mul(dimension))
+        .and_then(|count| count.checked_mul(shape.len() + 1));
+    if charged.is_none_or(|charged| charged > limits.max_elements()) {
+        return false;
     }
     let expected_shape = batched_action_shape(num_envs, action_shape);
     vector_continuous_shape_accepted(
-        &shape,
+        shape,
         &expected_shape,
         num_envs,
         action_shape,
         action_elements,
     )
-    .then_some(values)
 }
 
 #[cfg(feature = "envs")]
@@ -619,6 +656,87 @@ mod tests {
             ] {
                 assert_eq!(continuous(expression, 2, &[2]), None, "{expression}");
             }
+        });
+    }
+
+    /// Regression: the direct NumPy reads decide shape and budget
+    /// from the exported shape alone, before any value is copied.
+    #[test]
+    fn direct_numpy_reads_reject_shape_and_budget_before_copying() {
+        let limits = PythonConversionLimits::default();
+        let max = limits.max_elements();
+
+        // Pure gates: shapes far beyond addressable memory are decided without
+        // allocating, so no copy can precede the rejection.
+        assert!(discrete_numpy_shape_accepted(&[3], 3, limits));
+        assert!(discrete_numpy_shape_accepted(&[max / 2], max / 2, limits));
+        assert!(!discrete_numpy_shape_accepted(
+            &[max / 2 + 1],
+            max / 2 + 1,
+            limits
+        ));
+        assert!(!discrete_numpy_shape_accepted(
+            &[usize::MAX],
+            usize::MAX,
+            limits
+        ));
+        assert!(!discrete_numpy_shape_accepted(&[2], 3, limits));
+        assert!(!discrete_numpy_shape_accepted(&[1, 3], 3, limits));
+
+        assert!(continuous_numpy_shape_accepted(&[2, 2], 2, &[2], 2, limits));
+        assert!(!continuous_numpy_shape_accepted(
+            &[usize::MAX, 2],
+            usize::MAX,
+            &[2],
+            2,
+            limits
+        ));
+        assert!(!continuous_numpy_shape_accepted(
+            &[max, 1],
+            max,
+            &[1],
+            1,
+            limits
+        ));
+        assert!(!continuous_numpy_shape_accepted(
+            &[2, 0],
+            2,
+            &[0],
+            0,
+            limits
+        ));
+        assert!(!continuous_numpy_shape_accepted(
+            &[2, 3],
+            2,
+            &[2],
+            2,
+            limits
+        ));
+
+        // The buffer read consults the gate with the exported shape and stops
+        // there when it rejects; an accepting gate then yields the values.
+        Python::initialize();
+        Python::attach(|py| {
+            let array = numpy_value(py, "np.array([4, 5, 6], dtype=np.int64)");
+            let mut seen = None;
+            let rejected = native_numpy_buffer::<i64>(&array, |shape| {
+                seen = Some(shape.to_vec());
+                false
+            });
+            assert_eq!(rejected, None);
+            assert_eq!(seen, Some(vec![3]));
+            assert_eq!(
+                native_numpy_buffer::<i64>(&array, |_| true),
+                Some((vec![3], vec![4, 5, 6]))
+            );
+
+            // An over-budget batch is refused by the direct read and falls back
+            // to the generic walk, which keeps reporting its usual error.
+            let oversized = numpy_value(py, &format!("np.zeros({}, dtype=np.int64)", max / 2 + 1));
+            assert_eq!(
+                discrete_actions_from_numpy(&oversized, max / 2 + 1, limits),
+                None
+            );
         });
     }
 }
