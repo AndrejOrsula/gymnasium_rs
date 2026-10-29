@@ -10,7 +10,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::env::vector) enum WorkerState {
+pub(crate) enum WorkerState {
     NeedsReset,
     Ready,
     Done,
@@ -36,19 +36,19 @@ pub(crate) enum VectorResetPreparationPhase {
 /// close state is unknown.
 #[derive(Debug)]
 pub struct SyncVectorEnv<E: Env> {
-    pub(in crate::env::vector) envs: Vec<E>,
+    pub(crate) envs: Vec<E>,
     pub(super) action_space: E::ActionSpace,
     pub(super) observation_space: E::ObservationSpace,
     pub(super) batched_action_space: BatchSpace<E::ActionSpace>,
     pub(super) batched_observation_space: BatchSpace<E::ObservationSpace>,
     pub(super) auto_reset_mode: VectorAutoResetMode,
-    pub(in crate::env::vector) states: Vec<WorkerState>,
+    pub(crate) states: Vec<WorkerState>,
     pub(super) last_observations: Vec<Option<E::TensorLike>>,
     /// Which lanes the most recent successful [`VectorEnv::step`] autoreset (its
     /// `auto_reset_mask`), each cleared again once an explicit reset touches that lane. Backs
     /// [`SyncVectorEnv::autoreset_last_step`]/[`SyncVectorEnv::reset_checked`].
     pub(super) autoreset_last_step: Vec<bool>,
-    pub(in crate::env::vector) poisoned: bool,
+    pub(crate) poisoned: bool,
     pub(super) close_attempted: Vec<bool>,
     /// Whether any lane has had a close attempted. `close_attempted` entries are
     /// only ever set, never cleared, so this monotone flag answers the

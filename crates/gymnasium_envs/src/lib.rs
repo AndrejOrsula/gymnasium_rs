@@ -133,5 +133,5 @@ pub use toy_text::{
 /// contains only catalog rows. Rows registered before the failure stay registered.
 #[cfg(feature = "ndarray")]
 pub fn register_all(registry: &mut Registry) -> GymnasiumResult<()> {
-    classic_control::register_all(registry)
+    catalog::register_all(registry)
 }

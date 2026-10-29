@@ -15,6 +15,7 @@ pub mod record_episode_statistics;
 mod record_episode_statistics_shared;
 pub mod rescale_action;
 mod stats;
+mod threaded;
 pub mod time_limit;
 pub mod transform;
 pub mod vector;

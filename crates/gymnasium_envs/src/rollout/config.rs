@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use gymnasium_core::{DatasetMetadata, EnvSpec, InfoValue, RenderMode, VectorAutoResetMode};
 
 use super::metadata::{self, NativeRolloutMetadata};
-use crate::catalog::{NativeEnvConfig, NativeVectorEnvConfig};
 
 /// Construction config for a recorded scalar rollout over a Rust-native environment.
 #[derive(Clone, Debug)]
@@ -47,14 +46,6 @@ impl NativeRolloutConfig {
     pub fn with_params_map(mut self, params: BTreeMap<String, InfoValue>) -> Self {
         self.params = params;
         self
-    }
-
-    /// The catalog construction config this rollout records from.
-    pub(super) fn env_config(&self) -> NativeEnvConfig {
-        NativeEnvConfig::new(self.env_id())
-            .with_seed(self.seed())
-            .with_render_mode(self.render_mode().clone())
-            .with_params_map(self.params().clone())
     }
 
     /// Dataset metadata for a rollout of the constructed instance `spec`.
@@ -124,15 +115,6 @@ impl NativeVectorRolloutConfig {
     #[must_use]
     pub const fn auto_reset_mode(&self) -> VectorAutoResetMode {
         self.auto_reset_mode
-    }
-
-    /// The catalog construction config this rollout records from.
-    pub(super) fn vector_env_config(&self) -> NativeVectorEnvConfig {
-        NativeVectorEnvConfig::new(self.env_id(), self.num_envs())
-            .with_seed(self.seed())
-            .with_render_mode(self.render_mode().clone())
-            .with_auto_reset_mode(self.auto_reset_mode())
-            .with_params_map(self.params().clone())
     }
 
     /// Dataset metadata for a rollout of the constructed instance `spec`, tagged with the lane

@@ -32,7 +32,7 @@ struct StepBatch<E: Env> {
 }
 
 /// One worker's step as the shared step loop receives it, in worker order.
-pub(in crate::env::vector) enum WorkerStep<E: Env> {
+pub(crate) enum WorkerStep<E: Env> {
     /// Run the worker's step on the calling thread when the loop reaches it. A worker pending
     /// its next-step reset ignores this action, as the serial loop always has.
     Pending(E::ActionTensorLike),
@@ -154,7 +154,7 @@ where
 
     /// Refuse a step that cannot run on every worker, then split the batched actions per worker.
     /// Nothing has been touched when this fails.
-    pub(in crate::env::vector) fn admit_step(
+    pub(crate) fn admit_step(
         &self,
         actions: &E::ActionTensorLike,
     ) -> Result<Vec<E::ActionTensorLike>>
@@ -231,7 +231,7 @@ where
 
     /// Prepare one candidate per worker that ended on an earlier step, in worker order, before any
     /// worker is touched. Nothing has been touched when this fails.
-    pub(super) fn prepare_next_step_resets<P, F>(&self, prepare: &mut F) -> Result<Vec<P>>
+    pub(crate) fn prepare_next_step_resets<P, F>(&self, prepare: &mut F) -> Result<Vec<P>>
     where
         E: Env<InfoType = Info>,
         F: FnMut(&[E], &[usize], VectorResetPreparationPhase) -> Result<Vec<P>>,
@@ -405,7 +405,7 @@ where
     /// resetting a worker pending its next-step reset, otherwise taking its step (running it
     /// now when it is still [`WorkerStep::Pending`]) and, under same-step autoreset, resetting
     /// it once it ends; then publish. The first failure in worker order stops the loop.
-    pub(in crate::env::vector) fn step_workers<P, F, C>(
+    pub(crate) fn step_workers<P, F, C>(
         &mut self,
         steps: impl IntoIterator<Item = WorkerStep<E>>,
         next_prepared: &[P],

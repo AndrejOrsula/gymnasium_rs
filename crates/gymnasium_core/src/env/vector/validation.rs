@@ -517,7 +517,7 @@ pub(super) fn vector_worker_error(
     }
 }
 
-pub(super) fn vector_operation_error(
+pub(crate) fn vector_operation_error(
     operation: VectorOperation,
     failed_worker: Option<usize>,
     committed_workers: Vec<usize>,

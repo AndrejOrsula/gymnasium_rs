@@ -31,6 +31,11 @@ pub use vector::{
     check_vector_env_with_factory, split_batched_tensor,
 };
 
+// Crate-private lifecycle seam for wrapped workers' threaded stepping.
+pub(crate) use vector::{
+    VectorResetPreparationPhase, WorkerState, WorkerStep, vector_operation_error,
+};
+
 mod contracts;
 pub use contracts::{Env, EnvConfig, ResetOptions};
 

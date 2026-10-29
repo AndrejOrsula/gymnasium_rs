@@ -1,6 +1,6 @@
 //! Classic-control environments with Gymnasium-compatible physics, plus PointMass and Flappy.
 
-use gymnasium_core::{EnvConfig, EnvParams, GymnasiumResult, Registry, RenderMode};
+use gymnasium_core::{EnvConfig, EnvParams, RenderMode};
 use ndarray::{Array, IxDyn};
 
 pub mod acrobot;
@@ -278,21 +278,8 @@ macro_rules! impl_classic_parameterized {
 }
 pub(crate) use impl_classic_parameterized;
 
-/// Register every native catalog environment in `registry` and verify that the registry now
-/// holds exactly the catalog's registration set.
-///
-/// # Errors
-///
-/// Returns [`gymnasium_core::GymnasiumError::RegistrationError`] if a catalog ID or alias is
-/// already registered in `registry`, or if, after registration, `registry` holds any
-/// environment outside the native catalog (so it must not already contain other environments)
-/// or a catalog entry disagrees with its registered spec. Registration is not rolled back:
-/// environments registered before the failing step stay in `registry`.
-pub fn register_all(registry: &mut Registry) -> GymnasiumResult<()> {
-    // Keep the historical public door, but let the catalog table own the
-    // complete seven-entry registration set and its closure validation.
-    crate::catalog::register_all(registry)
-}
+// Historical registration path; the crate owns catalog-wide registration.
+pub use crate::register_all;
 
 /// Canonical catalog ID of the Flappy environment, host and resident.
 ///

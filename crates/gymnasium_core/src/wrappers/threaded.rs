@@ -4,11 +4,12 @@
 
 use std::num::NonZeroUsize;
 
-use super::step::WorkerStep;
-use super::{SyncVectorEnv, VectorResetPreparationPhase, VectorStepReturn, WorkerState};
-use crate::env::{Env, StepReturn};
+use super::WrappedEnv;
+use crate::env::{
+    Env, StepReturn, SyncVectorEnv, VectorResetPreparationPhase, VectorStepReturn, WorkerState,
+    WorkerStep, vector_operation_error,
+};
 use crate::utils::error;
-use crate::wrappers::WrappedEnv;
 use crate::{EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result};
 
 /// One worker's inner step, run on whichever thread owns its chunk.
@@ -189,7 +190,7 @@ where
                 disposition
             }
         };
-        super::super::validation::vector_operation_error(
+        vector_operation_error(
             operation,
             failed_worker,
             committed_workers,

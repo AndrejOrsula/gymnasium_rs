@@ -6,10 +6,10 @@
 //!
 //! The owner is split along its lifecycle: `construction` assembles workers
 //! and derives the shared spaces, `access` holds the observing and mutable
-//! doors, `reset` and `step` own the two scheduling paths, `threaded` runs a
-//! step's inner environment calls on several threads for wrapped `Send`
-//! workers, and `params` the per-lane parameter doors. `sync_vector_env` owns the shared state
-//! and coordinates render and close with the lifecycle operations in those children.
+//! doors, `reset` and `step` own the two scheduling paths, and `params` the per-lane
+//! parameter doors. Wrapped workers' threaded stepping lives in `crate::wrappers::threaded`.
+//! `sync_vector_env` owns the shared state and coordinates render and close with the lifecycle
+//! operations in those children.
 
 use super::validation::vector_operation_error;
 use super::{
@@ -23,8 +23,9 @@ mod params;
 mod reset;
 pub(super) mod step;
 mod sync_vector_env;
-mod threaded;
 
+pub(crate) use step::WorkerStep;
 pub use sync_vector_env::SyncVectorEnv;
 pub(crate) use sync_vector_env::VectorResetPreparationPhase;
-pub(in crate::env::vector) use sync_vector_env::{WorkerState, refuse};
+pub(crate) use sync_vector_env::WorkerState;
+pub(in crate::env::vector) use sync_vector_env::refuse;

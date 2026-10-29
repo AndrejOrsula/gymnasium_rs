@@ -42,9 +42,11 @@ mod validation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use async_env::AsyncVectorEnv;
 pub use autoreset::SyncVectorEnv;
+pub(crate) use autoreset::{VectorResetPreparationPhase, WorkerState, WorkerStep};
 pub use batch_space::BatchSpace;
 pub use batching::{batch_tensors, split_batched_tensor};
 pub use checker::{check_vector_env, check_vector_env_with_factory};
+pub(crate) use validation::vector_operation_error;
 
 mod contracts;
 pub use contracts::{

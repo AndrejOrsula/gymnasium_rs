@@ -5,6 +5,8 @@
 //! constructed. Discovery-side policy lives in the sibling `descriptors`
 //! owner; the per-environment factories live in the `adapters` registration
 //! table.
+//! Rollout-to-construction conversions live here so rollout config values stay independent
+//! of the catalog.
 
 use std::collections::BTreeMap;
 
@@ -727,4 +729,27 @@ fn validate_render_support(spec: &EnvSpec, requested: &RenderMode) -> GymnasiumR
             .collect::<Vec<_>>()
             .join(", "),
     )))
+}
+
+#[cfg(feature = "dataset")]
+impl crate::rollout::NativeRolloutConfig {
+    /// The catalog construction config this rollout records from.
+    pub(crate) fn env_config(&self) -> NativeEnvConfig {
+        NativeEnvConfig::new(self.env_id())
+            .with_seed(self.seed())
+            .with_render_mode(self.render_mode().clone())
+            .with_params_map(self.params().clone())
+    }
+}
+
+#[cfg(feature = "dataset")]
+impl crate::rollout::NativeVectorRolloutConfig {
+    /// The catalog construction config this rollout records from.
+    pub(crate) fn vector_env_config(&self) -> NativeVectorEnvConfig {
+        NativeVectorEnvConfig::new(self.env_id(), self.num_envs())
+            .with_seed(self.seed())
+            .with_render_mode(self.render_mode().clone())
+            .with_auto_reset_mode(self.auto_reset_mode())
+            .with_params_map(self.params().clone())
+    }
 }
