@@ -60,6 +60,15 @@ jobs:
             echo "RUSTUP_HOME=$rust_home/rustup"
           } >> "$GITHUB_ENV"
           echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
+          # Cargo's parent-directory walk reaches the trusted runner's account
+          # config (~/.cargo/config.toml), which compiles every dependency and
+          # build script at opt-level 3. For gymnasium_core with cubecl-wgpu
+          # that took 3.3x the rustc time and raised the largest rustc from 2.0
+          # to 2.6 GB. This nearer config, rewritten by every job, restores
+          # Cargo's dev defaults, which the ARM64 runners already build with.
+          mkdir -p "$RUNNER_WORKSPACE/.cargo"
+          printf '%s\n' '[profile.dev.package."*"]' 'opt-level = 0' '[profile.dev.build-override]' 'opt-level = 0' \
+            > "$RUNNER_WORKSPACE/.cargo/config.toml"
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           components: rustfmt
@@ -83,6 +92,13 @@ jobs:
       # timeout) and write no .profraw under llvm-cov. The system cc keeps the
       # account's mold and target-cpu flags and links both correctly.
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc
+      # The same config wraps rustc in the account's sccache server, which runs
+      # outside the runner service, so the job's compiles escaped its memory
+      # accounting, and it hit 6% of the trusted runner's Rust compiles. Build directly.
+      RUSTC_WRAPPER: ""
+      # the trusted runner's threads and memory also serve other work; half the
+      # threads bounds concurrent rustc and link memory.
+      CARGO_BUILD_JOBS: "16"
     strategy:
       fail-fast: false
       matrix:

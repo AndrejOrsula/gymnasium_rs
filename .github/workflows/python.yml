@@ -126,6 +126,15 @@ jobs:
             echo "RUSTUP_HOME=$rust_home/rustup"
           } >> "$GITHUB_ENV"
           echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
+          # Cargo's parent-directory walk reaches the trusted runner's account
+          # config (~/.cargo/config.toml), which compiles every dependency and
+          # build script at opt-level 3. For gymnasium_core with cubecl-wgpu
+          # that took 3.3x the rustc time and raised the largest rustc from 2.0
+          # to 2.6 GB. This nearer config, rewritten by every job, restores
+          # Cargo's dev defaults, which the ARM64 runners already build with.
+          mkdir -p "$RUNNER_WORKSPACE/.cargo"
+          printf '%s\n' '[profile.dev.package."*"]' 'opt-level = 0' '[profile.dev.build-override]' 'opt-level = 0' \
+            > "$RUNNER_WORKSPACE/.cargo/config.toml"
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: stable

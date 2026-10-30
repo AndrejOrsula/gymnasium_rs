@@ -259,6 +259,65 @@ fn rust_ci_cargo_job_links_with_cc_on_x64() {
 }
 
 #[test]
+fn ci_builds_with_cargo_dev_defaults_and_bounded_parallelism_on_trusted_runner() {
+    // The trusted runner's account Cargo config also raises every dependency to
+    // opt-level 3 and wraps rustc in sccache; both multiply compile memory on the shared host.
+    let root = workspace_root();
+    let read = |path: &str| {
+        std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|_| panic!("{path} should be readable"))
+    };
+    for path in [".github/workflows/rust.yml", ".github/workflows/python.yml"] {
+        let workflow = read(path);
+        let anchor = workflow
+            .find("      - &rust-home\n")
+            .unwrap_or_else(|| panic!("{path} should define the rust-home step"));
+        let end = anchor
+            + workflow[anchor..]
+                .find("      - uses: ")
+                .unwrap_or_else(|| panic!("{path} rust-home step should end"));
+        assert!(
+            workflow[anchor..end].contains(
+                "printf '%s\\n' '[profile.dev.package.\"*\"]' 'opt-level = 0' '[profile.dev.build-override]' 'opt-level = 0' \\\n            > \"$RUNNER_WORKSPACE/.cargo/config.toml\"\n"
+            ),
+            "{path} rust-home must restore Cargo's dev opt-levels above the checkout"
+        );
+    }
+
+    let rust = read(".github/workflows/rust.yml");
+    let cargo = job_block(&rust, "cargo");
+    let steps = cargo
+        .find("    steps:\n")
+        .expect("cargo job should have steps");
+    for setting in [
+        "      RUSTC_WRAPPER: \"\"\n",
+        "      CARGO_BUILD_JOBS: \"16\"\n",
+    ] {
+        assert!(
+            cargo[..steps].contains(setting),
+            "the X64 cargo job must set {setting:?} for every step"
+        );
+    }
+
+    let dockerfile = read("Dockerfile");
+    let arg = dockerfile
+        .find("ARG CARGO_BUILD_JOBS=\"default\"\n")
+        .expect("Dockerfile should accept a Cargo job bound defaulting to one per CPU");
+    let build = dockerfile
+        .find("RUN cargo build ")
+        .expect("Dockerfile should build the workspace with cargo");
+    assert!(
+        arg < build,
+        "the job bound must be in scope for the image build"
+    );
+    assert!(
+        read(".github/workflows/docker.yml")
+            .contains("          build-args: |\n            CARGO_BUILD_JOBS=8\n"),
+        "the CI image build must bound its fat-LTO jobs"
+    );
+}
+
+#[test]
 fn publish_job_publishes_crates_in_dependency_order() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
@@ -468,6 +527,21 @@ fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
         setup_python < library_path && library_path < first_cargo,
         "gymnasium_py must export LIBRARY_PATH after setup-python and before Cargo"
     );
+}
+
+#[test]
+fn docker_image_builds_only_on_main_releases_and_dispatch() {
+    // The image build holds the trusted X64 runner for 40-80 minutes.
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml"))
+        .expect(".github/workflows/docker.yml should be readable");
+    let gate = "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}";
+    for job in ["release_credentials", "docker"] {
+        assert!(
+            job_block(&workflow, job).contains(gate),
+            "{job} must skip dev pushes and pull requests"
+        );
+    }
 }
 
 #[test]
@@ -1492,12 +1566,17 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
             && !macos.contains("runner: [self-hosted, Linux"),
         "wheels_macos must select only its native macOS matrix runners"
     );
-    for workflow in [&rust, &python, &docker, &pre_commit] {
+    for workflow in [&rust, &python, &pre_commit] {
         assert!(
             workflow.contains("github.event.pull_request.head.repo.full_name == github.repository"),
             "self-hosted code execution must skip pull requests from another repository"
         );
     }
+    // Docker's jobs skip every pull request, a superset of the fork guard.
+    assert!(
+        docker.matches("    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}\n").count() == 2,
+        "self-hosted Docker jobs must not run for pull requests"
+    );
     assert!(
         dependabot.contains("github.actor == 'dependabot[bot]'")
             && dependabot

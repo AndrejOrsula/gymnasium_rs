@@ -31,7 +31,11 @@ jobs:
   release_credentials:
     runs-on: [self-hosted, Linux]
     timeout-minutes: 10
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # The image build recompiles the whole workspace in release mode, 40-80
+    # minutes on trusted, the one X64 runner every repository shares. Dev
+    # pushes and pull requests rely on the Rust and Python gates; main,
+    # releases and manual dispatch build and smoke the image.
+    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -79,7 +83,11 @@ jobs:
       packages: write
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 120
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # The image build recompiles the whole workspace in release mode, 40-80
+    # minutes on trusted, the one X64 runner every repository shares. Dev
+    # pushes and pull requests rely on the Rust and Python gates; main,
+    # releases and manual dispatch build and smoke the image.
+    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Check release version against workspace manifests
@@ -112,6 +120,10 @@ jobs:
           context: .
           load: true
           push: false
+          # Every release target links with fat LTO. One job per runner
+          # thread (32) drove the shared host's load to 197; bound rustc and links.
+          build-args: |
+            CARGO_BUILD_JOBS=8
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
 

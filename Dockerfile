@@ -49,6 +49,10 @@ COPY --chown=${USER_UID}:${USER_GID} . "${WORKSPACE}"
 ### under the world-writable CARGO_HOME stay writable for it
 USER ${USER_UID}:${USER_GID}
 
+### Bound concurrent rustc and fat-LTO link jobs, which set the build's peak
+### memory. "default" keeps Cargo's one job per CPU; CI passes a lower bound.
+ARG CARGO_BUILD_JOBS="default"
+
 ### Build every Rust target from the lockfile with every workspace feature
 ### except `cubecl-cpu`, whose build script downloads an LLVM bundle that
 ### neither Cargo.lock nor the image digests pin. One `--features` flag per
