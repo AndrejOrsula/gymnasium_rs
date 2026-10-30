@@ -82,10 +82,13 @@ jobs:
           fi
 
   pytest:
+    name: pytest (${{ matrix.python-tag }}-${{ matrix.abi-tag }})
     runs-on: [self-hosted, Linux]
     timeout-minutes: 60
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # Maturin --features replaces pyproject's feature list, so ABI3 entries repeat its base features.
+    # The abi3 wheel is identical for every interpreter, so one leg builds it
+    # with maturin-interpreter and tests it under each python-version in turn.
     strategy:
       fail-fast: false
       matrix:
@@ -95,25 +98,14 @@ jobs:
             abi-tag: cp310
             maturin-interpreter: python3.10
             maturin-features: ""
-          - python-version: "3.11"
+          - python-version: |
+              3.11
+              3.12
+              3.13
+              3.14
             python-tag: cp311
             abi-tag: abi3
             maturin-interpreter: python3.11
-            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
-          - python-version: "3.12"
-            python-tag: cp311
-            abi-tag: abi3
-            maturin-interpreter: python3.12
-            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
-          - python-version: "3.13"
-            python-tag: cp311
-            abi-tag: abi3
-            maturin-interpreter: python3.13
-            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
-          - python-version: "3.14"
-            python-tag: cp311
-            abi-tag: abi3
-            maturin-interpreter: python3.14
             maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -135,23 +127,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: stable
+      # A multi-line list installs every interpreter as python3.X on PATH.
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Create job-owned pytest virtual environment
+      # Every venv (build and one per test interpreter) lives under one
+      # job-owned root, so the final cleanup step removes them all.
+      - name: Create job-owned pytest virtual environments
         shell: bash
+        env:
+          MATURIN_INTERPRETER: ${{ matrix.maturin-interpreter }}
         run: |
           set -euo pipefail
-          venv_dir="$(mktemp -d "${RUNNER_TEMP}/gymnasium-rs-pytest-venv.XXXXXX")"
-          printf 'PYTEST_VENV=%s\n' "${venv_dir}" >> "${GITHUB_ENV}"
-          printf 'PYTEST_PYTHON=%s/bin/python\n' "${venv_dir}" >> "${GITHUB_ENV}"
-          python -m venv "${venv_dir}"
-          test -x "${venv_dir}/bin/python"
+          venv_root="$(mktemp -d "${RUNNER_TEMP}/gymnasium-rs-pytest-venvs.XXXXXX")"
+          printf 'PYTEST_VENV_ROOT=%s\n' "${venv_root}" >> "${GITHUB_ENV}"
+          printf 'PYTEST_PYTHON=%s/build/bin/python\n' "${venv_root}" >> "${GITHUB_ENV}"
+          "${MATURIN_INTERPRETER}" -m venv "${venv_root}/build"
+          test -x "${venv_root}/build/bin/python"
 
-      - name: Install Python test dependencies
+      - name: Install pinned build tool
         run: |
-          "${PYTEST_PYTHON}" -m pip install "gymnasium>=1.4.0,<2.0" "numpy>=2.0" pytest maturin==1.15.0
+          "${PYTEST_PYTHON}" -m pip install maturin==1.15.0
       # `python -m maturin` runs the first `maturin` script in any sysconfig
       # scheme, user scheme included, so a user-level install can shadow the pin.
       - name: Check the pinned maturin runs
@@ -161,35 +158,58 @@ jobs:
           "${PYTEST_PYTHON}" -m maturin build --release --locked
           --interpreter "${PYTEST_PYTHON}" --out dist
           ${{ matrix.maturin-features }}
-      - name: Install locked Python wheel
-        run: >-
-          "${PYTEST_PYTHON}" -m pip install --no-cache-dir --no-deps
-          --force-reinstall dist/*.whl
+      # Each interpreter gets a fresh venv with the test dependencies and the
+      # one candidate wheel. All interpreters run; the step then fails naming
+      # each failed one. The `if` list keeps a failure from exiting under -e.
       - name: pytest
+        shell: bash
         env:
           # pyproject builds the wheel with `envs`; feature-gated tests skip without it.
           GYMNASIUM_RS_EXPECT_ENVS: "1"
-        run: >-
-          "${PYTEST_PYTHON}" -m pytest
-      - name: Remove job-owned pytest virtual environment
+          TEST_PYTHONS: ${{ matrix.python-version }}
+        run: |
+          set -euo pipefail
+          failed=()
+          for version in ${TEST_PYTHONS}; do
+            venv_dir="${PYTEST_VENV_ROOT}/test-${version}"
+            test_python="${venv_dir}/bin/python"
+            echo "::group::pytest on Python ${version}"
+            if "python${version}" -m venv "${venv_dir}" \
+              && "${test_python}" -c "import sys; assert '%d.%d' % sys.version_info[:2] == '${version}', sys.version" \
+              && "${test_python}" -m pip install "gymnasium>=1.4.0,<2.0" "numpy>=2.0" pytest \
+              && "${test_python}" -m pip install --no-cache-dir --no-deps --force-reinstall dist/*.whl \
+              && "${test_python}" -m pytest; then
+              echo "::endgroup::"
+            else
+              echo "::endgroup::"
+              echo "::error::pytest failed on Python ${version}"
+              failed+=("${version}")
+            fi
+          done
+          if (( ${#failed[@]} > 0 )); then
+            echo "::error::pytest failed on Python ${failed[*]}"
+            exit 1
+          fi
+      - name: Remove job-owned pytest virtual environments
         if: ${{ always() }}
         shell: bash
         run: |
           set -euo pipefail
-          venv_dir="${PYTEST_VENV:-}"
-          if [[ -z "${venv_dir}" ]]; then
+          venv_root="${PYTEST_VENV_ROOT:-}"
+          if [[ -z "${venv_root}" ]]; then
             exit 0
           fi
-          case "${venv_dir}" in
-            "${RUNNER_TEMP}"/gymnasium-rs-pytest-venv.*) ;;
+          case "${venv_root}" in
+            "${RUNNER_TEMP}"/gymnasium-rs-pytest-venvs.*) ;;
             *)
-              echo "::error::refusing to remove non-owned pytest environment: ${venv_dir}"
+              echo "::error::refusing to remove non-owned pytest environments: ${venv_root}"
               exit 1
               ;;
           esac
-          if [[ -d "${venv_dir}" ]]; then
-            rm -rf -- "${venv_dir}"
+          if [[ -d "${venv_root}" ]]; then
+            rm -rf -- "${venv_root}"
           fi
+          test ! -e "${venv_root}"
 
   wheels_sdist:
     if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}

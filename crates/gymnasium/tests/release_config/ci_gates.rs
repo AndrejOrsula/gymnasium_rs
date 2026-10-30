@@ -657,7 +657,7 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
 }
 
 #[test]
-fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
+fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml"))
         .expect(".github/workflows/python.yml should be readable");
@@ -666,69 +666,95 @@ fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
     for required in [
         "runs-on: [self-hosted, Linux]\n",
         "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
-        "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97",
-        "      - name: Create job-owned pytest virtual environment",
-        "venv_dir=\"$(mktemp -d \"${RUNNER_TEMP}/gymnasium-rs-pytest-venv.XXXXXX\")\"",
-        "printf 'PYTEST_VENV=%s\\n' \"${venv_dir}\" >> \"${GITHUB_ENV}\"",
-        "printf 'PYTEST_PYTHON=%s/bin/python\\n' \"${venv_dir}\" >> \"${GITHUB_ENV}\"",
-        "python -m venv \"${venv_dir}\"",
-        "\"${PYTEST_PYTHON}\" -m pip install",
+        "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7\n        with:\n          python-version: ${{ matrix.python-version }}\n",
+        "      - name: Create job-owned pytest virtual environments",
+        "venv_root=\"$(mktemp -d \"${RUNNER_TEMP}/gymnasium-rs-pytest-venvs.XXXXXX\")\"",
+        "printf 'PYTEST_VENV_ROOT=%s\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
+        "printf 'PYTEST_PYTHON=%s/build/bin/python\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
+        "MATURIN_INTERPRETER: ${{ matrix.maturin-interpreter }}",
+        "\"${MATURIN_INTERPRETER}\" -m venv \"${venv_root}/build\"",
+        "\"${PYTEST_PYTHON}\" -m pip install maturin==1.15.0",
         "\"${PYTEST_PYTHON}\" -m maturin build --release --locked",
         "--interpreter \"${PYTEST_PYTHON}\" --out dist",
-        "\"${PYTEST_PYTHON}\" -m pip install --no-cache-dir --no-deps",
-        "--force-reinstall dist/*.whl",
-        "\"${PYTEST_PYTHON}\" -m pytest",
         "GYMNASIUM_RS_EXPECT_ENVS: \"1\"",
-        "      - name: Remove job-owned pytest virtual environment",
-        "if: ${{ always() }}",
-        "\"${RUNNER_TEMP}\"/gymnasium-rs-pytest-venv.*)",
-        "rm -rf -- \"${venv_dir}\"",
-        "python-version: \"3.10\"\n            python-tag: cp310\n            abi-tag: cp310",
-        "python-version: \"3.11\"\n            python-tag: cp311\n            abi-tag: abi3",
-        "python-version: \"3.12\"\n            python-tag: cp311\n            abi-tag: abi3",
-        "python-version: \"3.13\"\n            python-tag: cp311\n            abi-tag: abi3",
-        "python-version: \"3.14\"\n            python-tag: cp311\n            abi-tag: abi3",
-        "maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311",
+        "TEST_PYTHONS: ${{ matrix.python-version }}",
+        "for version in ${TEST_PYTHONS}; do",
+        "venv_dir=\"${PYTEST_VENV_ROOT}/test-${version}\"",
+        "echo \"::error::pytest failed on Python ${version}\"",
+        "failed+=(\"${version}\")",
+        "if (( ${#failed[@]} > 0 )); then\n            echo \"::error::pytest failed on Python ${failed[*]}\"\n            exit 1\n          fi",
+        "      - name: Remove job-owned pytest virtual environments\n        if: ${{ always() }}\n",
+        "\"${RUNNER_TEMP}\"/gymnasium-rs-pytest-venvs.*) ;;",
+        "echo \"::error::refusing to remove non-owned pytest environments: ${venv_root}\"",
+        "rm -rf -- \"${venv_root}\"",
+        "test ! -e \"${venv_root}\"",
     ] {
         assert!(
             pytest.contains(required),
-            "pytest must install and test the candidate wheel through one owned venv: {required}"
+            "pytest must test each candidate wheel through job-owned venvs: {required}"
         );
     }
 
-    let setup_python = pytest
-        .find("actions/setup-python@")
-        .expect("pytest should provision Python");
-    let venv = pytest
-        .find("Create job-owned pytest virtual environment")
-        .expect("pytest should create its owned venv");
-    let dependencies = pytest
-        .find("Install Python test dependencies")
-        .expect("pytest should install dependencies");
-    let build = pytest
-        .find("Build locked ${{ matrix.python-tag }}-${{ matrix.abi-tag }} Python wheel")
-        .expect("pytest should build the locked wheel");
-    let install = pytest
-        .find("Install locked Python wheel")
-        .expect("pytest should install the candidate wheel");
-    let tests = pytest
-        .find("      - name: pytest\n")
-        .expect("pytest should run the Python test suite");
-    let cleanup = pytest
-        .find("Remove job-owned pytest virtual environment")
-        .expect("pytest should clean up its owned venv");
-    assert!(
-        setup_python < venv
-            && venv < dependencies
-            && dependencies < build
-            && build < install
-            && install < tests
-            && tests < cleanup,
-        "pytest venv setup, candidate build/install, tests, and cleanup must remain ordered"
+    // One cp310 leg and one abi3 leg; the abi3 wheel is built once with 3.11
+    // and tested under every listed interpreter.
+    assert_eq!(
+        pytest.matches("          - python-version:").count(),
+        2,
+        "pytest must keep exactly the cp310 and abi3 legs"
+    );
+    for leg in [
+        "          - python-version: \"3.10\"\n            python-tag: cp310\n            abi-tag: cp310\n            maturin-interpreter: python3.10\n            maturin-features: \"\"\n",
+        "          - python-version: |\n              3.11\n              3.12\n              3.13\n              3.14\n            python-tag: cp311\n            abi-tag: abi3\n            maturin-interpreter: python3.11\n            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311\n",
+    ] {
+        assert!(pytest.contains(leg), "pytest matrix leg changed: {leg}");
+    }
+
+    // Every interpreter runs; a failure is recorded instead of exiting under
+    // `set -e`, because the whole chain is the `if` condition.
+    let per_interpreter = concat!(
+        "            if \"python${version}\" -m venv \"${venv_dir}\" \\\n",
+        "              && \"${test_python}\" -c \"import sys; assert '%d.%d' % sys.version_info[:2] == '${version}', sys.version\" \\\n",
+        "              && \"${test_python}\" -m pip install \"gymnasium>=1.4.0,<2.0\" \"numpy>=2.0\" pytest \\\n",
+        "              && \"${test_python}\" -m pip install --no-cache-dir --no-deps --force-reinstall dist/*.whl \\\n",
+        "              && \"${test_python}\" -m pytest; then\n",
     );
     assert!(
-        !pytest.contains("run: python -m pip install") && !pytest.contains("run: pytest\n"),
-        "pytest must not fall back to the self-hosted runner's Python or pytest executable"
+        pytest.contains(per_interpreter),
+        "each interpreter must get a fresh owned venv, the pinned test dependencies, the candidate wheel and pytest, in that order"
+    );
+    let test_step = pytest
+        .split_once("      - name: pytest\n        shell: bash\n")
+        .expect("pytest step should run under bash -eo pipefail")
+        .1;
+    assert!(
+        test_step.contains("        run: |\n          set -euo pipefail\n          failed=()\n"),
+        "pytest step must collect failures under strict bash"
+    );
+
+    let position = |marker: &str| {
+        pytest
+            .find(marker)
+            .unwrap_or_else(|| panic!("pytest should contain {marker}"))
+    };
+    let order = [
+        position("actions/setup-python@"),
+        position("Create job-owned pytest virtual environments"),
+        position("Install pinned build tool"),
+        position("Check the pinned maturin runs"),
+        position("Build locked ${{ matrix.python-tag }}-${{ matrix.abi-tag }} Python wheel"),
+        position("      - name: pytest\n"),
+        position("Remove job-owned pytest virtual environments"),
+    ];
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "pytest venv setup, pinned build, candidate tests, and cleanup must remain ordered"
+    );
+    assert!(
+        !pytest.contains("run: python -m pip install")
+            && !pytest.contains("run: pytest\n")
+            && !pytest.contains("continue-on-error")
+            && !pytest.contains("|| true"),
+        "pytest must not fall back to the runner's Python or pytest, or mask a failure"
     );
     assert!(
         !pytest.contains("3.15")
