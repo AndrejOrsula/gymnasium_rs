@@ -38,11 +38,13 @@ jobs:
   # dev, stops before artifact jobs start.  The two accepted tag spellings keep
   # the package version check deterministic while allowing a v-prefixed tag.
   # On workflow_dispatch this job deliberately succeeds without reading a
-  # credential, enabling non-publishing self-hosted wheel evidence.
+  # credential, enabling non-publishing self-hosted wheel evidence. Only the
+  # release and dispatch wheel jobs need it, so pushes and pull requests skip
+  # it rather than queue a no-op behind trusted, where the secret must stay.
   release_credentials:
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 10
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
     env:
       PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -143,6 +145,10 @@ jobs:
           venv_root="$(mktemp -d "${RUNNER_TEMP}/gymnasium-rs-pytest-venvs.XXXXXX")"
           printf 'PYTEST_VENV_ROOT=%s\n' "${venv_root}" >> "${GITHUB_ENV}"
           printf 'PYTEST_PYTHON=%s/build/bin/python\n' "${venv_root}" >> "${GITHUB_ENV}"
+          # An empty user base keeps a runner account's ~/.local/bin/maturin
+          # (one runner had 1.13.1) from shadowing the build venv's pinned maturin.
+          mkdir "${venv_root}/userbase"
+          printf 'PYTHONUSERBASE=%s/userbase\n' "${venv_root}" >> "${GITHUB_ENV}"
           "${MATURIN_INTERPRETER}" -m venv "${venv_root}/build"
           test -x "${venv_root}/build/bin/python"
 
@@ -232,6 +238,13 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      # An empty user base keeps a runner account's ~/.local/bin/maturin
+      # (one runner had 1.13.1) from shadowing the pinned maturin installed below.
+      - name: Use an empty Python user base
+        run: |
+          set -eu
+          userbase="$(mktemp -d "$RUNNER_TEMP/gymnasium-rs-userbase.XXXXXX")"
+          echo "PYTHONUSERBASE=$userbase" >> "$GITHUB_ENV"
       - name: Install pinned sdist build tool
         run: python -m pip install maturin==1.15.0
       # `python -m maturin` runs the first `maturin` script in any sysconfig

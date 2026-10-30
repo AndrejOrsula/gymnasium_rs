@@ -167,8 +167,8 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         "GitHub Actions MSRV should satisfy Burn/CubeCL's Rust floor"
     );
     assert!(
-        rust_workflow.contains("command: check advisories bans licenses sources")
-            && rust_workflow.contains("arguments: --all-features"),
+        rust_workflow
+            .contains("cargo deny --all-features --locked check advisories bans licenses sources"),
         "cargo-deny CI should audit advisories and all optional backend dependency licenses"
     );
     assert!(

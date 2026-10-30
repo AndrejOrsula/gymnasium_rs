@@ -216,6 +216,9 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
         "lvp_icd.x86_64.json",
         "lvp_icd.json",
         "PHYSICAL_DEVICE_TYPE_CPU",
+        "if ! vulkaninfo=\"$(command -v vulkaninfo)\"; then",
+        "(cd \"$tools\" && apt-get download vulkan-tools)",
+        "\"$vulkaninfo\" --summary > \"$XDG_RUNTIME_DIR/vulkan-summary.txt\"",
         "name: clean software Vulkan runtime",
         "if: ${{ always() && steps.vulkan.outputs.runtime != '' }}",
         "rmdir -- \"$CI_VULKAN_RUNTIME\"",
@@ -233,6 +236,25 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
             > cargo
                 .find("name: stable | Generate coverage")
                 .expect("workflow should contain name: stable | Generate coverage")
+    );
+}
+
+#[test]
+fn rust_ci_cargo_job_links_with_cc_on_x64() {
+    // The trusted runner's account Cargo config reaches the checkout through
+    // Cargo's parent-directory walk and links with clang 14, whose binaries
+    // hang in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect(".github/workflows/rust.yml should be readable");
+    let cargo = job_block(&workflow, "cargo");
+    let steps = cargo
+        .find("    steps:\n")
+        .expect("cargo job should have steps");
+    assert!(
+        cargo[..steps].contains("    env:\n")
+            && cargo[..steps].contains("      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc\n"),
+        "the cargo job must override the trusted runner's inherited clang linker for every step"
     );
 }
 
@@ -374,28 +396,26 @@ fn deny_ci_checks_locked_default_and_all_feature_graphs() {
         .expect("cargo-deny job should end before release credentials")
         .0;
 
-    assert_eq!(
-        deny.matches("EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25")
-            .count(),
-        2,
-        "cargo-deny should run one pinned action for each feature graph"
+    assert!(
+        deny.contains("uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283")
+            && deny.contains("tool: cargo-deny@0.20.2\n"),
+        "cargo-deny should be one pinned, hash-checked release binary"
+    );
+    assert!(
+        !deny.contains("EmbarkStudios/cargo-deny-action"),
+        "the Docker-based cargo-deny action would pin the job to the Docker host"
     );
     for required in [
         "- name: cargo-deny (default feature graph)",
         "- name: cargo-deny (all-feature graph)",
-        "command: check advisories bans licenses sources",
-        "arguments: --locked",
-        "arguments: --all-features --locked",
+        "run: cargo deny --locked check advisories bans licenses sources\n",
+        "run: cargo deny --all-features --locked check advisories bans licenses sources\n",
     ] {
         assert!(
             deny.contains(required),
             "cargo-deny should keep both locked graph checks explicit: {required}"
         );
     }
-    assert!(
-        !deny.contains("arguments: --all-features\n"),
-        "cargo-deny must not regress to an unlocked all-feature-only check"
-    );
 }
 
 #[test]
@@ -594,6 +614,12 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
         credentials.contains("if: ${{ github.event_name == 'release' }}"),
         "credential validation must remain release-only"
     );
+    assert!(
+        credentials.contains(
+            "    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}\n"
+        ),
+        "the credential preflight serves only release and dispatch wheel jobs"
+    );
     let publication = workflow
         .split_once("\n  pypi_release:")
         .expect("Python workflow should define pypi_release")
@@ -654,6 +680,17 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
                 .expect("workflow should contain python .github/scripts/sdist_smoke.py --dist dist --version"),
         "wheels_sdist must provision Rust before its source-build smoke test"
     );
+    // A runner account's ~/.local/bin/maturin must not shadow the pin.
+    let userbase = sdist
+        .find("echo \"PYTHONUSERBASE=$userbase\" >> \"$GITHUB_ENV\"")
+        .expect("wheels_sdist should select an empty Python user base");
+    assert!(
+        userbase
+            < sdist
+                .find("run: python -m pip install maturin==1.15.0")
+                .expect("wheels_sdist should install the pinned maturin"),
+        "wheels_sdist must empty the user base before installing maturin"
+    );
 }
 
 #[test]
@@ -671,6 +708,8 @@ fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
         "venv_root=\"$(mktemp -d \"${RUNNER_TEMP}/gymnasium-rs-pytest-venvs.XXXXXX\")\"",
         "printf 'PYTEST_VENV_ROOT=%s\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
         "printf 'PYTEST_PYTHON=%s/build/bin/python\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
+        "mkdir \"${venv_root}/userbase\"",
+        "printf 'PYTHONUSERBASE=%s/userbase\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
         "MATURIN_INTERPRETER: ${{ matrix.maturin-interpreter }}",
         "\"${MATURIN_INTERPRETER}\" -m venv \"${venv_root}/build\"",
         "\"${PYTEST_PYTHON}\" -m pip install maturin==1.15.0",
@@ -1423,13 +1462,13 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
         (&rust, "rustfmt", portable),
         (&rust, "wasm", portable),
         (&rust, "gymnasium_py", portable),
+        (&rust, "deny", portable),
         (&python, "pytest", portable),
         (&python, "wheels_sdist", portable),
         (&docker, "release_credentials", portable),
         (&dependabot, "dependabot_automation", portable),
         (&rust, "cargo", x64),
         (&rust, "provenance", x64),
-        (&rust, "deny", x64),
         (&rust, "release_credentials", x64),
         (&rust, "publish", x64),
         (&python, "release_credentials", x64),

@@ -76,6 +76,13 @@ jobs:
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 120
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    env:
+      # The trusted runner's account Cargo config reaches this checkout through
+      # Cargo's parent-directory walk and links x86_64 with Ubuntu clang 14. Binaries
+      # it links hang in cubecl-cpu's LLVM JIT (the cubecl-cpu tests ran past the job
+      # timeout) and write no .profraw under llvm-cov. The system cc keeps the
+      # account's mold and target-cpu flags and links both correctly.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc
     strategy:
       fail-fast: false
       matrix:
@@ -246,7 +253,17 @@ jobs:
           printf '%s\n' "VK_DRIVER_FILES=$VK_DRIVER_FILES" "VK_ICD_FILENAMES=$VK_ICD_FILENAMES" \
             "__EGL_VENDOR_LIBRARY_FILENAMES=$__EGL_VENDOR_LIBRARY_FILENAMES" \
             "CUBECL_WGPU_DEFAULT_DEVICE=$CUBECL_WGPU_DEFAULT_DEVICE" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-          vulkaninfo --summary > "$XDG_RUNTIME_DIR/vulkan-summary.txt"
+          if ! vulkaninfo="$(command -v vulkaninfo)"; then
+            # The trusted runner provisions lavapipe (mesa-vulkan-drivers) but
+            # not vulkan-tools, and jobs have no root. apt-get download checks
+            # the package against apt's signed index; the extracted binary
+            # lives in the runner's per-job temp tree, outside the runtime dir below.
+            tools="$(mktemp -d "$RUNNER_TEMP/gymnasium-vulkan-tools.XXXXXX")"
+            (cd "$tools" && apt-get download vulkan-tools)
+            dpkg-deb -x "$tools"/vulkan-tools_*.deb "$tools/root"
+            vulkaninfo="$tools/root/usr/bin/vulkaninfo"
+          fi
+          "$vulkaninfo" --summary > "$XDG_RUNTIME_DIR/vulkan-summary.txt"
           cat "$XDG_RUNTIME_DIR/vulkan-summary.txt"
           python3 - "$XDG_RUNTIME_DIR/vulkan-summary.txt" <<'PY'
           import pathlib, re, sys
@@ -530,29 +547,30 @@ jobs:
         run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --lib --tests --verbose
 
   deny:
-    # X64 (trusted): cargo-deny-action is a Docker container action, and the
-    # ARM64 runners have no Docker daemon.
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    # Portable: install-action fetches a hash-checked cargo-deny release binary
+    # for either runner architecture, so this job needs no Docker daemon (the
+    # Docker-based cargo-deny-action pinned it to trusted) and takes any idle runner.
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 30
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      ## Pinned so the bundled cargo-deny stays >= 0.20.2: older advisory
-      ## parsers cannot read CVSS 4.0 records (e.g. RUSTSEC-2025-0138) and
-      ## fail as a tool error instead of producing a real advisory outcome.
+      - *rust-home
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      ## Pinned at cargo-deny 0.20.2: older advisory parsers cannot read
+      ## CVSS 4.0 records (e.g. RUSTSEC-2025-0138) and fail as a tool error
+      ## instead of producing a real advisory outcome.
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-deny@0.20.2
       # Keep the baseline and optional dependency graphs as separate locked
       # checks. The graph target list in deny.toml covers every release wheel
       # platform plus the explicitly retained Linux Rust targets.
       - name: cargo-deny (default feature graph)
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          command: check advisories bans licenses sources
-          arguments: --locked
+        run: cargo deny --locked check advisories bans licenses sources
       - name: cargo-deny (all-feature graph)
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          command: check advisories bans licenses sources
-          arguments: --all-features --locked
+        run: cargo deny --all-features --locked check advisories bans licenses sources
 
   # The release event must fail explicitly when crates.io credentials are not
   # configured or the tagged commit is not on dev.  This preflight has no build
