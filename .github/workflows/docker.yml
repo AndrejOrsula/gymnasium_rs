@@ -29,7 +29,8 @@ jobs:
   # Docker Hub is deliberately not a release target, so no optional credential branch can make a release
   # appear green while publishing only part of its declared image set.
   release_credentials:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

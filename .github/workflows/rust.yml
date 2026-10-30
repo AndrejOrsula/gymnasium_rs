@@ -40,7 +40,7 @@ env:
 
 jobs:
   rustfmt:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 30
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
@@ -70,6 +70,9 @@ jobs:
 
   cargo:
     needs: rustfmt
+    # X64 (trusted), not `[self-hosted, Linux]`: the GPU tests need the
+    # provisioned lavapipe ICD and `--all-features` links cubecl-cpu's LLVM,
+    # neither of which the ARM64 image provides.
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 120
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -357,7 +360,7 @@ jobs:
   # Compile the physical-browser regression surface on the declared MSRV.
   # Running them needs a browser with a physical WebGPU adapter.
   wasm:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 60
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
@@ -430,6 +433,8 @@ jobs:
   ## those jobs stay eligible as required status checks; `publish` requires this job.
   provenance:
     needs: rustfmt
+    # X64 (trusted): the generator checkout uses a long-lived token, and other
+    # people administer the ARM64 runners.
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 60
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -469,7 +474,7 @@ jobs:
         run: cargo run -p ${{ env.SYS_LIB_PACKAGE_NAME }} --example generate_registration --features python --locked -- --check
 
   gymnasium_py:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 120
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
@@ -481,6 +486,11 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      # Test binaries embed Python, but a tool-cache build reports its hosted
+      # prefix (/opt/hostedtoolcache) as LIBDIR. Without this, only a runner whose
+      # system Python matches PYTHON_VERSION (the trusted runner's Ubuntu 22.04) can link them.
+      - name: Link against the selected Python
+        run: echo "LIBRARY_PATH=${pythonLocation}/lib${LIBRARY_PATH:+:${LIBRARY_PATH}}" >> "$GITHUB_ENV"
 
       ## `tests/pytest.rs` builds its own extension into a fresh target directory and puts
       ## it first on PYTHONPATH; the locked wheel itself is built and tested by python.yml.
@@ -520,6 +530,8 @@ jobs:
         run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --lib --tests --verbose
 
   deny:
+    # X64 (trusted): cargo-deny-action is a Docker container action, and the
+    # ARM64 runners have no Docker daemon.
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 30
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -549,6 +561,7 @@ jobs:
   release_credentials:
     if: ${{ github.event_name == 'release' }}
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    timeout-minutes: 10
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -594,6 +607,8 @@ jobs:
       # Publishing requires current generated bindings.
       - provenance
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    # Bounded like the other release jobs (see python.yml).
+    timeout-minutes: 30
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:

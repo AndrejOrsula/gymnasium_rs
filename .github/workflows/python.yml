@@ -41,6 +41,7 @@ jobs:
   # credential, enabling non-publishing self-hosted wheel evidence.
   release_credentials:
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    timeout-minutes: 10
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     env:
       PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
@@ -81,7 +82,7 @@ jobs:
           fi
 
   pytest:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 60
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # Maturin --features replaces pyproject's feature list, so ABI3 entries repeat its base features.
@@ -195,7 +196,10 @@ jobs:
     needs:
       - pytest
       - release_credentials
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux]
+    # Release-only jobs get bounds too, so a hang cannot hold a self-hosted
+    # runner for GitHub's 360-minute default.
+    timeout-minutes: 60
     env:
       RETAIN_DIST: dist
       RETAIN_PATTERN: "*.tar.gz"
@@ -274,6 +278,7 @@ jobs:
       - pytest
       - release_credentials
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    timeout-minutes: 90
     env:
       RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
       RETAIN_PATTERN: "*.whl"
@@ -338,6 +343,7 @@ jobs:
       - pytest
       - release_credentials
     runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 90
     env:
       RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
       RETAIN_PATTERN: "*.whl"
@@ -440,6 +446,7 @@ jobs:
             smoke_target: macos-aarch64
             artifact: macos-aarch64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     env:
       RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
       RETAIN_PATTERN: "*.whl"
@@ -486,6 +493,7 @@ jobs:
       - wheels_macos
       - release_credentials
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    timeout-minutes: 20
     env:
       MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
     steps:

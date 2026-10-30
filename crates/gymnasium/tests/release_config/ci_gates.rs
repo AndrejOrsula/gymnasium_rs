@@ -433,6 +433,21 @@ fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
              standalone `envs` implication proof: {required}"
         );
     }
+    // Portable runners have no system libpython for PYTHON_VERSION, and the
+    // tool-cache Python reports a stale LIBDIR, so linking needs its real lib.
+    let setup_python = python_job
+        .find("actions/setup-python@")
+        .expect("gymnasium_py should set up Python");
+    let library_path = python_job
+        .find(r#"run: echo "LIBRARY_PATH=${pythonLocation}/lib${LIBRARY_PATH:+:${LIBRARY_PATH}}" >> "$GITHUB_ENV""#)
+        .expect("gymnasium_py must link test binaries against the selected Python");
+    let first_cargo = python_job
+        .find("run: cargo ")
+        .expect("gymnasium_py should run Cargo");
+    assert!(
+        setup_python < library_path && library_path < first_cargo,
+        "gymnasium_py must export LIBRARY_PATH after setup-python and before Cargo"
+    );
 }
 
 #[test]
@@ -649,7 +664,7 @@ fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
     let pytest = job_block(&workflow, "pytest");
 
     for required in [
-        "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
+        "runs-on: [self-hosted, Linux]\n",
         "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
         "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97",
         "      - name: Create job-owned pytest virtual environment",
@@ -1360,11 +1375,58 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
             !workflow.contains("runs-on: ubuntu-"),
             "{name} workflow must select a self-hosted runner"
         );
+        for line in workflow.lines().filter(|line| line.contains("runs-on:")) {
+            assert!(
+                [
+                    "runs-on: [self-hosted, Linux]",
+                    "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
+                    "runs-on: [self-hosted, windows, x64]",
+                    "runs-on: ${{ matrix.runner }}",
+                ]
+                .contains(&line.trim()),
+                "{name} workflow must select a known self-hosted runner class: {line}"
+            );
+        }
+    }
+    // Portable jobs take any idle Linux runner (the trusted X64 runner or an
+    // ARM64 container without Docker, sudo or GPU); the rest need the trusted
+    // runner's X64 host.
+    let portable = "    runs-on: [self-hosted, Linux]\n";
+    let x64 = "    runs-on: [self-hosted, Linux, X64, ubuntu-latest]\n";
+    for (workflow, job, selector) in [
+        (&rust, "rustfmt", portable),
+        (&rust, "wasm", portable),
+        (&rust, "gymnasium_py", portable),
+        (&python, "pytest", portable),
+        (&python, "wheels_sdist", portable),
+        (&docker, "release_credentials", portable),
+        (&dependabot, "dependabot_automation", portable),
+        (&rust, "cargo", x64),
+        (&rust, "provenance", x64),
+        (&rust, "deny", x64),
+        (&rust, "release_credentials", x64),
+        (&rust, "publish", x64),
+        (&python, "release_credentials", x64),
+        (&python, "wheels_linux", x64),
+        (&python, "pypi_release", x64),
+        (&docker, "docker", x64),
+        (&pre_commit, "pre-commit", x64),
+    ] {
         assert!(
-            workflow.contains("runs-on: [self-hosted, Linux, X64, ubuntu-latest]"),
-            "{name} workflow must retain an explicit self-hosted Linux selector"
+            job_block(workflow, job).contains(selector),
+            "{job} must keep its runner class: {selector}"
         );
     }
+    assert!(
+        job_block(&python, "wheels_windows").contains("    runs-on: [self-hosted, windows, x64]\n"),
+        "wheels_windows must keep its native Windows runner"
+    );
+    let macos = job_block(&python, "wheels_macos");
+    assert!(
+        macos.contains("    runs-on: ${{ matrix.runner }}\n")
+            && !macos.contains("runner: [self-hosted, Linux"),
+        "wheels_macos must select only its native macOS matrix runners"
+    );
     for workflow in [&rust, &python, &docker, &pre_commit] {
         assert!(
             workflow.contains("github.event.pull_request.head.repo.full_name == github.repository"),

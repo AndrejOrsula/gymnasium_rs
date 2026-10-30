@@ -7,7 +7,8 @@ permissions:
 
 jobs:
   dependabot_automation:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 10
     if: ${{ github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - name: Fetch metadata
