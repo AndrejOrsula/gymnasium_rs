@@ -5,6 +5,7 @@ set -euo pipefail
 # playground, assembled into one static tree.
 #
 #   web/build_site.sh --output DIR [--oniro-dir DIR] [--allow-oniro-mismatch]
+#   web/build_site.sh --check-pins [--oniro-dir DIR]
 #
 # Layout of DIR:  /  (web/site)   /oniro/  (oniro_web)
 #
@@ -15,7 +16,8 @@ set -euo pipefail
 # The pin cycle's reverse half: Oniro's gymnasium-rs.revision names the
 # gymnasium_rs commit Oniro was verified against, and the trees Oniro consumes
 # from it (Cargo.toml, crates/) must equal this checkout's, clean;
-# the same flag downgrades that check to a warning.
+# the same flag downgrades that check to a warning. --check-pins runs only the
+# pin checks, without Trunk, so CI can refuse a stale pin before compiling.
 
 TRUNK_BIN=${TRUNK_BIN:-trunk}
 TRUNK_VERSION=0.21.14
@@ -24,6 +26,7 @@ REPO_DIR=$(cd "$WEB_DIR/.." && pwd -P)
 ONIRO_DIR=$(cd "$REPO_DIR/.." && pwd -P)/oniro
 OUTPUT_DIR=
 ALLOW_MISMATCH=0
+CHECK_PINS=0
 
 fail() {
     printf 'build_site: error: %s\n' "$*" >&2
@@ -35,15 +38,20 @@ while [ "$#" -gt 0 ]; do
         --output) OUTPUT_DIR=${2:?--output needs a directory}; shift 2 ;;
         --oniro-dir) ONIRO_DIR=${2:?--oniro-dir needs a directory}; shift 2 ;;
         --allow-oniro-mismatch) ALLOW_MISMATCH=1; shift ;;
-        -h|--help) sed -n '4,19p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --check-pins) CHECK_PINS=1; shift ;;
+        -h|--help) sed -n '4,21p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) fail "unknown argument: $1" ;;
     esac
 done
-[ -n "$OUTPUT_DIR" ] || fail "--output is required"
-
-command -v "$TRUNK_BIN" >/dev/null 2>&1 || fail "Trunk $TRUNK_VERSION is required; not found: $TRUNK_BIN"
-actual=$("$TRUNK_BIN" --version 2>&1 || true)
-[ "$actual" = "trunk $TRUNK_VERSION" ] || fail "expected trunk $TRUNK_VERSION, got: $actual"
+if [ "$CHECK_PINS" -eq 1 ]; then
+    [ -z "$OUTPUT_DIR" ] && [ "$ALLOW_MISMATCH" -eq 0 ] ||
+    fail "--check-pins takes neither --output nor --allow-oniro-mismatch"
+else
+    [ -n "$OUTPUT_DIR" ] || fail "--output is required"
+    command -v "$TRUNK_BIN" >/dev/null 2>&1 || fail "Trunk $TRUNK_VERSION is required; not found: $TRUNK_BIN"
+    actual=$("$TRUNK_BIN" --version 2>&1 || true)
+    [ "$actual" = "trunk $TRUNK_VERSION" ] || fail "expected trunk $TRUNK_VERSION, got: $actual"
+fi
 
 ONIRO_DIR=$(cd "$ONIRO_DIR" 2>/dev/null && pwd -P) || fail "Oniro checkout not found: $ONIRO_DIR"
 [ "$(cd "$ONIRO_DIR/crates/oniro_web/../../../gymnasium_rs" 2>/dev/null && pwd -P)" = "$REPO_DIR" ] ||
@@ -82,6 +90,10 @@ if [ -n "$consumed_drift" ]; then
     fail "Oniro pins gymnasium_rs $gym_pin, whose consumed trees differ from this checkout:$consumed_drift"
     printf 'build_site: warning: Oniro pins gymnasium_rs %s; consumed trees differ:%s\n' \
         "$gym_pin" "$consumed_drift" >&2
+fi
+if [ "$CHECK_PINS" -eq 1 ]; then
+    printf 'build_site: pins agree: Oniro %s, gymnasium_rs %s\n' "$oniro_rev" "$gym_pin"
+    exit 0
 fi
 gym_status=$(git -C "$REPO_DIR" status --porcelain -- crates web Cargo.lock Cargo.toml)
 gym_dirty=false

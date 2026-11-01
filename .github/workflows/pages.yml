@@ -98,6 +98,11 @@ jobs:
           token: ${{ secrets.ONIRO_CHECKOUT_TOKEN || secrets.GH_PAT }}
           path: oniro
           persist-credentials: false
+      # The pin cycle needs only git, so a stale pin fails here in seconds
+      # instead of after minutes of bridge lints and tests on the trusted runner.
+      - &check-pins
+        name: Check the Oniro pin cycle
+        run: gymnasium_rs/web/build_site.sh --check-pins
       # Self-hosted hosts run jobs for several runner instances and
       # repositories under one account, and a shared ~/.cargo let one job
       # replace or remove another job's rustup. Keep Rust and the build cache
@@ -298,6 +303,7 @@ jobs:
       - *checkout-source
       - *resolve-oniro
       - *checkout-oniro
+      - *check-pins
       # Pull-request and push jobs run untrusted-until-merged code (dependency
       # build scripts included) on these same hosts and could leave tools or
       # build outputs in the shared Rust home and caches. The job that holds

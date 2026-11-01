@@ -242,8 +242,8 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
 #[test]
 fn rust_ci_cargo_job_links_with_cc_on_x64() {
     // The trusted runner's account Cargo config reaches the checkout through
-    // Cargo's parent-directory walk and links with clang 14, whose binaries
-    // hang in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
+    // Cargo's parent-directory walk and links with clang 14, whose binaries hang
+    // in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
@@ -314,6 +314,51 @@ fn ci_builds_with_cargo_dev_defaults_and_bounded_parallelism_on_trusted_runner()
         read(".github/workflows/docker.yml")
             .contains("          build-args: |\n            CARGO_BUILD_JOBS=8\n"),
         "the CI image build must bound its fat-LTO jobs"
+    );
+}
+
+#[test]
+fn pages_refuses_a_stale_oniro_pin_before_compiling() {
+    // The pin cycle needs only git; it used to fail after the bridge's lints and
+    // native tests had spent minutes on the trusted runner.
+    let root = workspace_root();
+    let read = |path: &str| {
+        std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|_| panic!("{path} should be readable"))
+    };
+    let workflow = read(".github/workflows/pages.yml");
+    assert!(
+        workflow.contains(
+            "      - &check-pins\n        name: Check the Oniro pin cycle\n        run: gymnasium_rs/web/build_site.sh --check-pins\n"
+        ),
+        "Pages should run build_site.sh's pin checks as their own step"
+    );
+    for (job, sigil) in [("build", '&'), ("publish", '*')] {
+        let block = job_block(&workflow, job);
+        let step = |name: &str| {
+            block
+                .find(&format!("      - {sigil}{name}\n"))
+                .unwrap_or_else(|| panic!("Pages {job} should run {sigil}{name}"))
+        };
+        assert!(
+            step("checkout-oniro") < step("check-pins")
+                && step("check-pins") < step("install-rust"),
+            "Pages {job} should check the pins after checking out Oniro and before installing Rust"
+        );
+    }
+    let script = read("web/build_site.sh");
+    let check_exit = script
+        .find("    printf 'build_site: pins agree: Oniro %s, gymnasium_rs %s\\n' \"$oniro_rev\" \"$gym_pin\"\n    exit 0\n")
+        .expect("--check-pins should exit once the pins agree");
+    assert!(
+        script.contains("--check-pins) CHECK_PINS=1; shift ;;"),
+        "build_site.sh should accept --check-pins"
+    );
+    assert!(
+        script
+            .find("cargo ")
+            .is_some_and(|cargo| check_exit < cargo),
+        "--check-pins should stop before anything compiles"
     );
 }
 
