@@ -1,0 +1,41 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/toy_text/grid_world",
+  "fields": [
+    {
+      "name": "slipperiness",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        1.0
+      ],
+      "default": 0.0,
+      "default_range": [
+        0.0,
+        1.0
+      ],
+      "doc": "total probability of taking either perpendicular direction"
+    },
+    {
+      "name": "step_cost",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        -1.0,
+        0.0
+      ],
+      "default": -0.01,
+      "default_range": [
+        -0.1,
+        0.0
+      ],
+      "doc": "reward for non-terminal steps, including blocked movement"
+    }
+  ],
+  "init_fields": []
+}

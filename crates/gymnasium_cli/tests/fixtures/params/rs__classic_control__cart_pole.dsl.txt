@@ -1,0 +1,20 @@
+$ gymnasium params rs/classic_control/cart_pole
+gravity=uniform(5, 15)
+mass_cart=loguniform(0.5, 2)
+mass_pole=loguniform(0.05, 0.5)
+length=loguniform(0.25, 1)
+force_mag=loguniform(5, 20)
+reset_low=uniform(-0.09, -0.01)
+reset_high=uniform(0.01, 0.09)
+$ gymnasium params rs/classic_control/cart_pole --all
+gravity=uniform(5, 15)
+mass_cart=loguniform(0.5, 2)
+mass_pole=loguniform(0.05, 0.5)
+length=loguniform(0.25, 1)
+force_mag=loguniform(5, 20)
+reset_low=uniform(-0.09, -0.01)
+reset_high=uniform(0.01, 0.09)
+sutton_barto_reward=bool
+tau=0.02
+x_threshold=2.4
+theta_threshold_radians=0.20943951023931953

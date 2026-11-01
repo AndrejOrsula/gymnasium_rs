@@ -1,0 +1,14 @@
+$ gymnasium params rs/classic_control/flappy
+gravity=uniform(0.2, 1.5)
+flap_velocity=uniform(-4, -1)
+scroll_speed=loguniform(0.5, 2)
+gap_half_height=uniform(1.5, 5)
+gap_draw_low=uniform(2, 4)
+gap_draw_span=uniform(6, 10)
+$ gymnasium params rs/classic_control/flappy --all
+gravity=uniform(0.2, 1.5)
+flap_velocity=uniform(-4, -1)
+scroll_speed=loguniform(0.5, 2)
+gap_half_height=uniform(1.5, 5)
+gap_draw_low=uniform(2, 4)
+gap_draw_span=uniform(6, 10)

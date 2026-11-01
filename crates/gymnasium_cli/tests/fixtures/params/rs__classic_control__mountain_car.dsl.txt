@@ -1,0 +1,17 @@
+$ gymnasium params rs/classic_control/mountain_car
+force=loguniform(0.0005, 0.005)
+gravity=uniform(0.001, 0.005)
+goal_position=uniform(0.3, 0.55)
+goal_velocity=uniform(0, 0.03)
+reset_low=uniform(-0.7, -0.55)
+reset_high=uniform(-0.5, -0.3)
+$ gymnasium params rs/classic_control/mountain_car --all
+force=loguniform(0.0005, 0.005)
+gravity=uniform(0.001, 0.005)
+goal_position=uniform(0.3, 0.55)
+goal_velocity=uniform(0, 0.03)
+reset_low=uniform(-0.7, -0.55)
+reset_high=uniform(-0.5, -0.3)
+min_position=-1.2
+max_position=0.6
+max_speed=0.07

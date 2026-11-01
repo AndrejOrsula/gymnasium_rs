@@ -27,6 +27,11 @@ use crate::formatting;
 #[cfg(feature = "envs")]
 use crate::{CliError, CliResult};
 
+// The specification and its fixtures are published, but no `params --json` flag reaches the
+// emitter yet, so only its tests use it.
+#[cfg(all(test, feature = "envs"))]
+mod json;
+
 /// One `--param NAME=VALUE` argument, checked for shape but not yet for meaning.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ParamAssignment {

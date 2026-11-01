@@ -25,6 +25,9 @@ cubecl = { workspace = true, optional = true }
 
 [dev-dependencies]
 portable-pty = { workspace = true }
+# The `gymnasium.params/1` emitter (src/params/json.rs) is test-only until `params --json`.
+serde = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 
 [features]

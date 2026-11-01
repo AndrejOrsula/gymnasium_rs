@@ -1,0 +1,4 @@
+$ gymnasium params rs/toy_text/frozen_lake
+slippery_rate=uniform(0, 1)
+$ gymnasium params rs/toy_text/frozen_lake --all
+slippery_rate=uniform(0, 1)

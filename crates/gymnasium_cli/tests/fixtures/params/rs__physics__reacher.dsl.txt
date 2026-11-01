@@ -1,0 +1,8 @@
+$ gymnasium params rs/physics/reacher
+goal_radius=uniform(0.05, 0.5)
+max_torque=uniform(0.5, 5)
+joint_damping=uniform(0, 1)
+$ gymnasium params rs/physics/reacher --all
+goal_radius=uniform(0.05, 0.5)
+max_torque=uniform(0.5, 5)
+joint_damping=uniform(0, 1)

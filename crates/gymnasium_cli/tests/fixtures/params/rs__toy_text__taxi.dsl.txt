@@ -1,0 +1,8 @@
+$ gymnasium params rs/toy_text/taxi
+step_reward=uniform(-2, -0.5)
+illegal_reward=uniform(-20, -5)
+success_reward=uniform(10, 40)
+$ gymnasium params rs/toy_text/taxi --all
+step_reward=uniform(-2, -0.5)
+illegal_reward=uniform(-20, -5)
+success_reward=uniform(10, 40)

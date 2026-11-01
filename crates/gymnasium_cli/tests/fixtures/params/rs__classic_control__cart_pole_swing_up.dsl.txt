@@ -1,0 +1,18 @@
+$ gymnasium params rs/classic_control/cart_pole_swing_up
+gravity=uniform(5, 15)
+mass_cart=uniform(0.5, 2)
+mass_pole=uniform(0.05, 0.5)
+length=uniform(0.25, 0.75)
+force_mag=uniform(5, 20)
+reset_perturbation=uniform(0.01, 0.08)
+$ gymnasium params rs/classic_control/cart_pole_swing_up --all
+gravity=uniform(5, 15)
+mass_cart=uniform(0.5, 2)
+mass_pole=uniform(0.05, 0.5)
+length=uniform(0.25, 0.75)
+force_mag=uniform(5, 20)
+reset_perturbation=uniform(0.01, 0.08)
+dt=0.02
+x_threshold=2.4
+max_cart_speed=10
+max_angular_speed=15

@@ -30,6 +30,86 @@ fn params_prints_the_searchable_axes_as_dsl_lines() {
     assert!(!stdout.contains("sutton_barto_reward"), "stdout: {stdout}");
 }
 
+/// Rewrites every fixture under `tests/fixtures/params/` when set (to any value), in this test and
+/// in the `gymnasium.params/1` JSON emitter's unit test, instead of comparing against them.
+#[cfg(feature = "envs")]
+const BLESS_PARAMS_FIXTURES: &str = "GYMNASIUM_BLESS_PARAMS_FIXTURES";
+
+/// The text DSL that `params <id>` and `params <id> --all` print is pinned byte for byte for every
+/// native row, so a structured emitter added beside it cannot change it unnoticed.
+///
+/// Each fixture `tests/fixtures/params/<id with '/' as "__">.dsl.txt` is a transcript: a
+/// `$ gymnasium params <id>[ --all]` header line followed by that command's exact stdout bytes.
+/// Without the `rapier` feature the catalog lacks the physics rows, so a fixture without a
+/// catalog row can only be judged stale by a `rapier` build.
+#[test]
+#[cfg(feature = "envs")]
+fn params_text_output_matches_its_byte_golden_for_every_native_row() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/params");
+    let bless = std::env::var_os(BLESS_PARAMS_FIXTURES).is_some();
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().expect("native catalog");
+    let mut expected = std::collections::BTreeSet::new();
+    let mut mismatched = Vec::new();
+    for id in catalog.all_ids() {
+        assert!(
+            !id.contains("__"),
+            "{id}: the fixture name mapping ('/' to \"__\") needs IDs without \"__\""
+        );
+        let name = format!("{}.dsl.txt", id.replace('/', "__"));
+        let mut actual = Vec::new();
+        for args in [&["params", id][..], &["params", id, "--all"][..]] {
+            let output = gymnasium(args);
+            assert!(
+                output.status.success(),
+                "{}: {}",
+                args.join(" "),
+                stderr(&output)
+            );
+            actual.extend_from_slice(format!("$ gymnasium {}\n", args.join(" ")).as_bytes());
+            actual.extend_from_slice(&output.stdout);
+        }
+        let path = directory.join(&name);
+        if bless {
+            std::fs::create_dir_all(&directory).expect("create the params fixture directory");
+            std::fs::write(&path, &actual).expect("rewrite a params text fixture");
+        } else if std::fs::read(&path).ok().as_deref() != Some(actual.as_slice()) {
+            mismatched.push(format!("{id} ({name})"));
+        }
+        expected.insert(name);
+    }
+    assert!(
+        mismatched.is_empty(),
+        "the `params` text output differs from its byte golden for: {}\nThe DSL text is a \
+         published contract. If the change is intentional, rerun with {BLESS_PARAMS_FIXTURES}=1 \
+         and review the fixture diff under tests/fixtures/params/ as a contract change.",
+        mismatched.join(", ")
+    );
+    let present: std::collections::BTreeSet<String> = std::fs::read_dir(&directory)
+        .expect("read the params fixture directory")
+        .map(|entry| {
+            entry
+                .expect("params fixture entry")
+                .file_name()
+                .into_string()
+                .expect("UTF-8 fixture name")
+        })
+        .filter(|name| name.ends_with(".dsl.txt"))
+        .collect();
+    let missing: Vec<&String> = expected.difference(&present).collect();
+    assert!(
+        missing.is_empty(),
+        "missing params text fixtures: {missing:?}"
+    );
+    #[cfg(feature = "rapier")]
+    {
+        let stale: Vec<&String> = present.difference(&expected).collect();
+        assert!(
+            stale.is_empty(),
+            "params text fixtures without a native catalog row (delete them): {stale:?}"
+        );
+    }
+}
+
 /// `params --all` prints every field, with the non-searchable ones as fixed literals.
 #[test]
 #[cfg(feature = "envs")]

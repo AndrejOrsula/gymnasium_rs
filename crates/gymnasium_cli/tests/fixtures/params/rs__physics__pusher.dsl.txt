@@ -1,0 +1,12 @@
+$ gymnasium params rs/physics/pusher
+pusher_mass=uniform(0.5, 2)
+puck_mass=uniform(0.5, 2)
+thrust=uniform(6, 24)
+damping=uniform(0.2, 1.6)
+success_radius=uniform(0.25, 0.8)
+$ gymnasium params rs/physics/pusher --all
+pusher_mass=uniform(0.5, 2)
+puck_mass=uniform(0.5, 2)
+thrust=uniform(6, 24)
+damping=uniform(0.2, 1.6)
+success_radius=uniform(0.25, 0.8)

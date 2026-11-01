@@ -1,0 +1,6 @@
+$ gymnasium params rs/toy_text/grid_world
+slipperiness=uniform(0, 1)
+step_cost=uniform(-0.1, 0)
+$ gymnasium params rs/toy_text/grid_world --all
+slipperiness=uniform(0, 1)
+step_cost=uniform(-0.1, 0)

@@ -1,0 +1,9 @@
+$ gymnasium params rs/physics/lander
+gravity=uniform(7, 12)
+main_thrust=uniform(12, 28)
+side_torque=uniform(0.2, 0.7)
+$ gymnasium params rs/physics/lander --all
+gravity=uniform(7, 12)
+main_thrust=uniform(12, 28)
+side_torque=uniform(0.2, 0.7)
+dt=0.02

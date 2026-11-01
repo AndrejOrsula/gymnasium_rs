@@ -1,0 +1,4 @@
+$ gymnasium params rs/toy_text/blackjack
+$ gymnasium params rs/toy_text/blackjack --all
+natural=bool
+sab=bool
