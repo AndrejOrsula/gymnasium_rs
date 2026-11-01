@@ -242,8 +242,8 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
 #[test]
 fn rust_ci_cargo_job_links_with_cc_on_x64() {
     // The trusted runner's account Cargo config reaches the checkout through
-    // Cargo's parent-directory walk and links with clang 14, whose binaries hang
-    // in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
+    // Cargo's parent-directory walk and links with clang 14, whose binaries
+    // hang in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
@@ -327,6 +327,18 @@ fn pages_refuses_a_stale_oniro_pin_before_compiling() {
             .unwrap_or_else(|_| panic!("{path} should be readable"))
     };
     let workflow = read(".github/workflows/pages.yml");
+    // While the Oniro pin is frozen, a dev push would only fail this check, so
+    // Pages runs on pull requests and dispatch alone.
+    let triggers = &workflow[workflow
+        .find("\non:\n")
+        .expect("Pages should declare triggers")
+        ..workflow
+            .find("\nconcurrency:")
+            .expect("Pages should declare concurrency")];
+    assert!(
+        !triggers.contains("\n  push:") && triggers.contains("\n  pull_request:"),
+        "Pages should not run on pushes while the pin round is held"
+    );
     assert!(
         workflow.contains(
             "      - &check-pins\n        name: Check the Oniro pin cycle\n        run: gymnasium_rs/web/build_site.sh --check-pins\n"

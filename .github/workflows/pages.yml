@@ -1,16 +1,6 @@
 name: Pages
 
 on:
-  push:
-    branches:
-      - dev
-    paths:
-      - "web/**"
-      - "crates/gymnasium/**"
-      - "crates/gymnasium_core/**"
-      - "crates/gymnasium_envs/**"
-      - "Cargo.toml"
-      - ".github/workflows/pages.yml"
   pull_request:
     paths:
       - "web/**"
@@ -249,7 +239,8 @@ jobs:
       # reproduce locally with the same container to inspect them.
       - &list-evidence
         name: List browser evidence after failure
-        if: ${{ failure() }}
+        # A stale pin fails before PAGES_WORK is set; there is nothing to list.
+        if: ${{ failure() && env.PAGES_WORK != '' }}
         run: |
           set -eu
           evidence="$PAGES_WORK/browser-evidence"
