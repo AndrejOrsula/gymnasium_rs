@@ -1,0 +1,15 @@
+$ gymnasium params rs/physics/ant
+forward_reward_weight=uniform(0.5, 2)
+ctrl_cost_weight=uniform(0.1, 1)
+healthy_reward=uniform(0.5, 2)
+healthy_z_min=uniform(0.1, 0.3)
+healthy_z_max=uniform(0.8, 1.2)
+reset_noise_scale=uniform(0, 0.2)
+$ gymnasium params rs/physics/ant --all
+forward_reward_weight=uniform(0.5, 2)
+ctrl_cost_weight=uniform(0.1, 1)
+healthy_reward=uniform(0.5, 2)
+terminate_when_unhealthy=bool
+healthy_z_min=uniform(0.1, 0.3)
+healthy_z_max=uniform(0.8, 1.2)
+reset_noise_scale=uniform(0, 0.2)

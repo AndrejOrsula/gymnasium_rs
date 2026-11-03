@@ -105,6 +105,11 @@ where
 }
 
 fn continuous_digest(id: &str) -> String {
+    continuous_digest_n(id, 2)
+}
+
+/// [`continuous_digest`] for an `n`-element action.
+fn continuous_digest_n(id: &str, n: usize) -> String {
     let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
     digest_rollouts(
         |seed| {
@@ -113,7 +118,7 @@ fn continuous_digest(id: &str) -> String {
                 .expect("environment construction succeeds")
         },
         |env, mix| {
-            env.continuous_action_values(vec![mix.signed_unit(), mix.signed_unit()])
+            env.continuous_action_values((0..n).map(|_| mix.signed_unit()).collect())
                 .expect("continuous action values are valid")
         },
     )
@@ -144,4 +149,75 @@ fn lander_trace_digest_is_pinned() {
 #[test]
 fn pusher_trace_digest_is_pinned() {
     assert_eq!(continuous_digest("rs/physics/pusher"), "a788d54874d5864a");
+}
+
+#[test]
+fn half_cheetah_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/half_cheetah", 6),
+        "89d2350bc7ef59f4"
+    );
+}
+
+#[test]
+fn hopper_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/hopper", 3),
+        "bdc49013df7c67cd"
+    );
+}
+
+#[test]
+fn walker2d_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/walker2d", 6),
+        "5d91cc829686c825"
+    );
+}
+
+#[test]
+fn cheetah_run_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/cheetah_run", 6),
+        "ee36251573518d55"
+    );
+}
+
+#[test]
+fn walker_walk_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/walker_walk", 6),
+        "4909ab35f0cedb28"
+    );
+}
+
+#[test]
+fn walker_run_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/walker_run", 6),
+        "f65c963a4982a11a"
+    );
+}
+
+#[test]
+fn finger_spin_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/finger_spin", 2),
+        "533e7efc74d78c87"
+    );
+}
+
+#[cfg(feature = "rapier3d")]
+#[test]
+fn ant_trace_digest_is_pinned() {
+    assert_eq!(continuous_digest_n("rs/physics/ant", 8), "5e24bbe179a1fad6");
+}
+
+#[cfg(feature = "rapier3d")]
+#[test]
+fn humanoid_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/humanoid", 17),
+        "ed30cb39f42edd72"
+    );
 }

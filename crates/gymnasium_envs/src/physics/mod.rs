@@ -6,11 +6,29 @@
 //! the solver, so traces match bit for bit across architectures. Renderers that only decode
 //! published observations for drawing may keep std math.
 
+pub mod gym_locomotion;
+#[cfg(feature = "rapier3d")]
+pub mod gym_spatial;
 pub mod lander;
+pub(crate) mod locomotion;
+pub(crate) mod models;
+pub(crate) mod planar;
 pub mod pusher;
 pub mod reacher;
+#[cfg(feature = "rapier3d")]
+pub(crate) mod spatial;
 mod world;
 
+pub use gym_locomotion::{
+    HALF_CHEETAH_ID, HOPPER_ID, HalfCheetahConfig, HalfCheetahEnv, HalfCheetahParams,
+    HalfCheetahState, HopperConfig, HopperEnv, HopperParams, HopperState, WALKER2D_ID,
+    Walker2dConfig, Walker2dEnv, Walker2dParams, Walker2dState,
+};
+#[cfg(feature = "rapier3d")]
+pub use gym_spatial::{
+    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HumanoidConfig, HumanoidEnv,
+    HumanoidParams, HumanoidState,
+};
 pub use lander::{
     LANDER_CONTINUOUS_ID, LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,
     LanderEnv, LanderParams, LanderState, register_lander, register_lander_continuous,

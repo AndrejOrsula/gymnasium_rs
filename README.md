@@ -21,9 +21,9 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 17 of the 21 native environments (all but the
-four continuous-control tasks below: DoubleCartPole, BallBeam, FurutaPendulum and
-Quadrotor2D). In Lab, choose
+editable parametric heuristics for 17 of the 31 native environments (all but the
+four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
+Quadrotor2D, and the ten locomotion and Control Suite tasks). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -113,6 +113,16 @@ families.
 | `rs/physics/lander_continuous`¹ | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/reacher`¹ | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
 | `rs/physics/pusher`¹ | `Box([2])`, `[x force, y force]` in `[-1, 1]²` | `Box([10])`, `[pusher x, y, vx, vy, puck x, y, vx, vy, target x, y]` | 300 |
+| `rs/physics/half_cheetah`¹ | `Box([6])`, thigh/shin/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then `qvel` | 1000 |
+| `rs/physics/hopper`¹ | `Box([3])`, thigh/leg/foot torques in `[-1, 1]³` | `Box([11])`, `qpos[1:]` then clipped `qvel` | 1000 |
+| `rs/physics/walker2d`¹ | `Box([6])`, two legs' thigh/leg/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then clipped `qvel` | 1000 |
+| `rs/physics/ant`² | `Box([8])`, hip/ankle torques in `[-1, 1]⁸` | `Box([27])`, `qpos[2:]` then `qvel` | 1000 |
+| `rs/physics/humanoid`² | `Box([17])`, joint torques in `[-0.4, 0.4]¹⁷` | `Box([45])`, `qpos[2:]` then `qvel` | 1000 |
+| `rs/control_suite/cartpole_swingup` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
+| `rs/control_suite/cheetah_run`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([17])`, `position` (8) then `velocity` (9) | 1000 |
+| `rs/control_suite/walker_walk`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([24])`, `orientations` (14), `height`, `velocity` (9) | 1000 |
+| `rs/control_suite/walker_run`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([24])`, `orientations` (14), `height`, `velocity` (9) | 1000 |
+| `rs/control_suite/finger_spin`¹ | `Box([2])`, proximal/distal torques in `[-1, 1]²` | `Box([9])`, `position` (4), `velocity` (3), `touch` (2) | 1000 |
 
 ¹ Rapier tasks require the optional `rapier` feature. The native toy tasks use
 Rust `StdRng`: seeding makes runs reproducible within this implementation, but
@@ -120,7 +130,25 @@ does not promise Gymnasium seeded-draw or trajectory parity. Toy observations
 are native `f32` Box encodings, even where upstream Gymnasium uses discrete or
 structured spaces. The physics tasks use custom Rapier 2D dynamics with f64
 solver state and f32 observations; they do not claim Box2D or MuJoCo numerical
-or trajectory parity.
+or trajectory parity. ² Ant and Humanoid also require the optional `rapier3d`
+feature (it implies `rapier`), which adds the Rapier 3D solver.
+
+The locomotion tasks follow Gymnasium's MuJoCo `v4` definitions (HalfCheetah,
+Hopper, Walker2d, Ant, Humanoid) and the DeepMind Control Suite tasks
+(`cartpole-swingup`, `cheetah-run`, `walker-walk`, `walker-run`, `finger-spin`)
+for morphology, action and observation layout, reward terms, health and
+termination rules, reset noise, decision interval and episode length; their IDs
+carry no version suffix. Only Cartpole swingup is analytic (f64 RK4, host
+batch); the others run on Rapier impulse joints transcribed from the MuJoCo XML,
+so returns are comparable in kind, not value, and there is no MuJoCo trajectory
+parity. Known differences: joint damping and limits are solver-implicit;
+armature is approximated as extra inertia about each hinge (Humanoid only); Ant
+uses a body density of 100 instead of MuJoCo's 5 plus armature, which Rapier
+cannot stabilize; Ant excludes contact forces from its observation, as
+Gymnasium's default does; Humanoid observes `qpos[2:]` and `qvel` only (45
+values) because `cinert`, `cvel`, `qfrc_actuator` and `cfrc_ext` have no Rapier
+counterpart, and its reward omits the contact cost. Gymnasium tasks emit their
+reward terms and positions in step info; Control Suite tasks never terminate.
 
 The four continuous-control tasks are host-only (no resident implementation)
 and integrate fixed 0.02 s decisions with f64 Runge-Kutta substeps.
@@ -153,19 +181,21 @@ info. Python `render_mode="scene"` returns aspect_ratio and typed primitive
 dictionaries; `render_mode="rgb_array"` returns a `(height, width, 3)` uint8
 array of that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 
-The `rapier` feature is forwarded by the Rust facade, CLI and Python package.
-For a Rust facade dependency, enable `features = ["envs", "rapier"]`; for CLI
+The `rapier` and `rapier3d` features are forwarded by the Rust facade, CLI and
+Python package. For a Rust facade dependency, enable `features = ["envs",
+"rapier"]` (or `"rapier3d"` for Ant and Humanoid); for CLI
 use, for example:
 
 ```bash
 cargo run --locked -p gymnasium_cli --features rapier -- params rs/physics/lander
 cargo run --locked -p gymnasium_cli --features rapier,dataset -- record rs/physics/reacher reacher.jsonl --steps 200 --seed 42
+cargo run --locked -p gymnasium_cli --features rapier3d -- params rs/physics/ant
 ```
 
 To build the Python extension from this checkout with the optional tasks:
 
 ```bash
-maturin develop --features python,envs,rapier,pyo3/extension-module
+maturin develop --features python,envs,rapier3d,pyo3/extension-module
 ```
 
 ```python
@@ -180,6 +210,7 @@ env.close()
 | ndarray | Facade default CPU tensor storage |
 | envs | Native environments |
 | rapier | Optional Rapier physics environments; implies envs |
+| rapier3d | Ant and Humanoid on the Rapier 3D solver; implies rapier |
 | python | Object-backed PyO3 interop without the Rust NumPy feature |
 | numpy | NumPy array tensors; implies python |
 | dataset | Scalar/vector trajectory recording and JSONL |

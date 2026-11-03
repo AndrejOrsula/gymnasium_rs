@@ -20,20 +20,34 @@ _NATIVE_CASES = [
     ("rs/classic_control/ball_beam", (5,), "box", (1,), 500),
     ("rs/classic_control/furuta_pendulum", (6,), "box", (1,), 500),
     ("rs/classic_control/quadrotor_2d", (9,), "box", (2,), 500),
+    ("rs/control_suite/cartpole_swingup", (5,), "box", (1,), 1000),
     ("rs/physics/lander", (9,), "discrete", 4, 600),
     ("rs/physics/lander_continuous", (9,), "box", (2,), 600),
     ("rs/physics/reacher", (14,), "box", (2,), 200),
     ("rs/physics/pusher", (10,), "box", (2,), 300),
+    ("rs/physics/half_cheetah", (17,), "box", (6,), 1000),
+    ("rs/physics/hopper", (11,), "box", (3,), 1000),
+    ("rs/physics/walker2d", (17,), "box", (6,), 1000),
+    ("rs/control_suite/cheetah_run", (17,), "box", (6,), 1000),
+    ("rs/control_suite/walker_walk", (24,), "box", (6,), 1000),
+    ("rs/control_suite/walker_run", (24,), "box", (6,), 1000),
+    ("rs/control_suite/finger_spin", (9,), "box", (2,), 1000),
+    ("rs/physics/ant", (27,), "box", (8,), 1000),
+    ("rs/physics/humanoid", (45,), "box", (17,), 1000),
 ]
+_OPTIONAL_RAPIER3D_IDS = {"rs/physics/ant", "rs/physics/humanoid"}
 _OPTIONAL_RAPIER_IDS = {
-    case[0] for case in _NATIVE_CASES if case[0].startswith("rs/physics/")
-}
+    case[0]
+    for case in _NATIVE_CASES
+    if case[0].startswith("rs/physics/")
+    or (case[0].startswith("rs/control_suite/") and case[0] != "rs/control_suite/cartpole_swingup")
+} - _OPTIONAL_RAPIER3D_IDS
 
 
 def _require_case_available(native_id: str) -> None:
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
-    if native_id in _OPTIONAL_RAPIER_IDS and native_id not in set(
+    if native_id in _OPTIONAL_RAPIER_IDS | _OPTIONAL_RAPIER3D_IDS and native_id not in set(
         gymnasium_rs.available_env_ids()
     ):
         pytest.skip("rapier feature is not enabled")
@@ -65,6 +79,8 @@ def test_optional_rapier_catalog_is_all_or_none() -> None:
     available = set(gymnasium_rs.available_env_ids())
     present = available & _OPTIONAL_RAPIER_IDS
     assert not present or present == _OPTIONAL_RAPIER_IDS
+    present_3d = available & _OPTIONAL_RAPIER3D_IDS
+    assert not present_3d or (present_3d == _OPTIONAL_RAPIER3D_IDS and present)
 
 
 @pytest.mark.parametrize(

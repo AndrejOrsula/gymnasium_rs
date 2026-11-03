@@ -15,7 +15,7 @@ use gymnasium_envs::{
 use ndarray::{Array, IxDyn};
 use wasm_bindgen_test::wasm_bindgen_test;
 
-const NEW_IDS: [&str; 14] = [
+const NEW_IDS: [&str; 22] = [
     "rs/toy_text/frozen_lake",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/taxi",
@@ -30,6 +30,14 @@ const NEW_IDS: [&str; 14] = [
     "rs/physics/lander_continuous",
     "rs/physics/reacher",
     "rs/physics/pusher",
+    "rs/control_suite/cartpole_swingup",
+    "rs/physics/half_cheetah",
+    "rs/physics/hopper",
+    "rs/physics/walker2d",
+    "rs/control_suite/cheetah_run",
+    "rs/control_suite/walker_walk",
+    "rs/control_suite/walker_run",
+    "rs/control_suite/finger_spin",
 ];
 
 #[wasm_bindgen_test]
@@ -161,7 +169,11 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
         println!("WASM_CPU_CASE id={id} steps={case_steps}");
     }
 
-    assert_eq!(case_count, NEW_IDS.len(), "all ten catalog additions ran");
+    assert_eq!(
+        case_count,
+        NEW_IDS.len(),
+        "every listed catalog addition ran"
+    );
     assert!(
         total_steps >= case_count,
         "nonzero total environment transitions"

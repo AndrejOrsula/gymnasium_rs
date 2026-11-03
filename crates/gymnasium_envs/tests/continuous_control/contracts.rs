@@ -5,9 +5,10 @@ use gymnasium_core::{
     check_params_reset_stability,
 };
 use gymnasium_envs::{
-    BallBeamConfig, BallBeamEnv, BallBeamParams, DoubleCartPoleConfig, DoubleCartPoleEnv,
-    DoubleCartPoleParams, FurutaPendulumConfig, FurutaPendulumEnv, FurutaPendulumParams,
-    Quadrotor2DConfig, Quadrotor2DEnv, Quadrotor2DParams,
+    BallBeamConfig, BallBeamEnv, BallBeamParams, CartpoleSwingupConfig, CartpoleSwingupEnv,
+    CartpoleSwingupParams, DoubleCartPoleConfig, DoubleCartPoleEnv, DoubleCartPoleParams,
+    FurutaPendulumConfig, FurutaPendulumEnv, FurutaPendulumParams, Quadrotor2DConfig,
+    Quadrotor2DEnv, Quadrotor2DParams,
 };
 
 macro_rules! contract_tests {
@@ -82,4 +83,11 @@ contract_tests!(
     Quadrotor2DConfig,
     Quadrotor2DParams,
     |params| params.thrust_to_weight = 2.5
+);
+contract_tests!(
+    cartpole_swingup,
+    CartpoleSwingupEnv,
+    CartpoleSwingupConfig,
+    CartpoleSwingupParams,
+    |params| params.gear = 12.0
 );

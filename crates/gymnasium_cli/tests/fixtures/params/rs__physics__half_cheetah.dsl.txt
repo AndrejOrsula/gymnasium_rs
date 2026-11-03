@@ -1,0 +1,8 @@
+$ gymnasium params rs/physics/half_cheetah
+forward_reward_weight=uniform(0.5, 2)
+ctrl_cost_weight=uniform(0, 0.5)
+reset_noise_scale=uniform(0, 0.2)
+$ gymnasium params rs/physics/half_cheetah --all
+forward_reward_weight=uniform(0.5, 2)
+ctrl_cost_weight=uniform(0, 0.5)
+reset_noise_scale=uniform(0, 0.2)

@@ -729,6 +729,17 @@ fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
         "rs/physics/lander_continuous",
         "rs/physics/reacher",
         "rs/physics/pusher",
+        "rs/physics/half_cheetah",
+        "rs/physics/hopper",
+        "rs/physics/walker2d",
+        "rs/control_suite/cheetah_run",
+        "rs/control_suite/walker_walk",
+        "rs/control_suite/walker_run",
+        "rs/control_suite/finger_spin",
+        #[cfg(feature = "rapier3d")]
+        "rs/physics/ant",
+        #[cfg(feature = "rapier3d")]
+        "rs/physics/humanoid",
     ] {
         assert!(
             !catalog.supports_batch(id).expect("physics row resolves"),

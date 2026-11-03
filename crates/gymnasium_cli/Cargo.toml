@@ -34,6 +34,7 @@ sha2 = { workspace = true }
 default = ["envs"]
 envs = ["dep:rand", "gymnasium/envs"]
 rapier = ["envs", "gymnasium/rapier"]
+rapier3d = ["rapier", "gymnasium/rapier3d"]
 dataset = ["envs", "dep:serde", "dep:serde_json", "gymnasium/dataset"]
 python = ["dep:rand", "gymnasium/python"]
 arrow = ["dataset", "gymnasium/arrow"]
@@ -55,7 +56,7 @@ combinations = [["dataset", "ratatui"], ["envs", "python"]]
 
 # Keep all offline-buildable CLI features in docs.rs; cubecl-cpu fetches LLVM.
 [package.metadata.docs.rs]
-features = ["envs", "rapier", "dataset", "python", "arrow", "ratatui", "cubecl-wgpu"]
+features = ["envs", "rapier", "rapier3d", "dataset", "python", "arrow", "ratatui", "cubecl-wgpu"]
 
 [lints]
 workspace = true

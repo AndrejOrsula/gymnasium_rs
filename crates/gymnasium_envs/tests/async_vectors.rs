@@ -120,6 +120,7 @@ fn classic_control_and_toy_rows_match_at_1_8_64_lanes() {
         "rs/classic_control/ball_beam",
         "rs/classic_control/furuta_pendulum",
         "rs/classic_control/quadrotor_2d",
+        "rs/control_suite/cartpole_swingup",
         "rs/toy_text/frozen_lake",
         "rs/toy_text/cliff_walking",
         "rs/toy_text/taxi",
@@ -160,6 +161,29 @@ fn all_four_rapier_rows_match_at_1_8_64_lanes() {
             VectorAutoResetMode::Disabled,
         ] {
             for lanes in [1, 8, 64] {
+                compare(id, lanes, mode);
+            }
+        }
+    }
+}
+#[cfg(feature = "rapier")]
+#[test]
+fn locomotion_and_control_suite_rows_match_at_1_and_8_lanes() {
+    for id in [
+        "rs/physics/half_cheetah",
+        "rs/physics/hopper",
+        "rs/physics/walker2d",
+        "rs/control_suite/cheetah_run",
+        "rs/control_suite/walker_walk",
+        "rs/control_suite/walker_run",
+        "rs/control_suite/finger_spin",
+        #[cfg(feature = "rapier3d")]
+        "rs/physics/ant",
+        #[cfg(feature = "rapier3d")]
+        "rs/physics/humanoid",
+    ] {
+        for mode in [VectorAutoResetMode::NextStep, VectorAutoResetMode::SameStep] {
+            for lanes in [1, 8] {
                 compare(id, lanes, mode);
             }
         }

@@ -1,0 +1,4 @@
+$ gymnasium params rs/control_suite/cheetah_run
+run_speed=uniform(5, 15)
+$ gymnasium params rs/control_suite/cheetah_run --all
+run_speed=uniform(5, 15)

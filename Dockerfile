@@ -59,11 +59,11 @@ ARG CARGO_BUILD_JOBS="default"
 ### member; the release_config suite keeps this list equal to the manifests.
 ### Then build this checkout's Python wheel, still as the development user.
 RUN cargo build --release --workspace --all-targets --locked \
-    --features gymnasium/arrow,gymnasium/burn,gymnasium/cubecl-wgpu,gymnasium/dataset,gymnasium/envs,gymnasium/ndarray,gymnasium/numpy,gymnasium/python,gymnasium/rapier,gymnasium/serde \
-    --features gymnasium_cli/arrow,gymnasium_cli/cubecl-wgpu,gymnasium_cli/dataset,gymnasium_cli/envs,gymnasium_cli/python,gymnasium_cli/rapier,gymnasium_cli/ratatui \
+    --features gymnasium/arrow,gymnasium/burn,gymnasium/cubecl-wgpu,gymnasium/dataset,gymnasium/envs,gymnasium/ndarray,gymnasium/numpy,gymnasium/python,gymnasium/rapier,gymnasium/rapier3d,gymnasium/serde \
+    --features gymnasium_cli/arrow,gymnasium_cli/cubecl-wgpu,gymnasium_cli/dataset,gymnasium_cli/envs,gymnasium_cli/python,gymnasium_cli/rapier,gymnasium_cli/rapier3d,gymnasium_cli/ratatui \
     --features gymnasium_core/arrow,gymnasium_core/burn,gymnasium_core/cubecl-wgpu,gymnasium_core/dataset,gymnasium_core/ndarray,gymnasium_core/numpy,gymnasium_core/python,gymnasium_core/serde \
-    --features gymnasium_envs/cubecl-wgpu,gymnasium_envs/dataset,gymnasium_envs/ndarray,gymnasium_envs/rapier \
-    --features gymnasium_py/envs,gymnasium_py/ndarray,gymnasium_py/numpy,gymnasium_py/python,gymnasium_py/rapier \
+    --features gymnasium_envs/cubecl-wgpu,gymnasium_envs/dataset,gymnasium_envs/ndarray,gymnasium_envs/rapier,gymnasium_envs/rapier3d \
+    --features gymnasium_py/envs,gymnasium_py/ndarray,gymnasium_py/numpy,gymnasium_py/python,gymnasium_py/rapier,gymnasium_py/rapier3d \
     --features gymnasium_sys/python \
     --features gymnasium_tui/envs,gymnasium_tui/graphics,gymnasium_tui/runner && \
     python3 -m maturin build --release --locked --out /tmp/gymnasium_rs_wheels

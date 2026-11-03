@@ -9,6 +9,8 @@ pub mod catalog;
 pub mod classic_control;
 #[cfg(feature = "ndarray")]
 mod cleanup;
+#[cfg(feature = "ndarray")]
+pub mod control_suite;
 #[cfg(feature = "rapier")]
 pub mod physics;
 #[cfg(feature = "ndarray")]
@@ -119,6 +121,29 @@ pub use classic_control::{
 pub use classic_control::{
     WgpuResidentAcrobot, WgpuResidentFlappy, WgpuResidentMountainCar,
     WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
+};
+#[cfg(feature = "ndarray")]
+pub use control_suite::{
+    CARTPOLE_SWINGUP_ID, CARTPOLE_SWINGUP_MAX_EPISODE_STEPS, CartpoleSwingupConfig,
+    CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleSwingupState,
+};
+#[cfg(feature = "rapier")]
+pub use control_suite::{
+    CHEETAH_RUN_ID, CheetahRunConfig, CheetahRunEnv, CheetahRunParams, CheetahRunState,
+    FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams, FingerSpinState,
+    WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunConfig, WalkerRunEnv, WalkerRunParams, WalkerState,
+    WalkerWalkConfig, WalkerWalkEnv, WalkerWalkParams,
+};
+#[cfg(feature = "rapier3d")]
+pub use physics::{
+    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HumanoidConfig, HumanoidEnv,
+    HumanoidParams, HumanoidState,
+};
+#[cfg(feature = "rapier")]
+pub use physics::{
+    HALF_CHEETAH_ID, HOPPER_ID, HalfCheetahConfig, HalfCheetahEnv, HalfCheetahParams,
+    HalfCheetahState, HopperConfig, HopperEnv, HopperParams, HopperState, WALKER2D_ID,
+    Walker2dConfig, Walker2dEnv, Walker2dParams, Walker2dState,
 };
 #[cfg(feature = "rapier")]
 pub use physics::{

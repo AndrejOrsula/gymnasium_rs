@@ -1,0 +1,5 @@
+$ gymnasium params rs/control_suite/finger_spin
+spin_velocity=uniform(10, 20)
+$ gymnasium params rs/control_suite/finger_spin --all
+spin_velocity=uniform(10, 20)
+spinner_damping=0.03

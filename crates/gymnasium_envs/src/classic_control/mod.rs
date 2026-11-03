@@ -25,7 +25,7 @@ pub mod flappy_cubecl;
 pub mod flappy_features;
 pub mod flappy_params;
 pub mod furuta_pendulum;
-mod integration;
+pub(crate) mod integration;
 pub(crate) mod lanes;
 pub mod mountain_car;
 pub mod mountain_car_continuous;

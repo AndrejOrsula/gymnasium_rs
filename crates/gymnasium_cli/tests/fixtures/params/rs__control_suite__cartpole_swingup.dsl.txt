@@ -1,0 +1,17 @@
+$ gymnasium params rs/control_suite/cartpole_swingup
+gravity=uniform(5, 15)
+mass_cart=uniform(0.5, 2)
+mass_pole=uniform(0.05, 0.3)
+pole_length=uniform(0.5, 1.5)
+gear=uniform(5, 20)
+slider_damping=uniform(0, 0.01)
+hinge_damping=uniform(0, 0.001)
+$ gymnasium params rs/control_suite/cartpole_swingup --all
+gravity=uniform(5, 15)
+mass_cart=uniform(0.5, 2)
+mass_pole=uniform(0.05, 0.3)
+pole_length=uniform(0.5, 1.5)
+gear=uniform(5, 20)
+slider_damping=uniform(0, 0.01)
+hinge_damping=uniform(0, 0.001)
+dt=0.01

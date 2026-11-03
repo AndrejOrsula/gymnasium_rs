@@ -88,6 +88,35 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "reacher" => crate::physics::reacher::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
         "pusher" => crate::physics::pusher::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier")]
+        "halfcheetah" => crate::physics::HalfCheetahEnv::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier")]
+        "hopper" => crate::physics::HopperEnv::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier")]
+        "walker2d" => crate::physics::Walker2dEnv::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier3d")]
+        "ant" => crate::physics::AntEnv::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier3d")]
+        "humanoid" => crate::physics::HumanoidEnv::scene_from_observation(obs, params),
+        "controlsuitecartpoleswingup" => {
+            crate::control_suite::cartpole::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitecheetahrun" => {
+            crate::control_suite::CheetahRunEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitewalkerwalk" => {
+            crate::control_suite::WalkerWalkEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitewalkerrun" => {
+            crate::control_suite::WalkerRunEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitefingerspin" => {
+            crate::control_suite::FingerSpinEnv::scene_from_observation(obs, params)
+        }
         // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
         // pixels because the frame does not determine the state, and the four-value state row
         // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs, which it draws like every
@@ -195,7 +224,17 @@ pub(super) fn point_mass_state(obs: &[f32]) -> Option<PointMassState> {
 fn normalize_name(env: &str) -> String {
     let tail = env.rsplit('/').next().unwrap_or(env);
     let tail = strip_version_suffix(tail);
-    tail.chars()
+    // Control Suite rows keep their family in the key: `rs/control_suite/cartpole_swingup` and
+    // `rs/classic_control/cart_pole_swing_up` share a tail, and the Python-folded name
+    // (`ControlSuiteCartpoleSwingup-v0`) already carries the family.
+    let family = if env.contains("control_suite/") {
+        "controlsuite"
+    } else {
+        ""
+    };
+    family
+        .chars()
+        .chain(tail.chars())
         .filter(char::is_ascii_alphanumeric)
         .flat_map(char::to_lowercase)
         .collect()
@@ -471,6 +510,66 @@ mod tests {
                 "{id} params"
             );
         }
+    }
+
+    #[test]
+    fn control_suite_rows_keep_their_family_in_the_routing_key() {
+        let cartpole = [0.0, -1.0, 0.0, 0.0, 0.0];
+        let suite = crate::control_suite::cartpole::scene_from_observation(&cartpole, None);
+        assert!(suite.is_some());
+        assert_eq!(
+            scene_from_obs("rs/control_suite/cartpole_swingup", &cartpole),
+            suite
+        );
+        assert_eq!(
+            scene_from_obs("rs/ControlSuiteCartpoleSwingup-v0", &cartpole),
+            suite
+        );
+        // The classic swing-up shares the tail but draws its own five-value layout.
+        let classic = [0.0, 0.0, -1.0, 0.0, 0.0];
+        assert_eq!(
+            scene_from_obs("rs/classic_control/cart_pole_swing_up", &classic),
+            super::super::cart_pole_swing_up::scene_from_observation(&classic, None)
+        );
+        assert_ne!(
+            scene_from_obs("rs/classic_control/cart_pole_swing_up", &classic),
+            scene_from_obs("rs/control_suite/cartpole_swingup", &classic)
+        );
+    }
+
+    #[cfg(feature = "rapier")]
+    #[test]
+    fn scene_routes_the_locomotion_rows() {
+        use crate::physics::{HalfCheetahEnv, HopperEnv, Walker2dEnv};
+
+        let cheetah = [0.0_f32; 17];
+        assert_eq!(
+            scene_from_obs("rs/physics/half_cheetah", &cheetah),
+            HalfCheetahEnv::scene_from_observation(&cheetah, None)
+        );
+        assert!(scene_from_obs("HalfCheetah-v4", &cheetah).is_some());
+        let mut hopper = [0.0_f32; 11];
+        hopper[0] = 1.25;
+        assert_eq!(
+            scene_from_obs("rs/physics/hopper", &hopper),
+            HopperEnv::scene_from_observation(&hopper, None)
+        );
+        assert!(scene_from_obs("rs/physics/walker2d", &[0.0; 17]).is_some());
+        assert_eq!(
+            scene_from_obs("rs/physics/walker2d", &[0.0; 17]),
+            Walker2dEnv::scene_from_observation(&[0.0; 17], None)
+        );
+        assert!(scene_from_obs("rs/control_suite/cheetah_run", &cheetah).is_some());
+        let mut walker = [0.0_f32; 24];
+        for body in 0..7 {
+            walker[2 * body] = 1.0;
+        }
+        walker[14] = 1.25;
+        assert!(scene_from_obs("rs/control_suite/walker_walk", &walker).is_some());
+        assert!(scene_from_obs("rs/control_suite/walker_run", &walker).is_some());
+        let finger = [0.0, 0.0, 0.0, 0.13, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(scene_from_obs("rs/control_suite/finger_spin", &finger).is_some());
+        assert!(scene_from_obs("rs/control_suite/finger_spin", &finger[..8]).is_none());
     }
 
     #[test]

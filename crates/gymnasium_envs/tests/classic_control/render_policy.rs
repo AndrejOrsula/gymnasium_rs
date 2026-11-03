@@ -216,6 +216,16 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             "rs/classic_control/double_cart_pole" => (1180, 400),
             // The default 4 m x 3 m arena at a fixed 450-pixel height.
             "rs/classic_control/quadrotor_2d" => (600, 450),
+            "rs/physics/half_cheetah"
+            | "rs/physics/hopper"
+            | "rs/physics/walker2d"
+            | "rs/physics/ant"
+            | "rs/physics/humanoid" => (480, 480),
+            "rs/control_suite/cartpole_swingup"
+            | "rs/control_suite/cheetah_run"
+            | "rs/control_suite/walker_walk"
+            | "rs/control_suite/walker_run"
+            | "rs/control_suite/finger_spin" => (320, 240),
             PENDULUM_ID
             | ACROBOT_ID
             | "rs/classic_control/furuta_pendulum"
@@ -502,6 +512,16 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/classic_control/ball_beam" => "BallBeam r=",
             "rs/classic_control/furuta_pendulum" => "FurutaPendulum theta=",
             "rs/classic_control/quadrotor_2d" => "Quadrotor2D x=",
+            "rs/control_suite/cartpole_swingup" => "CartpoleSwingup x=",
+            "rs/physics/half_cheetah" => "HalfCheetah x=",
+            "rs/physics/hopper" => "Hopper x=",
+            "rs/physics/walker2d" => "Walker2d x=",
+            "rs/physics/ant" => "Ant x=",
+            "rs/physics/humanoid" => "Humanoid x=",
+            "rs/control_suite/cheetah_run" => "CheetahRun x=",
+            "rs/control_suite/walker_walk" => "WalkerWalk x=",
+            "rs/control_suite/walker_run" => "WalkerRun x=",
+            "rs/control_suite/finger_spin" => "FingerSpin proximal=",
             "rs/physics/lander" => "Lander x=",
             "rs/physics/lander_continuous" => "LanderContinuous x=",
             "rs/physics/reacher" => "Reacher shoulder=",

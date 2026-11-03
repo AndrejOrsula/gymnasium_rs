@@ -21,7 +21,7 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 17] = [
+const EXPECTED_CATALOG_IDS: [&str; 18] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
@@ -34,6 +34,7 @@ const EXPECTED_CATALOG_IDS: [&str; 17] = [
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
+    "rs/control_suite/cartpole_swingup",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -41,17 +42,27 @@ const EXPECTED_CATALOG_IDS: [&str; 17] = [
     "rs/toy_text/taxi",
 ];
 
+#[cfg(feature = "rapier3d")]
+const EXPECTED_RAPIER3D_CATALOG_IDS: [&str; 2] = ["rs/physics/ant", "rs/physics/humanoid"];
+
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_CATALOG_IDS: [&str; 4] = [
+const EXPECTED_RAPIER_CATALOG_IDS: [&str; 11] = [
+    "rs/control_suite/cheetah_run",
+    "rs/control_suite/finger_spin",
+    "rs/control_suite/walker_run",
+    "rs/control_suite/walker_walk",
+    "rs/physics/half_cheetah",
+    "rs/physics/hopper",
     "rs/physics/lander",
     "rs/physics/lander_continuous",
     "rs/physics/pusher",
     "rs/physics/reacher",
+    "rs/physics/walker2d",
 ];
 
 // Catalog rows with a lane-batch implementation. Rapier owns a solver world per
 // environment and supports scalar/vector construction only.
-const EXPECTED_BATCH_IDS: [&str; 17] = [
+const EXPECTED_BATCH_IDS: [&str; 18] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
@@ -64,6 +75,7 @@ const EXPECTED_BATCH_IDS: [&str; 17] = [
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
+    "rs/control_suite/cartpole_swingup",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -556,6 +568,8 @@ fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
     let mut expected_ids = EXPECTED_CATALOG_IDS.to_vec();
     #[cfg(feature = "rapier")]
     expected_ids.extend(EXPECTED_RAPIER_CATALOG_IDS);
+    #[cfg(feature = "rapier3d")]
+    expected_ids.extend(EXPECTED_RAPIER3D_CATALOG_IDS);
     expected_ids.sort_unstable();
     assert_eq!(actual_ids, expected_ids);
     assert_eq!(descriptors.len(), expected_ids.len());
@@ -1293,10 +1307,14 @@ fn catalog_batch_factories_match_the_pinned_host_batch_roster() {
             );
         }
     }
-    assert_eq!(
-        catalog.ids().len(),
-        EXPECTED_BATCH_IDS.len() + cfg!(feature = "rapier") as usize * 4
-    );
+    // Every Rapier row owns a solver world per environment and has no host batch.
+    #[cfg(feature = "rapier")]
+    let unbatched = EXPECTED_RAPIER_CATALOG_IDS.len();
+    #[cfg(feature = "rapier3d")]
+    let unbatched = unbatched + EXPECTED_RAPIER3D_CATALOG_IDS.len();
+    #[cfg(not(feature = "rapier"))]
+    let unbatched = 0;
+    assert_eq!(catalog.ids().len(), EXPECTED_BATCH_IDS.len() + unbatched);
 }
 
 /// Discovery must name every environment this crate ships, and must stay honest about which ones
@@ -1393,7 +1411,20 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 17] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 18] = [
+    (
+        "rs/control_suite/cartpole_swingup",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass_cart", "f64", "dynamic"),
+            ("mass_pole", "f64", "dynamic"),
+            ("pole_length", "f64", "dynamic"),
+            ("gear", "f64", "dynamic"),
+            ("slider_damping", "f64", "dynamic"),
+            ("hinge_damping", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+        ],
+    ),
     (
         "rs/classic_control/acrobot",
         &[
@@ -1618,7 +1649,66 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 17] = [
 ];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 4] = [
+const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 11] = [
+    (
+        "rs/physics/half_cheetah",
+        &[
+            ("forward_reward_weight", "f64", "dynamic"),
+            ("ctrl_cost_weight", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/physics/hopper",
+        &[
+            ("forward_reward_weight", "f64", "dynamic"),
+            ("ctrl_cost_weight", "f64", "dynamic"),
+            ("healthy_reward", "f64", "dynamic"),
+            ("terminate_when_unhealthy", "bool", "dynamic"),
+            ("healthy_state_bound", "f64", "dynamic"),
+            ("healthy_z_min", "f64", "dynamic"),
+            ("healthy_angle_bound", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/physics/walker2d",
+        &[
+            ("forward_reward_weight", "f64", "dynamic"),
+            ("ctrl_cost_weight", "f64", "dynamic"),
+            ("healthy_reward", "f64", "dynamic"),
+            ("terminate_when_unhealthy", "bool", "dynamic"),
+            ("healthy_z_min", "f64", "dynamic"),
+            ("healthy_z_max", "f64", "dynamic"),
+            ("healthy_angle_bound", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/cheetah_run",
+        &[("run_speed", "f64", "dynamic")],
+    ),
+    (
+        "rs/control_suite/walker_walk",
+        &[
+            ("move_speed", "f64", "dynamic"),
+            ("stand_height", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/walker_run",
+        &[
+            ("move_speed", "f64", "dynamic"),
+            ("stand_height", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/finger_spin",
+        &[
+            ("spin_velocity", "f64", "dynamic"),
+            ("spinner_damping", "f64", "static"),
+        ],
+    ),
     (
         "rs/physics/lander",
         &[
@@ -1657,6 +1747,34 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 4] = [
     ),
 ];
 
+#[cfg(feature = "rapier3d")]
+const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [(&str, &[PinnedField]); 2] = [
+    (
+        "rs/physics/ant",
+        &[
+            ("forward_reward_weight", "f64", "dynamic"),
+            ("ctrl_cost_weight", "f64", "dynamic"),
+            ("healthy_reward", "f64", "dynamic"),
+            ("terminate_when_unhealthy", "bool", "dynamic"),
+            ("healthy_z_min", "f64", "dynamic"),
+            ("healthy_z_max", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/physics/humanoid",
+        &[
+            ("forward_reward_weight", "f64", "dynamic"),
+            ("ctrl_cost_weight", "f64", "dynamic"),
+            ("healthy_reward", "f64", "dynamic"),
+            ("terminate_when_unhealthy", "bool", "dynamic"),
+            ("healthy_z_min", "f64", "dynamic"),
+            ("healthy_z_max", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
+];
+
 #[test]
 fn every_catalog_row_publishes_its_pinned_parameter_schema() {
     let catalog = NativeEnvCatalog::new().expect("native catalog");
@@ -1665,6 +1783,11 @@ fn every_catalog_row_publishes_its_pinned_parameter_schema() {
     let expected_schemas = expected_schemas
         .into_iter()
         .chain(EXPECTED_RAPIER_PARAM_SCHEMAS)
+        .collect::<Vec<_>>();
+    #[cfg(feature = "rapier3d")]
+    let expected_schemas = expected_schemas
+        .into_iter()
+        .chain(EXPECTED_RAPIER3D_PARAM_SCHEMAS)
         .collect::<Vec<_>>();
     for &(id, expected) in &expected_schemas {
         let descriptor = catalog

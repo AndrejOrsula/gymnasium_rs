@@ -36,6 +36,7 @@ ndarray = ["python", "gymnasium/ndarray"]
 # explicitly in the workspace pyproject; it is not implied by Cargo `numpy`.
 envs = ["python", "ndarray", "gymnasium/envs"]
 rapier = ["envs", "gymnasium/rapier"]
+rapier3d = ["rapier", "gymnasium/rapier3d"]
 
 [lib]
 name = "gymnasium_rs"
@@ -49,7 +50,7 @@ doc = false
 combinations = [["envs", "numpy"]]
 
 [package.metadata.docs.rs]
-features = ["python", "numpy", "ndarray", "envs", "rapier"]
+features = ["python", "numpy", "ndarray", "envs", "rapier", "rapier3d"]
 
 [lints]
 workspace = true

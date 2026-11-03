@@ -19,6 +19,7 @@ gymnasium_core = { workspace = true, default-features = false }
 libm = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
 rapier2d-f64 = { workspace = true, optional = true }
+rapier3d-f64 = { workspace = true, optional = true }
 rand = { workspace = true }
 tracing = { workspace = true }
 
@@ -33,6 +34,8 @@ wasm-bindgen-test = "=0.3.79"
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
 rapier = ["dep:rapier2d-f64", "dep:libm", "ndarray"]
+# The 3D Rapier rows (Ant, Humanoid); implies the 2D physics rows and their shared layer.
+rapier3d = ["dep:rapier3d-f64", "rapier"]
 dataset = ["gymnasium_core/dataset", "ndarray"]
 # CubeCL CPU: the resident kernels JIT-compiled through LLVM for host threads, beside the
 # CartPole host-state physics. Native targets only; `tracel-llvm` fetches its LLVM bundle at build
@@ -75,7 +78,7 @@ required-features = ["ndarray"]
 # docs.rs builds without network access, and `cubecl-cpu` fetches its LLVM bundle at build
 # time, so every other feature is listed instead of `all-features`.
 [package.metadata.docs.rs]
-features = ["ndarray", "rapier", "dataset", "cubecl-wgpu"]
+features = ["ndarray", "rapier", "rapier3d", "dataset", "cubecl-wgpu"]
 
 [lints]
 workspace = true

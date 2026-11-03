@@ -7,6 +7,7 @@
 // the public step (`lqr`).
 //
 // Seam map:
+// - `cartpole_swingup`  — energy, the Control Suite reward from observations, LQR hold
 // - `contracts`         — strict env checker, parameter contract and reset-stream stability
 // - `lqr`               — finite-difference linearization and a discrete LQR designer (no tests)
 // - `double_cart_pole`  — energy and momentum, mirror symmetry, LQR balance
@@ -15,6 +16,7 @@
 // - `quadrotor_2d`      — closed-form free fall and hover, LQR flight to the target
 
 mod ball_beam;
+mod cartpole_swingup;
 mod contracts;
 mod double_cart_pole;
 mod furuta_pendulum;

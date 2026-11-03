@@ -36,12 +36,25 @@ _DEFAULT_NATIVE_IDS = {
     "rs/classic_control/ball_beam",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/quadrotor_2d",
+    "rs/control_suite/cartpole_swingup",
 }
 _RAPIER_NATIVE_IDS = {
     "rs/physics/lander",
     "rs/physics/lander_continuous",
     "rs/physics/reacher",
     "rs/physics/pusher",
+    "rs/physics/half_cheetah",
+    "rs/physics/hopper",
+    "rs/physics/walker2d",
+    "rs/control_suite/cheetah_run",
+    "rs/control_suite/walker_walk",
+    "rs/control_suite/walker_run",
+    "rs/control_suite/finger_spin",
+}
+# Present only when the wheel is built with the `rapier3d` feature (which implies `rapier`).
+_RAPIER3D_NATIVE_IDS = {
+    "rs/physics/ant",
+    "rs/physics/humanoid",
 }
 _EXPECTED_PUBLIC_IDS = {
     "rs/ClassicControlCartPole-v0",
@@ -61,12 +74,24 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/ClassicControlBallBeam-v0",
     "rs/ClassicControlFurutaPendulum-v0",
     "rs/ClassicControlQuadrotor2d-v0",
+    "rs/ControlSuiteCartpoleSwingup-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/PhysicsLander-v0",
     "rs/PhysicsLanderContinuous-v0",
     "rs/PhysicsReacher-v0",
     "rs/PhysicsPusher-v0",
+    "rs/PhysicsHalfCheetah-v0",
+    "rs/PhysicsHopper-v0",
+    "rs/PhysicsWalker2d-v0",
+    "rs/ControlSuiteCheetahRun-v0",
+    "rs/ControlSuiteWalkerWalk-v0",
+    "rs/ControlSuiteWalkerRun-v0",
+    "rs/ControlSuiteFingerSpin-v0",
+}
+_EXPECTED_RAPIER3D_PUBLIC_IDS = {
+    "rs/PhysicsAnt-v0",
+    "rs/PhysicsHumanoid-v0",
 }
 
 
@@ -114,15 +139,19 @@ def test_real_native_catalog_registers_all_ids_idempotently() -> None:
 
     native_ids = gymnasium_rs.available_env_ids()
     native_set = set(native_ids)
-    assert native_set == _DEFAULT_NATIVE_IDS or native_set == (
-        _DEFAULT_NATIVE_IDS | _RAPIER_NATIVE_IDS
+    assert native_set in (
+        _DEFAULT_NATIVE_IDS,
+        _DEFAULT_NATIVE_IDS | _RAPIER_NATIVE_IDS,
+        _DEFAULT_NATIVE_IDS | _RAPIER_NATIVE_IDS | _RAPIER3D_NATIVE_IDS,
     )
     assert len(native_ids) == len(native_set), "native catalog IDs must be unique"
     public_ids = [
         gymnasium_rs._native_id_to_public_id(native_id) for native_id in native_ids
     ]
-    expected_public_ids = _EXPECTED_PUBLIC_IDS | (
-        _EXPECTED_RAPIER_PUBLIC_IDS if native_set & _RAPIER_NATIVE_IDS else set()
+    expected_public_ids = (
+        _EXPECTED_PUBLIC_IDS
+        | (_EXPECTED_RAPIER_PUBLIC_IDS if native_set & _RAPIER_NATIVE_IDS else set())
+        | (_EXPECTED_RAPIER3D_PUBLIC_IDS if native_set & _RAPIER3D_NATIVE_IDS else set())
     )
     assert len(public_ids) == len(set(public_ids)), "folded public IDs must be unique"
     assert set(public_ids) == expected_public_ids

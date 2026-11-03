@@ -1,0 +1,17 @@
+$ gymnasium params rs/physics/hopper
+forward_reward_weight=uniform(0.5, 2)
+ctrl_cost_weight=uniform(0, 0.01)
+healthy_reward=uniform(0.5, 2)
+healthy_state_bound=uniform(50, 200)
+healthy_z_min=uniform(0.6, 0.8)
+healthy_angle_bound=uniform(0.1, 0.4)
+reset_noise_scale=uniform(0, 0.01)
+$ gymnasium params rs/physics/hopper --all
+forward_reward_weight=uniform(0.5, 2)
+ctrl_cost_weight=uniform(0, 0.01)
+healthy_reward=uniform(0.5, 2)
+terminate_when_unhealthy=bool
+healthy_state_bound=uniform(50, 200)
+healthy_z_min=uniform(0.6, 0.8)
+healthy_angle_bound=uniform(0.1, 0.4)
+reset_noise_scale=uniform(0, 0.01)

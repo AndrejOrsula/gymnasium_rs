@@ -9,6 +9,27 @@ import pytest
 import gymnasium_rs
 
 
+# Step-info keys of the locomotion and Control Suite rows; every value is a float.
+_HEALTHY_LOCOMOTION_INFO_KEYS = {
+    "x_position",
+    "x_velocity",
+    "reward_forward",
+    "reward_ctrl",
+    "reward_survive",
+}
+_LOCOMOTION_INFO_KEYS = {
+    "rs/physics/half_cheetah": {"x_position", "x_velocity", "reward_run", "reward_ctrl"},
+    "rs/physics/hopper": _HEALTHY_LOCOMOTION_INFO_KEYS,
+    "rs/physics/walker2d": _HEALTHY_LOCOMOTION_INFO_KEYS,
+    "rs/physics/ant": _HEALTHY_LOCOMOTION_INFO_KEYS | {"y_position"},
+    "rs/physics/humanoid": _HEALTHY_LOCOMOTION_INFO_KEYS | {"y_position"},
+    "rs/control_suite/cheetah_run": {"speed"},
+    "rs/control_suite/walker_walk": {"height", "speed"},
+    "rs/control_suite/walker_run": {"height", "speed"},
+    "rs/control_suite/finger_spin": {"hinge_velocity"},
+}
+
+
 def test_import_exports_python_wrapper():
     assert hasattr(gymnasium_rs, "NativeEnv")
     assert hasattr(gymnasium_rs, "NativeVectorEnv")
@@ -415,6 +436,9 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
                 assert set(info) == {"is_success"}
                 assert isinstance(info["is_success"], bool)
                 assert terminated is info["is_success"]
+            elif env_id in _LOCOMOTION_INFO_KEYS:
+                assert set(info) == _LOCOMOTION_INFO_KEYS[env_id]
+                assert all(isinstance(value, float) for value in info.values())
             else:
                 assert info == {}
         finally:
@@ -533,6 +557,13 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
                 assert infos["_is_success"].dtype == np.bool_
                 assert np.all(infos["_is_success"])
                 np.testing.assert_array_equal(infos["is_success"], terminations)
+            elif env_id in _LOCOMOTION_INFO_KEYS:
+                keys = _LOCOMOTION_INFO_KEYS[env_id]
+                assert set(infos) == keys | {f"_{key}" for key in keys}
+                for key in keys:
+                    assert infos[key].shape == (envs.num_envs,)
+                    assert infos[f"_{key}"].dtype == np.bool_
+                    assert np.all(infos[f"_{key}"])
             else:
                 assert infos == {}
         finally:

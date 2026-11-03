@@ -29,6 +29,7 @@ burn = ["gymnasium_core/burn"]
 dataset = ["gymnasium_core/dataset", "gymnasium_envs?/dataset"]
 envs = ["dep:gymnasium_envs", "gymnasium_envs/ndarray"]
 rapier = ["envs", "gymnasium_envs/rapier"]
+rapier3d = ["rapier", "gymnasium_envs/rapier3d"]
 # On-device (GPU-resident) env kernels via wgpu — opt-in; forwards to gymnasium_envs so facade
 # consumers reach the resident environments (e.g. `gymnasium::envs::WgpuResidentCartPole`).
 cubecl-wgpu = ["envs", "gymnasium_core/cubecl-wgpu", "gymnasium_envs/cubecl-wgpu"]
@@ -56,7 +57,7 @@ required-features = ["envs"]
 # docs.rs builds without network access, and `cubecl-cpu` fetches its LLVM bundle at build
 # time, so every other feature is listed instead of `all-features`.
 [package.metadata.docs.rs]
-features = ["ndarray", "python", "numpy", "arrow", "burn", "dataset", "envs", "rapier", "cubecl-wgpu", "serde"]
+features = ["ndarray", "python", "numpy", "arrow", "burn", "dataset", "envs", "rapier", "rapier3d", "cubecl-wgpu", "serde"]
 
 # Feature-matrix combinations (.github/scripts/check_feature_matrix.py): native recording
 # with and without Arrow, and native plus Python-hosted environments.

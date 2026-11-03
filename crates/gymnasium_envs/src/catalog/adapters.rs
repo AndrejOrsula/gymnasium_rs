@@ -40,9 +40,23 @@ use crate::classic_control::{
     FURUTA_PENDULUM_ID, FurutaPendulumEnv, FurutaPendulumParams, QUADROTOR_2D_ID, Quadrotor2DEnv,
     Quadrotor2DParams,
 };
+use crate::control_suite::{CARTPOLE_SWINGUP_ID, CartpoleSwingupEnv, CartpoleSwingupParams};
+#[cfg(feature = "rapier")]
+use crate::control_suite::{
+    CHEETAH_RUN_ID, CheetahRunEnv, CheetahRunParams, FINGER_SPIN_ID, FingerSpinEnv,
+    FingerSpinParams, WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunEnv, WalkerRunParams, WalkerWalkEnv,
+    WalkerWalkParams,
+};
 #[cfg(feature = "rapier")]
 use crate::physics::lander::{
     register as register_lander, register_continuous as register_lander_continuous,
+};
+#[cfg(feature = "rapier3d")]
+use crate::physics::{ANT_ID, AntEnv, AntParams, HUMANOID_ID, HumanoidEnv, HumanoidParams};
+#[cfg(feature = "rapier")]
+use crate::physics::{
+    HALF_CHEETAH_ID, HOPPER_ID, HalfCheetahEnv, HalfCheetahParams, HopperEnv, HopperParams,
+    WALKER2D_ID, Walker2dEnv, Walker2dParams,
 };
 #[cfg(feature = "rapier")]
 use crate::physics::{
@@ -691,6 +705,207 @@ impl CatalogRow for Quadrotor2DEnv {
     const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
+const UNBOUNDED: (f32, f32) = (f32::NEG_INFINITY, f32::INFINITY);
+#[cfg(feature = "rapier")]
+const CLIPPED_VELOCITY: (f32, f32) = (-10.0, 10.0);
+
+impl CatalogRow for CartpoleSwingupEnv {
+    const ID: &'static str = CARTPOLE_SWINGUP_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::control_suite::cartpole::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[5],
+        &[UNBOUNDED, (-1.0, 1.0), (-1.0, 1.0), UNBOUNDED, UNBOUNDED],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(100);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = CartpoleSwingupParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for HalfCheetahEnv {
+    const ID: &'static str = HALF_CHEETAH_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        uniform_box(&[17], f32::NEG_INFINITY, f32::INFINITY);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(20);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = HalfCheetahParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for HopperEnv {
+    const ID: &'static str = HOPPER_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[3], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[11],
+        &[
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(125);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = HopperParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for Walker2dEnv {
+    const ID: &'static str = WALKER2D_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[17],
+        &[
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+            CLIPPED_VELOCITY,
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(125);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = Walker2dParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for CheetahRunEnv {
+    const ID: &'static str = CHEETAH_RUN_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        uniform_box(&[17], f32::NEG_INFINITY, f32::INFINITY);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(100);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = CheetahRunParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+const WALKER_SUITE_OBSERVATION: NativeSpaceSchema = per_element_box(
+    &[24],
+    &[
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+    ],
+);
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for WalkerWalkEnv {
+    const ID: &'static str = WALKER_WALK_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = WALKER_SUITE_OBSERVATION;
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(40);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = WalkerWalkParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for WalkerRunEnv {
+    const ID: &'static str = WALKER_RUN_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = WALKER_SUITE_OBSERVATION;
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(40);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = WalkerRunParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for FingerSpinEnv {
+    const ID: &'static str = FINGER_SPIN_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[2], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[9],
+        &[
+            UNBOUNDED,
+            UNBOUNDED,
+            (-0.14, 0.14),
+            (-0.14, 0.14),
+            UNBOUNDED,
+            UNBOUNDED,
+            UNBOUNDED,
+            (0.0, f32::INFINITY),
+            (0.0, f32::INFINITY),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = FingerSpinParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier3d")]
+impl CatalogRow for AntEnv {
+    const ID: &'static str = ANT_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[8], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        uniform_box(&[27], f32::NEG_INFINITY, f32::INFINITY);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(20);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = AntParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier3d")]
+impl CatalogRow for HumanoidEnv {
+    const ID: &'static str = HUMANOID_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[17], -0.4, 0.4);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        uniform_box(&[45], f32::NEG_INFINITY, f32::INFINITY);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(67);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = HumanoidParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
 #[cfg(feature = "rapier")]
 impl CatalogRow for LanderEnv {
     const ID: &'static str = LANDER_ID;
@@ -801,6 +1016,7 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<BallBeamEnv>(),
     host_row::<FurutaPendulumEnv>(),
     host_row::<Quadrotor2DEnv>(),
+    host_row::<CartpoleSwingupEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<LanderEnv>(),
     #[cfg(feature = "rapier")]
@@ -809,6 +1025,24 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<ReacherEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<PusherEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<HalfCheetahEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<HopperEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<Walker2dEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<CheetahRunEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<WalkerWalkEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<WalkerRunEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<FingerSpinEnv>(),
+    #[cfg(feature = "rapier3d")]
+    host_row::<AntEnv>(),
+    #[cfg(feature = "rapier3d")]
+    host_row::<HumanoidEnv>(),
 ];
 
 /// Apply a construction-time parameter override map to a classic-control config.

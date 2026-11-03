@@ -40,8 +40,8 @@ const BLESS_PARAMS_FIXTURES: &str = "GYMNASIUM_BLESS_PARAMS_FIXTURES";
 ///
 /// Each fixture `tests/fixtures/params/<id with '/' as "__">.dsl.txt` is a transcript: a
 /// `$ gymnasium params <id>[ --all]` header line followed by that command's exact stdout bytes.
-/// Without the `rapier` feature the catalog lacks the physics rows, so a fixture without a
-/// catalog row can only be judged stale by a `rapier` build.
+/// Without the `rapier` and `rapier3d` features the catalog lacks the physics rows, so a fixture
+/// without a catalog row can only be judged stale by a `rapier3d` build.
 #[test]
 #[cfg(feature = "envs")]
 fn params_text_output_matches_its_byte_golden_for_every_native_row() {
@@ -100,7 +100,7 @@ fn params_text_output_matches_its_byte_golden_for_every_native_row() {
         missing.is_empty(),
         "missing params text fixtures: {missing:?}"
     );
-    #[cfg(feature = "rapier")]
+    #[cfg(feature = "rapier3d")]
     {
         let stale: Vec<&String> = present.difference(&expected).collect();
         assert!(

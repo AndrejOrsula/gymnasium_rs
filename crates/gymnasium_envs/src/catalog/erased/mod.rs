@@ -40,6 +40,13 @@ use crate::classic_control::{
 use crate::classic_control::{
     BallBeamEnv, CartPoleSwingUpEnv, DoubleCartPoleEnv, FurutaPendulumEnv, Quadrotor2DEnv,
 };
+use crate::control_suite::CartpoleSwingupEnv;
+#[cfg(feature = "rapier")]
+use crate::control_suite::{CheetahRunEnv, FingerSpinEnv, WalkerRunEnv, WalkerWalkEnv};
+#[cfg(feature = "rapier3d")]
+use crate::physics::{AntEnv, HumanoidEnv};
+#[cfg(feature = "rapier")]
+use crate::physics::{HalfCheetahEnv, HopperEnv, Walker2dEnv};
 #[cfg(feature = "rapier")]
 use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
 use crate::toy_text::{BlackjackEnv, CliffWalkingEnv, FrozenLakeEnv, GridWorldEnv, TaxiEnv};
@@ -381,6 +388,7 @@ native_roster! {
         BallBeam => BallBeamEnv,
         FurutaPendulum => FurutaPendulumEnv,
         Quadrotor2D => Quadrotor2DEnv,
+        CartpoleSwingup => CartpoleSwingupEnv,
     ],
     boxed_continuous: [
         #[cfg(feature = "rapier")]
@@ -389,6 +397,24 @@ native_roster! {
         Reacher => ReacherEnv,
         #[cfg(feature = "rapier")]
         Pusher => PusherEnv,
+        #[cfg(feature = "rapier")]
+        HalfCheetah => HalfCheetahEnv,
+        #[cfg(feature = "rapier")]
+        Hopper => HopperEnv,
+        #[cfg(feature = "rapier")]
+        Walker2d => Walker2dEnv,
+        #[cfg(feature = "rapier")]
+        CheetahRun => CheetahRunEnv,
+        #[cfg(feature = "rapier")]
+        WalkerWalk => WalkerWalkEnv,
+        #[cfg(feature = "rapier")]
+        WalkerRun => WalkerRunEnv,
+        #[cfg(feature = "rapier")]
+        FingerSpin => FingerSpinEnv,
+        #[cfg(feature = "rapier3d")]
+        Ant => AntEnv,
+        #[cfg(feature = "rapier3d")]
+        Humanoid => HumanoidEnv,
     ],
 }
 

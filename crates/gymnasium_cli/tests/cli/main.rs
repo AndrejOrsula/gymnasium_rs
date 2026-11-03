@@ -258,6 +258,7 @@ fn enabled_cli_features() -> Vec<String> {
         ("envs", cfg!(feature = "envs")),
         ("python", cfg!(feature = "python")),
         ("rapier", cfg!(feature = "rapier")),
+        ("rapier3d", cfg!(feature = "rapier3d")),
         ("ratatui", cfg!(feature = "ratatui")),
     ]
     .into_iter()

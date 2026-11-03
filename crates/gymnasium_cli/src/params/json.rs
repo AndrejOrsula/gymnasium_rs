@@ -179,6 +179,7 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::BALL_BEAM_ID => owner::<envs::BallBeamParams>(),
         envs::FURUTA_PENDULUM_ID => owner::<envs::FurutaPendulumParams>(),
         envs::QUADROTOR_2D_ID => owner::<envs::Quadrotor2DParams>(),
+        envs::CARTPOLE_SWINGUP_ID => owner::<envs::CartpoleSwingupParams>(),
         envs::FLAPPY_ID => owner::<FlappyParams>(),
         envs::MOUNTAIN_CAR_ID => owner::<MountainCarParams>(),
         envs::MOUNTAIN_CAR_CONTINUOUS_ID => owner::<MountainCarContinuousParams>(),
@@ -195,6 +196,24 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::PUSHER_ID => owner::<envs::PusherParams>(),
         #[cfg(feature = "rapier")]
         envs::REACHER_ID => owner::<envs::ReacherParams>(),
+        #[cfg(feature = "rapier")]
+        envs::HALF_CHEETAH_ID => owner::<envs::HalfCheetahParams>(),
+        #[cfg(feature = "rapier")]
+        envs::HOPPER_ID => owner::<envs::HopperParams>(),
+        #[cfg(feature = "rapier")]
+        envs::WALKER2D_ID => owner::<envs::Walker2dParams>(),
+        #[cfg(feature = "rapier")]
+        envs::CHEETAH_RUN_ID => owner::<envs::CheetahRunParams>(),
+        #[cfg(feature = "rapier")]
+        envs::WALKER_WALK_ID => owner::<envs::WalkerWalkParams>(),
+        #[cfg(feature = "rapier")]
+        envs::WALKER_RUN_ID => owner::<envs::WalkerRunParams>(),
+        #[cfg(feature = "rapier")]
+        envs::FINGER_SPIN_ID => owner::<envs::FingerSpinParams>(),
+        #[cfg(feature = "rapier3d")]
+        envs::ANT_ID => owner::<envs::AntParams>(),
+        #[cfg(feature = "rapier3d")]
+        envs::HUMANOID_ID => owner::<envs::HumanoidParams>(),
         _ => return None,
     })
 }
@@ -225,8 +244,8 @@ mod tests {
     /// Every native row's document is regenerated from its live schemas and compared byte for
     /// byte with `tests/fixtures/params/<id with '/' as "__">.json`.
     ///
-    /// Without the `rapier` feature the catalog lacks the physics rows, so a fixture without a
-    /// catalog row can only be judged stale by a `rapier` build.
+    /// Without the `rapier` and `rapier3d` features the catalog lacks the physics rows, so a
+    /// fixture without a catalog row can only be judged stale by a `rapier3d` build.
     #[test]
     fn every_native_row_matches_its_params_json_fixture() {
         let directory = fixture_directory();
@@ -274,7 +293,7 @@ mod tests {
             missing.is_empty(),
             "missing params JSON fixtures: {missing:?}"
         );
-        #[cfg(feature = "rapier")]
+        #[cfg(feature = "rapier3d")]
         {
             let stale: Vec<&String> = present.difference(&expected).collect();
             assert!(

@@ -59,6 +59,15 @@ pub(crate) fn draw_between(rng: &mut StdRng, low: f64, high: f64) -> f64 {
     }
 }
 
+/// One standard normal draw by Box-Muller from two uniform draws.
+pub(crate) fn standard_normal(rng: &mut StdRng) -> f64 {
+    use rand::RngExt;
+
+    let u1: f64 = rng.random_range(f64::MIN_POSITIVE..1.0);
+    let u2: f64 = rng.random::<f64>();
+    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+}
+
 /// Extract an `N`-element continuous action in logical order. Validates shape, contiguity and
 /// finiteness, NOT bounds: like the other continuous rows, out-of-bounds values are clipped by
 /// the step.

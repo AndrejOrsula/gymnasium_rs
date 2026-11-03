@@ -41,6 +41,33 @@ fn rapier_envs_are_listed_discoverable_and_runnable() {
     smoke_new_envs(&ids);
 }
 
+#[test]
+#[cfg(feature = "envs")]
+fn control_suite_cartpole_is_listed_discoverable_and_runnable() {
+    smoke_new_envs(&["rs/control_suite/cartpole_swingup"]);
+}
+
+#[test]
+#[cfg(feature = "rapier")]
+fn locomotion_and_control_suite_rows_are_listed_discoverable_and_runnable() {
+    let ids = [
+        "rs/physics/half_cheetah",
+        "rs/physics/hopper",
+        "rs/physics/walker2d",
+        "rs/control_suite/cheetah_run",
+        "rs/control_suite/walker_walk",
+        "rs/control_suite/walker_run",
+        "rs/control_suite/finger_spin",
+    ];
+    smoke_new_envs(&ids);
+}
+
+#[test]
+#[cfg(feature = "rapier3d")]
+fn spatial_locomotion_rows_are_listed_discoverable_and_runnable() {
+    smoke_new_envs(&["rs/physics/ant", "rs/physics/humanoid"]);
+}
+
 #[cfg(any(feature = "envs", feature = "rapier"))]
 fn smoke_new_envs(ids: &[&str]) {
     let listed = gymnasium(&["list"]);

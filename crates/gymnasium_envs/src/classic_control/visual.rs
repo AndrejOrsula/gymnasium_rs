@@ -31,12 +31,12 @@ use super::point_mass::PointMassState;
 use super::point_mass_params::PointMassParams;
 
 // Shared palette (straight RGBA).
-pub(super) const TRACK_GREY: [u8; 4] = [120, 120, 120, 255];
-pub(super) const HILL_GREY: [u8; 4] = [90, 90, 90, 255];
-pub(super) const BODY_BLUE: [u8; 4] = [70, 130, 220, 255];
-pub(super) const ACCENT_ORANGE: [u8; 4] = [230, 140, 40, 255];
-pub(super) const GOAL_GREEN: [u8; 4] = [60, 190, 80, 255];
-pub(super) const PIVOT_DARK: [u8; 4] = [50, 50, 50, 255];
+pub(crate) const TRACK_GREY: [u8; 4] = [120, 120, 120, 255];
+pub(crate) const HILL_GREY: [u8; 4] = [90, 90, 90, 255];
+pub(crate) const BODY_BLUE: [u8; 4] = [70, 130, 220, 255];
+pub(crate) const ACCENT_ORANGE: [u8; 4] = [230, 140, 40, 255];
+pub(crate) const GOAL_GREEN: [u8; 4] = [60, 190, 80, 255];
+pub(crate) const PIVOT_DARK: [u8; 4] = [50, 50, 50, 255];
 
 /// Strip widths for the environments that already published one.
 ///
@@ -110,13 +110,13 @@ fn two_marker_strip(
 
 /// A one-marker strip of the shared [`STRIP_WIDTH`] on a `.` background, for the host-only
 /// continuous-control rows whose text frames are new.
-pub(super) fn position_strip(value: f64, low: f64, high: f64, marker: char) -> String {
+pub(crate) fn position_strip(value: f64, low: f64, high: f64, marker: char) -> String {
     marker_strip(value, low, high, marker, '.', STRIP_WIDTH)
 }
 
 /// A strip with a body marker and a target `G`, the body winning a collision, for the host-only
 /// continuous-control rows whose text frames are new.
-pub(super) fn target_strip(value: f64, target: f64, low: f64, high: f64, marker: char) -> String {
+pub(crate) fn target_strip(value: f64, target: f64, low: f64, high: f64, marker: char) -> String {
     two_marker_strip((value, marker), (target, 'G'), low, high, '.', STRIP_WIDTH)
 }
 
