@@ -71,6 +71,10 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "acrobot" => draw(obs, params, acrobot_state, visual::acrobot_scene),
         "pointmass" => draw(obs, params, point_mass_state, visual::point_mass_scene),
         "cartpoleswingup" => super::cart_pole_swing_up::scene_from_observation(obs, params),
+        "doublecartpole" => super::double_cart_pole::scene_from_observation(obs, params),
+        "ballbeam" => super::ball_beam::scene_from_observation(obs, params),
+        "furutapendulum" => super::furuta_pendulum::scene_from_observation(obs, params),
+        "quadrotor2d" => super::quadrotor_2d::scene_from_observation(obs, params),
         "frozenlake" => crate::toy_text::frozen_lake::scene_from_observation(obs, params),
         "cliffwalking" => crate::toy_text::cliff_walking::scene_from_observation(obs, params),
         "taxi" => crate::toy_text::taxi::scene_from_observation(obs, params),
@@ -422,6 +426,51 @@ mod tests {
         assert!(scene_from_obs("grid_world", &grid_world[..grid_world.len() - 1]).is_none());
 
         assert!(scene_from_obs_with_params("taxi", &taxi, &[]).is_none());
+    }
+
+    #[test]
+    fn scene_routes_the_host_only_continuous_control_rows() {
+        type Direct = fn(&[f32], Option<&[f64]>) -> Option<Scene>;
+        let rows: [(&str, &str, &[f32], Direct); 4] = [
+            (
+                "rs/classic_control/double_cart_pole",
+                "DoubleCartPole-v0",
+                &[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+                super::super::double_cart_pole::scene_from_observation,
+            ),
+            (
+                "rs/classic_control/ball_beam",
+                "BallBeam-v0",
+                &[0.1, 0.0, 0.05, 0.0, -0.2],
+                super::super::ball_beam::scene_from_observation,
+            ),
+            (
+                "rs/classic_control/furuta_pendulum",
+                "FurutaPendulum-v0",
+                &[1.0, 0.0, -1.0, 0.0, 0.0, 0.0],
+                super::super::furuta_pendulum::scene_from_observation,
+            ),
+            (
+                "rs/classic_control/quadrotor_2d",
+                "Quadrotor2D-v0",
+                &[0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 2.0],
+                super::super::quadrotor_2d::scene_from_observation,
+            ),
+        ];
+        for (id, alias, observation, direct) in rows {
+            let routed = scene_from_obs(id, observation);
+            assert!(routed.is_some(), "{id}");
+            assert_eq!(routed, direct(observation, None), "{id}");
+            assert_eq!(scene_from_obs(alias, observation), routed, "{alias}");
+            assert!(
+                scene_from_obs(id, &observation[1..]).is_none(),
+                "{id} short"
+            );
+            assert!(
+                scene_from_obs_with_params(id, observation, &[]).is_none(),
+                "{id} params"
+            );
+        }
     }
 
     #[test]

@@ -15,13 +15,17 @@ use gymnasium_envs::{
 use ndarray::{Array, IxDyn};
 use wasm_bindgen_test::wasm_bindgen_test;
 
-const NEW_IDS: [&str; 10] = [
+const NEW_IDS: [&str; 14] = [
     "rs/toy_text/frozen_lake",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/taxi",
     "rs/toy_text/blackjack",
     "rs/toy_text/grid_world",
     "rs/classic_control/cart_pole_swing_up",
+    "rs/classic_control/double_cart_pole",
+    "rs/classic_control/ball_beam",
+    "rs/classic_control/furuta_pendulum",
+    "rs/classic_control/quadrotor_2d",
     "rs/physics/lander",
     "rs/physics/lander_continuous",
     "rs/physics/reacher",

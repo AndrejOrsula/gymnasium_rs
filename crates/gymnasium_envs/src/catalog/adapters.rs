@@ -34,7 +34,12 @@ use super::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCapabilities, NativeEnvConfig,
     NativeSpaceSchema, NativeVectorEnvConfig,
 };
-use crate::classic_control::{CART_POLE_SWING_UP_ID, CartPoleSwingUpEnv, CartPoleSwingUpParams};
+use crate::classic_control::{
+    BALL_BEAM_ID, BallBeamEnv, BallBeamParams, CART_POLE_SWING_UP_ID, CartPoleSwingUpEnv,
+    CartPoleSwingUpParams, DOUBLE_CART_POLE_ID, DoubleCartPoleEnv, DoubleCartPoleParams,
+    FURUTA_PENDULUM_ID, FurutaPendulumEnv, FurutaPendulumParams, QUADROTOR_2D_ID, Quadrotor2DEnv,
+    Quadrotor2DParams,
+};
 #[cfg(feature = "rapier")]
 use crate::physics::lander::{
     register as register_lander, register_continuous as register_lander_continuous,
@@ -598,6 +603,94 @@ impl CatalogRow for CartPoleSwingUpEnv {
     const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
+impl CatalogRow for DoubleCartPoleEnv {
+    const ID: &'static str = DOUBLE_CART_POLE_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::classic_control::double_cart_pole::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[8],
+        &[
+            (-4.8, 4.8),
+            (-10.0, 10.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-20.0, 20.0),
+            (-20.0, 20.0),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = DoubleCartPoleParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+}
+
+impl CatalogRow for BallBeamEnv {
+    const ID: &'static str = BALL_BEAM_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::classic_control::ball_beam::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[5],
+        &[
+            (-1.0, 1.0),
+            (-5.0, 5.0),
+            (-0.3, 0.3),
+            (-8.0, 8.0),
+            (-0.5, 0.5),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = BallBeamParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+}
+
+impl CatalogRow for FurutaPendulumEnv {
+    const ID: &'static str = FURUTA_PENDULUM_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::classic_control::furuta_pendulum::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[6],
+        &[
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-30.0, 30.0),
+            (-40.0, 40.0),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = FurutaPendulumParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+}
+
+impl CatalogRow for Quadrotor2DEnv {
+    const ID: &'static str = QUADROTOR_2D_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::classic_control::quadrotor_2d::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[2], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[9],
+        &[
+            (-4.0, 4.0),
+            (-3.0, 6.0),
+            (-10.0, 10.0),
+            (-10.0, 10.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-20.0, 20.0),
+            (-2.0, 2.0),
+            (0.0, 3.0),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = Quadrotor2DParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+}
+
 #[cfg(feature = "rapier")]
 impl CatalogRow for LanderEnv {
     const ID: &'static str = LANDER_ID;
@@ -704,6 +797,10 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<BlackjackEnv>(),
     host_row::<GridWorldEnv>(),
     host_row::<CartPoleSwingUpEnv>(),
+    host_row::<DoubleCartPoleEnv>(),
+    host_row::<BallBeamEnv>(),
+    host_row::<FurutaPendulumEnv>(),
+    host_row::<Quadrotor2DEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<LanderEnv>(),
     #[cfg(feature = "rapier")]

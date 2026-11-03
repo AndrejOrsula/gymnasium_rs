@@ -1,4 +1,6 @@
-//! Classic-control environments with Gymnasium-compatible physics, plus PointMass and Flappy.
+//! Classic-control environments with Gymnasium-compatible physics, plus PointMass and Flappy,
+//! and the host-only continuous-control rows (CartPoleSwingUp, DoubleCartPole, BallBeam,
+//! FurutaPendulum and Quadrotor2D) that integrate their own fixed-step Runge-Kutta dynamics.
 
 use gymnasium_core::{EnvConfig, EnvParams, RenderMode};
 use ndarray::{Array, IxDyn};
@@ -7,6 +9,7 @@ pub mod acrobot;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod acrobot_cubecl;
 pub mod acrobot_params;
+pub mod ball_beam;
 /// Host batch environments: many lanes of one classic-control family in contiguous buffers.
 pub mod batch;
 pub mod cart_pole;
@@ -15,11 +18,14 @@ pub mod cart_pole_cubecl;
 pub mod cart_pole_params;
 pub mod cart_pole_swing_up;
 pub(crate) mod contract;
+pub mod double_cart_pole;
 pub mod flappy;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod flappy_cubecl;
 pub mod flappy_features;
 pub mod flappy_params;
+pub mod furuta_pendulum;
+mod integration;
 pub(crate) mod lanes;
 pub mod mountain_car;
 pub mod mountain_car_continuous;
@@ -41,6 +47,7 @@ pub mod point_mass;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod point_mass_cubecl;
 pub mod point_mass_params;
+pub mod quadrotor_2d;
 /// Shared surface for the device-resident wedge envs: the [`resident::ResidentPixelEnv`],
 /// [`resident::ResidentContinuousEnv`] and [`resident::ResidentDiscreteEnv`] traits plus
 /// [`resident::DeviceStep`], with the resident area's cross-cutting concerns (runtime acquisition,
@@ -121,6 +128,10 @@ pub use acrobot::{
     ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, AcrobotState,
     register as register_acrobot,
 };
+pub use ball_beam::{
+    BALL_BEAM_ID, BALL_BEAM_MAX_EPISODE_STEPS, BallBeamConfig, BallBeamEnv, BallBeamParams,
+    BallBeamState,
+};
 pub use cart_pole::{
     CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     register as register_cart_pole,
@@ -129,8 +140,16 @@ pub use cart_pole_swing_up::{
     CART_POLE_SWING_UP_ID, CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpParams,
     CartPoleSwingUpState,
 };
+pub use double_cart_pole::{
+    DOUBLE_CART_POLE_ID, DOUBLE_CART_POLE_MAX_EPISODE_STEPS, DoubleCartPoleConfig,
+    DoubleCartPoleEnv, DoubleCartPoleParams, DoubleCartPoleState,
+};
 pub use flappy::{
     FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState, register as register_flappy,
+};
+pub use furuta_pendulum::{
+    FURUTA_PENDULUM_ID, FURUTA_PENDULUM_MAX_EPISODE_STEPS, FurutaPendulumConfig, FurutaPendulumEnv,
+    FurutaPendulumParams, FurutaPendulumState,
 };
 pub use mountain_car::{
     MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
@@ -148,6 +167,10 @@ pub use pendulum::{
 pub use point_mass::{
     POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
     register as register_point_mass,
+};
+pub use quadrotor_2d::{
+    QUADROTOR_2D_ID, QUADROTOR_2D_MAX_EPISODE_STEPS, Quadrotor2DConfig, Quadrotor2DEnv,
+    Quadrotor2DParams, Quadrotor2DState,
 };
 pub use scene::{scene_from_obs, scene_from_obs_with_params};
 

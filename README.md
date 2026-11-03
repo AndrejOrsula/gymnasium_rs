@@ -21,7 +21,9 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for all 17 native environments. In Lab, choose
+editable parametric heuristics for 17 of the 21 native environments (all but the
+four continuous-control tasks below: DoubleCartPole, BallBeam, FurutaPendulum and
+Quadrotor2D). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -103,6 +105,10 @@ families.
 | `rs/toy_text/blackjack` | `Discrete(2)`: stick, hit | `Box([3])`, player sum, dealer upcard, usable ace | 100 |
 | `rs/toy_text/grid_world` | `Discrete(4)`: up, right, down, left | `Box([5, 5, 5])`, wall, hazard, goal, start, agent planes | 100 |
 | `rs/classic_control/cart_pole_swing_up` | `Box([1])`, `[-1, 1]` | `Box([5])`, `[x, ẋ, cos θ, sin θ, θ̇]` | 500 |
+| `rs/classic_control/double_cart_pole` | `Box([1])`, `[-1, 1]` cart force | `Box([8])`, `[x, ẋ, cos θ₁, sin θ₁, cos θ₂, sin θ₂, θ̇₁, θ̇₂]` | 500 |
+| `rs/classic_control/ball_beam` | `Box([1])`, `[-1, 1]` pivot torque | `Box([5])`, `[r, ṙ, α, α̇, target]` | 500 |
+| `rs/classic_control/furuta_pendulum` | `Box([1])`, `[-1, 1]` motor voltage | `Box([6])`, `[cos θ, sin θ, cos α, sin α, θ̇, α̇]` | 500 |
+| `rs/classic_control/quadrotor_2d` | `Box([2])`, `[left, right]` rotor commands in `[-1, 1]²` | `Box([9])`, `[x, z, ẋ, ż, cos φ, sin φ, φ̇, target x, target z]` | 500 |
 | `rs/physics/lander`¹ | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/lander_continuous`¹ | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/reacher`¹ | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
@@ -115,6 +121,22 @@ are native `f32` Box encodings, even where upstream Gymnasium uses discrete or
 structured spaces. The physics tasks use custom Rapier 2D dynamics with f64
 solver state and f32 observations; they do not claim Box2D or MuJoCo numerical
 or trajectory parity.
+
+The four continuous-control tasks are host-only (no resident implementation)
+and integrate fixed 0.02 s decisions with f64 Runge-Kutta substeps.
+DoubleCartPole balances two uniform rods in series on a cart from near upright
+(absolute angles; leaving the track or either pole passing `angle_threshold`
+terminates). BallBeam tilts a beam between inelastic stops so a rolling solid
+ball settles on a target drawn at reset; the ball leaving the beam terminates.
+FurutaPendulum swings a rotary inverted pendulum up from hanging through a DC
+motor whose back-EMF damps the arm (QUBE-Servo 2 defaults); the arm passing
+`arm_angle_limit` terminates. Quadrotor2D flies a planar two-rotor vehicle to a
+target drawn at reset; action `0` is hover at the default thrust-to-weight ratio
+of 2, and leaving the arena terminates. Rewards use the pre-step state and
+effort; per-step rewards lie in `[-0.01, 1]` (BallBeam, Quadrotor2D),
+`[-0.06, 1]` (FurutaPendulum) and above 0.8 while DoubleCartPole stays inside its
+default thresholds, so surviving is rewarded. None of them claims trajectory
+parity with another implementation.
 
 Lander and LanderContinuous classify a new foot contact as an impact crash when
 downward center-of-mass speed exceeds 2.0 m/s at the start of that physics

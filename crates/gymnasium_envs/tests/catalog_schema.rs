@@ -21,15 +21,19 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 13] = [
+const EXPECTED_CATALOG_IDS: [&str; 17] = [
     "rs/classic_control/acrobot",
+    "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
     "rs/classic_control/cart_pole_swing_up",
+    "rs/classic_control/double_cart_pole",
     "rs/classic_control/flappy",
+    "rs/classic_control/furuta_pendulum",
     "rs/classic_control/mountain_car",
     "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
+    "rs/classic_control/quadrotor_2d",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -47,15 +51,19 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 4] = [
 
 // Catalog rows with a lane-batch implementation. Rapier owns a solver world per
 // environment and supports scalar/vector construction only.
-const EXPECTED_BATCH_IDS: [&str; 13] = [
+const EXPECTED_BATCH_IDS: [&str; 17] = [
     "rs/classic_control/acrobot",
+    "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
     "rs/classic_control/cart_pole_swing_up",
+    "rs/classic_control/double_cart_pole",
     "rs/classic_control/flappy",
+    "rs/classic_control/furuta_pendulum",
     "rs/classic_control/mountain_car",
     "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
+    "rs/classic_control/quadrotor_2d",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -652,6 +660,100 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             ],
         },
         "CartPoleSwingUp observation",
+    );
+
+    let independent = |id: &str,
+                       action: (&[usize], NativeBoxBounds),
+                       observation: (&[usize], NativeBoxBounds)| {
+        let descriptor = catalog.descriptor(id).unwrap();
+        assert_box_schema_bounds(
+            descriptor.action_schema(),
+            action.0,
+            action.1,
+            &format!("{id} action"),
+        );
+        assert_box_schema_bounds(
+            descriptor.observation_schema(),
+            observation.0,
+            observation.1,
+            &format!("{id} observation"),
+        );
+    };
+    let unit_action = NativeBoxBounds::Identical {
+        low: -1.0,
+        high: 1.0,
+    };
+    independent(
+        "rs/classic_control/double_cart_pole",
+        (&[1], unit_action),
+        (
+            &[8],
+            NativeBoxBounds::Independent {
+                bounds: &[
+                    (-4.8, 4.8),
+                    (-10.0, 10.0),
+                    (-1.0, 1.0),
+                    (-1.0, 1.0),
+                    (-1.0, 1.0),
+                    (-1.0, 1.0),
+                    (-20.0, 20.0),
+                    (-20.0, 20.0),
+                ],
+            },
+        ),
+    );
+    independent(
+        "rs/classic_control/ball_beam",
+        (&[1], unit_action),
+        (
+            &[5],
+            NativeBoxBounds::Independent {
+                bounds: &[
+                    (-1.0, 1.0),
+                    (-5.0, 5.0),
+                    (-0.3, 0.3),
+                    (-8.0, 8.0),
+                    (-0.5, 0.5),
+                ],
+            },
+        ),
+    );
+    independent(
+        "rs/classic_control/furuta_pendulum",
+        (&[1], unit_action),
+        (
+            &[6],
+            NativeBoxBounds::Independent {
+                bounds: &[
+                    (-1.0, 1.0),
+                    (-1.0, 1.0),
+                    (-1.0, 1.0),
+                    (-1.0, 1.0),
+                    (-30.0, 30.0),
+                    (-40.0, 40.0),
+                ],
+            },
+        ),
+    );
+    independent(
+        "rs/classic_control/quadrotor_2d",
+        (&[2], unit_action),
+        (
+            &[9],
+            NativeBoxBounds::Independent {
+                bounds: &[
+                    (-4.0, 4.0),
+                    (-3.0, 6.0),
+                    (-10.0, 10.0),
+                    (-10.0, 10.0),
+                    (-1.0, 1.0),
+                    (-1.0, 1.0),
+                    (-20.0, 20.0),
+                    (-2.0, 2.0),
+                    (0.0, 3.0),
+                ],
+            },
+        ),
     );
 
     #[cfg(feature = "rapier")]
@@ -1291,7 +1393,7 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 13] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 17] = [
     (
         "rs/classic_control/acrobot",
         &[
@@ -1407,6 +1509,79 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 13] = [
             ("dt", "f64", "static"),
             ("x_threshold", "f64", "static"),
             ("max_cart_speed", "f64", "static"),
+            ("max_angular_speed", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/ball_beam",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("ball_mass", "f64", "dynamic"),
+            ("beam_inertia", "f64", "dynamic"),
+            ("max_torque", "f64", "dynamic"),
+            ("beam_damping", "f64", "dynamic"),
+            ("reset_fraction", "f64", "dynamic"),
+            ("target_fraction", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+            ("beam_length", "f64", "static"),
+            ("max_beam_angle", "f64", "static"),
+            ("max_ball_speed", "f64", "static"),
+            ("max_beam_speed", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/double_cart_pole",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass_cart", "f64", "dynamic"),
+            ("mass_pole_1", "f64", "dynamic"),
+            ("mass_pole_2", "f64", "dynamic"),
+            ("length_1", "f64", "dynamic"),
+            ("length_2", "f64", "dynamic"),
+            ("force_mag", "f64", "dynamic"),
+            ("angle_threshold", "f64", "dynamic"),
+            ("reset_perturbation", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+            ("x_threshold", "f64", "static"),
+            ("max_cart_speed", "f64", "static"),
+            ("max_angular_speed", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/furuta_pendulum",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("arm_mass", "f64", "dynamic"),
+            ("arm_length", "f64", "dynamic"),
+            ("pendulum_mass", "f64", "dynamic"),
+            ("pendulum_length", "f64", "dynamic"),
+            ("arm_damping", "f64", "dynamic"),
+            ("pendulum_damping", "f64", "dynamic"),
+            ("motor_resistance", "f64", "dynamic"),
+            ("motor_constant", "f64", "dynamic"),
+            ("max_voltage", "f64", "dynamic"),
+            ("arm_angle_limit", "f64", "dynamic"),
+            ("reset_perturbation", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+            ("max_arm_speed", "f64", "static"),
+            ("max_pendulum_speed", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/quadrotor_2d",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass", "f64", "dynamic"),
+            ("inertia", "f64", "dynamic"),
+            ("arm_length", "f64", "dynamic"),
+            ("thrust_to_weight", "f64", "dynamic"),
+            ("drag", "f64", "dynamic"),
+            ("spawn_margin", "f64", "dynamic"),
+            ("reset_tilt", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+            ("arena_half_width", "f64", "static"),
+            ("arena_height", "f64", "static"),
+            ("max_speed", "f64", "static"),
             ("max_angular_speed", "f64", "static"),
         ],
     ),

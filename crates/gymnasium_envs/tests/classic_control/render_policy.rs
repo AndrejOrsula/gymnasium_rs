@@ -209,10 +209,16 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             | MOUNTAIN_CAR_ID
             | MOUNTAIN_CAR_CONTINUOUS_ID
             | "rs/classic_control/cart_pole_swing_up"
+            | "rs/classic_control/ball_beam"
             | "rs/physics/lander"
             | "rs/physics/lander_continuous" => (600, 400),
+            // The default track and reach (2.4 m + 1 m each side) at a fixed 400-pixel height.
+            "rs/classic_control/double_cart_pole" => (1180, 400),
+            // The default 4 m x 3 m arena at a fixed 450-pixel height.
+            "rs/classic_control/quadrotor_2d" => (600, 450),
             PENDULUM_ID
             | ACROBOT_ID
+            | "rs/classic_control/furuta_pendulum"
             | "rs/toy_text/grid_world"
             | "rs/physics/reacher"
             | "rs/physics/pusher" => (500, 500),
@@ -492,6 +498,10 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/toy_text/blackjack" => "Blackjack player=",
             "rs/toy_text/grid_world" => "GridWorld\n",
             "rs/classic_control/cart_pole_swing_up" => "CartPoleSwingUp x=",
+            "rs/classic_control/double_cart_pole" => "DoubleCartPole x=",
+            "rs/classic_control/ball_beam" => "BallBeam r=",
+            "rs/classic_control/furuta_pendulum" => "FurutaPendulum theta=",
+            "rs/classic_control/quadrotor_2d" => "Quadrotor2D x=",
             "rs/physics/lander" => "Lander x=",
             "rs/physics/lander_continuous" => "LanderContinuous x=",
             "rs/physics/reacher" => "Reacher shoulder=",

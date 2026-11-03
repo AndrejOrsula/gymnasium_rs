@@ -1,0 +1,21 @@
+$ gymnasium params rs/classic_control/ball_beam
+gravity=uniform(5, 15)
+ball_mass=uniform(0.05, 0.3)
+beam_inertia=uniform(0.02, 0.1)
+max_torque=uniform(0.5, 2)
+beam_damping=uniform(0, 0.1)
+reset_fraction=uniform(0.2, 0.8)
+target_fraction=uniform(0.2, 0.8)
+$ gymnasium params rs/classic_control/ball_beam --all
+gravity=uniform(5, 15)
+ball_mass=uniform(0.05, 0.3)
+beam_inertia=uniform(0.02, 0.1)
+max_torque=uniform(0.5, 2)
+beam_damping=uniform(0, 0.1)
+reset_fraction=uniform(0.2, 0.8)
+target_fraction=uniform(0.2, 0.8)
+dt=0.02
+beam_length=1
+max_beam_angle=0.3
+max_ball_speed=5
+max_beam_speed=8

@@ -1,0 +1,29 @@
+$ gymnasium params rs/classic_control/furuta_pendulum
+gravity=uniform(5, 15)
+arm_mass=uniform(0.05, 0.2)
+arm_length=uniform(0.06, 0.12)
+pendulum_mass=uniform(0.015, 0.05)
+pendulum_length=uniform(0.09, 0.18)
+arm_damping=uniform(0, 0.001)
+pendulum_damping=uniform(0, 0.0001)
+motor_resistance=uniform(6, 11)
+motor_constant=uniform(0.03, 0.06)
+max_voltage=uniform(4, 10)
+arm_angle_limit=uniform(1.5, 2.5)
+reset_perturbation=uniform(0.01, 0.1)
+$ gymnasium params rs/classic_control/furuta_pendulum --all
+gravity=uniform(5, 15)
+arm_mass=uniform(0.05, 0.2)
+arm_length=uniform(0.06, 0.12)
+pendulum_mass=uniform(0.015, 0.05)
+pendulum_length=uniform(0.09, 0.18)
+arm_damping=uniform(0, 0.001)
+pendulum_damping=uniform(0, 0.0001)
+motor_resistance=uniform(6, 11)
+motor_constant=uniform(0.03, 0.06)
+max_voltage=uniform(4, 10)
+arm_angle_limit=uniform(1.5, 2.5)
+reset_perturbation=uniform(0.01, 0.1)
+dt=0.02
+max_arm_speed=30
+max_pendulum_speed=40

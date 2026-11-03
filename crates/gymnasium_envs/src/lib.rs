@@ -34,6 +34,11 @@ pub use classic_control::acrobot::{
     ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, AcrobotState,
 };
 #[cfg(feature = "ndarray")]
+pub use classic_control::ball_beam::{
+    BALL_BEAM_ID, BALL_BEAM_MAX_EPISODE_STEPS, BallBeamConfig, BallBeamEnv, BallBeamParams,
+    BallBeamState,
+};
+#[cfg(feature = "ndarray")]
 pub use classic_control::cart_pole::{
     CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
 };
@@ -57,11 +62,21 @@ pub use classic_control::cart_pole_swing_up::{
     CartPoleSwingUpState,
 };
 #[cfg(feature = "ndarray")]
+pub use classic_control::double_cart_pole::{
+    DOUBLE_CART_POLE_ID, DOUBLE_CART_POLE_MAX_EPISODE_STEPS, DoubleCartPoleConfig,
+    DoubleCartPoleEnv, DoubleCartPoleParams, DoubleCartPoleState,
+};
+#[cfg(feature = "ndarray")]
 pub use classic_control::flappy::{
     FLAPPY_ID, FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::flappy_features::{FLAPPY_FEATURES_V1_ID, FlappyFeaturesV1};
+#[cfg(feature = "ndarray")]
+pub use classic_control::furuta_pendulum::{
+    FURUTA_PENDULUM_ID, FURUTA_PENDULUM_MAX_EPISODE_STEPS, FurutaPendulumConfig, FurutaPendulumEnv,
+    FurutaPendulumParams, FurutaPendulumState,
+};
 #[cfg(feature = "ndarray")]
 pub use classic_control::mountain_car::{
     MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
@@ -79,6 +94,11 @@ pub use classic_control::pendulum::{
 #[cfg(feature = "ndarray")]
 pub use classic_control::point_mass::{
     POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
+};
+#[cfg(feature = "ndarray")]
+pub use classic_control::quadrotor_2d::{
+    QUADROTOR_2D_ID, QUADROTOR_2D_MAX_EPISODE_STEPS, Quadrotor2DConfig, Quadrotor2DEnv,
+    Quadrotor2DParams, Quadrotor2DState,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{

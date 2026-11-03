@@ -1,0 +1,23 @@
+$ gymnasium params rs/classic_control/quadrotor_2d
+gravity=uniform(5, 15)
+mass=uniform(0.3, 1)
+inertia=uniform(0.005, 0.02)
+arm_length=uniform(0.1, 0.3)
+thrust_to_weight=uniform(1.5, 3)
+drag=uniform(0, 0.5)
+spawn_margin=uniform(0.3, 0.7)
+reset_tilt=uniform(0, 0.3)
+$ gymnasium params rs/classic_control/quadrotor_2d --all
+gravity=uniform(5, 15)
+mass=uniform(0.3, 1)
+inertia=uniform(0.005, 0.02)
+arm_length=uniform(0.1, 0.3)
+thrust_to_weight=uniform(1.5, 3)
+drag=uniform(0, 0.5)
+spawn_margin=uniform(0.3, 0.7)
+reset_tilt=uniform(0, 0.3)
+dt=0.02
+arena_half_width=2
+arena_height=3
+max_speed=10
+max_angular_speed=20

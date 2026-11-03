@@ -108,6 +108,18 @@ fn two_marker_strip(
     strip
 }
 
+/// A one-marker strip of the shared [`STRIP_WIDTH`] on a `.` background, for the host-only
+/// continuous-control rows whose text frames are new.
+pub(super) fn position_strip(value: f64, low: f64, high: f64, marker: char) -> String {
+    marker_strip(value, low, high, marker, '.', STRIP_WIDTH)
+}
+
+/// A strip with a body marker and a target `G`, the body winning a collision, for the host-only
+/// continuous-control rows whose text frames are new.
+pub(super) fn target_strip(value: f64, target: f64, low: f64, high: f64, marker: char) -> String {
+    two_marker_strip((value, marker), (target, 'G'), low, high, '.', STRIP_WIDTH)
+}
+
 // --- CartPole -----------------------------------------------------------------------------
 
 /// The cart's position on its track, as a text strip.

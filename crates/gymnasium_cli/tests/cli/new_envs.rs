@@ -18,6 +18,18 @@ fn toy_text_and_swing_up_are_listed_discoverable_and_runnable() {
 }
 
 #[test]
+#[cfg(feature = "envs")]
+fn continuous_control_rows_are_listed_discoverable_and_runnable() {
+    let ids = [
+        "rs/classic_control/double_cart_pole",
+        "rs/classic_control/ball_beam",
+        "rs/classic_control/furuta_pendulum",
+        "rs/classic_control/quadrotor_2d",
+    ];
+    smoke_new_envs(&ids);
+}
+
+#[test]
 #[cfg(feature = "rapier")]
 fn rapier_envs_are_listed_discoverable_and_runnable() {
     let ids = [

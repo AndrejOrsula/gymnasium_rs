@@ -16,12 +16,18 @@ _NATIVE_CASES = [
     ("rs/toy_text/blackjack", (3,), "discrete", 2, 100),
     ("rs/toy_text/grid_world", (5, 5, 5), "discrete", 4, 100),
     ("rs/classic_control/cart_pole_swing_up", (5,), "box", (1,), 500),
+    ("rs/classic_control/double_cart_pole", (8,), "box", (1,), 500),
+    ("rs/classic_control/ball_beam", (5,), "box", (1,), 500),
+    ("rs/classic_control/furuta_pendulum", (6,), "box", (1,), 500),
+    ("rs/classic_control/quadrotor_2d", (9,), "box", (2,), 500),
     ("rs/physics/lander", (9,), "discrete", 4, 600),
     ("rs/physics/lander_continuous", (9,), "box", (2,), 600),
     ("rs/physics/reacher", (14,), "box", (2,), 200),
     ("rs/physics/pusher", (10,), "box", (2,), 300),
 ]
-_OPTIONAL_RAPIER_IDS = {case[0] for case in _NATIVE_CASES[6:]}
+_OPTIONAL_RAPIER_IDS = {
+    case[0] for case in _NATIVE_CASES if case[0].startswith("rs/physics/")
+}
 
 
 def _require_case_available(native_id: str) -> None:

@@ -3,8 +3,9 @@
 use gymnasium_core::{EnvSpec, GymnasiumResult};
 
 use crate::classic_control::{
-    AcrobotEnv, CartPoleEnv, CartPoleSwingUpEnv, FlappyEnv, MountainCarContinuousEnv,
-    MountainCarEnv, PendulumEnv, PointMassEnv,
+    AcrobotEnv, BallBeamEnv, CartPoleEnv, CartPoleSwingUpEnv, DoubleCartPoleEnv, FlappyEnv,
+    FurutaPendulumEnv, MountainCarContinuousEnv, MountainCarEnv, PendulumEnv, PointMassEnv,
+    Quadrotor2DEnv,
 };
 #[cfg(feature = "rapier")]
 use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
@@ -34,6 +35,30 @@ impl HostInstanceSpec for ReacherEnv {}
 impl HostInstanceSpec for PusherEnv {}
 
 impl HostInstanceSpec for CartPoleEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for DoubleCartPoleEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for BallBeamEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for FurutaPendulumEnv {
+    fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        self.instance_spec_from(spec)
+    }
+}
+
+impl HostInstanceSpec for Quadrotor2DEnv {
     fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         self.instance_spec_from(spec)
     }

@@ -32,6 +32,10 @@ _DEFAULT_NATIVE_IDS = {
     "rs/toy_text/blackjack",
     "rs/toy_text/grid_world",
     "rs/classic_control/cart_pole_swing_up",
+    "rs/classic_control/double_cart_pole",
+    "rs/classic_control/ball_beam",
+    "rs/classic_control/furuta_pendulum",
+    "rs/classic_control/quadrotor_2d",
 }
 _RAPIER_NATIVE_IDS = {
     "rs/physics/lander",
@@ -53,6 +57,10 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/ToyTextBlackjack-v0",
     "rs/ToyTextGridWorld-v0",
     "rs/ClassicControlCartPoleSwingUp-v0",
+    "rs/ClassicControlDoubleCartPole-v0",
+    "rs/ClassicControlBallBeam-v0",
+    "rs/ClassicControlFurutaPendulum-v0",
+    "rs/ClassicControlQuadrotor2d-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/PhysicsLander-v0",

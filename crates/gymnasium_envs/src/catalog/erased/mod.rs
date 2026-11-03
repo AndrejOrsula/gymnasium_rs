@@ -31,12 +31,14 @@ use std::num::NonZeroUsize;
 
 use super::adapters::{HostAdapter, NativeFamilyAdapter};
 use super::{NativeActionKind, NativeEnvKind};
-use crate::classic_control::CartPoleSwingUpEnv;
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::lanes::LaneDynamics;
 use crate::classic_control::{
     AcrobotEnv, CartPoleEnv, FlappyEnv, MountainCarContinuousEnv, MountainCarEnv, PendulumEnv,
     PointMassEnv,
+};
+use crate::classic_control::{
+    BallBeamEnv, CartPoleSwingUpEnv, DoubleCartPoleEnv, FurutaPendulumEnv, Quadrotor2DEnv,
 };
 #[cfg(feature = "rapier")]
 use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
@@ -375,6 +377,10 @@ native_roster! {
         MountainCarContinuous => MountainCarContinuousEnv,
         PointMass => PointMassEnv,
         CartPoleSwingUp => CartPoleSwingUpEnv,
+        DoubleCartPole => DoubleCartPoleEnv,
+        BallBeam => BallBeamEnv,
+        FurutaPendulum => FurutaPendulumEnv,
+        Quadrotor2D => Quadrotor2DEnv,
     ],
     boxed_continuous: [
         #[cfg(feature = "rapier")]
