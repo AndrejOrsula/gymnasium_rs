@@ -1,0 +1,41 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/physics/inverted_double_pendulum",
+  "fields": [
+    {
+      "name": "healthy_reward",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        100.0
+      ],
+      "default": 10.0,
+      "default_range": [
+        5.0,
+        15.0
+      ],
+      "doc": "reward for each step before the distance and velocity penalties"
+    },
+    {
+      "name": "reset_noise_scale",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.5
+      ],
+      "default": 0.1,
+      "default_range": [
+        0.0,
+        0.2
+      ],
+      "doc": "scale of the reset noise"
+    }
+  ],
+  "init_fields": []
+}

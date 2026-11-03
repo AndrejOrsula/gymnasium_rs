@@ -5,10 +5,10 @@ use gymnasium_core::{
     check_params_reset_stability,
 };
 use gymnasium_envs::{
-    BallBeamConfig, BallBeamEnv, BallBeamParams, CartpoleSwingupConfig, CartpoleSwingupEnv,
-    CartpoleSwingupParams, DoubleCartPoleConfig, DoubleCartPoleEnv, DoubleCartPoleParams,
-    FurutaPendulumConfig, FurutaPendulumEnv, FurutaPendulumParams, Quadrotor2DConfig,
-    Quadrotor2DEnv, Quadrotor2DParams,
+    BallBeamConfig, BallBeamEnv, BallBeamParams, CartpoleBalanceEnv, CartpoleBalanceSparseEnv,
+    CartpoleSwingupConfig, CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleSwingupSparseEnv,
+    DoubleCartPoleConfig, DoubleCartPoleEnv, DoubleCartPoleParams, FurutaPendulumConfig,
+    FurutaPendulumEnv, FurutaPendulumParams, Quadrotor2DConfig, Quadrotor2DEnv, Quadrotor2DParams,
 };
 
 macro_rules! contract_tests {
@@ -87,6 +87,27 @@ contract_tests!(
 contract_tests!(
     cartpole_swingup,
     CartpoleSwingupEnv,
+    CartpoleSwingupConfig,
+    CartpoleSwingupParams,
+    |params| params.gear = 12.0
+);
+contract_tests!(
+    cartpole_swingup_sparse,
+    CartpoleSwingupSparseEnv,
+    CartpoleSwingupConfig,
+    CartpoleSwingupParams,
+    |params| params.gear = 12.0
+);
+contract_tests!(
+    cartpole_balance,
+    CartpoleBalanceEnv,
+    CartpoleSwingupConfig,
+    CartpoleSwingupParams,
+    |params| params.gear = 12.0
+);
+contract_tests!(
+    cartpole_balance_sparse,
+    CartpoleBalanceSparseEnv,
     CartpoleSwingupConfig,
     CartpoleSwingupParams,
     |params| params.gear = 12.0

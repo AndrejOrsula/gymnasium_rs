@@ -1,4 +1,4 @@
-//! DeepMind Control Suite `walker-walk` and `walker-run` on a planar Rapier biped.
+//! DeepMind Control Suite `walker-stand`, `walker-walk` and `walker-run` on a planar Rapier biped.
 //!
 //! The biped is Gymnasium's Walker2d morphology with its root pivot at the torso, as the suite's
 //! `walker.xml` places it (see `crate::physics::models::walker_torso_rooted`). Reset randomizes
@@ -8,8 +8,8 @@
 //! `velocity` (`qvel`, 9). The reward is the suite's `stand * (5 * move + 1) / 6`, where `stand =
 //! (3 * standing + upright) / 4`, `standing = tolerance(height, (stand_height, inf),
 //! stand_height / 2)`, `upright = (1 + cos pitch) / 2` and `move = tolerance(v, (move_speed, inf),
-//! move_speed / 2, "linear", 0.5)` of the center-of-mass forward velocity. Neither task
-//! terminates; 1,000 steps of 0.025 s.
+//! move_speed / 2, "linear", 0.5)` of the center-of-mass forward velocity; walker-stand, whose
+//! move speed is zero, is rewarded `stand` alone. No task terminates; 1,000 steps of 0.025 s.
 
 use rand::rngs::StdRng;
 
@@ -21,10 +21,20 @@ use crate::physics::locomotion::{
 use crate::physics::models;
 use crate::physics::planar::{Model, PlanarSim};
 
+/// Registration ID of the suite's walker standing task.
+pub const WALKER_STAND_ID: &str = "rs/control_suite/walker_stand";
 /// Registration ID of the suite's walker walking task.
 pub const WALKER_WALK_ID: &str = "rs/control_suite/walker_walk";
 /// Registration ID of the suite's walker running task.
 pub const WALKER_RUN_ID: &str = "rs/control_suite/walker_run";
+
+task_params! {
+    /// Walker-stand reward parameters.
+    WalkerStandParams {
+        /// Torso height at which the standing term saturates.
+        stand_height: f64 = (F64, 1.2, (0.5, 1.4), (1.0, 1.3), Dynamic, "torso height at which the standing term saturates"),
+    }
+}
 
 task_params! {
     /// Walker-walk reward parameters.
@@ -56,6 +66,9 @@ task_state! {
     ]
 }
 
+/// The walker-stand task marker; see [`WalkerStandEnv`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WalkerStand;
 /// The walker-walk task marker; see [`WalkerWalkEnv`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WalkerWalk;
@@ -63,6 +76,11 @@ pub struct WalkerWalk;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WalkerRun;
 
+/// DeepMind Control walker-stand: the walker rewarded for standing upright alone (the suite's
+/// zero move speed), reward in `[0, 1]`.
+pub type WalkerStandEnv = LocomotionEnv<WalkerStand>;
+/// Construction options for [`WalkerStandEnv`].
+pub type WalkerStandConfig = LocomotionConfig<WalkerStand>;
 /// DeepMind Control walker-walk: six hinges in `[-1, 1]`, 24-value observation, reward in
 /// `[0, 1]`.
 pub type WalkerWalkEnv = LocomotionEnv<WalkerWalk>;
@@ -99,7 +117,7 @@ fn walker_bounds(model: &Model) -> Vec<(f32, f32)> {
 fn walker_transition(
     model: &Model,
     sim: &PlanarSim,
-    move_speed: f64,
+    move_speed: Option<f64>,
     stand_height: f64,
 ) -> Transition {
     let height = torso_height(model, sim);
@@ -113,18 +131,25 @@ fn walker_transition(
     let upright = 0.5 * (1.0 + libm::cos(sim.pose(0).angle));
     let stand = (3.0 * standing + upright) / 4.0;
     let (_, velocity) = sim.center_of_mass(model);
-    let moving = tolerance::<LibmMath>(
-        velocity[0],
-        (move_speed, f64::INFINITY),
-        move_speed / 2.0,
-        Sigmoid::Linear,
-        0.5,
-    );
+    // The suite rewards standing alone when the move speed is zero.
+    let reward = match move_speed {
+        Some(move_speed) => {
+            let moving = tolerance::<LibmMath>(
+                velocity[0],
+                (move_speed, f64::INFINITY),
+                move_speed / 2.0,
+                Sigmoid::Linear,
+                0.5,
+            );
+            stand * (5.0 * moving + 1.0) / 6.0
+        }
+        None => stand,
+    };
     let mut info = gymnasium_core::Info::new();
     info.insert("height", height);
     info.insert("speed", velocity[0]);
     Transition {
-        reward: stand * (5.0 * moving + 1.0) / 6.0,
+        reward,
         terminated: false,
         info,
     }
@@ -157,7 +182,7 @@ fn walker_qpos(model: &Model, obs: &[f32]) -> Option<Vec<f64>> {
 }
 
 macro_rules! walker_task {
-    ($task:ty, $params:ty, $id:expr, $name:literal) => {
+    ($task:ty, $params:ty, $id:expr, $name:literal, |$p:ident| $move:expr) => {
         impl LocomotionTask for $task {
             type Params = $params;
             type State = WalkerState;
@@ -193,13 +218,13 @@ macro_rules! walker_task {
             }
 
             fn transition(
-                params: &Self::Params,
+                $p: &Self::Params,
                 model: &Model,
                 _before: &Before,
                 sim: &PlanarSim,
                 _ctrl: &[f64],
             ) -> Transition {
-                walker_transition(model, sim, params.move_speed, params.stand_height)
+                walker_transition(model, sim, $move, $p.stand_height)
             }
 
             fn qpos_from_observation(
@@ -213,5 +238,24 @@ macro_rules! walker_task {
     };
 }
 
-walker_task!(WalkerWalk, WalkerWalkParams, WALKER_WALK_ID, "WalkerWalk");
-walker_task!(WalkerRun, WalkerRunParams, WALKER_RUN_ID, "WalkerRun");
+walker_task!(
+    WalkerStand,
+    WalkerStandParams,
+    WALKER_STAND_ID,
+    "WalkerStand",
+    |params| None
+);
+walker_task!(
+    WalkerWalk,
+    WalkerWalkParams,
+    WALKER_WALK_ID,
+    "WalkerWalk",
+    |params| Some(params.move_speed)
+);
+walker_task!(
+    WalkerRun,
+    WalkerRunParams,
+    WALKER_RUN_ID,
+    "WalkerRun",
+    |params| Some(params.move_speed)
+);

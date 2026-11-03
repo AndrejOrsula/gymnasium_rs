@@ -1,0 +1,4 @@
+$ gymnasium params rs/control_suite/acrobot_swingup_sparse
+target_radius=uniform(0.1, 0.3)
+$ gymnasium params rs/control_suite/acrobot_swingup_sparse --all
+target_radius=uniform(0.1, 0.3)

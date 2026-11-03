@@ -1,4 +1,5 @@
-//! Ant and Humanoid semantics: reward decomposition, health, action bounds and the quaternion.
+//! Ant, Humanoid and HumanoidStandup semantics: reward decomposition, health, action bounds and
+//! the quaternion.
 
 use gymnasium_core::{Env, Info, InfoValue, Space};
 use gymnasium_envs::*;
@@ -150,4 +151,44 @@ fn the_published_quaternion_stays_unit_and_continuous_through_a_tumble() {
         assert!(continuity > 0.0, "the quaternion flipped hemisphere");
         previous = q;
     }
+}
+
+#[test]
+fn humanoid_standup_starts_lying_stays_stable_and_pays_for_torso_height() {
+    let params = HumanoidStandupParams::default();
+    let mut env =
+        HumanoidStandupEnv::new(HumanoidStandupConfig::default().with_seed(3)).expect("env");
+    env.reset().expect("reset");
+    let start = env.state().expect("state").qpos;
+    assert!((start[2] - 0.105).abs() < 0.02, "lying start: {start:?}");
+    let mut heights = Vec::new();
+    for step in 0..300 {
+        let action = gait(17, 0.4, step);
+        let result = env
+            .step(HumanoidStandupEnv::action(&action).expect("action"))
+            .expect("step");
+        assert!(!result.terminated, "stand-up never terminates");
+        let qpos = env.state().expect("state").qpos;
+        let control =
+            params.ctrl_cost_weight * action.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>();
+        let expected = qpos[2] / 0.003 - control + 1.0;
+        assert!(
+            (f64::from(result.reward) - expected).abs() < 1.0e-2,
+            "step {step}: {} vs {expected}",
+            result.reward
+        );
+        assert!((info(&result.info, "reward_linup") - qpos[2] / 0.003).abs() < 1.0e-9);
+        assert!(env.observation_space().contains(&result.observation));
+        heights.push(qpos[2]);
+    }
+    let highest = heights.iter().copied().fold(f64::MIN, f64::max);
+    eprintln!("standup torso height range up to {highest}");
+    assert!(
+        highest < 0.8,
+        "random flailing should not stand it up: {highest}"
+    );
+    assert!(
+        heights.iter().all(|z| *z > 0.0),
+        "the body stays on the ground"
+    );
 }

@@ -121,6 +121,9 @@ fn classic_control_and_toy_rows_match_at_1_8_64_lanes() {
         "rs/classic_control/furuta_pendulum",
         "rs/classic_control/quadrotor_2d",
         "rs/control_suite/cartpole_swingup",
+        "rs/control_suite/cartpole_swingup_sparse",
+        "rs/control_suite/cartpole_balance",
+        "rs/control_suite/cartpole_balance_sparse",
         "rs/toy_text/frozen_lake",
         "rs/toy_text/cliff_walking",
         "rs/toy_text/taxi",
@@ -177,10 +180,22 @@ fn locomotion_and_control_suite_rows_match_at_1_and_8_lanes() {
         "rs/control_suite/walker_walk",
         "rs/control_suite/walker_run",
         "rs/control_suite/finger_spin",
+        "rs/physics/inverted_pendulum",
+        "rs/physics/inverted_double_pendulum",
+        "rs/physics/swimmer",
+        "rs/control_suite/walker_stand",
+        "rs/control_suite/pendulum_swingup",
+        "rs/control_suite/acrobot_swingup",
+        "rs/control_suite/acrobot_swingup_sparse",
+        "rs/control_suite/reacher_easy",
+        "rs/control_suite/reacher_hard",
+        "rs/control_suite/point_mass_easy",
         #[cfg(feature = "rapier3d")]
         "rs/physics/ant",
         #[cfg(feature = "rapier3d")]
         "rs/physics/humanoid",
+        #[cfg(feature = "rapier3d")]
+        "rs/physics/humanoid_standup",
     ] {
         for mode in [VectorAutoResetMode::NextStep, VectorAutoResetMode::SameStep] {
             for lanes in [1, 8] {

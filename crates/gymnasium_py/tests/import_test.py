@@ -23,10 +23,38 @@ _LOCOMOTION_INFO_KEYS = {
     "rs/physics/walker2d": _HEALTHY_LOCOMOTION_INFO_KEYS,
     "rs/physics/ant": _HEALTHY_LOCOMOTION_INFO_KEYS | {"y_position"},
     "rs/physics/humanoid": _HEALTHY_LOCOMOTION_INFO_KEYS | {"y_position"},
+    "rs/physics/humanoid_standup": {
+        "x_position",
+        "y_position",
+        "z_distance_from_origin",
+        "reward_linup",
+        "reward_quadctrl",
+    },
     "rs/control_suite/cheetah_run": {"speed"},
     "rs/control_suite/walker_walk": {"height", "speed"},
     "rs/control_suite/walker_run": {"height", "speed"},
     "rs/control_suite/finger_spin": {"hinge_velocity"},
+    "rs/physics/inverted_double_pendulum": {
+        "tip_height",
+        "distance_penalty",
+        "velocity_penalty",
+    },
+    "rs/physics/swimmer": {
+        "x_position",
+        "y_position",
+        "distance_from_origin",
+        "x_velocity",
+        "y_velocity",
+        "reward_fwd",
+        "reward_ctrl",
+    },
+    "rs/control_suite/walker_stand": {"height", "speed"},
+    "rs/control_suite/pendulum_swingup": {"pole_vertical"},
+    "rs/control_suite/acrobot_swingup": {"to_target"},
+    "rs/control_suite/acrobot_swingup_sparse": {"to_target"},
+    "rs/control_suite/reacher_easy": {"finger_to_target_dist"},
+    "rs/control_suite/reacher_hard": {"finger_to_target_dist"},
+    "rs/control_suite/point_mass_easy": {"distance"},
 }
 
 

@@ -1,4 +1,5 @@
-//! The spatial Gymnasium locomotion tasks, Ant and Humanoid, on the Rapier 3D solver.
+//! The spatial Gymnasium locomotion tasks, Ant, Humanoid and HumanoidStandup, on the Rapier 3D
+//! solver.
 //!
 //! Each follows the Gymnasium MuJoCo task of the same name (the `v4` definitions) for its model,
 //! action layout, reward terms, health and termination rules, reset noise and decision interval;
@@ -6,8 +7,9 @@
 //! Gymnasium's default (`qpos[2:]` then `qvel`, 27 values, contact forces excluded). Humanoid's
 //! observation is `qpos[2:]` then `qvel` (45 values): Gymnasium's MuJoCo-internal `cinert`,
 //! `cvel`, `qfrc_actuator` and `cfrc_ext` terms, and the reward's contact cost, have no Rapier
-//! counterpart and are omitted. There is no MuJoCo trajectory-parity claim, and the IDs carry no
-//! version suffix.
+//! counterpart and are omitted. HumanoidStandup is the Humanoid started lying on its back and
+//! rewarded for torso height; it omits Gymnasium's impact cost for the same reason. There is no
+//! MuJoCo trajectory-parity claim, and the IDs carry no version suffix.
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info};
 use rand::rngs::StdRng;
@@ -22,6 +24,20 @@ use super::spatial::{self, SpatialModel, SpatialSim};
 pub const ANT_ID: &str = "rs/physics/ant";
 /// Registration ID of the humanoid locomotion task.
 pub const HUMANOID_ID: &str = "rs/physics/humanoid";
+/// Registration ID of the humanoid stand-up task.
+pub const HUMANOID_STANDUP_ID: &str = "rs/physics/humanoid_standup";
+
+/// HumanoidStandup's lying start: the torso 0.105 m up, turned `-90` degrees about `y` so the
+/// body lies on its back with the head toward `-x`.
+const STANDUP_ROOT: [f64; 7] = [
+    0.0,
+    0.0,
+    0.105,
+    std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+    -std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+];
 
 const UNIT_QUATERNION_TOLERANCE: f64 = 1.0e-6;
 
@@ -99,12 +115,28 @@ task_state! {
     ]
 }
 
+task_params! {
+    /// HumanoidStandup reward and reset parameters (Gymnasium's `v5` keyword arguments, less
+    /// the impact cost).
+    HumanoidStandupParams {
+        /// Weight of the torso-height reward (`qpos[2]` over the physics timestep).
+        uph_cost_weight: f64 = (F64, 1.0, (0.0, 10.0), (0.5, 2.0), Dynamic, "weight of the torso-height reward"),
+        /// Weight of the squared-action cost.
+        ctrl_cost_weight: f64 = (F64, 0.1, (0.0, 10.0), (0.0, 0.5), Dynamic, "weight of the squared-action cost"),
+        /// Half-width of the uniform reset noise on coordinates and rates.
+        reset_noise_scale: f64 = (F64, 0.01, (0.0, 0.05), (0.0, 0.02), Dynamic, "half-width of the uniform reset noise"),
+    }
+}
+
 /// The Ant task marker; see [`AntEnv`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Ant;
 /// The Humanoid task marker; see [`HumanoidEnv`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Humanoid;
+/// The HumanoidStandup task marker; see [`HumanoidStandupEnv`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HumanoidStandup;
 
 /// Quadruped: eight hinges in `[-1, 1]` (gear 150); observation `qpos[2:]` (13) then `qvel`
 /// (14); reward `healthy_reward + forward_reward_weight * x_velocity - ctrl_cost_weight *
@@ -118,6 +150,12 @@ pub type AntConfig = LocomotionConfig<Ant>;
 pub type HumanoidEnv = LocomotionEnv<Humanoid>;
 /// Construction options for [`HumanoidEnv`].
 pub type HumanoidConfig = LocomotionConfig<Humanoid>;
+/// Humanoid stand-up: the Humanoid lying on its back; seventeen hinges in `[-0.4, 0.4]`;
+/// observation as Humanoid's (45); reward `uph_cost_weight * z_torso / 0.003 -
+/// ctrl_cost_weight * |a|^2 + 1`; never terminates; 1000-step limit at 0.015 s per step.
+pub type HumanoidStandupEnv = LocomotionEnv<HumanoidStandup>;
+/// Construction options for [`HumanoidStandupEnv`].
+pub type HumanoidStandupConfig = LocomotionConfig<HumanoidStandup>;
 
 /// Gymnasium's reset: `init + noise` on every coordinate (the quaternion then renormalized, as
 /// MuJoCo normalizes it) and `init + noise` (or `noise * N(0, 1)`) on every rate.
@@ -370,6 +408,93 @@ impl LocomotionTask for Humanoid {
             ctrl,
             HumanoidEnv::dt(),
         )
+    }
+
+    fn qpos_from_observation(
+        _params: &Self::Params,
+        model: &SpatialModel,
+        obs: &[f32],
+    ) -> Option<Vec<f64>> {
+        qpos_from_observation(model, obs)
+    }
+}
+
+impl LocomotionTask for HumanoidStandup {
+    type Params = HumanoidStandupParams;
+    type State = HumanoidState;
+    type Mechanism = SpatialModel;
+
+    const ID: &'static str = HUMANOID_STANDUP_ID;
+    const NAME: &'static str = "HumanoidStandup";
+    const MAX_EPISODE_STEPS: u64 = 1000;
+    const FRAME_SKIP: usize = 5;
+    const SUBSTEP_DT: f64 = 0.003;
+    // Scaled estimate against Reacher (31,500 on the reference host) on a cloud host, 2026-11-03.
+    const LANE_STEP_NS: u64 = 240_000;
+    const RENDER_SIZE: (usize, usize) = (480, 480);
+    const REWARD_RANGE: (Option<f64>, Option<f64>) = (None, None);
+    const VIEW: (f64, f64) = (-0.25, 2.0);
+    const ACTION_BOUND: f32 = 0.4;
+
+    fn model(_params: &Self::Params) -> SpatialModel {
+        spatial::humanoid()
+    }
+
+    /// Gymnasium's reset about the lying pose: `init + U(-scale, scale)` on every coordinate
+    /// (the quaternion renormalized) and every rate.
+    fn sample(params: &Self::Params, model: &SpatialModel, rng: &mut StdRng) -> Self::State {
+        use super::locomotion::Mechanism;
+
+        let scale = params.reset_noise_scale;
+        let mut qpos = vec![0.0; model.nq()];
+        qpos[..7].copy_from_slice(&STANDUP_ROOT);
+        for value in &mut qpos {
+            *value += uniform_noise(rng, scale);
+        }
+        let norm = libm::sqrt(qpos[3..7].iter().map(|v| v * v).sum());
+        for value in &mut qpos[3..7] {
+            *value /= norm;
+        }
+        let qvel: Vec<f64> = (0..model.nv()).map(|_| uniform_noise(rng, scale)).collect();
+        HumanoidState::new(
+            qpos.try_into().expect("twenty-four coordinates"),
+            qvel.try_into().expect("twenty-three rates"),
+        )
+    }
+
+    fn validate_state(_params: &Self::Params, state: &Self::State) -> GymnasiumResult<()> {
+        validate_quaternion("HumanoidStandup", &state.qpos)
+    }
+
+    fn observation(_params: &Self::Params, model: &SpatialModel, sim: &SpatialSim) -> Vec<f64> {
+        position_velocity(model, sim)
+    }
+
+    fn observation_bounds(_params: &Self::Params, model: &SpatialModel) -> Vec<(f32, f32)> {
+        unbounded(model)
+    }
+
+    fn transition(
+        params: &Self::Params,
+        model: &SpatialModel,
+        _before: &Before,
+        sim: &SpatialSim,
+        ctrl: &[f64],
+    ) -> Transition {
+        let qpos = sim.qpos(model);
+        let uph = params.uph_cost_weight * qpos[2] / Self::SUBSTEP_DT;
+        let control = params.ctrl_cost_weight * ctrl.iter().map(|u| u * u).sum::<f64>();
+        let mut info = Info::new();
+        info.insert("x_position", qpos[0]);
+        info.insert("y_position", qpos[1]);
+        info.insert("z_distance_from_origin", qpos[2] - STANDUP_ROOT[2]);
+        info.insert("reward_linup", uph);
+        info.insert("reward_quadctrl", -control);
+        Transition {
+            reward: uph - control + 1.0,
+            terminated: false,
+            info,
+        }
     }
 
     fn qpos_from_observation(

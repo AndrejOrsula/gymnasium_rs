@@ -21,7 +21,7 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 18] = [
+const EXPECTED_CATALOG_IDS: [&str; 21] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
@@ -34,7 +34,10 @@ const EXPECTED_CATALOG_IDS: [&str; 18] = [
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
+    "rs/control_suite/cartpole_balance",
+    "rs/control_suite/cartpole_balance_sparse",
     "rs/control_suite/cartpole_swingup",
+    "rs/control_suite/cartpole_swingup_sparse",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -43,26 +46,40 @@ const EXPECTED_CATALOG_IDS: [&str; 18] = [
 ];
 
 #[cfg(feature = "rapier3d")]
-const EXPECTED_RAPIER3D_CATALOG_IDS: [&str; 2] = ["rs/physics/ant", "rs/physics/humanoid"];
+const EXPECTED_RAPIER3D_CATALOG_IDS: [&str; 3] = [
+    "rs/physics/ant",
+    "rs/physics/humanoid",
+    "rs/physics/humanoid_standup",
+];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_CATALOG_IDS: [&str; 11] = [
+const EXPECTED_RAPIER_CATALOG_IDS: [&str; 21] = [
+    "rs/control_suite/acrobot_swingup",
+    "rs/control_suite/acrobot_swingup_sparse",
     "rs/control_suite/cheetah_run",
     "rs/control_suite/finger_spin",
+    "rs/control_suite/pendulum_swingup",
+    "rs/control_suite/point_mass_easy",
+    "rs/control_suite/reacher_easy",
+    "rs/control_suite/reacher_hard",
     "rs/control_suite/walker_run",
+    "rs/control_suite/walker_stand",
     "rs/control_suite/walker_walk",
     "rs/physics/half_cheetah",
     "rs/physics/hopper",
+    "rs/physics/inverted_double_pendulum",
+    "rs/physics/inverted_pendulum",
     "rs/physics/lander",
     "rs/physics/lander_continuous",
     "rs/physics/pusher",
     "rs/physics/reacher",
+    "rs/physics/swimmer",
     "rs/physics/walker2d",
 ];
 
 // Catalog rows with a lane-batch implementation. Rapier owns a solver world per
 // environment and supports scalar/vector construction only.
-const EXPECTED_BATCH_IDS: [&str; 18] = [
+const EXPECTED_BATCH_IDS: [&str; 21] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
@@ -75,7 +92,10 @@ const EXPECTED_BATCH_IDS: [&str; 18] = [
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
+    "rs/control_suite/cartpole_balance",
+    "rs/control_suite/cartpole_balance_sparse",
     "rs/control_suite/cartpole_swingup",
+    "rs/control_suite/cartpole_swingup_sparse",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -1411,7 +1431,46 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 18] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 21] = [
+    (
+        "rs/control_suite/cartpole_balance",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass_cart", "f64", "dynamic"),
+            ("mass_pole", "f64", "dynamic"),
+            ("pole_length", "f64", "dynamic"),
+            ("gear", "f64", "dynamic"),
+            ("slider_damping", "f64", "dynamic"),
+            ("hinge_damping", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/control_suite/cartpole_balance_sparse",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass_cart", "f64", "dynamic"),
+            ("mass_pole", "f64", "dynamic"),
+            ("pole_length", "f64", "dynamic"),
+            ("gear", "f64", "dynamic"),
+            ("slider_damping", "f64", "dynamic"),
+            ("hinge_damping", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/control_suite/cartpole_swingup_sparse",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass_cart", "f64", "dynamic"),
+            ("mass_pole", "f64", "dynamic"),
+            ("pole_length", "f64", "dynamic"),
+            ("gear", "f64", "dynamic"),
+            ("slider_damping", "f64", "dynamic"),
+            ("hinge_damping", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+        ],
+    ),
     (
         "rs/control_suite/cartpole_swingup",
         &[
@@ -1649,7 +1708,63 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 18] = [
 ];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 11] = [
+const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 21] = [
+    (
+        "rs/physics/inverted_pendulum",
+        &[
+            ("reset_noise_scale", "f64", "dynamic"),
+            ("healthy_angle_bound", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/physics/inverted_double_pendulum",
+        &[
+            ("healthy_reward", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/physics/swimmer",
+        &[
+            ("forward_reward_weight", "f64", "dynamic"),
+            ("ctrl_cost_weight", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/walker_stand",
+        &[("stand_height", "f64", "dynamic")],
+    ),
+    (
+        "rs/control_suite/pendulum_swingup",
+        &[("upright_angle_deg", "f64", "dynamic")],
+    ),
+    (
+        "rs/control_suite/acrobot_swingup",
+        &[("reward_margin", "f64", "dynamic")],
+    ),
+    (
+        "rs/control_suite/acrobot_swingup_sparse",
+        &[("target_radius", "f64", "dynamic")],
+    ),
+    (
+        "rs/control_suite/reacher_easy",
+        &[
+            ("target_size", "f64", "static"),
+            ("reward_margin", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/reacher_hard",
+        &[
+            ("target_size", "f64", "static"),
+            ("reward_margin", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/point_mass_easy",
+        &[("target_size", "f64", "dynamic")],
+    ),
     (
         "rs/physics/half_cheetah",
         &[
@@ -1748,7 +1863,15 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 11] = [
 ];
 
 #[cfg(feature = "rapier3d")]
-const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [(&str, &[PinnedField]); 2] = [
+const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [(&str, &[PinnedField]); 3] = [
+    (
+        "rs/physics/humanoid_standup",
+        &[
+            ("uph_cost_weight", "f64", "dynamic"),
+            ("ctrl_cost_weight", "f64", "dynamic"),
+            ("reset_noise_scale", "f64", "dynamic"),
+        ],
+    ),
     (
         "rs/physics/ant",
         &[

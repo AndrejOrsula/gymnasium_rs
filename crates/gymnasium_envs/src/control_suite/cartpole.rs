@@ -1,12 +1,16 @@
-//! DeepMind Control Suite `cartpole-swingup` with a fixed-step, double-precision host solver.
+//! DeepMind Control Suite `cartpole-balance`, `cartpole-balance_sparse`, `cartpole-swingup` and
+//! `cartpole-swingup_sparse` with a fixed-step, double-precision host solver.
 //!
 //! The cart (1 kg) slides on an unbounded rail under `10 * action` newtons; a uniform 1 m pole
-//! (0.1 kg) hinges on it. `theta == 0` is upright and episodes start near hanging. Slider and hinge
-//! damping follow `cartpole.xml`. The reward is DeepMind Control's smooth swing-up reward of the
-//! post-step state and the applied action; the task never terminates and runs 1,000 steps of
-//! 0.01 s. The equations are the cart-pole's Lagrangian mass-matrix form integrated by fourth-order
-//! Runge-Kutta substeps; there is no MuJoCo trajectory-parity claim, and the ID carries no
-//! version.
+//! (0.1 kg) hinges on it. `theta == 0` is upright. Slider and hinge damping follow
+//! `cartpole.xml`. The balance tasks start near upright (cart `U(-0.1, 0.1)`, pole
+//! `U(-0.034, 0.034)`), the swing-up tasks near hanging (each coordinate `0.01 * N(0, 1)` about
+//! it); every task draws both rates `0.01 * N(0, 1)`. The smooth tasks pay DeepMind Control's
+//! smooth reward of the post-step state and the applied action; the sparse tasks pay `1` while the
+//! cart is within `[-0.25, 0.25]` and the pole's cosine is at least 0.995, else `0`. No task
+//! terminates; each runs 1,000 steps of 0.01 s. The equations are the cart-pole's Lagrangian
+//! mass-matrix form integrated by fourth-order Runge-Kutta substeps; there is no MuJoCo
+//! trajectory-parity claim, and the IDs carry no version.
 
 use std::f64::consts::PI;
 use std::time::Duration;
@@ -33,13 +37,81 @@ use crate::classic_control::{
 
 /// Registration ID of DeepMind Control's cartpole swing-up task.
 pub const CARTPOLE_SWINGUP_ID: &str = "rs/control_suite/cartpole_swingup";
-/// Episode limit applied by the registry wrapper (10 s at 0.01 s per step).
+/// Registration ID of DeepMind Control's sparse cartpole swing-up task.
+pub const CARTPOLE_SWINGUP_SPARSE_ID: &str = "rs/control_suite/cartpole_swingup_sparse";
+/// Registration ID of DeepMind Control's cartpole balancing task.
+pub const CARTPOLE_BALANCE_ID: &str = "rs/control_suite/cartpole_balance";
+/// Registration ID of DeepMind Control's sparse cartpole balancing task.
+pub const CARTPOLE_BALANCE_SPARSE_ID: &str = "rs/control_suite/cartpole_balance_sparse";
+/// Episode limit applied by the registry wrapper (10 s at 0.01 s per step), for every cartpole
+/// task.
 pub const CARTPOLE_SWINGUP_MAX_EPISODE_STEPS: u64 = 1000;
 
-const ENV_NAME: &str = "CartpoleSwingup";
+/// The name shared by the parameter and state validation messages of every cartpole task.
+const ENV_NAME: &str = "Cartpole";
+
+/// One cartpole task: its reset distribution and reward.
+pub trait CartpoleTask: std::fmt::Debug + Send + Sync + 'static {
+    const ID: &'static str;
+    const NAME: &'static str;
+    /// Whether episodes start near hanging (else near upright).
+    const SWING_UP: bool;
+    /// Whether the reward is the sparse in-bounds indicator (else the smooth reward).
+    const SPARSE: bool;
+}
+
+macro_rules! cartpole_task {
+    ($(#[$meta:meta])* $task:ident, $id:expr, $name:literal, $swing_up:expr, $sparse:expr) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Default)]
+        pub struct $task;
+
+        impl CartpoleTask for $task {
+            const ID: &'static str = $id;
+            const NAME: &'static str = $name;
+            const SWING_UP: bool = $swing_up;
+            const SPARSE: bool = $sparse;
+        }
+    };
+}
+
+cartpole_task!(
+    /// The smooth swing-up task; see [`CartpoleSwingupEnv`].
+    Swingup, CARTPOLE_SWINGUP_ID, "CartpoleSwingup", true, false
+);
+cartpole_task!(
+    /// The sparse swing-up task; see [`CartpoleSwingupSparseEnv`].
+    SwingupSparse, CARTPOLE_SWINGUP_SPARSE_ID, "CartpoleSwingupSparse", true, true
+);
+cartpole_task!(
+    /// The smooth balancing task; see [`CartpoleBalanceEnv`].
+    Balance, CARTPOLE_BALANCE_ID, "CartpoleBalance", false, false
+);
+cartpole_task!(
+    /// The sparse balancing task; see [`CartpoleBalanceSparseEnv`].
+    BalanceSparse, CARTPOLE_BALANCE_SPARSE_ID, "CartpoleBalanceSparse", false, true
+);
+
+/// DeepMind Control cartpole swing-up: action `Box([1])` in `[-1, 1]`, observation
+/// `[x, cos theta, sin theta, x_dot, theta_dot]`, reward in `[0, 1]`.
+pub type CartpoleSwingupEnv = CartpoleEnv<Swingup>;
+/// DeepMind Control cartpole swing-up with the sparse in-bounds reward.
+pub type CartpoleSwingupSparseEnv = CartpoleEnv<SwingupSparse>;
+/// DeepMind Control cartpole balancing from near upright, smooth reward.
+pub type CartpoleBalanceEnv = CartpoleEnv<Balance>;
+/// DeepMind Control cartpole balancing from near upright, sparse reward.
+pub type CartpoleBalanceSparseEnv = CartpoleEnv<BalanceSparse>;
 const FIXED_DT: f64 = 0.01;
 const INTEGRATION_SUBSTEPS: usize = 2;
 const RESET_NOISE: f64 = 0.01;
+/// Half-width of the balance tasks' uniform cart reset.
+const BALANCE_CART_NOISE: f64 = 0.1;
+/// Half-width of the balance tasks' uniform pole reset.
+const BALANCE_POLE_NOISE: f64 = 0.034;
+/// The sparse tasks' rewarded cart range.
+const SPARSE_CART_RANGE: (f64, f64) = (-0.25, 0.25);
+/// The sparse tasks' least rewarded pole cosine.
+const SPARSE_COSINE_MIN: f64 = 0.995;
 /// The view's half-width in meters; the cart is drawn at its edge beyond it.
 const VIEW_HALF_WIDTH: f64 = 3.0;
 
@@ -71,7 +143,7 @@ const PARAM_FIELDS: &[ParamField] = &[
         .with_doc("fixed integration and decision interval"),
 ];
 
-/// Physical parameters for [`CartpoleSwingupEnv`].
+/// Physical parameters shared by every cartpole task ([`CartpoleEnv`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CartpoleSwingupParams {
     /// Gravitational acceleration, in meters per second squared.
@@ -229,7 +301,7 @@ impl ClassicState for CartpoleSwingupState {
     }
 }
 
-/// Seed, rendering and initial-state choices for [`CartpoleSwingupEnv`].
+/// Seed, rendering and initial-state choices shared by every cartpole task ([`CartpoleEnv`]).
 #[derive(Clone, Debug, Default)]
 pub struct CartpoleSwingupConfig {
     /// Seed for the environment's reproducible reset stream.
@@ -257,18 +329,19 @@ impl_classic_config!(
     CartpoleSwingupParams
 );
 
-/// DeepMind Control cartpole swing-up: action `Box([1])` in `[-1, 1]`, observation
-/// `[x, cos theta, sin theta, x_dot, theta_dot]`, reward in `[0, 1]`.
+/// A DeepMind Control cartpole task: action `Box([1])` in `[-1, 1]`, observation
+/// `[x, cos theta, sin theta, x_dot, theta_dot]`, reward in `[0, 1]`; see the task aliases.
 #[derive(Debug)]
-pub struct CartpoleSwingupEnv {
+pub struct CartpoleEnv<V: CartpoleTask> {
     cfg: CartpoleSwingupConfig,
     action_space: BoxSpace<f32>,
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<CartpoleSwingupState>,
+    task: std::marker::PhantomData<V>,
 }
 
-impl CartpoleSwingupEnv {
+impl<V: CartpoleTask> CartpoleEnv<V> {
     /// Copy of the current state, or `None` before the first successful reset.
     #[must_use]
     pub const fn state(&self) -> Option<CartpoleSwingupState> {
@@ -292,7 +365,7 @@ impl CartpoleSwingupEnv {
     ///
     /// Propagates the [`EnvSpec`] builders' errors; the fixed inputs satisfy them.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(CARTPOLE_SWINGUP_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(V::ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(CARTPOLE_SWINGUP_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(10))?
             .with_reward_range(Some(0.0), Some(1.0))
@@ -324,7 +397,8 @@ impl CartpoleSwingupEnv {
     fn render_text(&self) -> String {
         match self.state {
             Some(state) => format!(
-                "{ENV_NAME} x={:.6} theta={:.6} x_dot={:.6} theta_dot={:.6}\n{}",
+                "{} x={:.6} theta={:.6} x_dot={:.6} theta_dot={:.6}\n{}",
+                V::NAME,
                 state.x,
                 state.theta,
                 state.x_dot,
@@ -336,12 +410,12 @@ impl CartpoleSwingupEnv {
                     'C'
                 ),
             ),
-            None => needs_reset_text(ENV_NAME),
+            None => needs_reset_text(V::NAME),
         }
     }
 }
 
-impl Env for CartpoleSwingupEnv {
+impl<V: CartpoleTask> Env for CartpoleEnv<V> {
     type DType = f32;
     type TensorLike = Observation;
     type ActionDType = f32;
@@ -371,12 +445,13 @@ impl Env for CartpoleSwingupEnv {
                 vec![unbounded, (-1.0, 1.0), (-1.0, 1.0), unbounded, unbounded],
             )?,
             state: None,
+            task: std::marker::PhantomData,
         })
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_continuous_action(&action, ENV_NAME)?;
-        let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        let action = extract_continuous_action(&action, V::NAME)?;
+        let state = self.state.ok_or_else(|| step_before_reset(V::NAME))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -406,14 +481,14 @@ impl Env for CartpoleSwingupEnv {
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         render_frame(
             &self.cfg.render_mode,
-            ENV_NAME,
+            V::NAME,
             RenderSize::Fixed {
                 width: 320,
                 height: 240,
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset(ENV_NAME))?;
+                let state = self.state.ok_or_else(|| scene_before_reset(V::NAME))?;
                 Ok(cartpole_scene(
                     state.x,
                     [state.theta.cos() as f32, state.theta.sin() as f32],
@@ -428,7 +503,7 @@ impl Env for CartpoleSwingupEnv {
     }
 }
 
-impl ParameterizedEnv for CartpoleSwingupEnv {
+impl<V: CartpoleTask> ParameterizedEnv for CartpoleEnv<V> {
     type Params = CartpoleSwingupParams;
 
     fn params(&self) -> &Self::Params {
@@ -457,13 +532,13 @@ impl ParameterizedEnv for CartpoleSwingupEnv {
     }
 }
 
-impl LaneDynamics for CartpoleSwingupEnv {
+impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
     type Params = CartpoleSwingupParams;
     type State = CartpoleSwingupState;
     type Memory = ();
     type ActionElem = f32;
 
-    const ENV_NAME: &'static str = ENV_NAME;
+    const ENV_NAME: &'static str = V::NAME;
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[5];
     const OBSERVATION_LEN: usize = 5;
@@ -476,14 +551,22 @@ impl LaneDynamics for CartpoleSwingupEnv {
     }
 
     fn admit_action(_params: &CartpoleSwingupParams, action: &[f32]) -> GymnasiumResult<()> {
-        crate::classic_control::lanes::admit_finite(ENV_NAME, 1, action)
+        crate::classic_control::lanes::admit_finite(V::NAME, 1, action)
     }
 
-    /// DeepMind Control's swing-up reset: cart position, pole angle (about hanging) and both
-    /// rates each `0.01 * N(0, 1)`, drawn in that order.
+    /// DeepMind Control's reset, drawn in this order: for the swing-up, cart position and pole
+    /// angle (about hanging) each `0.01 * N(0, 1)`; for the balance, the cart `U(-0.1, 0.1)` and
+    /// the pole `U(-0.034, 0.034)` (about upright); then both rates `0.01 * N(0, 1)`.
     fn sample_state(_params: &CartpoleSwingupParams, rng: &mut StdRng) -> CartpoleSwingupState {
-        let x = RESET_NOISE * standard_normal(rng);
-        let theta = wrap_angle(PI + RESET_NOISE * standard_normal(rng));
+        use rand::RngExt;
+
+        let (x, theta) = if V::SWING_UP {
+            let x = RESET_NOISE * standard_normal(rng);
+            (x, wrap_angle(PI + RESET_NOISE * standard_normal(rng)))
+        } else {
+            let x = rng.random_range(-BALANCE_CART_NOISE..BALANCE_CART_NOISE);
+            (x, rng.random_range(-BALANCE_POLE_NOISE..BALANCE_POLE_NOISE))
+        };
         let x_dot = RESET_NOISE * standard_normal(rng);
         let theta_dot = RESET_NOISE * standard_normal(rng);
         CartpoleSwingupState::new(x, theta, x_dot, theta_dot)
@@ -506,7 +589,7 @@ impl LaneDynamics for CartpoleSwingupEnv {
         let next =
             CartpoleSwingupState::new(values[0], wrap_angle(values[1]), values[2], values[3]);
         ensure_observable_state(
-            ENV_NAME,
+            V::NAME,
             &[
                 ("x", next.x),
                 ("theta", next.theta),
@@ -516,7 +599,11 @@ impl LaneDynamics for CartpoleSwingupEnv {
         )?;
         Ok(LaneStep {
             state: next,
-            reward: swingup_reward(next, control) as f32,
+            reward: if V::SPARSE {
+                sparse_reward(next)
+            } else {
+                swingup_reward(next, control)
+            } as f32,
             terminated: false,
         })
     }
@@ -560,7 +647,21 @@ fn derivative(params: &CartpoleSwingupParams, y: &[f64; 4], force: f64) -> [f64;
     [x_dot, theta_dot, x_ddot, theta_ddot]
 }
 
-/// DeepMind Control's smooth swing-up reward: uprightness times a centered-cart, small-control
+/// DeepMind Control's sparse reward: `1` while the cart is within [`SPARSE_CART_RANGE`] and the
+/// pole's cosine at least [`SPARSE_COSINE_MIN`], else `0`.
+fn sparse_reward(state: CartpoleSwingupState) -> f64 {
+    let cart = tolerance::<StdMath>(state.x, SPARSE_CART_RANGE, 0.0, Sigmoid::Gaussian, 0.1);
+    let angle = tolerance::<StdMath>(
+        state.theta.cos(),
+        (SPARSE_COSINE_MIN, 1.0),
+        0.0,
+        Sigmoid::Gaussian,
+        0.1,
+    );
+    cart * angle
+}
+
+/// DeepMind Control's smooth reward (both smooth tasks): uprightness times a centered-cart, small-control
 /// and small-angular-velocity factor, each in `[0, 1]`.
 fn swingup_reward(state: CartpoleSwingupState, control: f64) -> f64 {
     let upright = 0.5 * (state.theta.cos() + 1.0);
@@ -638,13 +739,22 @@ pub fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Option<Sce
     Some(cartpole_scene(f64::from(x), [cos, sin], &params))
 }
 
-/// Register [`CartpoleSwingupEnv`] in `registry` under [`CartpoleSwingupEnv::spec`].
+/// Register [`CartpoleSwingupEnv`] in `registry` under [`CartpoleEnv::spec`].
 ///
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
-    registry.register::<CartpoleSwingupEnv>(CartpoleSwingupEnv::spec()?)
+    register_task::<Swingup>(registry)
+}
+
+/// Register the cartpole task `V` in `registry` under [`CartpoleEnv::spec`].
+///
+/// # Errors
+///
+/// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
+pub fn register_task<V: CartpoleTask>(registry: &mut Registry) -> GymnasiumResult<()> {
+    registry.register::<CartpoleEnv<V>>(CartpoleEnv::<V>::spec()?)
 }
 
 #[cfg(test)]

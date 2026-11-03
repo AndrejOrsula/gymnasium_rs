@@ -29,7 +29,10 @@ impl HostInstanceSpec for CliffWalkingEnv {}
 impl HostInstanceSpec for TaxiEnv {}
 impl HostInstanceSpec for BlackjackEnv {}
 impl HostInstanceSpec for GridWorldEnv {}
-impl HostInstanceSpec for crate::control_suite::CartpoleSwingupEnv {}
+impl<V: crate::control_suite::CartpoleTask> HostInstanceSpec
+    for crate::control_suite::CartpoleEnv<V>
+{
+}
 #[cfg(feature = "rapier")]
 impl<T: crate::physics::locomotion::LocomotionTask> HostInstanceSpec
     for crate::physics::locomotion::LocomotionEnv<T>

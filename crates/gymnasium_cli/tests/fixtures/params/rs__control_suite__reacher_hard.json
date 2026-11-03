@@ -1,0 +1,41 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/control_suite/reacher_hard",
+  "fields": [
+    {
+      "name": "target_size",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "static",
+      "scale": "linear",
+      "domain": [
+        0.005,
+        0.1
+      ],
+      "default": 0.015,
+      "default_range": [
+        0.01,
+        0.02
+      ],
+      "doc": "target radius"
+    },
+    {
+      "name": "reward_margin",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.5
+      ],
+      "default": 0.0,
+      "default_range": [
+        0.0,
+        0.1
+      ],
+      "doc": "distance beyond touching over which the reward falls to 0.1; zero is the suite's step"
+    }
+  ],
+  "init_fields": []
+}

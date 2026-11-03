@@ -98,8 +98,53 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "ant" => crate::physics::AntEnv::scene_from_observation(obs, params),
         #[cfg(feature = "rapier3d")]
         "humanoid" => crate::physics::HumanoidEnv::scene_from_observation(obs, params),
-        "controlsuitecartpoleswingup" => {
+        #[cfg(feature = "rapier3d")]
+        "humanoidstandup" => {
+            crate::physics::HumanoidStandupEnv::scene_from_observation(obs, params)
+        }
+        "controlsuitecartpoleswingup"
+        | "controlsuitecartpoleswingupsparse"
+        | "controlsuitecartpolebalance"
+        | "controlsuitecartpolebalancesparse" => {
             crate::control_suite::cartpole::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "invertedpendulum" => {
+            crate::physics::InvertedPendulumEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "inverteddoublependulum" => {
+            crate::physics::InvertedDoublePendulumEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "swimmer" => crate::physics::SwimmerEnv::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier")]
+        "controlsuitewalkerstand" => {
+            crate::control_suite::WalkerStandEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitependulumswingup" => {
+            crate::control_suite::PendulumSwingupEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuiteacrobotswingup" => {
+            crate::control_suite::AcrobotSwingupEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuiteacrobotswingupsparse" => {
+            crate::control_suite::AcrobotSwingupSparseEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitereachereasy" => {
+            crate::control_suite::ReacherEasyEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitereacherhard" => {
+            crate::control_suite::ReacherHardEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitepointmasseasy" => {
+            crate::control_suite::PointMassEasyEnv::scene_from_observation(obs, params)
         }
         #[cfg(feature = "rapier")]
         "controlsuitecheetahrun" => {
@@ -525,6 +570,12 @@ mod tests {
             scene_from_obs("rs/ControlSuiteCartpoleSwingup-v0", &cartpole),
             suite
         );
+        for variant in ["swingup_sparse", "balance", "balance_sparse"] {
+            assert_eq!(
+                scene_from_obs(&format!("rs/control_suite/cartpole_{variant}"), &cartpole),
+                suite
+            );
+        }
         // The classic swing-up shares the tail but draws its own five-value layout.
         let classic = [0.0, 0.0, -1.0, 0.0, 0.0];
         assert_eq!(
@@ -567,6 +618,24 @@ mod tests {
         walker[14] = 1.25;
         assert!(scene_from_obs("rs/control_suite/walker_walk", &walker).is_some());
         assert!(scene_from_obs("rs/control_suite/walker_run", &walker).is_some());
+        assert!(scene_from_obs("rs/control_suite/walker_stand", &walker).is_some());
+        assert!(scene_from_obs("rs/physics/inverted_pendulum", &[0.0; 4]).is_some());
+        let idp = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(scene_from_obs("rs/physics/inverted_double_pendulum", &idp).is_some());
+        assert!(scene_from_obs("InvertedDoublePendulum-v4", &idp).is_some());
+        assert!(scene_from_obs("rs/physics/swimmer", &[0.0; 8]).is_some());
+        assert!(scene_from_obs("rs/control_suite/pendulum_swingup", &[1.0, 0.0, 0.0]).is_some());
+        let acrobot = [0.0, 0.0, 1.0, 1.0, 0.0, 0.0];
+        assert!(scene_from_obs("rs/control_suite/acrobot_swingup", &acrobot).is_some());
+        assert!(scene_from_obs("rs/control_suite/acrobot_swingup_sparse", &acrobot).is_some());
+        assert!(scene_from_obs("rs/control_suite/reacher_easy", &[0.0; 6]).is_some());
+        assert!(scene_from_obs("rs/control_suite/reacher_hard", &[0.0; 6]).is_some());
+        assert!(scene_from_obs("rs/control_suite/point_mass_easy", &[0.0; 4]).is_some());
+        // The suite's point mass keeps its family and does not draw as the classic one.
+        assert_ne!(
+            scene_from_obs("rs/control_suite/point_mass_easy", &[0.1, 0.0, 0.0, 0.0]),
+            scene_from_obs("rs/classic_control/point_mass", &[0.1, 0.0, 0.0, 0.0])
+        );
         let finger = [0.0, 0.0, 0.0, 0.13, 0.0, 0.0, 0.0, 0.0, 0.0];
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger).is_some());
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger[..8]).is_none());

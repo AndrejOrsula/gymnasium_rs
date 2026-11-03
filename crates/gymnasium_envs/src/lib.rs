@@ -122,10 +122,23 @@ pub use classic_control::{
     WgpuResidentAcrobot, WgpuResidentFlappy, WgpuResidentMountainCar,
     WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
 };
+#[cfg(feature = "rapier")]
+pub use control_suite::{
+    ACROBOT_SWINGUP_ID, ACROBOT_SWINGUP_SPARSE_ID, AcrobotSwingupConfig, AcrobotSwingupEnv,
+    AcrobotSwingupParams, AcrobotSwingupSparseConfig, AcrobotSwingupSparseEnv,
+    AcrobotSwingupSparseParams, AcrobotSwingupState, PENDULUM_SWINGUP_ID, POINT_MASS_EASY_ID,
+    PendulumSwingupConfig, PendulumSwingupEnv, PendulumSwingupParams, PendulumSwingupState,
+    PointMassEasyConfig, PointMassEasyEnv, PointMassEasyParams, PointMassEasyState,
+    REACHER_EASY_ID, REACHER_HARD_ID, ReacherEasyConfig, ReacherEasyEnv, ReacherEasyParams,
+    ReacherHardConfig, ReacherHardEnv, ReacherHardParams, ReacherSuiteState, WALKER_STAND_ID,
+    WalkerStandConfig, WalkerStandEnv, WalkerStandParams,
+};
 #[cfg(feature = "ndarray")]
 pub use control_suite::{
-    CARTPOLE_SWINGUP_ID, CARTPOLE_SWINGUP_MAX_EPISODE_STEPS, CartpoleSwingupConfig,
-    CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleSwingupState,
+    CARTPOLE_BALANCE_ID, CARTPOLE_BALANCE_SPARSE_ID, CARTPOLE_SWINGUP_ID,
+    CARTPOLE_SWINGUP_MAX_EPISODE_STEPS, CARTPOLE_SWINGUP_SPARSE_ID, CartpoleBalanceEnv,
+    CartpoleBalanceSparseEnv, CartpoleEnv, CartpoleSwingupConfig, CartpoleSwingupEnv,
+    CartpoleSwingupParams, CartpoleSwingupSparseEnv, CartpoleSwingupState, CartpoleTask,
 };
 #[cfg(feature = "rapier")]
 pub use control_suite::{
@@ -136,14 +149,22 @@ pub use control_suite::{
 };
 #[cfg(feature = "rapier3d")]
 pub use physics::{
-    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HumanoidConfig, HumanoidEnv,
-    HumanoidParams, HumanoidState,
+    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HUMANOID_STANDUP_ID,
+    HumanoidConfig, HumanoidEnv, HumanoidParams, HumanoidStandupConfig, HumanoidStandupEnv,
+    HumanoidStandupParams, HumanoidState,
 };
 #[cfg(feature = "rapier")]
 pub use physics::{
     HALF_CHEETAH_ID, HOPPER_ID, HalfCheetahConfig, HalfCheetahEnv, HalfCheetahParams,
     HalfCheetahState, HopperConfig, HopperEnv, HopperParams, HopperState, WALKER2D_ID,
     Walker2dConfig, Walker2dEnv, Walker2dParams, Walker2dState,
+};
+#[cfg(feature = "rapier")]
+pub use physics::{
+    INVERTED_DOUBLE_PENDULUM_ID, INVERTED_PENDULUM_ID, InvertedDoublePendulumConfig,
+    InvertedDoublePendulumEnv, InvertedDoublePendulumParams, InvertedDoublePendulumState,
+    InvertedPendulumConfig, InvertedPendulumEnv, InvertedPendulumParams, InvertedPendulumState,
+    SWIMMER_ID, SwimmerConfig, SwimmerEnv, SwimmerParams, SwimmerState,
 };
 #[cfg(feature = "rapier")]
 pub use physics::{

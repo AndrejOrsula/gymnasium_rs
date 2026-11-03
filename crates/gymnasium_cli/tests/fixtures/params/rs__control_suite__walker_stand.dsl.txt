@@ -1,0 +1,4 @@
+$ gymnasium params rs/control_suite/walker_stand
+stand_height=uniform(1, 1.3)
+$ gymnasium params rs/control_suite/walker_stand --all
+stand_height=uniform(1, 1.3)

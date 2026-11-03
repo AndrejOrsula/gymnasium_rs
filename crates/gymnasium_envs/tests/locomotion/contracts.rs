@@ -225,6 +225,99 @@ row_contracts!(
         p.spin_velocity = 10.0;
     }
 );
+row_contracts!(
+    inverted_pendulum,
+    InvertedPendulumEnv,
+    InvertedPendulumConfig,
+    InvertedPendulumParams,
+    1,
+    |p| {
+        p.healthy_angle_bound = 0.3;
+    }
+);
+row_contracts!(
+    inverted_double_pendulum,
+    InvertedDoublePendulumEnv,
+    InvertedDoublePendulumConfig,
+    InvertedDoublePendulumParams,
+    1,
+    |p| {
+        p.healthy_reward = 5.0;
+    }
+);
+row_contracts!(swimmer, SwimmerEnv, SwimmerConfig, SwimmerParams, 2, |p| {
+    p.ctrl_cost_weight = 1.0e-3;
+});
+row_contracts!(
+    walker_stand,
+    WalkerStandEnv,
+    WalkerStandConfig,
+    WalkerStandParams,
+    6,
+    |p| {
+        p.stand_height = 1.0;
+    }
+);
+row_contracts!(
+    pendulum_swingup,
+    PendulumSwingupEnv,
+    PendulumSwingupConfig,
+    PendulumSwingupParams,
+    1,
+    |p| {
+        p.upright_angle_deg = 20.0;
+    }
+);
+row_contracts!(
+    acrobot_swingup,
+    AcrobotSwingupEnv,
+    AcrobotSwingupConfig,
+    AcrobotSwingupParams,
+    1,
+    |p| {
+        p.reward_margin = 2.0;
+    }
+);
+row_contracts!(
+    acrobot_swingup_sparse,
+    AcrobotSwingupSparseEnv,
+    AcrobotSwingupSparseConfig,
+    AcrobotSwingupSparseParams,
+    1,
+    |p| {
+        p.target_radius = 0.3;
+    }
+);
+row_contracts!(
+    reacher_easy,
+    ReacherEasyEnv,
+    ReacherEasyConfig,
+    ReacherEasyParams,
+    2,
+    |p| {
+        p.reward_margin = 0.05;
+    }
+);
+row_contracts!(
+    reacher_hard,
+    ReacherHardEnv,
+    ReacherHardConfig,
+    ReacherHardParams,
+    2,
+    |p| {
+        p.reward_margin = 0.05;
+    }
+);
+row_contracts!(
+    point_mass_easy,
+    PointMassEasyEnv,
+    PointMassEasyConfig,
+    PointMassEasyParams,
+    2,
+    |p| {
+        p.target_size = 0.02;
+    }
+);
 #[cfg(feature = "rapier3d")]
 row_contracts!(ant, AntEnv, AntConfig, AntParams, 8, |p| {
     p.ctrl_cost_weight = 0.25;
@@ -238,5 +331,16 @@ row_contracts!(
     17,
     |p| {
         p.healthy_reward = 4.0;
+    }
+);
+#[cfg(feature = "rapier3d")]
+row_contracts!(
+    humanoid_standup,
+    HumanoidStandupEnv,
+    HumanoidStandupConfig,
+    HumanoidStandupParams,
+    17,
+    |p| {
+        p.uph_cost_weight = 0.5;
     }
 );

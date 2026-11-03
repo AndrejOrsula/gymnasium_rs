@@ -40,13 +40,20 @@ use crate::classic_control::{
 use crate::classic_control::{
     BallBeamEnv, CartPoleSwingUpEnv, DoubleCartPoleEnv, FurutaPendulumEnv, Quadrotor2DEnv,
 };
-use crate::control_suite::CartpoleSwingupEnv;
 #[cfg(feature = "rapier")]
-use crate::control_suite::{CheetahRunEnv, FingerSpinEnv, WalkerRunEnv, WalkerWalkEnv};
+use crate::control_suite::{
+    AcrobotSwingupEnv, AcrobotSwingupSparseEnv, CheetahRunEnv, FingerSpinEnv, PendulumSwingupEnv,
+    PointMassEasyEnv, ReacherEasyEnv, ReacherHardEnv, WalkerRunEnv, WalkerStandEnv, WalkerWalkEnv,
+};
+use crate::control_suite::{
+    CartpoleBalanceEnv, CartpoleBalanceSparseEnv, CartpoleSwingupEnv, CartpoleSwingupSparseEnv,
+};
 #[cfg(feature = "rapier3d")]
-use crate::physics::{AntEnv, HumanoidEnv};
+use crate::physics::{AntEnv, HumanoidEnv, HumanoidStandupEnv};
 #[cfg(feature = "rapier")]
 use crate::physics::{HalfCheetahEnv, HopperEnv, Walker2dEnv};
+#[cfg(feature = "rapier")]
+use crate::physics::{InvertedDoublePendulumEnv, InvertedPendulumEnv, SwimmerEnv};
 #[cfg(feature = "rapier")]
 use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
 use crate::toy_text::{BlackjackEnv, CliffWalkingEnv, FrozenLakeEnv, GridWorldEnv, TaxiEnv};
@@ -389,6 +396,9 @@ native_roster! {
         FurutaPendulum => FurutaPendulumEnv,
         Quadrotor2D => Quadrotor2DEnv,
         CartpoleSwingup => CartpoleSwingupEnv,
+        CartpoleSwingupSparse => CartpoleSwingupSparseEnv,
+        CartpoleBalance => CartpoleBalanceEnv,
+        CartpoleBalanceSparse => CartpoleBalanceSparseEnv,
     ],
     boxed_continuous: [
         #[cfg(feature = "rapier")]
@@ -411,10 +421,32 @@ native_roster! {
         WalkerRun => WalkerRunEnv,
         #[cfg(feature = "rapier")]
         FingerSpin => FingerSpinEnv,
+        #[cfg(feature = "rapier")]
+        InvertedPendulum => InvertedPendulumEnv,
+        #[cfg(feature = "rapier")]
+        InvertedDoublePendulum => InvertedDoublePendulumEnv,
+        #[cfg(feature = "rapier")]
+        Swimmer => SwimmerEnv,
+        #[cfg(feature = "rapier")]
+        WalkerStand => WalkerStandEnv,
+        #[cfg(feature = "rapier")]
+        PendulumSwingup => PendulumSwingupEnv,
+        #[cfg(feature = "rapier")]
+        AcrobotSwingup => AcrobotSwingupEnv,
+        #[cfg(feature = "rapier")]
+        AcrobotSwingupSparse => AcrobotSwingupSparseEnv,
+        #[cfg(feature = "rapier")]
+        ReacherEasy => ReacherEasyEnv,
+        #[cfg(feature = "rapier")]
+        ReacherHard => ReacherHardEnv,
+        #[cfg(feature = "rapier")]
+        PointMassEasy => PointMassEasyEnv,
         #[cfg(feature = "rapier3d")]
         Ant => AntEnv,
         #[cfg(feature = "rapier3d")]
         Humanoid => HumanoidEnv,
+        #[cfg(feature = "rapier3d")]
+        HumanoidStandup => HumanoidStandupEnv,
     ],
 }
 

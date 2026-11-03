@@ -21,9 +21,9 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 17 of the 31 native environments (all but the
+editable parametric heuristics for 17 of the 45 native environments (all but the
 four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
-Quadrotor2D, and the ten locomotion and Control Suite tasks). In Lab, choose
+Quadrotor2D, and the 24 Gymnasium MuJoCo-style and Control Suite tasks). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -118,7 +118,21 @@ families.
 | `rs/physics/walker2d`¹ | `Box([6])`, two legs' thigh/leg/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then clipped `qvel` | 1000 |
 | `rs/physics/ant`² | `Box([8])`, hip/ankle torques in `[-1, 1]⁸` | `Box([27])`, `qpos[2:]` then `qvel` | 1000 |
 | `rs/physics/humanoid`² | `Box([17])`, joint torques in `[-0.4, 0.4]¹⁷` | `Box([45])`, `qpos[2:]` then `qvel` | 1000 |
+| `rs/physics/humanoid_standup`² | `Box([17])`, joint torques in `[-0.4, 0.4]¹⁷` | `Box([45])`, `qpos[2:]` then `qvel` | 1000 |
+| `rs/physics/inverted_pendulum`¹ | `Box([1])`, cart force in `[-3, 3]` | `Box([4])`, `qpos` then `qvel` | 1000 |
+| `rs/physics/inverted_double_pendulum`¹ | `Box([1])`, cart force in `[-1, 1]` | `Box([11])`, `[x, sin q₁, sin q₂, cos q₁, cos q₂]`, clipped `qvel` (3), clipped constraint forces (3) | 1000 |
+| `rs/physics/swimmer`¹ | `Box([2])`, two hinge torques in `[-1, 1]²` | `Box([8])`, `qpos[2:]` then `qvel` | 1000 |
 | `rs/control_suite/cartpole_swingup` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
+| `rs/control_suite/cartpole_swingup_sparse` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
+| `rs/control_suite/cartpole_balance` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
+| `rs/control_suite/cartpole_balance_sparse` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
+| `rs/control_suite/pendulum_swingup`¹ | `Box([1])`, `[-1, 1]` torque | `Box([3])`, `orientation` (2), `velocity` | 1000 |
+| `rs/control_suite/acrobot_swingup`¹ | `Box([1])`, `[-1, 1]` elbow torque | `Box([6])`, `orientations` (4), `velocity` (2) | 1000 |
+| `rs/control_suite/acrobot_swingup_sparse`¹ | `Box([1])`, `[-1, 1]` elbow torque | `Box([6])`, `orientations` (4), `velocity` (2) | 1000 |
+| `rs/control_suite/reacher_easy`¹ | `Box([2])`, `[-1, 1]²` | `Box([6])`, `position` (2), `to_target` (2), `velocity` (2) | 1000 |
+| `rs/control_suite/reacher_hard`¹ | `Box([2])`, `[-1, 1]²` | `Box([6])`, `position` (2), `to_target` (2), `velocity` (2) | 1000 |
+| `rs/control_suite/point_mass_easy`¹ | `Box([2])`, `[-1, 1]²` | `Box([4])`, `position` (2), `velocity` (2) | 1000 |
+| `rs/control_suite/walker_stand`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([24])`, `orientations` (14), `height`, `velocity` (9) | 1000 |
 | `rs/control_suite/cheetah_run`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([17])`, `position` (8) then `velocity` (9) | 1000 |
 | `rs/control_suite/walker_walk`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([24])`, `orientations` (14), `height`, `velocity` (9) | 1000 |
 | `rs/control_suite/walker_run`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([24])`, `orientations` (14), `height`, `velocity` (9) | 1000 |
@@ -133,21 +147,32 @@ solver state and f32 observations; they do not claim Box2D or MuJoCo numerical
 or trajectory parity. ² Ant and Humanoid also require the optional `rapier3d`
 feature (it implies `rapier`), which adds the Rapier 3D solver.
 
-The locomotion tasks follow Gymnasium's MuJoCo `v4` definitions (HalfCheetah,
-Hopper, Walker2d, Ant, Humanoid) and the DeepMind Control Suite tasks
-(`cartpole-swingup`, `cheetah-run`, `walker-walk`, `walker-run`, `finger-spin`)
-for morphology, action and observation layout, reward terms, health and
-termination rules, reset noise, decision interval and episode length; their IDs
-carry no version suffix. Only Cartpole swingup is analytic (f64 RK4, host
-batch); the others run on Rapier impulse joints transcribed from the MuJoCo XML,
-so returns are comparable in kind, not value, and there is no MuJoCo trajectory
-parity. Known differences: joint damping and limits are solver-implicit;
+The articulated tasks follow Gymnasium's MuJoCo `v4` definitions (HalfCheetah,
+Hopper, Walker2d, Ant, Humanoid, HumanoidStandup, InvertedPendulum,
+InvertedDoublePendulum, Swimmer) and the DeepMind Control Suite tasks (`cartpole-balance`,
+`cartpole-balance_sparse`, `cartpole-swingup`, `cartpole-swingup_sparse`,
+`pendulum-swingup`, `acrobot-swingup`, `acrobot-swingup_sparse`,
+`reacher-easy`, `reacher-hard`, `point_mass-easy`, `cheetah-run`,
+`walker-stand`, `walker-walk`, `walker-run`, `finger-spin`) for morphology,
+action and observation layout, reward terms, health and termination rules,
+reset noise, decision interval and episode length; their IDs carry no version
+suffix. The four Cartpole tasks are analytic (f64 RK4, host batch, default
+features). The contact-free MuJoCo models (InvertedPendulum,
+InvertedDoublePendulum, Swimmer and the Control Suite pendulum, acrobot,
+reacher and point mass) run on an analytic reduced-coordinate planar multibody
+solver with MuJoCo's RK4 integrator, damping, armature and inertia-box fluid
+drag; its joint limits are soft critically damped springs rather than MuJoCo's
+constraint solver, and InvertedDoublePendulum's constraint-force entries are
+those springs' forces. The contact-rich tasks run on Rapier impulse joints
+transcribed from the MuJoCo XML. Returns are comparable in kind, not value, and
+there is no MuJoCo trajectory parity. Known differences: joint damping and limits are solver-implicit;
 armature is approximated as extra inertia about each hinge (Humanoid only); Ant
 uses a body density of 100 instead of MuJoCo's 5 plus armature, which Rapier
 cannot stabilize; Ant excludes contact forces from its observation, as
 Gymnasium's default does; Humanoid observes `qpos[2:]` and `qvel` only (45
 values) because `cinert`, `cvel`, `qfrc_actuator` and `cfrc_ext` have no Rapier
-counterpart, and its reward omits the contact cost. Gymnasium tasks emit their
+counterpart, and its reward omits the contact cost; HumanoidStandup observes
+the same 45 values, starts lying on its back and omits the impact cost. Gymnasium tasks emit their
 reward terms and positions in step info; Control Suite tasks never terminate.
 
 The four continuous-control tasks are host-only (no resident implementation)

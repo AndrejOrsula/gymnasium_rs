@@ -44,7 +44,12 @@ fn rapier_envs_are_listed_discoverable_and_runnable() {
 #[test]
 #[cfg(feature = "envs")]
 fn control_suite_cartpole_is_listed_discoverable_and_runnable() {
-    smoke_new_envs(&["rs/control_suite/cartpole_swingup"]);
+    smoke_new_envs(&[
+        "rs/control_suite/cartpole_swingup",
+        "rs/control_suite/cartpole_swingup_sparse",
+        "rs/control_suite/cartpole_balance",
+        "rs/control_suite/cartpole_balance_sparse",
+    ]);
 }
 
 #[test]
@@ -63,9 +68,31 @@ fn locomotion_and_control_suite_rows_are_listed_discoverable_and_runnable() {
 }
 
 #[test]
+#[cfg(feature = "rapier")]
+fn analytic_chain_and_more_control_suite_rows_are_listed_discoverable_and_runnable() {
+    let ids = [
+        "rs/physics/inverted_pendulum",
+        "rs/physics/inverted_double_pendulum",
+        "rs/physics/swimmer",
+        "rs/control_suite/walker_stand",
+        "rs/control_suite/pendulum_swingup",
+        "rs/control_suite/acrobot_swingup",
+        "rs/control_suite/acrobot_swingup_sparse",
+        "rs/control_suite/reacher_easy",
+        "rs/control_suite/reacher_hard",
+        "rs/control_suite/point_mass_easy",
+    ];
+    smoke_new_envs(&ids);
+}
+
+#[test]
 #[cfg(feature = "rapier3d")]
 fn spatial_locomotion_rows_are_listed_discoverable_and_runnable() {
-    smoke_new_envs(&["rs/physics/ant", "rs/physics/humanoid"]);
+    smoke_new_envs(&[
+        "rs/physics/ant",
+        "rs/physics/humanoid",
+        "rs/physics/humanoid_standup",
+    ]);
 }
 
 #[cfg(any(feature = "envs", feature = "rapier"))]

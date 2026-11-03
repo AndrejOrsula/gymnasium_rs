@@ -21,6 +21,9 @@ _NATIVE_CASES = [
     ("rs/classic_control/furuta_pendulum", (6,), "box", (1,), 500),
     ("rs/classic_control/quadrotor_2d", (9,), "box", (2,), 500),
     ("rs/control_suite/cartpole_swingup", (5,), "box", (1,), 1000),
+    ("rs/control_suite/cartpole_swingup_sparse", (5,), "box", (1,), 1000),
+    ("rs/control_suite/cartpole_balance", (5,), "box", (1,), 1000),
+    ("rs/control_suite/cartpole_balance_sparse", (5,), "box", (1,), 1000),
     ("rs/physics/lander", (9,), "discrete", 4, 600),
     ("rs/physics/lander_continuous", (9,), "box", (2,), 600),
     ("rs/physics/reacher", (14,), "box", (2,), 200),
@@ -32,15 +35,33 @@ _NATIVE_CASES = [
     ("rs/control_suite/walker_walk", (24,), "box", (6,), 1000),
     ("rs/control_suite/walker_run", (24,), "box", (6,), 1000),
     ("rs/control_suite/finger_spin", (9,), "box", (2,), 1000),
+    ("rs/physics/inverted_pendulum", (4,), "box", (1,), 1000),
+    ("rs/physics/inverted_double_pendulum", (11,), "box", (1,), 1000),
+    ("rs/physics/swimmer", (8,), "box", (2,), 1000),
+    ("rs/control_suite/walker_stand", (24,), "box", (6,), 1000),
+    ("rs/control_suite/pendulum_swingup", (3,), "box", (1,), 1000),
+    ("rs/control_suite/acrobot_swingup", (6,), "box", (1,), 1000),
+    ("rs/control_suite/acrobot_swingup_sparse", (6,), "box", (1,), 1000),
+    ("rs/control_suite/reacher_easy", (6,), "box", (2,), 1000),
+    ("rs/control_suite/reacher_hard", (6,), "box", (2,), 1000),
+    ("rs/control_suite/point_mass_easy", (4,), "box", (2,), 1000),
     ("rs/physics/ant", (27,), "box", (8,), 1000),
     ("rs/physics/humanoid", (45,), "box", (17,), 1000),
+    ("rs/physics/humanoid_standup", (45,), "box", (17,), 1000),
 ]
-_OPTIONAL_RAPIER3D_IDS = {"rs/physics/ant", "rs/physics/humanoid"}
+_OPTIONAL_RAPIER3D_IDS = {
+    "rs/physics/ant",
+    "rs/physics/humanoid",
+    "rs/physics/humanoid_standup",
+}
 _OPTIONAL_RAPIER_IDS = {
     case[0]
     for case in _NATIVE_CASES
     if case[0].startswith("rs/physics/")
-    or (case[0].startswith("rs/control_suite/") and case[0] != "rs/control_suite/cartpole_swingup")
+    or (
+        case[0].startswith("rs/control_suite/")
+        and not case[0].startswith("rs/control_suite/cartpole_")
+    )
 } - _OPTIONAL_RAPIER3D_IDS
 
 

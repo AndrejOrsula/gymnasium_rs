@@ -207,6 +207,80 @@ fn finger_spin_trace_digest_is_pinned() {
     );
 }
 
+#[test]
+fn inverted_pendulum_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/inverted_pendulum", 1),
+        "938e3092d84afe6c"
+    );
+}
+
+#[test]
+fn inverted_double_pendulum_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/inverted_double_pendulum", 1),
+        "a1581a3944da6f76"
+    );
+}
+
+#[test]
+fn swimmer_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/swimmer", 2),
+        "6c1c4349c97c12d9"
+    );
+}
+
+#[test]
+fn walker_stand_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/walker_stand", 6),
+        "dc008f7ee40c1504"
+    );
+}
+
+#[test]
+fn pendulum_swingup_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/pendulum_swingup", 1),
+        "a8afd72114cebac7"
+    );
+}
+
+#[test]
+fn acrobot_swingup_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/acrobot_swingup", 1),
+        "3bdf702ee2122ccc"
+    );
+}
+
+#[test]
+fn acrobot_swingup_sparse_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/acrobot_swingup_sparse", 1),
+        "928efb69db644ed0"
+    );
+}
+
+// Reacher-hard shares reacher-easy's dynamics and observation; under this action stream
+// neither fingertip touches its target, so its digest would repeat this one.
+#[test]
+fn reacher_easy_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/reacher_easy", 2),
+        "4d98c7e5f5ab82b0"
+    );
+}
+
+#[test]
+fn point_mass_easy_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/point_mass_easy", 2),
+        "4f8c296ca9e95ac5"
+    );
+}
+
 #[cfg(feature = "rapier3d")]
 #[test]
 fn ant_trace_digest_is_pinned() {
@@ -219,5 +293,14 @@ fn humanoid_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/humanoid", 17),
         "ed30cb39f42edd72"
+    );
+}
+
+#[cfg(feature = "rapier3d")]
+#[test]
+fn humanoid_standup_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/physics/humanoid_standup", 17),
+        "ecfadae63e5a4b0f"
     );
 }

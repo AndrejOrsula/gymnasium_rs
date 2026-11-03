@@ -5,6 +5,8 @@
 // finger-spin).
 //
 // Seam map:
+// - `chain`     — the analytic-chain rows (InvertedPendulum, InvertedDoublePendulum, Swimmer, and
+//                 the Control Suite pendulum, acrobot, reacher and point mass) under feedback
 // - `contracts` — strict env checker, parameter contract, reset-stream stability, parameter
 //                 endpoints, pinned-state round trips, determinism and stateless scene replay,
 //                 for every row
@@ -12,6 +14,7 @@
 // - `spatial`   — Ant and Humanoid rewards, health, action bounds and quaternion contracts
 // - `suite`     — Control Suite reward assembly recomputed from observations, spinner dynamics
 
+mod chain;
 mod contracts;
 mod gym;
 #[cfg(feature = "rapier3d")]

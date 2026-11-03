@@ -37,6 +37,9 @@ _DEFAULT_NATIVE_IDS = {
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/quadrotor_2d",
     "rs/control_suite/cartpole_swingup",
+    "rs/control_suite/cartpole_swingup_sparse",
+    "rs/control_suite/cartpole_balance",
+    "rs/control_suite/cartpole_balance_sparse",
 }
 _RAPIER_NATIVE_IDS = {
     "rs/physics/lander",
@@ -50,11 +53,22 @@ _RAPIER_NATIVE_IDS = {
     "rs/control_suite/walker_walk",
     "rs/control_suite/walker_run",
     "rs/control_suite/finger_spin",
+    "rs/physics/inverted_pendulum",
+    "rs/physics/inverted_double_pendulum",
+    "rs/physics/swimmer",
+    "rs/control_suite/walker_stand",
+    "rs/control_suite/pendulum_swingup",
+    "rs/control_suite/acrobot_swingup",
+    "rs/control_suite/acrobot_swingup_sparse",
+    "rs/control_suite/reacher_easy",
+    "rs/control_suite/reacher_hard",
+    "rs/control_suite/point_mass_easy",
 }
 # Present only when the wheel is built with the `rapier3d` feature (which implies `rapier`).
 _RAPIER3D_NATIVE_IDS = {
     "rs/physics/ant",
     "rs/physics/humanoid",
+    "rs/physics/humanoid_standup",
 }
 _EXPECTED_PUBLIC_IDS = {
     "rs/ClassicControlCartPole-v0",
@@ -75,6 +89,9 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/ClassicControlFurutaPendulum-v0",
     "rs/ClassicControlQuadrotor2d-v0",
     "rs/ControlSuiteCartpoleSwingup-v0",
+    "rs/ControlSuiteCartpoleSwingupSparse-v0",
+    "rs/ControlSuiteCartpoleBalance-v0",
+    "rs/ControlSuiteCartpoleBalanceSparse-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/PhysicsLander-v0",
@@ -88,10 +105,21 @@ _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/ControlSuiteWalkerWalk-v0",
     "rs/ControlSuiteWalkerRun-v0",
     "rs/ControlSuiteFingerSpin-v0",
+    "rs/PhysicsInvertedPendulum-v0",
+    "rs/PhysicsInvertedDoublePendulum-v0",
+    "rs/PhysicsSwimmer-v0",
+    "rs/ControlSuiteWalkerStand-v0",
+    "rs/ControlSuitePendulumSwingup-v0",
+    "rs/ControlSuiteAcrobotSwingup-v0",
+    "rs/ControlSuiteAcrobotSwingupSparse-v0",
+    "rs/ControlSuiteReacherEasy-v0",
+    "rs/ControlSuiteReacherHard-v0",
+    "rs/ControlSuitePointMassEasy-v0",
 }
 _EXPECTED_RAPIER3D_PUBLIC_IDS = {
     "rs/PhysicsAnt-v0",
     "rs/PhysicsHumanoid-v0",
+    "rs/PhysicsHumanoidStandup-v0",
 }
 
 

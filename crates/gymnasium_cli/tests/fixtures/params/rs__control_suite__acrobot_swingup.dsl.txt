@@ -1,0 +1,4 @@
+$ gymnasium params rs/control_suite/acrobot_swingup
+reward_margin=uniform(0.5, 2)
+$ gymnasium params rs/control_suite/acrobot_swingup --all
+reward_margin=uniform(0.5, 2)

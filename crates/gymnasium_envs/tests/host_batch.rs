@@ -736,10 +736,22 @@ fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
         "rs/control_suite/walker_walk",
         "rs/control_suite/walker_run",
         "rs/control_suite/finger_spin",
+        "rs/physics/inverted_pendulum",
+        "rs/physics/inverted_double_pendulum",
+        "rs/physics/swimmer",
+        "rs/control_suite/walker_stand",
+        "rs/control_suite/pendulum_swingup",
+        "rs/control_suite/acrobot_swingup",
+        "rs/control_suite/acrobot_swingup_sparse",
+        "rs/control_suite/reacher_easy",
+        "rs/control_suite/reacher_hard",
+        "rs/control_suite/point_mass_easy",
         #[cfg(feature = "rapier3d")]
         "rs/physics/ant",
         #[cfg(feature = "rapier3d")]
         "rs/physics/humanoid",
+        #[cfg(feature = "rapier3d")]
+        "rs/physics/humanoid_standup",
     ] {
         assert!(
             !catalog.supports_batch(id).expect("physics row resolves"),

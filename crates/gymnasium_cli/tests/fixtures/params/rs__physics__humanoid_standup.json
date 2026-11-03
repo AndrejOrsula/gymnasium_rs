@@ -1,0 +1,58 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/physics/humanoid_standup",
+  "fields": [
+    {
+      "name": "uph_cost_weight",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        10.0
+      ],
+      "default": 1.0,
+      "default_range": [
+        0.5,
+        2.0
+      ],
+      "doc": "weight of the torso-height reward"
+    },
+    {
+      "name": "ctrl_cost_weight",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        10.0
+      ],
+      "default": 0.1,
+      "default_range": [
+        0.0,
+        0.5
+      ],
+      "doc": "weight of the squared-action cost"
+    },
+    {
+      "name": "reset_noise_scale",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.05
+      ],
+      "default": 0.01,
+      "default_range": [
+        0.0,
+        0.02
+      ],
+      "doc": "half-width of the uniform reset noise"
+    }
+  ],
+  "init_fields": []
+}

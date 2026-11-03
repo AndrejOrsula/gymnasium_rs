@@ -6,6 +6,9 @@
 //! the solver, so traces match bit for bit across architectures. Renderers that only decode
 //! published observations for drawing may keep std math.
 
+pub(crate) mod chain;
+pub(crate) mod chain_models;
+pub mod gym_chain;
 pub mod gym_locomotion;
 #[cfg(feature = "rapier3d")]
 pub mod gym_spatial;
@@ -19,6 +22,12 @@ pub mod reacher;
 pub(crate) mod spatial;
 mod world;
 
+pub use gym_chain::{
+    INVERTED_DOUBLE_PENDULUM_ID, INVERTED_PENDULUM_ID, InvertedDoublePendulumConfig,
+    InvertedDoublePendulumEnv, InvertedDoublePendulumParams, InvertedDoublePendulumState,
+    InvertedPendulumConfig, InvertedPendulumEnv, InvertedPendulumParams, InvertedPendulumState,
+    SWIMMER_ID, SwimmerConfig, SwimmerEnv, SwimmerParams, SwimmerState,
+};
 pub use gym_locomotion::{
     HALF_CHEETAH_ID, HOPPER_ID, HalfCheetahConfig, HalfCheetahEnv, HalfCheetahParams,
     HalfCheetahState, HopperConfig, HopperEnv, HopperParams, HopperState, WALKER2D_ID,
@@ -26,8 +35,9 @@ pub use gym_locomotion::{
 };
 #[cfg(feature = "rapier3d")]
 pub use gym_spatial::{
-    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HumanoidConfig, HumanoidEnv,
-    HumanoidParams, HumanoidState,
+    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HUMANOID_STANDUP_ID,
+    HumanoidConfig, HumanoidEnv, HumanoidParams, HumanoidStandupConfig, HumanoidStandupEnv,
+    HumanoidStandupParams, HumanoidState,
 };
 pub use lander::{
     LANDER_CONTINUOUS_ID, LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,
