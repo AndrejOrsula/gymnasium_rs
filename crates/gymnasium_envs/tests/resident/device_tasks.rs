@@ -1,17 +1,22 @@
 //! Each resident device-task row follows its host twin lane by lane: the reset launch draws the
 //! host `spawn` of the shared resident key, and every step matches the host `advance` (and the
-//! host's next-step autoreset) to `f32` rounding.
+//! host's next-step autoreset) to `f32` rounding — state rows, rewards, both end flags and the
+//! observation. A free-falling lander crashes within the run, so the classify split and the
+//! autoreset launch (with the next episode's key) run too, and one lane carries its own
+//! parameters.
 
-use gymnasium_core::EnvParams;
+use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
+use gymnasium_core::{CubeClBuffer, EnvParams};
 use gymnasium_envs::classic_control::resident::{ResidentContinuousEnv, ResidentPixelEnv};
 use gymnasium_envs::device_tasks::{
     CellGarden, DeviceTask, EchoLocate, FluidHerding, HiddenLander, MazeBeacon, MazeKeys,
     MazeRecall, PatternSculpting, Shepherd, TERMINAL, Wildfire, resident_key,
 };
 use gymnasium_envs::{
-    ResidentCellGarden, ResidentEchoLocate, ResidentFluidHerding, ResidentHiddenLander,
-    ResidentMazeBeacon, ResidentMazeKeys, ResidentMazeRecall, ResidentPatternSculpting,
-    ResidentShepherd, ResidentWildfire,
+    HiddenLanderParams, ResidentCellGarden, ResidentEchoLocate, ResidentFluidHerding,
+    ResidentHiddenLander, ResidentMazeBeacon, ResidentMazeKeys, ResidentMazeRecall,
+    ResidentPatternSculpting, ResidentShepherd, ResidentWildfire,
 };
 
 type Rt = super::Rt;
@@ -20,12 +25,27 @@ const LANES: usize = 6;
 /// A seed below 2^32 folds to itself.
 const SEED: u32 = 11;
 const STEPS: usize = 8;
+/// Long enough for a free-falling lander (from 12 under gravity of at most 3) to crash.
+const FALL_STEPS: usize = 140;
+
+/// One lane's host transition: reward, terminated, truncated.
+type Transition = (f32, bool, bool);
+
+fn read_f32(lease: CubeClBuffer<Rt>) -> Vec<f32> {
+    let client = Rt::client(lease.device());
+    f32::from_bytes(&client.read_one_unchecked(lease.into_handle())).to_vec()
+}
+
+fn read_u32(lease: CubeClBuffer<Rt>) -> Vec<u32> {
+    let client = Rt::client(lease.device());
+    u32::from_bytes(&client.read_one_unchecked(lease.into_handle())).to_vec()
+}
 
 /// The host twins of every lane, tracking the next-step autoreset.
 struct Host<T: DeviceTask> {
     rows: Vec<Vec<f32>>,
     episodes: Vec<u32>,
-    params: Vec<f32>,
+    params: Vec<Vec<f32>>,
     task: std::marker::PhantomData<T>,
 }
 
@@ -34,7 +54,7 @@ impl<T: DeviceTask> Host<T> {
         let mut host = Self {
             rows: vec![vec![0.0; T::STATE_DIM]; LANES],
             episodes: vec![0; LANES],
-            params: T::Params::defaults().to_f32_values(),
+            params: vec![T::Params::defaults().to_f32_values(); LANES],
             task: std::marker::PhantomData,
         };
         for lane in 0..LANES {
@@ -50,25 +70,86 @@ impl<T: DeviceTask> Host<T> {
     }
 
     /// One step of every lane under `actions` (`width` values per lane).
-    fn step(&mut self, actions: &[f32], width: usize, steps: &mut [u64]) {
+    fn step(&mut self, actions: &[f32], width: usize, steps: &mut [u64]) -> Vec<Transition> {
+        let mut transitions = Vec::with_capacity(LANES);
         for lane in 0..LANES {
             let ended = self.rows[lane][TERMINAL] > 0.5 || steps[lane] >= T::MAX_EPISODE_STEPS;
             if ended {
                 self.respawn(lane);
                 steps[lane] = 0;
+                transitions.push((0.0, false, false));
                 continue;
             }
             let state = self.rows[lane].clone();
             let mut next = state.clone();
-            T::advance(
-                &self.params,
+            let reward = T::advance(
+                &self.params[lane],
                 &state,
                 &actions[lane * width..(lane + 1) * width],
                 &mut next,
             );
-            self.rows[lane] = next;
             steps[lane] += 1;
+            let terminated = next[TERMINAL] > 0.5;
+            // The time limit truncates at the cap even on a terminal step.
+            let truncated = steps[lane] >= T::MAX_EPISODE_STEPS;
+            self.rows[lane] = next;
+            transitions.push((reward, terminated, truncated));
         }
+        transitions
+    }
+
+    /// The host observation of every lane, laid end to end.
+    fn observations(&self) -> Vec<f32> {
+        let mut out = vec![0.0; LANES * T::OBSERVATION_LEN];
+        for (lane, row) in self.rows.iter().enumerate() {
+            T::observe(
+                row,
+                &mut out[lane * T::OBSERVATION_LEN..(lane + 1) * T::OBSERVATION_LEN],
+            );
+        }
+        out
+    }
+}
+
+/// The device step's rewards, flags and observation against the host's.
+fn assert_step(
+    step: &gymnasium_envs::classic_control::resident::DeviceStep<Rt>,
+    host: &[Transition],
+    observations: &[f32],
+    tolerance: f32,
+    context: &str,
+) {
+    let rewards = read_f32(step.reward_buffer().expect("reward lease"));
+    let terminated = read_u32(step.terminated_buffer().expect("terminated lease"));
+    let truncated = read_u32(step.truncated_buffer().expect("truncated lease"));
+    for (lane, (reward, ended, cut)) in host.iter().enumerate() {
+        assert!(
+            (rewards[lane] - reward).abs() <= tolerance * (1.0 + reward.abs()),
+            "{context} lane {lane}: device reward {} vs host {reward}",
+            rewards[lane]
+        );
+        assert_eq!(
+            terminated[lane] == 1,
+            *ended,
+            "{context} lane {lane}: terminated"
+        );
+        assert_eq!(
+            truncated[lane] == 1,
+            *cut,
+            "{context} lane {lane}: truncated"
+        );
+    }
+    let device = read_f32(step.observation_buffer().expect("observation lease"));
+    assert_eq!(
+        device.len(),
+        observations.len(),
+        "{context}: observation length"
+    );
+    for (index, (a, b)) in device.iter().zip(observations).enumerate() {
+        assert!(
+            (a - b).abs() <= 1e-3,
+            "{context} observation value {index}: device {a} vs host {b}"
+        );
     }
 }
 
@@ -94,6 +175,17 @@ fn signed(counter: &mut u64) -> f32 {
 
 macro_rules! continuous_parity {
     ($test:ident, $resident:ident, $task:ty, $width:expr, $tolerance:expr) => {
+        continuous_parity!(
+            $test,
+            $resident,
+            $task,
+            $width,
+            $tolerance,
+            STEPS,
+            |_k, value| value
+        );
+    };
+    ($test:ident, $resident:ident, $task:ty, $width:expr, $tolerance:expr, $steps:expr, $shape:expr) => {
         #[test]
         fn $test() {
             let mut env = $resident::<Rt>::try_new(LANES, u64::from(SEED)).expect("resident row");
@@ -105,18 +197,31 @@ macro_rules! continuous_parity {
                 $tolerance,
                 "spawn",
             );
+            let shape: fn(usize, f32) -> f32 = $shape;
             let mut counter = 5;
             let mut steps = vec![0; LANES];
-            for step in 0..STEPS {
-                let actions: Vec<f32> = (0..LANES * $width).map(|_| signed(&mut counter)).collect();
-                <$resident<Rt> as ResidentContinuousEnv<Rt>>::step_host_actions(&mut env, &actions)
-                    .expect("step");
-                host.step(&actions, $width, &mut steps);
+            for step in 0..$steps {
+                let actions: Vec<f32> = (0..LANES * $width)
+                    .map(|index| shape(index % $width, signed(&mut counter)))
+                    .collect();
+                let device = <$resident<Rt> as ResidentContinuousEnv<Rt>>::step_host_actions(
+                    &mut env, &actions,
+                )
+                .expect("step");
+                let transitions = host.step(&actions, $width, &mut steps);
+                let context = format!("step {step}");
                 assert_close(
                     &env.lane_states().expect("states"),
                     &host.rows,
                     $tolerance,
-                    &format!("step {step}"),
+                    &context,
+                );
+                assert_step(
+                    &device,
+                    &transitions,
+                    &host.observations(),
+                    $tolerance,
+                    &context,
                 );
             }
         }
@@ -142,15 +247,24 @@ macro_rules! discrete_parity {
                 let choices: Vec<u32> = (0..LANES)
                     .map(|_| ((signed(&mut counter) + 1.0) * 0.5 * ($n as f32 - 0.01)) as u32)
                     .collect();
-                <$resident<Rt> as ResidentPixelEnv<Rt>>::step_host_actions(&mut env, &choices)
-                    .expect("step");
+                let device =
+                    <$resident<Rt> as ResidentPixelEnv<Rt>>::step_host_actions(&mut env, &choices)
+                        .expect("step");
                 let actions: Vec<f32> = choices.iter().map(|c| *c as f32).collect();
-                host.step(&actions, 1, &mut steps);
+                let transitions = host.step(&actions, 1, &mut steps);
+                let context = format!("step {step}");
                 assert_close(
                     &env.lane_states().expect("states"),
                     &host.rows,
                     $tolerance,
-                    &format!("step {step}"),
+                    &context,
+                );
+                assert_step(
+                    &device,
+                    &transitions,
+                    &host.observations(),
+                    $tolerance,
+                    &context,
                 );
             }
         }
@@ -227,3 +341,49 @@ continuous_parity!(
     2,
     1e-4
 );
+
+// Engine off: every lane falls, crashes (terminated, reward -1) and is respawned on the next
+// step with its second episode's key.
+continuous_parity!(
+    a_falling_hidden_lander_crashes_and_autoresets_like_its_host_twin,
+    ResidentHiddenLander,
+    HiddenLander,
+    2,
+    1e-4,
+    FALL_STEPS,
+    |k, value| if k == 0 { -1.0 } else { value }
+);
+
+/// A lane with its own parameters (heavier gravity, no fuel cost) follows the host stepped with
+/// the same values.
+#[test]
+fn hidden_lander_lane_parameters_follow_their_host_twin() {
+    let mut env = ResidentHiddenLander::<Rt>::try_new(LANES, u64::from(SEED)).expect("lander");
+    let heavy = HiddenLanderParams {
+        gravity_low: 3.5,
+        gravity_high: 4.0,
+        fuel_cost: 0.0,
+        ..HiddenLanderParams::default()
+    };
+    env.set_lane_params(2, heavy).expect("lane params");
+    env.try_reset_device().expect("reset");
+    let mut host = Host::<HiddenLander>::new();
+    host.params[2] = heavy.to_f32_values();
+    let mut steps = vec![0; LANES];
+    for step in 0..FALL_STEPS {
+        let actions: Vec<f32> = (0..LANES).flat_map(|_| [0.2, 0.0]).collect();
+        let device = <ResidentHiddenLander<Rt> as ResidentContinuousEnv<Rt>>::step_host_actions(
+            &mut env, &actions,
+        )
+        .expect("step");
+        let transitions = host.step(&actions, 2, &mut steps);
+        let context = format!("step {step}");
+        assert_close(
+            &env.lane_states().expect("states"),
+            &host.rows,
+            1e-4,
+            &context,
+        );
+        assert_step(&device, &transitions, &host.observations(), 1e-4, &context);
+    }
+}

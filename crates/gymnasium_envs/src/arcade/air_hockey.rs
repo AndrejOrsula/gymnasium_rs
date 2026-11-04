@@ -26,7 +26,8 @@
 //! a fraction of `possession_limit`, and both scores over `points_to_win`.
 //!
 //! **Rewards** `+1` per goal scored, `-1` per goal conceded, plus `touch_reward` for each step in
-//! which the agent's mallet strikes the puck. The match terminates when a side reaches
+//! which the agent's mallet strikes the puck (an approaching contact; a resting one does not
+//! count). The match terminates when a side reaches
 //! `points_to_win`; the registered limit truncates it after 3,600 steps (two minutes). The info
 //! carries `score`, `opponent_score` and `touched`.
 
@@ -180,17 +181,53 @@ fn limit_speed(body: &mut Body, limit: f64) {
     }
 }
 
-/// Resolve the puck against a mallet; whether they touched.
-fn strike(puck: &mut Body, mallet: Body, restitution: f64, dir: f64) -> bool {
-    let (dx, dy) = (puck.x - mallet.x, puck.y - mallet.y);
+/// Resolve the puck against a mallet over one substep, from the substep's start positions
+/// (`puck_from`, `mallet_from`) to the current ones; whether the mallet struck the puck (an
+/// approaching contact).
+///
+/// The contact is swept: the normal is taken where the relative motion first reaches the contact
+/// distance, so a fast closing pair cannot pass through each other within a substep and push the
+/// puck out of the mallet's far side. A pair already overlapping at the start (a puck pressed
+/// against a rail) keeps its starting normal.
+fn strike(
+    puck: &mut Body,
+    puck_from: (f64, f64),
+    mallet: Body,
+    mallet_from: (f64, f64),
+    params: &AirHockeyParams,
+    dir: f64,
+) -> bool {
+    let restitution = params.mallet_restitution;
     let reach = PUCK_RADIUS + MALLET_RADIUS;
-    let distance2 = dx * dx + dy * dy;
-    if distance2 >= reach * reach {
-        return false;
-    }
-    let distance = distance2.sqrt();
+    let (sx, sy) = (puck_from.0 - mallet_from.0, puck_from.1 - mallet_from.1);
+    let (ex, ey) = (puck.x - mallet.x, puck.y - mallet.y);
+    let (mx, my) = (ex - sx, ey - sy);
+    let start2 = sx * sx + sy * sy;
+    let (cx, cy) = if start2 < reach * reach {
+        // Touching (or, by rounding, just inside) at the start: a pair that has separated by
+        // the end is free; one still overlapping keeps the starting normal.
+        if ex * ex + ey * ey >= reach * reach {
+            return false;
+        }
+        (sx, sy)
+    } else {
+        // The first root of |s + t m| = reach in [0, 1], if any.
+        let a = mx * mx + my * my;
+        let b = sx * mx + sy * my;
+        let c = start2 - reach * reach;
+        let disc = b * b - a * c;
+        if a <= 0.0 || disc < 0.0 {
+            return false;
+        }
+        let t = (-b - disc.sqrt()) / a;
+        if !(0.0..=1.0).contains(&t) {
+            return false;
+        }
+        (sx + t * mx, sy + t * my)
+    };
+    let distance = (cx * cx + cy * cy).sqrt();
     let (nx, ny) = if distance > 0.0 {
-        (dx / distance, dy / distance)
+        (cx / distance, cy / distance)
     } else {
         (-dir, 0.0)
     };
@@ -201,14 +238,57 @@ fn strike(puck: &mut Body, mallet: Body, restitution: f64, dir: f64) -> bool {
         puck.vx -= (1.0 + restitution) * normal * nx;
         puck.vy -= (1.0 + restitution) * normal * ny;
     }
-    true
+    hold_on_table(puck, params);
+    normal < 0.0
+}
+
+/// Keep a puck a mallet just pushed against a rail or end wall on the table: put it on the wall and
+/// bounce any outward velocity. Without this the next wall reflection would mirror it back into
+/// the mallet. The goal mouths stay open.
+fn hold_on_table(puck: &mut Body, params: &AirHockeyParams) {
+    let side = HALF_WIDTH - PUCK_RADIUS;
+    let e = params.wall_restitution;
+    if puck.y.abs() > side {
+        puck.y = puck.y.clamp(-side, side);
+        if puck.vy * puck.y > 0.0 {
+            puck.vy = -puck.vy * e;
+        }
+    }
+    let end = HALF_LENGTH - PUCK_RADIUS;
+    if puck.y.abs() >= params.goal_half_width && puck.x.abs() > end {
+        puck.x = puck.x.clamp(-end, end);
+        if puck.vx * puck.x > 0.0 {
+            puck.vx = -puck.vx * e;
+        }
+    }
+}
+
+/// The puck's `y` where its substep path from `from` crosses the line `x = line`.
+fn crossing(from: (f64, f64), puck: &Body, line: f64) -> f64 {
+    let dx = puck.x - from.0;
+    if dx == 0.0 {
+        return puck.y;
+    }
+    from.1 + (puck.y - from.1) * (line - from.0) / dx
 }
 
 /// Bounce the puck off the side walls and the end walls outside the goal mouths: `1` when it
-/// crossed the agent's goal line (`x >= 1`), `-1` the opponent's, else `0`.
-fn walls(puck: &mut Body, params: &AirHockeyParams) -> i32 {
+/// crossed the agent's goal line (`x = 1`) inside the mouth, `-1` the opponent's, else `0`.
+/// Crossings are judged where the substep's path (from `from`) meets each line, not at its end.
+fn walls(puck: &mut Body, from: (f64, f64), params: &AirHockeyParams) -> i32 {
     let side = HALF_WIDTH - PUCK_RADIUS;
     let e = params.wall_restitution;
+    let mouth = params.goal_half_width;
+    let end = HALF_LENGTH - PUCK_RADIUS;
+    for sign in [1.0, -1.0] {
+        let (x0, x1) = (from.0 * sign, puck.x * sign);
+        if x0 < HALF_LENGTH && x1 >= HALF_LENGTH {
+            let entered = x0 > end || crossing(from, puck, sign * end).abs() < mouth;
+            if entered && crossing(from, puck, sign * HALF_LENGTH).abs() < mouth {
+                return if sign > 0.0 { 1 } else { -1 };
+            }
+        }
+    }
     if puck.y > side {
         puck.y = 2.0 * side - puck.y;
         puck.vy = -puck.vy * e;
@@ -216,16 +296,19 @@ fn walls(puck: &mut Body, params: &AirHockeyParams) -> i32 {
         puck.y = -2.0 * side - puck.y;
         puck.vy = -puck.vy * e;
     }
-    if puck.y.abs() < params.goal_half_width {
-        if puck.x >= HALF_LENGTH {
-            return 1;
+    // Past the end wall's plane: inside the mouth channel only when the path entered it through
+    // the mouth (or started in it) and is still between the posts.
+    let past = puck.x.abs() > end;
+    if past {
+        let sign = puck.x.signum();
+        let started_inside = from.0 * sign > end && from.1.abs() < mouth;
+        let entered = started_inside || crossing(from, puck, sign * end).abs() < mouth;
+        if entered && puck.y.abs() < mouth {
+            return 0;
         }
-        if puck.x <= -HALF_LENGTH {
-            return -1;
-        }
+    } else {
         return 0;
     }
-    let end = HALF_LENGTH - PUCK_RADIUS;
     if puck.x > end {
         puck.x = 2.0 * end - puck.x;
         puck.vx = -puck.vx * e;
@@ -494,6 +577,8 @@ impl HostTask for AirHockey {
         next.touched = false;
         let mut goal = 0;
         for _ in 0..SUBSTEPS {
+            let mallet_from = (next.mallet.x, next.mallet.y);
+            let opponent_from = (next.opponent.x, next.opponent.y);
             drive(&mut next.mallet, agent_target, params.mallet_accel, 1.0);
             drive(
                 &mut next.opponent,
@@ -502,16 +587,17 @@ impl HostTask for AirHockey {
                 -1.0,
             );
             let puck = &mut next.puck;
+            let from = (puck.x, puck.y);
             let keep = (1.0 - params.puck_friction * H).max(0.0);
             puck.vx *= keep;
             puck.vy *= keep;
             limit_speed(puck, params.puck_max_speed);
             puck.x += puck.vx * H;
             puck.y += puck.vy * H;
-            next.touched |= strike(puck, next.mallet, params.mallet_restitution, 1.0);
-            strike(puck, next.opponent, params.mallet_restitution, -1.0);
+            next.touched |= strike(puck, from, next.mallet, mallet_from, params, 1.0);
+            strike(puck, from, next.opponent, opponent_from, params, -1.0);
             limit_speed(puck, params.puck_max_speed);
-            goal = walls(puck, params);
+            goal = walls(puck, from, params);
             if goal != 0 {
                 break;
             }
@@ -711,7 +797,10 @@ mod tests {
             vx: 1.0,
             vy: 2.0,
         };
-        assert_eq!(walls(&mut puck, &params), 0);
+        assert_eq!(
+            walls(&mut puck, (0.29, HALF_WIDTH - PUCK_RADIUS - 0.01), &params),
+            0
+        );
         assert!((puck.vy + 2.0 * params.wall_restitution).abs() < 1e-12);
         assert_eq!(puck.vx, 1.0);
         assert!((puck.y - (HALF_WIDTH - PUCK_RADIUS - 0.01)).abs() < 1e-12);
@@ -726,9 +815,109 @@ mod tests {
             vx: -2.0,
             vy: 0.0,
         };
-        assert!(strike(&mut puck, mallet, 0.8, 1.0));
+        let params = AirHockeyParams {
+            mallet_restitution: 0.8,
+            ..AirHockeyParams::default()
+        };
+        assert!(strike(
+            &mut puck,
+            (0.0, 0.0),
+            mallet,
+            (0.07 + 2.0 * H, 0.0),
+            &params,
+            1.0
+        ));
         assert!((puck.vx + 3.6).abs() < 1e-12, "{puck:?}");
         assert_eq!(puck.vy, 0.0);
+    }
+
+    /// A puck and mallet closing faster than the contact distance per substep still collide:
+    /// the puck bounces back off the mallet's near side instead of passing through.
+    #[test]
+    fn a_fast_closing_puck_cannot_pass_through_a_mallet() {
+        let params = AirHockeyParams::default();
+        let (puck_from, mallet_from) = ((0.5, 0.0), (0.6, 0.0));
+        let mut puck = Body {
+            x: 0.5 + 10.0 * H,
+            y: 0.0,
+            vx: 10.0,
+            vy: 0.0,
+        };
+        let mallet = Body {
+            x: 0.6 - 5.0 * H,
+            y: 0.0,
+            vx: -5.0,
+            vy: 0.0,
+        };
+        // Both centres passed each other within the substep.
+        assert!(puck.x > mallet.x);
+        assert!(strike(
+            &mut puck,
+            puck_from,
+            mallet,
+            mallet_from,
+            &params,
+            1.0
+        ));
+        assert!(puck.x < mallet.x, "{puck:?}");
+        assert!(puck.vx < 0.0, "{puck:?}");
+    }
+
+    /// A puck pressed against a rail by a mallet stays on the table, on the mallet's far side.
+    #[test]
+    fn a_puck_pinned_against_a_rail_stays_on_the_table() {
+        let params = AirHockeyParams::default();
+        let side = HALF_WIDTH - PUCK_RADIUS;
+        let mut puck = Body::at(0.0, 0.46);
+        let mallet = Body {
+            x: 0.0,
+            y: 0.42,
+            vx: 0.0,
+            vy: 2.4,
+        };
+        assert!(strike(
+            &mut puck,
+            (0.0, 0.46),
+            mallet,
+            (0.0, 0.42 - 2.4 * H),
+            &params,
+            1.0
+        ));
+        assert_eq!(puck.y, side);
+        assert!(puck.vy <= 0.0);
+        assert_eq!(walls(&mut puck, (0.0, 0.46), &params), 0);
+        assert_eq!(puck.y, side);
+    }
+
+    /// Goals are judged where the path crosses the line: a puck entering the mouth counts even if
+    /// its substep ends beside a post, and one passing beside a post never sneaks into the mouth.
+    #[test]
+    fn goal_crossings_are_judged_along_the_path() {
+        let params = AirHockeyParams::default();
+        let mouth = params.goal_half_width;
+        let mut through = Body {
+            x: 1.02,
+            y: mouth + 0.01,
+            vx: 3.0,
+            vy: 1.0,
+        };
+        assert_eq!(walls(&mut through, (0.99, 0.0), &params), 1);
+        let mut beside = Body {
+            x: 0.98,
+            y: mouth - 0.01,
+            vx: 2.0,
+            vy: -6.0,
+        };
+        assert_eq!(walls(&mut beside, (0.96, mouth + 0.05), &params), 0);
+        assert!(beside.x < HALF_LENGTH - PUCK_RADIUS);
+        assert!(beside.vx < 0.0);
+        let mut left = Body {
+            x: -1.01,
+            y: 0.0,
+            vx: -3.0,
+            vy: 0.0,
+        };
+        assert_eq!(walls(&mut left, (-0.98, 0.0), &params), -1);
     }
 
     #[test]

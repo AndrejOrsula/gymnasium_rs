@@ -10,7 +10,7 @@
 //!   reach a glowing goal; collect a key and then the exit; or remember a colour cue shown at the
 //!   start to pick the matching one of two goals.
 //! - `rs/fields/fluid_herding` ([`fluid_herding`]): steer a jet in a 2D incompressible fluid to
-//!   herd a dye blob into a target zone.
+//!   herd a cloud of tracer particles into a target zone.
 //! - `rs/fields/wildfire` ([`wildfire`]): move a crew that clears firebreaks while a stochastic,
 //!   wind-driven fire spreads through a fuel grid.
 //! - `rs/fields/pattern_sculpting` ([`pattern_sculpting`]): brush reagent into a Gray-Scott
@@ -236,6 +236,18 @@ pub trait DeviceTask: Copy + Debug + PartialEq + Send + Sync + 'static {
 
     /// The scene of an observation that passed the layer's shape, finiteness and bound checks.
     fn scene_from_observation(params: &Self::Params, observation: &[f32]) -> Option<Scene>;
+
+    /// Why a finite pinned state row cannot be stepped (a coordinate the step indexes the grid
+    /// with is out of range), or `None` when it can. Spawned rows always pass.
+    fn invalid(_state: &[f32]) -> Option<&'static str> {
+        None
+    }
+}
+
+/// Whether `state[slot]` is a whole number in `[0, high]`: a grid index the step uses.
+pub(crate) fn whole_in(state: &[f32], slot: usize, high: usize) -> bool {
+    let value = state[slot];
+    value.fract() == 0.0 && (0.0..=high as f32).contains(&value)
 }
 
 /// The episode state of a device-task row: its flat `f32` row, `S` = [`DeviceTask::STATE_DIM`]
@@ -302,7 +314,7 @@ impl<T, const S: usize> Debug for DeviceState<T, S> {
 }
 
 /// Glue between a device-task row and the host engine; implemented once per row through
-/// [`device_row!`].
+/// the crate-private `device_row!` macro.
 pub trait DeviceRow: DeviceTask {
     /// The row's episode state type.
     type State: ResetState<Params = Self::Params> + AsRef<[f32]> + AsMut<[f32]>;
@@ -337,13 +349,18 @@ impl<T: DeviceTask, const S: usize> ResetState for DeviceState<T, S> {
     }
 
     fn validate(&self, _params: &T::Params) -> GymnasiumResult<()> {
-        if self.values.iter().all(|value| value.is_finite()) {
-            Ok(())
-        } else {
-            Err(GymnasiumError::InvalidConfigError(format!(
+        if !self.values.iter().all(|value| value.is_finite()) {
+            return Err(GymnasiumError::InvalidConfigError(format!(
                 "{}: state values must be finite",
                 T::NAME
-            )))
+            )));
+        }
+        match T::invalid(&self.values) {
+            None => Ok(()),
+            Some(reason) => Err(GymnasiumError::InvalidConfigError(format!(
+                "{}: {reason}",
+                T::NAME
+            ))),
         }
     }
 }

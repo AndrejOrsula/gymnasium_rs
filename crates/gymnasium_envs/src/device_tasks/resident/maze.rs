@@ -1,6 +1,8 @@
 //! The resident mazes: kernel transcriptions of [`crate::device_tasks::maze`]. The variant
 //! (`0` beacon, `1` keys, `2` recall) is a constant of each row's wrappers.
 
+use core::f32::consts::{PI, TAU};
+
 use cubecl::prelude::*;
 
 use super::{clampf, hash3, key_at, start_row, unit};
@@ -8,11 +10,12 @@ use crate::device_tasks::maze::{
     CELLS, CUE, CUE_ROWS, CUE_STEPS, FLAG, HEADING, MARCH, P_BONUS, P_FORWARD, P_STEP_COST, P_TURN,
     PLANE, RADIUS, SALT_PLACE, SALT_WALLS, STATE_DIM, TILES, VIEW, X, Y,
 };
-use crate::device_tasks::{MazeBeacon, MazeKeys, MazeRecall};
+use crate::device_tasks::{DeviceTask, MazeBeacon, MazeKeys, MazeRecall};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 3 * VIEW * VIEW;
-const CAP: u32 = 500;
+// The three variants share the observation and the episode limit.
+const OBS: usize = <MazeBeacon as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <MazeBeacon as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 const BEACON: u32 = 0;
 const KEYS: u32 = 1;
@@ -38,32 +41,66 @@ fn opening(key: u32, cx: i32, cy: i32) -> u32 {
 #[cube]
 fn wall(key: u32, tx: i32, ty: i32) -> u32 {
     let mut solid = 1u32;
-    if tx > 0 {
-        if ty > 0 {
-            if tx < TILES - 1 {
-                if ty < TILES - 1 {
-                    let odd_x = tx % 2 == 1;
-                    let odd_y = ty % 2 == 1;
-                    if odd_x {
-                        if odd_y {
-                            solid = 0u32;
-                        } else {
-                            solid = select(opening(key, tx / 2, ty / 2 - 1) == 2u32, 0u32, 1u32);
-                        }
-                    } else if odd_y {
-                        solid = select(opening(key, tx / 2 - 1, ty / 2) == 1u32, 0u32, 1u32);
-                    }
-                }
+    if tx > 0 && ty > 0 && tx < TILES - 1 && ty < TILES - 1 {
+        let odd_x = tx % 2 == 1;
+        let odd_y = ty % 2 == 1;
+        if odd_x {
+            if odd_y {
+                solid = 0u32;
+            } else {
+                solid = select(opening(key, tx / 2, ty / 2 - 1) == 2u32, 0u32, 1u32);
             }
+        } else if odd_y {
+            solid = select(opening(key, tx / 2 - 1, ty / 2) == 1u32, 0u32, 1u32);
         }
     }
     solid
 }
 
-/// A cell coordinate of the host `place`: `low + (hash >> shift) & 3`.
+/// A start-cell coordinate of the host `layout`: `(hash >> shift) & 3`.
 #[cube]
-fn place(key: u32, index: u32, low: i32, shift: u32) -> i32 {
-    low + i32::cast_from((hash3(key, SALT_PLACE, index) >> shift) & 3u32)
+fn place(key: u32, index: u32, shift: u32) -> i32 {
+    i32::cast_from((hash3(key, SALT_PLACE, index) >> shift) & 3u32)
+}
+
+/// The host `on_root_path`, as 1 when cell `(cx, cy)` is on the way from `(sx, sy)` to the root.
+#[cube]
+fn on_root_path(key: u32, sx: i32, sy: i32, cx: i32, cy: i32) -> u32 {
+    let mut x = sx;
+    let mut y = sy;
+    let mut hit = 0u32;
+    for _ in 0..15u32 {
+        if x == cx && y == cy {
+            hit = 1u32;
+        }
+        let open = opening(key, x, y);
+        if open == 1u32 {
+            x += 1i32;
+        } else if open == 2u32 {
+            y += 1i32;
+        }
+    }
+    hit
+}
+
+/// The host `place` of a special cell, packed as `cx + CELLS * cy`.
+#[cube]
+fn special(key: u32, index: u32, qx: i32, qy: i32, sx: i32, sy: i32) -> i32 {
+    let base = hash3(key, SALT_PLACE, index) & 15u32;
+    let mut cell = 0i32;
+    let mut found = 0u32;
+    for offset in 0..16u32 {
+        if found == 0u32 {
+            let at = (base + offset) & 15u32;
+            let cx = qx + i32::cast_from(at & 3u32);
+            let cy = qy + i32::cast_from(at >> 2u32);
+            if on_root_path(key, sx, sy, cx, cy) == 0u32 {
+                cell = cx + CELLS * cy;
+                found = 1u32;
+            }
+        }
+    }
+    cell
 }
 
 #[cube]
@@ -80,10 +117,8 @@ fn blocked(key: u32, x: f32, y: f32) -> u32 {
 #[cube]
 fn at_cell(x: f32, y: f32, cx: i32, cy: i32) -> u32 {
     let mut inside = 0u32;
-    if i32::cast_from(x.floor()) == 2 * cx + 1 {
-        if i32::cast_from(y.floor()) == 2 * cy + 1 {
-            inside = 1u32;
-        }
+    if i32::cast_from(x.floor()) == 2 * cx + 1 && i32::cast_from(y.floor()) == 2 * cy + 1 {
+        inside = 1u32;
     }
     inside
 }
@@ -91,11 +126,11 @@ fn at_cell(x: f32, y: f32, cx: i32, cy: i32) -> u32 {
 #[cube]
 fn spawn_variant(variant: u32, key: u32, state: &mut [f32], base: usize) {
     start_row(key, state, base, WIDTH);
-    let sx = place(key, 0u32, 0i32, 0u32);
-    let sy = place(key, 0u32, 0i32, 2u32);
+    let sx = place(key, 0u32, 0u32);
+    let sy = place(key, 0u32, 2u32);
     state[base + X] = f32::cast_from(2 * sx + 1) + 0.5f32;
     state[base + Y] = f32::cast_from(2 * sy + 1) + 0.5f32;
-    state[base + HEADING] = unit(hash3(key, SALT_PLACE, 3u32)) * 6.283_185_5f32 - 3.141_592_7f32;
+    state[base + HEADING] = unit(hash3(key, SALT_PLACE, 3u32)) * TAU - PI;
     if variant == RECALL {
         state[base + FLAG] = CUE_STEPS;
         state[base + CUE] = f32::cast_from(hash3(key, SALT_PLACE, 4u32) & 1u32);
@@ -129,10 +164,10 @@ fn advance_variant(
     } else {
         let turn = params[p + P_TURN];
         heading += select(choice == 1u32, turn, 0.0f32 - turn);
-        if heading > 3.141_592_7f32 {
-            heading -= 6.283_185_5f32;
-        } else if heading < -3.141_592_7f32 {
-            heading += 6.283_185_5f32;
+        if heading > PI {
+            heading -= TAU;
+        } else if heading < -PI {
+            heading += TAU;
         }
     }
     next[base + X] = x;
@@ -140,10 +175,14 @@ fn advance_variant(
     next[base + HEADING] = heading;
     next[base + 3] = state[base + 3] + 1.0f32;
     let mut reward = 0.0f32 - params[p + P_STEP_COST];
-    let ax = place(key, 1u32, 4i32, 0u32);
-    let ay = place(key, 1u32, 0i32, 2u32);
-    let bx = place(key, 2u32, 0i32, 0u32);
-    let by = place(key, 2u32, 4i32, 2u32);
+    let sx = place(key, 0u32, 0u32);
+    let sy = place(key, 0u32, 2u32);
+    let a = special(key, 1u32, 4i32, 0i32, sx, sy);
+    let b = special(key, 2u32, 0i32, 4i32, sx, sy);
+    let ax = a % CELLS;
+    let ay = a / CELLS;
+    let bx = b % CELLS;
+    let by = b / CELLS;
     let at_a = at_cell(x, y, ax, ay);
     let at_b = at_cell(x, y, bx, by);
     if variant == BEACON {
@@ -187,18 +226,22 @@ fn observe_variant(variant: u32, state: &[f32], base: usize, out: &mut [f32], o:
     let heading = state[base + HEADING];
     let dx = heading.cos();
     let dy = heading.sin();
-    let ax = place(key, 1u32, 4i32, 0u32);
-    let ay = place(key, 1u32, 0i32, 2u32);
-    let bx = place(key, 2u32, 0i32, 0u32);
-    let by = place(key, 2u32, 4i32, 2u32);
+    let sx = place(key, 0u32, 0u32);
+    let sy = place(key, 0u32, 2u32);
+    let a = special(key, 1u32, 4i32, 0i32, sx, sy);
+    let b = special(key, 2u32, 0i32, 4i32, sx, sy);
+    let ax = a % CELLS;
+    let ay = a / CELLS;
+    let bx = b % CELLS;
+    let by = b / CELLS;
     let held = state[base + FLAG] > 0.5f32;
     let cued = variant == RECALL && state[base + FLAG] > 0.5f32;
     let cue_red = state[base + CUE] < 0.5f32;
     let plane = VIEW * VIEW;
     for column in 0..VIEW {
         let camera = 2.0f32 * (f32::cast_from(column) + 0.5f32) / f32::cast_from(VIEW) - 1.0f32;
-        let rx = dx - dy * PLANE * camera;
-        let ry = dy + dx * PLANE * camera;
+        let rx = dx + dy * PLANE * camera;
+        let ry = dy - dx * PLANE * camera;
         let delta_x = select(rx == 0.0f32, 1.0e30f32, (1.0f32 / rx).abs());
         let delta_y = select(ry == 0.0f32, 1.0e30f32, (1.0f32 / ry).abs());
         let mut mx = i32::cast_from(x.floor());

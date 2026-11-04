@@ -5,17 +5,21 @@
 use cubecl::prelude::*;
 
 use super::{clampf, hash3, start_row};
-use crate::device_tasks::PatternSculpting;
 use crate::device_tasks::pattern_sculpting::{
     BRUSH_RADIUS, BRUSH_X, BRUSH_Y, CELLS, DIFFUSE_U, DIFFUSE_V, N, P_BRUSH_SPEED, P_DEPOSIT,
     P_FEED, P_KILL, SALT_SPAWN, SCORE, SHAPE, STATE_DIM, SUBSTEPS, U_A, U_B, V_A, V_B,
 };
+use crate::device_tasks::{DeviceTask, PatternSculpting};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 3 * CELLS;
-const CAP: u32 = 400;
+const OBS: usize = <PatternSculpting as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <PatternSculpting as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 /// The host [`crate::device_tasks::pattern_sculpting::in_target`], as 1 inside.
+#[allow(
+    clippy::manual_range_contains,
+    reason = "a CubeCL kernel cannot build a range"
+)]
 #[cube]
 fn in_target(shape: u32, i: usize, j: usize) -> u32 {
     let x = f32::cast_from(i) - 15.5f32;
@@ -23,22 +27,16 @@ fn in_target(shape: u32, i: usize, j: usize) -> u32 {
     let r2 = x * x + y * y;
     let mut inside = 0u32;
     if shape == 0u32 {
-        if r2 >= 36.0f32 {
-            if r2 <= 100.0f32 {
-                inside = 1u32;
-            }
+        if r2 >= 36.0f32 && r2 <= 100.0f32 {
+            inside = 1u32;
         }
     } else if shape == 1u32 {
-        if r2 <= 144.0f32 {
-            if x.abs() < 3.0f32 || y.abs() < 3.0f32 {
-                inside = 1u32;
-            }
+        if r2 <= 144.0f32 && (x.abs() < 3.0f32 || y.abs() < 3.0f32) {
+            inside = 1u32;
         }
     } else if shape == 2u32 {
-        if x.abs() <= 12.0f32 {
-            if (y + 6.0f32).abs() < 3.0f32 || (y - 6.0f32).abs() < 3.0f32 {
-                inside = 1u32;
-            }
+        if x.abs() <= 12.0f32 && ((y + 6.0f32).abs() < 3.0f32 || (y - 6.0f32).abs() < 3.0f32) {
+            inside = 1u32;
         }
     } else if r2 <= 81.0f32 {
         inside = 1u32;

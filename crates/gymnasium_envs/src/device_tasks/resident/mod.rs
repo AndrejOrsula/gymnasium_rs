@@ -346,13 +346,14 @@ macro_rules! resident_task {
 
     (@outputs $task:ty, $classify:ident, $pack:ident, $observe:path) => {
         /// Split each lane's end flag into `terminated` (the row's terminal slot) and
-        /// `truncated` (the episode limit), and write its observation.
+        /// `truncated` (the episode limit; set with `terminated` when a terminal step is also
+        /// the cap, as the host time limit does), and write its observation.
         #[cube(launch)]
         #[allow(clippy::too_many_arguments, reason = "a CubeCL kernel binds each buffer as its own argument")]
         fn $classify(
             state: &[f32],
             done: &[u32],
-            _counters: &[u32],
+            counters: &[u32],
             out_terminated: &mut [u32],
             out_truncated: &mut [u32],
             out_obs: &mut [f32],
@@ -366,7 +367,8 @@ macro_rules! resident_task {
                 if done[lane] == 1u32 {
                     if state[base] > 0.5f32 {
                         terminated = 1u32;
-                    } else {
+                    }
+                    if state[base] <= 0.5f32 || counters[lane * 2 + 1] >= CAP {
                         truncated = 1u32;
                     }
                 }

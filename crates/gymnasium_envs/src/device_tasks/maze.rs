@@ -20,6 +20,8 @@
 //!
 //! Every step costs `step_cost`.
 
+use std::f32::consts::{PI, TAU};
+
 use gymnasium_core::{Info, InfoValue, Scene};
 
 use super::{
@@ -118,20 +120,54 @@ pub fn wall(key: u32, tx: i32, ty: i32) -> bool {
     }
 }
 
-/// A cell in the quadrant whose lower-left cell is `(qx, qy)` (4 × 4 cells), by draw `index`.
-fn place(key: u32, index: u32, qx: i32, qy: i32) -> (i32, i32) {
-    let h = hash3(key, SALT_PLACE, index);
-    (qx + (h & 3) as i32, qy + ((h >> 2) & 3) as i32)
+/// Whether `cell` lies on the way from `from` to the maze's root (the top-right cell): the cells
+/// a path from `from` passes on its way north and east.
+fn on_root_path(key: u32, from: (i32, i32), cell: (i32, i32)) -> bool {
+    let (mut x, mut y) = from;
+    // At most 14 moves reach the root from any cell.
+    for _ in 0..2 * CELLS - 1 {
+        if (x, y) == cell {
+            return true;
+        }
+        match opening(key, x, y) {
+            1 => x += 1,
+            2 => y += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A special cell in the quadrant whose lower-left cell is `(qx, qy)` (4 × 4 cells): the first
+/// cell, from the one draw `index` names, that is not on the start's way to the root.
+///
+/// The maze is a tree, so the only path from the start to a cell in another quadrant climbs the
+/// start's root path to where it meets that cell's. The root path of a cell in one goal
+/// quadrant never enters the other (it only moves north and east), so keeping each special cell
+/// off the start's root path means no path from the start to one special cell passes the other.
+/// The root path crosses a quadrant in at most 7 of its 16 cells, so a candidate always exists.
+fn place(key: u32, index: u32, qx: i32, qy: i32, start: (i32, i32)) -> (i32, i32) {
+    let base = hash3(key, SALT_PLACE, index) & 15;
+    for offset in 0..16 {
+        let at = (base + offset) & 15;
+        let cell = (qx + (at & 3).cast_signed(), qy + (at >> 2).cast_signed());
+        if !on_root_path(key, start, cell) {
+            return cell;
+        }
+    }
+    unreachable!("a root path crosses at most 7 cells of a quadrant")
 }
 
 /// The start cell and the variant's special cells: the beacon; the key and the exit; or goal A
-/// and goal B.
+/// and goal B. Neither special cell lies on the way from the start to the other.
 #[must_use]
 pub fn layout(key: u32) -> [(i32, i32); 3] {
+    let h = hash3(key, SALT_PLACE, 0);
+    let start = ((h & 3).cast_signed(), ((h >> 2) & 3).cast_signed());
     [
-        place(key, 0, 0, 0),
-        place(key, 1, 4, 0),
-        place(key, 2, 0, 4),
+        start,
+        place(key, 1, 4, 0, start),
+        place(key, 2, 0, 4, start),
     ]
 }
 
@@ -166,7 +202,7 @@ pub fn spawn(variant: Variant, key: u32, state: &mut [f32]) {
     let (tx, ty) = tile(start);
     state[X] = tx as f32 + 0.5;
     state[Y] = ty as f32 + 0.5;
-    state[HEADING] = unit(hash3(key, SALT_PLACE, 3)) * 6.283_185_5 - 3.141_592_7;
+    state[HEADING] = unit(hash3(key, SALT_PLACE, 3)) * TAU - PI;
     if variant == Variant::Recall {
         state[FLAG] = CUE_STEPS;
         state[CUE] = (hash3(key, SALT_PLACE, 4) & 1) as f32;
@@ -215,10 +251,10 @@ pub fn advance(
             -params[P_TURN]
         };
         heading += turn;
-        if heading > 3.141_592_7 {
-            heading -= 6.283_185_5;
-        } else if heading < -3.141_592_7 {
-            heading += 6.283_185_5;
+        if heading > PI {
+            heading -= TAU;
+        } else if heading < -PI {
+            heading += TAU;
         }
     }
     next[X] = x;
@@ -259,14 +295,20 @@ pub fn advance(
     reward
 }
 
+/// The direction of column `column`'s ray. Column 0 looks left of the heading (towards
+/// `heading + 90°`, where a left turn goes), so the image is not mirrored.
+#[must_use]
+pub fn ray(heading: f32, column: usize) -> (f32, f32) {
+    let (dx, dy) = (heading.cos(), heading.sin());
+    let camera = 2.0 * (column as f32 + 0.5) / VIEW as f32 - 1.0;
+    (dx + dy * PLANE * camera, dy - dx * PLANE * camera)
+}
+
 /// The wall tile column `column`'s ray hits, its perpendicular distance and whether it hit a
 /// north/south face.
 #[must_use]
 pub fn cast(key: u32, x: f32, y: f32, heading: f32, column: usize) -> (i32, i32, f32, bool) {
-    let (dx, dy) = (heading.cos(), heading.sin());
-    let camera = 2.0 * (column as f32 + 0.5) / VIEW as f32 - 1.0;
-    let rx = dx - dy * PLANE * camera;
-    let ry = dy + dx * PLANE * camera;
+    let (rx, ry) = ray(heading, column);
     let delta_x = if rx == 0.0 { 1.0e30 } else { (1.0 / rx).abs() };
     let delta_y = if ry == 0.0 { 1.0e30 } else { (1.0 / ry).abs() };
     let (mut mx, mut my) = (x.floor() as i32, y.floor() as i32);
@@ -479,7 +521,7 @@ maze_row!(
 maze_row!(
     /// Marker type of the key-and-exit maze.
     MazeKeys, Variant::Keys, MAZE_KEYS_ID, "MazeKeys", MazeKeysParams,
-    MazeKeysEnv, MazeKeysConfig, MazeKeysState, (Some(-0.1), Some(2.0)), 3_200
+    MazeKeysEnv, MazeKeysConfig, MazeKeysState, (Some(-0.1), Some(1.0)), 3_200
 );
 maze_row!(
     /// Marker type of the cue-recall maze.
@@ -487,9 +529,38 @@ maze_row!(
     MazeRecallEnv, MazeRecallConfig, MazeRecallState, (Some(-2.1), Some(1.0)), 3_400
 );
 
+/// Draw the scene of a MazeBeacon observation, or `None` for a malformed one.
+#[must_use]
+pub fn beacon_scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    MazeBeaconEnv::scene_from_observation(observation, params)
+}
+
+/// Draw the scene of a MazeKeys observation, or `None` for a malformed one.
+#[must_use]
+pub fn keys_scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    MazeKeysEnv::scene_from_observation(observation, params)
+}
+
+/// Draw the scene of a MazeRecall observation, or `None` for a malformed one.
+#[must_use]
+pub fn recall_scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    MazeRecallEnv::scene_from_observation(observation, params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The view's left edge looks the way a left turn goes: towards `heading + 90°`.
+    #[test]
+    fn the_left_columns_look_where_a_left_turn_goes() {
+        for heading in [0.0_f32, 1.0, -2.5, 3.0] {
+            let (dx, dy) = (heading.cos(), heading.sin());
+            let cross = |(rx, ry): (f32, f32)| dx * ry - dy * rx;
+            assert!(cross(ray(heading, 0)) > 0.0);
+            assert!(cross(ray(heading, VIEW - 1)) < 0.0);
+        }
+    }
 
     /// Breadth-first reachability over the open tiles: a perfect maze connects every cell.
     #[test]
@@ -533,22 +604,4 @@ mod tests {
             "{distance}"
         );
     }
-}
-
-/// Draw the scene of a MazeBeacon observation, or `None` for a malformed one.
-#[must_use]
-pub fn beacon_scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    MazeBeaconEnv::scene_from_observation(observation, params)
-}
-
-/// Draw the scene of a MazeKeys observation, or `None` for a malformed one.
-#[must_use]
-pub fn keys_scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    MazeKeysEnv::scene_from_observation(observation, params)
-}
-
-/// Draw the scene of a MazeRecall observation, or `None` for a malformed one.
-#[must_use]
-pub fn recall_scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    MazeRecallEnv::scene_from_observation(observation, params)
 }

@@ -9,7 +9,8 @@
 //!
 //! The action is `Box([3], -1, 1)`: the brush's motion and a deposit `a` that, within 2.5 cells
 //! of the brush, adds `a · deposit` to `v` (and removes it from `u`) when positive and removes
-//! activator when negative. The episode's key picks the target: a ring, a cross, two bars or a
+//! activator when negative. The brush stays on the grid (`[0, 31]²`) and its footprint does not
+//! wrap, so a brush at an edge covers fewer cells. The episode's key picks the target: a ring, a cross, two bars or a
 //! disc. The score is the mean activator level `min(4 v, 1)` inside the target minus the mean
 //! outside it; the reward is the score's change. The observation is a `[3, 32, 32]` image:
 //! activator red, target green, brush blue.
@@ -281,6 +282,12 @@ impl DeviceTask for PatternSculpting {
     }
 }
 
+/// Draw the scene of a PatternSculpting observation, or `None` for a malformed one.
+#[must_use]
+pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    PatternSculptingEnv::scene_from_observation(observation, params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,10 +324,4 @@ mod tests {
         let total: f32 = state[V_A..U_B].iter().sum();
         assert!(total > 1.0, "the seeded activator died out: {total}");
     }
-}
-
-/// Draw the scene of a PatternSculpting observation, or `None` for a malformed one.
-#[must_use]
-pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    PatternSculptingEnv::scene_from_observation(observation, params)
 }

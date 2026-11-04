@@ -16,6 +16,8 @@
 //! The observation (7 values in `[-1, 1]`) is the offset from the pad, the height, the velocity,
 //! `sin θ`, `cos θ` and the spin, each scaled.
 
+use std::f32::consts::{PI, TAU};
+
 use gymnasium_core::{Info, InfoValue, Primitive, Scene};
 
 use super::{
@@ -87,7 +89,13 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
     let throttle = (clamp(action[0], -1.0, 1.0) + 1.0) * 0.5;
     let torque = clamp(action[1], -1.0, 1.0);
     let spin = state[SPIN] + torque * TORQUE * DT;
-    let angle = state[ANGLE] + spin * DT;
+    // Wrapped to `(-π, π]`, so a craft that spun a full turn and lands upright is upright.
+    let mut angle = state[ANGLE] + spin * DT;
+    if angle > PI {
+        angle -= TAU;
+    } else if angle < -PI {
+        angle += TAU;
+    }
     let thrust = throttle * THRUST * efficiency;
     let vx = state[VX] + (-angle.sin() * thrust + wind) * DT;
     let vy = state[VY] + (angle.cos() * thrust - gravity) * DT;
@@ -251,6 +259,12 @@ impl DeviceTask for HiddenLander {
     }
 }
 
+/// Draw the scene of a HiddenLander observation, or `None` for a malformed one.
+#[must_use]
+pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    HiddenLanderEnv::scene_from_observation(observation, params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,10 +297,24 @@ mod tests {
         assert!((next[VY] + gravity * DT).abs() < 1e-6);
         assert!((next[VX] - (state[VX] + wind * DT)).abs() < 1e-6);
     }
-}
 
-/// Draw the scene of a HiddenLander observation, or `None` for a malformed one.
-#[must_use]
-pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    HiddenLanderEnv::scene_from_observation(observation, params)
+    /// A craft that spun a full turn and touches down upright lands: the tilt wraps.
+    #[test]
+    fn an_upright_touchdown_after_a_full_turn_is_soft() {
+        use gymnasium_core::EnvParams;
+        let params = HiddenLanderParams::default().to_f32_values();
+        let mut state = vec![0.0; STATE_DIM];
+        spawn(5, &mut state);
+        state[X] = state[PAD];
+        state[Y] = 0.01;
+        state[VX] = 0.0;
+        state[VY] = -0.5;
+        state[ANGLE] = 6.25;
+        state[SPIN] = 0.0;
+        let mut next = state.clone();
+        let reward = advance(&params, &state, &[-1.0, 0.0], &mut next);
+        assert!(next[ANGLE].abs() < 0.1, "{}", next[ANGLE]);
+        assert_eq!(next[OUTCOME], 1.0);
+        assert!(reward > 0.9);
+    }
 }

@@ -19,9 +19,10 @@
 //!
 //! # Imperfection and disturbance
 //!
-//! - **Thickness grades.** Each block has one of four thickness grades. Within a level only the
-//!   thickest blocks carry the levels above (*load-bearing*); thinner ones are loose. The
-//!   load-bearing set of all 36 levels is one bit-parallel reduction over the tower's `u128`
+//! - **Thickness grades.** Each block has one of four thickness grades. Within a level the
+//!   thickest blocks are *load-bearing*: they grip the levels above, so pulling one drags them;
+//!   thinner ones are loose and slide out freely. Grades govern only this drag: the statics
+//!   below treat every present block as a contact, whatever its grade. The load-bearing set of all 36 levels is one bit-parallel reduction over the tower's `u128`
 //!   occupancy and grade bitboards.
 //! - **Extraction drag.** Pulling a load-bearing block drags everything above it along the pull
 //!   by up to `extraction_drag * blocks_above / (54 * carriers)` block widths, where `carriers`
@@ -703,7 +704,8 @@ impl BlockTowerState {
 
     /// Check the tower: blocks only in the 108 slots, offsets and grades only on present
     /// blocks, the top level filled centre-first above a complete level, 54 blocks (53 after a
-    /// topple during the pull) and, while standing, every margin non-negative.
+    /// topple during the pull) and, while standing, every margin non-negative. Unless finished
+    /// positions are allowed, a toppled tower or one with no block left to pull is refused.
     fn check(&self, allow_toppled: bool) -> Result<(), &'static str> {
         if self.occupied & !ALL_SLOTS != 0 {
             return Err(
@@ -745,6 +747,10 @@ impl BlockTowerState {
         }
         if !standing && !allow_toppled {
             return Err("the tower has already toppled");
+        }
+        // A standing tower with nothing left to pull is over too.
+        if standing && !allow_toppled && self.extractable() == 0 {
+            return Err("the game is already over: no block can be pulled");
         }
         if standing && !self.stands() {
             return Err("the tower does not stand");
@@ -1325,6 +1331,31 @@ mod tests {
         }
     }
 
+    /// Restacking side blocks until the 36th level is full leaves a standing tower with no legal
+    /// pull: a finished position the scene door draws but no reset may start from.
+    #[test]
+    fn a_tower_with_nothing_left_to_pull_is_over() {
+        let mut tower = BlockTowerState::aligned(0);
+        for _ in 0..200 {
+            let legal = tower.extractable();
+            if legal == 0 {
+                break;
+            }
+            let sides = legal & !(0..TOWER_LEVELS).fold(0_u128, |m, l| m | 1 << (3 * l + 1));
+            let pick = if sides == 0 { legal } else { sides };
+            let slot = pick.trailing_zeros() as usize;
+            tower = tower.extract_with(slot, 0).place_with(0, [0.0; 2]).0;
+        }
+        assert_eq!(tower.extractable(), 0);
+        assert_eq!(tower.height(), TOWER_LEVELS);
+        assert!(tower.stands());
+        assert!(tower.check(true).is_ok());
+        assert_eq!(
+            tower.check(false),
+            Err("the game is already over: no block can be pulled")
+        );
+    }
+
     #[test]
     fn placement_fills_centre_left_right_and_locks_the_level_below() {
         let tower = BlockTowerState::aligned(0).extract_with(1, 0);
@@ -1370,7 +1401,7 @@ mod tests {
             ..BlockTowerParams::default()
         };
         let units = tower.drag_units(&params, 7, 1.0);
-        assert_eq!(units, quantize(45.0 / 54.0 * OFFSET_UNITS).into());
+        assert_eq!(units, i32::from(quantize(45.0 / 54.0 * OFFSET_UNITS)));
         assert_eq!(tower.drag_units(&params, 6, 1.0), 0, "a loose block");
         let pulled = tower.extract_with(7, units);
         // Level 3 runs crosswise: it shifts across; level 4 runs the same way: along.

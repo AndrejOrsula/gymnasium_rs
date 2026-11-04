@@ -1,19 +1,21 @@
 //! The resident hidden-physics lander: the kernel transcription of
 //! [`crate::device_tasks::hidden_lander`].
 
+use core::f32::consts::{PI, TAU};
+
 use cubecl::prelude::*;
 
 use super::{clampf, hash3, key_at, start_row, unit};
-use crate::device_tasks::HiddenLander;
 use crate::device_tasks::hidden_lander::{
     ANGLE, BOX_HALF_WIDTH, CEILING, DT, OUTCOME, P_EFFICIENCY_HIGH, P_EFFICIENCY_LOW, P_FUEL_COST,
     P_GRAVITY_HIGH, P_GRAVITY_LOW, P_MAX_WIND, PAD, PAD_HALF_WIDTH, SALT_HIDDEN, SALT_SPAWN, SPIN,
     STATE_DIM, THRUST, TORQUE, VX, VY, X, Y,
 };
+use crate::device_tasks::{DeviceTask, HiddenLander};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 7;
-const CAP: u32 = 500;
+const OBS: usize = <HiddenLander as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <HiddenLander as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
@@ -48,7 +50,12 @@ fn advance(
     let throttle = (clampf(action[a], -1.0f32, 1.0f32) + 1.0f32) * 0.5f32;
     let torque = clampf(action[a + 1], -1.0f32, 1.0f32);
     let spin = state[base + SPIN] + torque * TORQUE * DT;
-    let angle = state[base + ANGLE] + spin * DT;
+    let mut angle = state[base + ANGLE] + spin * DT;
+    if angle > PI {
+        angle -= TAU;
+    } else if angle < -PI {
+        angle += TAU;
+    }
     let thrust = throttle * THRUST * efficiency;
     let vx = state[base + VX] + ((0.0f32 - angle.sin()) * thrust + wind) * DT;
     let vy = state[base + VY] + (angle.cos() * thrust - gravity) * DT;

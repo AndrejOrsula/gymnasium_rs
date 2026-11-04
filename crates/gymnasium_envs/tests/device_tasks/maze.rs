@@ -226,9 +226,8 @@ fn the_cue_names_the_paying_goal() {
         let (named, other) = if cue < 0.5 { (a, b) } else { (b, a) };
         let start = cell_tile(maze::layout(key)[0]);
         for (goal, avoid, expected) in [(named, other, 1.0_f32), (other, named, -1.0)] {
-            if path(key, start, cell_tile(goal)).contains(&cell_tile(avoid)) {
-                continue;
-            }
+            // Placement keeps each goal off the way to the other.
+            assert!(!path(key, start, cell_tile(goal)).contains(&cell_tile(avoid)));
             let mut env = MazeRecallEnv::new(config()).expect("maze");
             env.reset().expect("reset");
             let (rewards, done, _) = solve(
@@ -242,5 +241,21 @@ fn the_cue_names_the_paying_goal() {
             assert!(done);
             assert!((rewards.last().expect("steps") - (expected - 0.01)).abs() < 1e-6);
         }
+    }
+}
+
+#[test]
+fn no_special_cell_lies_on_the_way_from_the_start_to_the_other() {
+    for key in (0_u32..400).map(|k| k.wrapping_mul(2_654_435_761)) {
+        let [start, a, b] = maze::layout(key);
+        let start = cell_tile(start);
+        assert!(
+            !path(key, start, cell_tile(a)).contains(&cell_tile(b)),
+            "key {key}"
+        );
+        assert!(
+            !path(key, start, cell_tile(b)).contains(&cell_tile(a)),
+            "key {key}"
+        );
     }
 }

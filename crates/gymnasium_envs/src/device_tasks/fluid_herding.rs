@@ -14,6 +14,8 @@
 //! `success_fraction` pays `+1` more and terminates. The observation is a `[3, 32, 32]` image:
 //! cells holding tracers in red, the target disc in green, the jet in blue.
 
+use std::f32::consts::TAU;
+
 use gymnasium_core::{Info, InfoValue, Scene};
 
 use super::{
@@ -130,7 +132,7 @@ fn spawn(key: u32, state: &mut [f32]) {
     state[JET_X] = 4.0 + 24.0 * unit(hash3(key, SALT_SPAWN, 4));
     state[JET_Y] = 4.0 + 24.0 * unit(hash3(key, SALT_SPAWN, 5));
     for t in 0..TRACERS {
-        let angle = unit(hash3(key, SALT_SPAWN, 6 + 2 * t as u32)) * 6.283_185_5;
+        let angle = unit(hash3(key, SALT_SPAWN, 6 + 2 * t as u32)) * TAU;
         let radius = 2.5 * unit(hash3(key, SALT_SPAWN, 7 + 2 * t as u32)).sqrt();
         state[CLOUD + 2 * t] = blob_x + radius * angle.cos();
         state[CLOUD + 2 * t + 1] = blob_y + radius * angle.sin();
@@ -202,6 +204,21 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
             }
         }
     }
+    // Walls on every side fix the pressure only up to a constant, and the discrete divergence
+    // need not sum to zero, so the warm start would drift; keep the interior mean at zero.
+    let interior = ((N - 2) * (N - 2)) as f32;
+    let mut mean = 0.0_f32;
+    for j in 1..N - 1 {
+        for i in 1..N - 1 {
+            mean += next[PRESSURE + at(i, j)];
+        }
+    }
+    mean /= interior;
+    for j in 1..N - 1 {
+        for i in 1..N - 1 {
+            next[PRESSURE + at(i, j)] -= mean;
+        }
+    }
     for j in 1..N - 1 {
         for i in 1..N - 1 {
             let centre = next[PRESSURE + at(i, j)];
@@ -234,8 +251,9 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
 fn observe(state: &[f32], out: &mut [f32]) {
     out[..CELLS].fill(0.0);
     for t in 0..TRACERS {
-        let i = state[CLOUD + 2 * t].floor() as usize;
-        let j = state[CLOUD + 2 * t + 1].floor() as usize;
+        // Cell `i` is centred on `x = i`, so a tracer shows in the nearest cell.
+        let i = (state[CLOUD + 2 * t] + 0.5).floor() as usize;
+        let j = (state[CLOUD + 2 * t + 1] + 0.5).floor() as usize;
         out[(N - 1 - j) * N + i] = 1.0;
     }
     for row in 0..N {
@@ -259,7 +277,7 @@ task_params! {
         damping: f64 = (F64, 0.02, (0.0, 0.5), (0.01, 0.05), Dynamic, "fraction of the velocity lost per decision"),
         /// Gauss-Seidel sweeps of the pressure solve per decision.
         pressure_iterations: u32 = (I64, 20, (1.0, 80.0), (15.0, 25.0), Dynamic, "Gauss-Seidel sweeps of the pressure solve per decision"),
-        /// Dye fraction inside the target that ends the episode.
+        /// Tracer fraction inside the target that ends the episode.
         success_fraction: f64 = (F64, 0.5, (0.1, 1.0), (0.4, 0.6), Dynamic, "tracer fraction inside the target that ends the episode"),
     }
 }
@@ -325,6 +343,20 @@ impl DeviceTask for FluidHerding {
     fn scene_from_observation(_params: &FluidHerdingParams, observation: &[f32]) -> Option<Scene> {
         rgb_scene(observation, N, N)
     }
+
+    fn invalid(state: &[f32]) -> Option<&'static str> {
+        let range = 1.0..=N as f32 - 1.5;
+        (!state[CLOUD..CLOUD + 2 * TRACERS]
+            .iter()
+            .all(|value| range.contains(value)))
+        .then_some("tracers must lie in [1, N - 1.5]")
+    }
+}
+
+/// Draw the scene of a FluidHerding observation, or `None` for a malformed one.
+#[must_use]
+pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    FluidHerdingEnv::scene_from_observation(observation, params)
 }
 
 #[cfg(test)]
@@ -381,10 +413,4 @@ mod tests {
         assert_eq!(reward, 0.0);
         assert_eq!(next[STEP], 1.0);
     }
-}
-
-/// Draw the scene of a FluidHerding observation, or `None` for a malformed one.
-#[must_use]
-pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    FluidHerdingEnv::scene_from_observation(observation, params)
 }

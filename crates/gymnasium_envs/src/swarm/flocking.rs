@@ -5,8 +5,10 @@
 //! edges wrap). Agent `i`'s reward after a step is
 //!
 //! `alignment_weight * mean_j (v_i . v_j) / max_speed^2` over its sensed neighbours (or
-//! `-isolation_penalty` with none), minus `collision_penalty` per neighbour closer than
-//! `collision_distance`, minus `control_cost * |u_i|^2` of its clipped command,
+//! `-isolation_penalty` with none), minus `collision_penalty` per sensed neighbour closer than
+//! `collision_distance` (collisions are found among the sensed neighbours, so a
+//! `collision_distance` above `sensing_radius` counts only pairs within `sensing_radius`), minus
+//! `control_cost * |u_i|^2` of its clipped command,
 //!
 //! so moving fast in a common direction pays most, and the swarm's reward is the agents' mean. No
 //! state terminates; the episode lasts 500 steps of 0.1 s.
@@ -15,8 +17,8 @@
 //! same for `y`), its velocity over `max_speed`, then its 6 nearest sensed neighbours, nearest
 //! first, each as `[present, dx / sensing_radius, dy / sensing_radius, dvx / (2 max_speed),
 //! dvy / (2 max_speed)]` (all zero for an empty slot). The scalar info adds `polarization` (the
-//! norm of the mean heading, `1` for a perfectly aligned flock), `collisions` (pairs closer than
-//! `collision_distance`) and `mean_neighbours`.
+//! norm of the mean heading, `1` for a perfectly aligned flock), `collisions` (sensed pairs closer
+//! than `collision_distance`) and `mean_neighbours`.
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;

@@ -1,4 +1,4 @@
-//! The field rows through their public step: a scripted jet herds the dye, a fire without
+//! The field rows through their public step: a scripted jet herds the tracers, a fire without
 //! spread burns out on schedule and a crew in the flames ends the episode, deposits move the
 //! sculpting score the way the target says, the garden pays on ticks only, and a probe that
 //! walks to the reflector finds it.
@@ -144,7 +144,15 @@ fn the_crew_clears_fuel_and_walking_into_the_fire_ends_the_episode() {
         .step(WildfireEnv::action(vec![2]).expect("action"))
         .expect("step");
     assert!(step.terminated);
-    assert!((step.reward + params.crew_penalty as f32).abs() < 1e-6);
+    // The crew's loss also charges every fuelled cell the fire has not reached.
+    let unburnt = wildfire::unburnt(&env.state().expect("state").values);
+    assert!(unburnt > 900.0);
+    let charged = params.crew_penalty + params.burn_cost * f64::from(unburnt);
+    assert!(
+        (f64::from(step.reward) + charged).abs() < 1e-4,
+        "{}",
+        step.reward
+    );
 }
 
 #[test]
@@ -249,4 +257,23 @@ fn a_probe_walking_to_the_reflector_finds_it_and_pings_are_heard() {
         }
         assert!(found, "key {key}: the probe never reached the reflector");
     }
+}
+
+#[test]
+fn pinned_states_with_off_grid_indices_are_refused() {
+    let mut garden = CellGardenState::spawned(1);
+    garden.values[cell_garden::CURSOR_X] = 40.0;
+    let refused = CellGardenEnv::new(CellGardenConfig::default().with_initial_state(garden))
+        .and_then(|mut env| env.reset().map(|_| ()));
+    assert!(refused.is_err());
+    let mut fire = WildfireState::spawned(1);
+    fire.values[wildfire::CREW_Y] = -1.0;
+    let refused = WildfireEnv::new(WildfireConfig::default().with_initial_state(fire))
+        .and_then(|mut env| env.reset().map(|_| ()));
+    assert!(refused.is_err());
+    let mut fluid = FluidHerdingState::spawned(1);
+    fluid.values[fluid_herding::CLOUD + 1] = 31.5;
+    let refused = FluidHerdingEnv::new(FluidHerdingConfig::default().with_initial_state(fluid))
+        .and_then(|mut env| env.reset().map(|_| ()));
+    assert!(refused.is_err());
 }

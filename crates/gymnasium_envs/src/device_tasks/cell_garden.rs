@@ -16,6 +16,7 @@ use gymnasium_core::{Info, InfoValue, Scene};
 
 use super::{
     DeviceTask, HEADER, STEP, device_row, hash3, key_of, rgb_scene, row_count, start_row, unit,
+    whole_in,
 };
 use crate::task_env::DiscreteActions;
 use crate::task_params::task_params;
@@ -25,6 +26,9 @@ pub const CELL_GARDEN_ID: &str = "rs/fields/cell_garden";
 
 /// Grid cells per side.
 pub const N: usize = 32;
+/// The last grid coordinate, signed.
+const LAST: i32 = 31;
+const _: () = assert!(LAST as usize + 1 == N);
 /// Cells in the grid.
 pub const CELLS: usize = N * N;
 /// The garden's corners: cells `[GARDEN_LOW, GARDEN_HIGH)` on both axes.
@@ -140,8 +144,10 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
                 let c = at(i, j);
                 let alive = state[GRID + c] > 0.5;
                 let born = live == 3.0 || (alive && live == 2.0);
-                let weed =
-                    !in_garden(i, j) && unit(hash3(key ^ SALT_WEED, tick, c as u32)) < weed_rate;
+                // Weeds sprout on cells that were dead; they never rescue a dying cell.
+                let weed = !alive
+                    && !in_garden(i, j)
+                    && unit(hash3(key ^ SALT_WEED, tick, c as u32)) < weed_rate;
                 next[GRID + c] = if born || weed { 1.0 } else { 0.0 };
             }
         }
@@ -165,8 +171,8 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
         }
         _ => {}
     }
-    next[CURSOR_X] = x.clamp(0, N as i32 - 1) as f32;
-    next[CURSOR_Y] = y.clamp(0, N as i32 - 1) as f32;
+    next[CURSOR_X] = x.clamp(0, LAST) as f32;
+    next[CURSOR_Y] = y.clamp(0, LAST) as f32;
     next[STEP] = state[STEP] + 1.0;
     reward
 }
@@ -261,6 +267,17 @@ impl DeviceTask for CellGarden {
     fn scene_from_observation(_params: &CellGardenParams, observation: &[f32]) -> Option<Scene> {
         rgb_scene(observation, N, N)
     }
+
+    fn invalid(state: &[f32]) -> Option<&'static str> {
+        (!whole_in(state, CURSOR_X, N - 1) || !whole_in(state, CURSOR_Y, N - 1))
+            .then_some("the cursor must be on a grid cell")
+    }
+}
+
+/// Draw the scene of a CellGarden observation, or `None` for a malformed one.
+#[must_use]
+pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    CellGardenEnv::scene_from_observation(observation, params)
 }
 
 #[cfg(test)]
@@ -271,10 +288,12 @@ mod tests {
     #[test]
     fn ticks_follow_the_life_rule() {
         use gymnasium_core::EnvParams;
-        let mut params = CellGardenParams::default();
-        params.tick_every = 1;
-        params.weed_rate = 0.0;
-        let params = params.to_f32_values();
+        let params = CellGardenParams {
+            tick_every: 1,
+            weed_rate: 0.0,
+            ..CellGardenParams::default()
+        }
+        .to_f32_values();
         let mut state = vec![0.0; STATE_DIM];
         start_row(1, &mut state);
         state[COUNTDOWN] = 1.0;
@@ -302,10 +321,4 @@ mod tests {
         // Three of the blinker's cells are in the garden; the block is outside the ring.
         assert_eq!(census(&next), (3.0, 0.0));
     }
-}
-
-/// Draw the scene of a CellGarden observation, or `None` for a malformed one.
-#[must_use]
-pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    CellGardenEnv::scene_from_observation(observation, params)
 }

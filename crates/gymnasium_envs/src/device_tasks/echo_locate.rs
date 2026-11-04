@@ -15,6 +15,8 @@
 //! a ping is ready, and the last eight readings of each microphone (1.5 cells east, north, west
 //! and south of the probe), newest first.
 
+use std::f32::consts::TAU;
+
 use gymnasium_core::{Info, InfoValue, Primitive, Scene};
 
 use super::{
@@ -39,6 +41,9 @@ pub const REFLECTOR_RADIUS: f32 = 2.5;
 pub const MIC_OFFSET: f32 = 1.5;
 /// Readings each microphone keeps.
 pub const HISTORY: usize = 8;
+/// The probe's start distance from the reflector's centre: more than the largest `find_radius`
+/// (10) plus the longest move (`probe_speed` 2 on both axes), so no episode starts found.
+pub const START_DISTANCE: f32 = 13.0;
 /// Width of the absorbing sponge, in cells.
 pub const SPONGE: f32 = 4.0;
 
@@ -101,14 +106,27 @@ fn sample(row: &[f32], offset: usize, x: f32, y: f32) -> f32 {
 
 fn spawn(key: u32, state: &mut [f32]) {
     start_row(key, state);
-    // The reflector stays clear of the sponge; the probe starts at least 12 cells from it.
+    // The reflector stays clear of the sponge; the probe starts exactly `START_DISTANCE` cells
+    // from it, inside the probe's range `[2, N - 3]`.
     let rx = 7.0 + 18.0 * unit(hash3(key, SALT_SPAWN, 0));
     let ry = 7.0 + 18.0 * unit(hash3(key, SALT_SPAWN, 1));
     state[REFLECTOR_X] = rx;
     state[REFLECTOR_Y] = ry;
-    let angle = unit(hash3(key, SALT_SPAWN, 2)) * 6.283_185_5;
-    state[PROBE_X] = clamp(rx + 13.0 * angle.cos(), 3.0, N as f32 - 4.0);
-    state[PROBE_Y] = clamp(ry + 13.0 * angle.sin(), 3.0, N as f32 - 4.0);
+    let angle = unit(hash3(key, SALT_SPAWN, 2)) * TAU;
+    state[PROBE_X] = start_offset(rx, angle.cos());
+    state[PROBE_Y] = start_offset(ry, angle.sin());
+}
+
+/// The probe's start coordinate `centre ± START_DISTANCE · along`, flipped to the side that
+/// stays in `[2, N - 3]`. A reflector coordinate in `[7, 25]` always leaves one side in range:
+/// overshooting `N - 3 = 29` needs `centre > 16`, and then `centre - 13 · along > 2`.
+pub(crate) fn start_offset(centre: f32, along: f32) -> f32 {
+    let ahead = centre + START_DISTANCE * along;
+    if (2.0..=N as f32 - 3.0).contains(&ahead) {
+        ahead
+    } else {
+        centre - START_DISTANCE * along
+    }
 }
 
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
@@ -139,6 +157,10 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
         let amplitude = params[P_PING];
         for j in 0..N {
             for i in 0..N {
+                // The sound-soft reflector holds zero pressure, pings included.
+                if in_reflector(next, i as f32, j as f32) {
+                    continue;
+                }
                 let dx = i as f32 - x;
                 let dy = j as f32 - y;
                 next[current + at(i, j)] += amplitude * (-(dx * dx + dy * dy) * 0.5).exp();
@@ -335,9 +357,36 @@ impl DeviceTask for EchoLocate {
     }
 }
 
+/// Draw the scene of a EchoLocate observation, or `None` for a malformed one.
+#[must_use]
+pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    EchoLocateEnv::scene_from_observation(observation, params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every probe starts `START_DISTANCE` from the reflector, inside its movement range, so no
+    /// episode can be won by its first move.
+    #[test]
+    fn the_probe_starts_far_from_the_reflector_and_in_range() {
+        for key in (0_u32..20_000).map(|k| k.wrapping_mul(2_654_435_761)) {
+            let mut state = vec![0.0; STATE_DIM];
+            spawn(key, &mut state);
+            let (dx, dy) = (
+                state[PROBE_X] - state[REFLECTOR_X],
+                state[PROBE_Y] - state[REFLECTOR_Y],
+            );
+            assert!(
+                ((dx * dx + dy * dy).sqrt() - START_DISTANCE).abs() < 1e-3,
+                "key {key}"
+            );
+            for coordinate in [state[PROBE_X], state[PROBE_Y]] {
+                assert!((2.0..=N as f32 - 3.0).contains(&coordinate), "key {key}");
+            }
+        }
+    }
 
     /// Without a ping a quiet field stays quiet; a ping reaches the microphones.
     #[test]
@@ -383,10 +432,4 @@ mod tests {
             energy(&state)
         );
     }
-}
-
-/// Draw the scene of a EchoLocate observation, or `None` for a malformed one.
-#[must_use]
-pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    EchoLocateEnv::scene_from_observation(observation, params)
 }

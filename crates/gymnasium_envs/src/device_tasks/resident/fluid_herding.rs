@@ -2,19 +2,21 @@
 //! [`crate::device_tasks::fluid_herding`]. One thread steps one lane's whole grid: advection,
 //! the Gauss-Seidel projection and the tracers.
 
+use core::f32::consts::TAU;
+
 use cubecl::prelude::*;
 
 use super::{clampf, hash3, start_row, unit};
-use crate::device_tasks::FluidHerding;
 use crate::device_tasks::fluid_herding::{
     CELLS, CLOUD, DIVERGENCE, FRACTION, JET_SIGMA, JET_X, JET_Y, N, P_DAMPING, P_ITERATIONS,
     P_JET_SPEED, P_PUSH, P_SUCCESS, PRESSURE, SALT_SPAWN, STATE_DIM, TARGET_RADIUS, TARGET_X,
     TARGET_Y, TRACERS, U, V,
 };
+use crate::device_tasks::{DeviceTask, FluidHerding};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 3 * CELLS;
-const CAP: u32 = 300;
+const OBS: usize = <FluidHerding as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <FluidHerding as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 /// The host `sample`: bilinear, clamped to the interior cell centres, of the field at `off`.
 #[cube]
@@ -67,14 +69,8 @@ fn footprint(jet_x: f32, jet_y: f32, i: usize, j: usize) -> f32 {
 #[cube]
 fn pressure(row: &mut [f32], base: usize, i: usize, j: usize, centre: f32) -> f32 {
     let mut value = centre;
-    if i > 0 {
-        if j > 0 {
-            if i < N - 1 {
-                if j < N - 1 {
-                    value = row[base + PRESSURE + j * N + i];
-                }
-            }
-        }
+    if i > 0 && j > 0 && i < N - 1 && j < N - 1 {
+        value = row[base + PRESSURE + j * N + i];
     }
     value
 }
@@ -105,7 +101,7 @@ fn spawn(key: u32, state: &mut [f32], base: usize) {
     state[base + JET_Y] = 4.0f32 + 24.0f32 * unit(hash3(key, SALT_SPAWN, 5u32));
     for t in 0..TRACERS {
         let draw = u32::cast_from(t);
-        let angle = unit(hash3(key, SALT_SPAWN, 6u32 + 2u32 * draw)) * 6.283_185_5f32;
+        let angle = unit(hash3(key, SALT_SPAWN, 6u32 + 2u32 * draw)) * TAU;
         let radius = 2.5f32 * unit(hash3(key, SALT_SPAWN, 7u32 + 2u32 * draw)).sqrt();
         state[base + CLOUD + 2 * t] = blob_x + radius * angle.cos();
         state[base + CLOUD + 2 * t + 1] = blob_y + radius * angle.sin();
@@ -185,6 +181,18 @@ fn advance(
             }
         }
     }
+    let mut mean = 0.0f32;
+    for j in 1..N - 1 {
+        for i in 1..N - 1 {
+            mean += next[base + PRESSURE + j * N + i];
+        }
+    }
+    mean /= f32::cast_from((N - 2) * (N - 2));
+    for j in 1..N - 1 {
+        for i in 1..N - 1 {
+            next[base + PRESSURE + j * N + i] -= mean;
+        }
+    }
     for j in 1..N - 1 {
         for i in 1..N - 1 {
             let centre = next[base + PRESSURE + j * N + i];
@@ -238,8 +246,12 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
         }
     }
     for t in 0..TRACERS {
-        let i = usize::cast_from(u32::cast_from(state[base + CLOUD + 2 * t].floor()));
-        let j = usize::cast_from(u32::cast_from(state[base + CLOUD + 2 * t + 1].floor()));
+        let i = usize::cast_from(u32::cast_from(
+            (state[base + CLOUD + 2 * t] + 0.5f32).floor(),
+        ));
+        let j = usize::cast_from(u32::cast_from(
+            (state[base + CLOUD + 2 * t + 1] + 0.5f32).floor(),
+        ));
         out[o + (N - 1 - j) * N + i] = 1.0f32;
     }
 }

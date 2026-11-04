@@ -1,19 +1,21 @@
 //! The resident wildfire row: the kernel transcription of [`crate::device_tasks::wildfire`].
 //! One thread spreads one lane's fire over its whole grid, with one hashed draw per cell.
 
+use core::f32::consts::TAU;
+
 use cubecl::prelude::*;
 
 use super::{clampf, hash3, key_at, start_row, unit};
-use crate::device_tasks::Wildfire;
 use crate::device_tasks::wildfire::{
     BURNING, CELLS, CREW_X, CREW_Y, FIRE, FUEL, IGNITED, N, P_BURN_COST, P_BURN_TIME,
     P_CREW_PENALTY, P_SPREAD, P_WIND, SALT_SPAWN, SALT_SPREAD, START_BURN, STATE_DIM, WIND_X,
     WIND_Y,
 };
+use crate::device_tasks::{DeviceTask, Wildfire};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 3 * CELLS;
-const CAP: u32 = 400;
+const OBS: usize = <Wildfire as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <Wildfire as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
@@ -36,7 +38,7 @@ fn spawn(key: u32, state: &mut [f32], base: usize) {
         state[base + FUEL + c] = 1.0f32;
         state[base + FIRE + c] = START_BURN;
     }
-    let angle = unit(hash3(key, SALT_SPAWN, cells + 3u32)) * 6.283_185_5f32;
+    let angle = unit(hash3(key, SALT_SPAWN, cells + 3u32)) * TAU;
     state[base + WIND_X] = angle.cos();
     state[base + WIND_Y] = angle.sin();
     let mut burning = 0.0f32;
@@ -66,25 +68,19 @@ fn spared_by(
     let ni = i32::cast_from(i) + di;
     let nj = i32::cast_from(j) + dj;
     let mut factor = 1.0f32;
-    if ni >= 0 {
-        if nj >= 0 {
-            if ni < i32::cast_from(N) {
-                if nj < i32::cast_from(N) {
-                    let n = usize::cast_from(nj) * N + usize::cast_from(ni);
-                    if state[base + FIRE + n] > 0.0f32 {
-                        let norm = select(weight < 1.0f32, 0.707_106_77f32, 1.0f32);
-                        let along = ((0.0f32 - f32::cast_from(di)) * state[base + WIND_X]
-                            - f32::cast_from(dj) * state[base + WIND_Y])
-                            * norm;
-                        let chance = clampf(
-                            chance_scale * weight * (1.0f32 + wind * along),
-                            0.0f32,
-                            1.0f32,
-                        );
-                        factor = 1.0f32 - chance;
-                    }
-                }
-            }
+    if ni >= 0 && nj >= 0 && ni < i32::cast_from(N) && nj < i32::cast_from(N) {
+        let n = usize::cast_from(nj) * N + usize::cast_from(ni);
+        if state[base + FIRE + n] > 0.0f32 {
+            let norm = select(weight < 1.0f32, 0.707_106_77f32, 1.0f32);
+            let along = ((0.0f32 - f32::cast_from(di)) * state[base + WIND_X]
+                - f32::cast_from(dj) * state[base + WIND_Y])
+                * norm;
+            let chance = clampf(
+                chance_scale * weight * (1.0f32 + wind * along),
+                0.0f32,
+                1.0f32,
+            );
+            factor = 1.0f32 - chance;
         }
     }
     factor
@@ -162,7 +158,13 @@ fn advance(
     let mut reward = 0.0f32 - params[p + P_BURN_COST] * ignitions;
     if next[base + FIRE + crew] > 0.0f32 {
         next[base] = 1.0f32;
-        reward -= params[p + P_CREW_PENALTY];
+        let mut unburnt = 0.0f32;
+        for c in 0..CELLS {
+            if next[base + FUEL + c] > 0.0f32 && next[base + FIRE + c] <= 0.0f32 {
+                unburnt += 1.0f32;
+            }
+        }
+        reward -= params[p + P_CREW_PENALTY] + params[p + P_BURN_COST] * unburnt;
     } else {
         next[base + FUEL + crew] = 0.0f32;
     }

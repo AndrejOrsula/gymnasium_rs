@@ -4,28 +4,26 @@
 use cubecl::prelude::*;
 
 use super::{hash3, key_at, start_row, unit};
-use crate::device_tasks::CellGarden;
 use crate::device_tasks::cell_garden::{
     CELLS, COUNTDOWN, CURSOR_X, CURSOR_Y, FIRST_TICK, GARDEN_CELLS, GARDEN_HIGH, GARDEN_LOW, GRID,
     N, P_TICK_EVERY, P_WEED_PENALTY, P_WEED_RATE, RING, RING_CELLS, SALT_SPAWN, SALT_WEED, SOUP,
     STATE_DIM, TICKS,
 };
+use crate::device_tasks::{CellGarden, DeviceTask};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 3 * CELLS;
-const CAP: u32 = 600;
+const OBS: usize = <CellGarden as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <CellGarden as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
+#[allow(
+    clippy::manual_range_contains,
+    reason = "a CubeCL kernel cannot build a range"
+)]
 #[cube]
 fn in_garden(i: usize, j: usize) -> bool {
     let mut inside = false;
-    if i >= GARDEN_LOW {
-        if i < GARDEN_HIGH {
-            if j >= GARDEN_LOW {
-                if j < GARDEN_HIGH {
-                    inside = true;
-                }
-            }
-        }
+    if i >= GARDEN_LOW && i < GARDEN_HIGH && j >= GARDEN_LOW && j < GARDEN_HIGH {
+        inside = true;
     }
     inside
 }
@@ -33,16 +31,13 @@ fn in_garden(i: usize, j: usize) -> bool {
 #[cube]
 fn in_ring(i: usize, j: usize) -> bool {
     let mut inside = false;
-    if !in_garden(i, j) {
-        if i + RING >= GARDEN_LOW {
-            if i < GARDEN_HIGH + RING {
-                if j + RING >= GARDEN_LOW {
-                    if j < GARDEN_HIGH + RING {
-                        inside = true;
-                    }
-                }
-            }
-        }
+    if !in_garden(i, j)
+        && i + RING >= GARDEN_LOW
+        && i < GARDEN_HIGH + RING
+        && j + RING >= GARDEN_LOW
+        && j < GARDEN_HIGH + RING
+    {
+        inside = true;
     }
     inside
 }
@@ -88,10 +83,8 @@ fn advance(
                         if !centre {
                             let ni = i + di;
                             let nj = j + dj;
-                            if ni >= 1 && nj >= 1 {
-                                if ni <= N && nj <= N {
-                                    live += state[base + GRID + (nj - 1) * N + ni - 1];
-                                }
+                            if ni >= 1 && nj >= 1 && ni <= N && nj <= N {
+                                live += state[base + GRID + (nj - 1) * N + ni - 1];
                             }
                         }
                     }
@@ -100,7 +93,7 @@ fn advance(
                 let alive = state[base + GRID + c] > 0.5f32;
                 let born = live == 3.0f32 || (alive && live == 2.0f32);
                 let mut weed = false;
-                if !in_garden(i, j) {
+                if !alive && !in_garden(i, j) {
                     weed = unit(hash3(key ^ SALT_WEED, tick, u32::cast_from(c))) < weed_rate;
                 }
                 let now = select(born || weed, 1.0f32, 0.0f32);

@@ -137,7 +137,9 @@ impl FourInARowState {
             }
         }
         let (agent, opponent) = (self.agent.count_ones(), self.opponent.count_ones());
-        if agent != opponent && agent + 1 != opponent {
+        // A finished game may also end on the agent's winning stone: one more agent stone.
+        let agent_just_won = allow_over && agent == opponent + 1 && self.agent_won();
+        if agent != opponent && agent + 1 != opponent && !agent_just_won {
             return Err(
                 "the agent must be to move: equal stone counts, or one more opponent stone",
             );
@@ -544,6 +546,25 @@ mod tests {
             ".......", ".......", ".......", ".......", ".......", "XX.....",
         ]);
         assert!(counts.check(true).is_err());
+    }
+
+    /// An agent that opened and won holds one stone more: the finished position is drawable
+    /// (the scene door accepts finished games), but no reset can start from it.
+    #[test]
+    fn a_win_on_the_agents_extra_stone_is_a_finished_position() {
+        let won = state([
+            ".......", ".......", ".......", ".......", "OOO....", "XXXX...",
+        ]);
+        assert!(won.agent_won());
+        assert!(won.check(true).is_ok());
+        assert!(won.check(false).is_err());
+        let params = FourInARowParams::default();
+        let mut features = vec![0.0; 2 * CELLS];
+        FourInARow::write_features(&params, &won, &mut features);
+        assert_eq!(
+            FourInARow::state_from_features(&params, &features),
+            Some(won)
+        );
     }
 
     #[test]

@@ -1,19 +1,21 @@
 //! The resident echo-location row: the kernel transcription of
 //! [`crate::device_tasks::echo_locate`]. One thread runs one lane's four leapfrog substeps.
 
+use core::f32::consts::TAU;
+
 use cubecl::prelude::*;
 
 use super::{clampf, hash3, start_row, unit};
-use crate::device_tasks::EchoLocate;
 use crate::device_tasks::echo_locate::{
     COOLDOWN, HISTORY, MIC_OFFSET, N, P_A, P_ABSORB, P_B, P_COOLDOWN, P_FIND_RADIUS, P_PING,
     P_PROBE_SPEED, P_STEP_COST, P_WAVE_SPEED, PHASE, PROBE_X, PROBE_Y, READINGS, REFLECTOR_RADIUS,
-    REFLECTOR_X, REFLECTOR_Y, SALT_SPAWN, SPONGE, STATE_DIM, SUBSTEPS,
+    REFLECTOR_X, REFLECTOR_Y, SALT_SPAWN, SPONGE, START_DISTANCE, STATE_DIM, SUBSTEPS,
 };
+use crate::device_tasks::{DeviceTask, EchoLocate};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 3 + 4 * HISTORY;
-const CAP: u32 = 400;
+const OBS: usize = <EchoLocate as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <EchoLocate as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 #[cube]
 fn inside(x: f32, y: f32, rx: f32, ry: f32) -> bool {
@@ -49,10 +51,21 @@ fn spawn(key: u32, state: &mut [f32], base: usize) {
     let ry = 7.0f32 + 18.0f32 * unit(hash3(key, SALT_SPAWN, 1u32));
     state[base + REFLECTOR_X] = rx;
     state[base + REFLECTOR_Y] = ry;
-    let angle = unit(hash3(key, SALT_SPAWN, 2u32)) * 6.283_185_5f32;
-    let far = f32::cast_from(N) - 4.0f32;
-    state[base + PROBE_X] = clampf(rx + 13.0f32 * angle.cos(), 3.0f32, far);
-    state[base + PROBE_Y] = clampf(ry + 13.0f32 * angle.sin(), 3.0f32, far);
+    let angle = unit(hash3(key, SALT_SPAWN, 2u32)) * TAU;
+    state[base + PROBE_X] = start_offset(rx, angle.cos());
+    state[base + PROBE_Y] = start_offset(ry, angle.sin());
+}
+
+/// The host `start_offset`.
+#[cube]
+fn start_offset(centre: f32, along: f32) -> f32 {
+    let far = f32::cast_from(N) - 3.0f32;
+    let ahead = centre + START_DISTANCE * along;
+    select(
+        ahead >= 2.0f32 && ahead <= far,
+        ahead,
+        centre - START_DISTANCE * along,
+    )
 }
 
 #[cube]
@@ -87,24 +100,24 @@ fn advance(
     next[base + PROBE_Y] = y;
     let mut phase = state[base + PHASE];
     let mut cooldown = clampf(state[base + COOLDOWN] - 1.0f32, 0.0f32, 1.0e6f32);
-    if action[a + 2] > 0.0f32 {
-        if state[base + COOLDOWN] <= 0.0f32 {
-            let current = select(phase < 0.5f32, P_A, P_B);
-            let amplitude = params[p + P_PING];
-            for j in 0..N {
-                for i in 0..N {
+    if action[a + 2] > 0.0f32 && state[base + COOLDOWN] <= 0.0f32 {
+        let current = select(phase < 0.5f32, P_A, P_B);
+        let amplitude = params[p + P_PING];
+        for j in 0..N {
+            for i in 0..N {
+                if !inside(f32::cast_from(i), f32::cast_from(j), rx, ry) {
                     let dx = f32::cast_from(i) - x;
                     let dy = f32::cast_from(j) - y;
                     next[base + current + j * N + i] +=
                         amplitude * (0.0f32 - (dx * dx + dy * dy) * 0.5f32).exp();
                 }
             }
-            cooldown = f32::cast_from(u32::cast_from(clampf(
-                params[p + P_COOLDOWN],
-                0.0f32,
-                1.0e6f32,
-            )));
         }
+        cooldown = f32::cast_from(u32::cast_from(clampf(
+            params[p + P_COOLDOWN],
+            0.0f32,
+            1.0e6f32,
+        )));
     }
     next[base + COOLDOWN] = cooldown;
     let c2 = params[p + P_WAVE_SPEED] * params[p + P_WAVE_SPEED];

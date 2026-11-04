@@ -147,6 +147,10 @@ fn intercept(ball: Body) -> f64 {
     }
     let time = (ball.x + FACE) / -ball.vx;
     let raw = ball.y + ball.vy * time + WALL;
+    // A pinned, all but still ball never arrives: hold the paddle on its line.
+    if !raw.is_finite() {
+        return ball.y;
+    }
     let period = 4.0 * WALL;
     let folded = raw.rem_euclid(period);
     let folded = if folded > 2.0 * WALL {
@@ -603,6 +607,19 @@ pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> 
 mod tests {
     use super::*;
     use rand::SeedableRng;
+
+    /// A pinned ball that all but stands still never arrives: the opponent holds its line
+    /// instead of chasing a non-finite intercept.
+    #[test]
+    fn a_still_ball_has_a_finite_intercept() {
+        let ball = Body {
+            x: 0.3,
+            y: 0.1,
+            vx: -1.0e-310,
+            vy: 0.0,
+        };
+        assert_eq!(intercept(ball), 0.1);
+    }
 
     #[test]
     fn the_folded_intercept_matches_a_stepped_flight() {

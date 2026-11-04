@@ -1,19 +1,21 @@
 //! The resident shepherd row: the kernel transcription of [`crate::device_tasks::shepherd`].
 //! One thread moves one lane's flock: an all-pairs sum per sheep.
 
+use core::f32::consts::TAU;
+
 use cubecl::prelude::*;
 
 use super::{clampf, hash3, key_at, start_row, unit};
-use crate::device_tasks::Shepherd;
 use crate::device_tasks::shepherd::{
     DAMPING, DOG_VX, DOG_VY, DOG_X, DOG_Y, FIELD, FLOCK, NEIGHBOUR, P_COHESION, P_DOG_SPEED,
     P_FLEE, P_FLEE_RADIUS, P_JITTER, P_MAX_SPEED, P_PEN_TARGET, P_SEPARATION, PEN_RADIUS, PEN_X,
     PEN_Y, PENNED, PERSONAL, SALT_JITTER, SALT_SPAWN, SHEEP, SHEEP_WIDTH, STATE_DIM, WALL,
 };
+use crate::device_tasks::{DeviceTask, Shepherd};
 
 const WIDTH: usize = STATE_DIM;
-const OBS: usize = 7 + 2 * SHEEP;
-const CAP: u32 = 600;
+const OBS: usize = <Shepherd as DeviceTask>::OBSERVATION_LEN;
+const CAP: u32 = <Shepherd as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
@@ -25,7 +27,7 @@ fn spawn(key: u32, state: &mut [f32], base: usize) {
     let cy = 7.0f32 + 6.0f32 * unit(hash3(key, SALT_SPAWN, 2u32));
     for s in 0..SHEEP {
         let draw = u32::cast_from(s);
-        let angle = unit(hash3(key, SALT_SPAWN, 3u32 + 2u32 * draw)) * 6.283_185_5f32;
+        let angle = unit(hash3(key, SALT_SPAWN, 3u32 + 2u32 * draw)) * TAU;
         let radius = 3.0f32 * unit(hash3(key, SALT_SPAWN, 4u32 + 2u32 * draw)).sqrt();
         let at = base + FLOCK + s * SHEEP_WIDTH;
         state[at] = cx + radius * angle.cos();
@@ -112,11 +114,11 @@ fn advance(
             }
             let mut nx = x + vx;
             let mut ny = y + vy;
-            if nx < WALL || nx > FIELD - WALL {
+            if clampf(nx, WALL, FIELD - WALL) != nx {
                 nx = clampf(nx, WALL, FIELD - WALL);
                 vx = 0.0f32;
             }
-            if ny < WALL || ny > FIELD - WALL {
+            if clampf(ny, WALL, FIELD - WALL) != ny {
                 ny = clampf(ny, WALL, FIELD - WALL);
                 vy = 0.0f32;
             }

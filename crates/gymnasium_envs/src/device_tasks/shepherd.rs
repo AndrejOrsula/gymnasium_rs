@@ -12,6 +12,8 @@
 //! values in `[-1, 1]`) is the dog's position and velocity, the pen's centre, every sheep's
 //! position and the penned fraction.
 
+use std::f32::consts::TAU;
+
 use gymnasium_core::{Info, InfoValue, Primitive, Scene};
 
 use super::{
@@ -72,7 +74,7 @@ fn spawn(key: u32, state: &mut [f32]) {
     let cx = 7.0 + 6.0 * unit(hash3(key, SALT_SPAWN, 1));
     let cy = 7.0 + 6.0 * unit(hash3(key, SALT_SPAWN, 2));
     for s in 0..SHEEP {
-        let angle = unit(hash3(key, SALT_SPAWN, 3 + 2 * s as u32)) * 6.283_185_5;
+        let angle = unit(hash3(key, SALT_SPAWN, 3 + 2 * s as u32)) * TAU;
         let radius = 3.0 * unit(hash3(key, SALT_SPAWN, 4 + 2 * s as u32)).sqrt();
         let base = FLOCK + s * SHEEP_WIDTH;
         state[base] = cx + radius * angle.cos();
@@ -150,11 +152,11 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
         }
         let mut nx = x + vx;
         let mut ny = y + vy;
-        if nx < WALL || nx > FIELD - WALL {
+        if !(WALL..=FIELD - WALL).contains(&nx) {
             nx = clamp(nx, WALL, FIELD - WALL);
             vx = 0.0;
         }
-        if ny < WALL || ny > FIELD - WALL {
+        if !(WALL..=FIELD - WALL).contains(&ny) {
             ny = clamp(ny, WALL, FIELD - WALL);
             vy = 0.0;
         }
@@ -303,6 +305,12 @@ impl DeviceTask for Shepherd {
     }
 }
 
+/// Draw the scene of a Shepherd observation, or `None` for a malformed one.
+#[must_use]
+pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    ShepherdEnv::scene_from_observation(observation, params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,11 +319,13 @@ mod tests {
     #[test]
     fn sheep_flee_a_close_dog() {
         use gymnasium_core::EnvParams;
-        let mut params = ShepherdParams::default();
-        params.jitter = 0.0;
-        params.cohesion = 0.0;
-        params.separation = 0.0;
-        let params = params.to_f32_values();
+        let params = ShepherdParams {
+            jitter: 0.0,
+            cohesion: 0.0,
+            separation: 0.0,
+            ..ShepherdParams::default()
+        }
+        .to_f32_values();
         let mut state = vec![0.0; STATE_DIM];
         start_row(1, &mut state);
         state[PEN_X] = 3.0;
@@ -339,10 +349,4 @@ mod tests {
         assert_eq!(next[FLOCK + 1], 10.0);
         assert_eq!(next[FLOCK + SHEEP_WIDTH], 18.0);
     }
-}
-
-/// Draw the scene of a Shepherd observation, or `None` for a malformed one.
-#[must_use]
-pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
-    ShepherdEnv::scene_from_observation(observation, params)
 }

@@ -10,15 +10,18 @@
 //!
 //! The crew moves one cell per decision (`Discrete(5)`: stay, north, east, south, west) and
 //! clears the fuel of every cell it stands on. Each newly ignited cell costs `burn_cost`; the
-//! episode terminates when the fire is out, or when the crew stands in a burning cell
-//! (`-crew_penalty`). The observation is a `[3, 32, 32]` image: fire orange, fuel green by
+//! episode terminates when the fire is out, or when the crew stands in a burning cell: that
+//! costs `crew_penalty` plus `burn_cost` for every fuelled cell not yet burning, the most the
+//! fire could still have taken, so walking into the fire never beats letting it burn out. The observation is a `[3, 32, 32]` image: fire orange, fuel green by
 //! density, spent ground dark, the crew blue.
+
+use std::f32::consts::TAU;
 
 use gymnasium_core::{Info, InfoValue, Scene};
 
 use super::{
     DeviceTask, HEADER, STEP, TERMINAL, clamp, device_row, hash3, key_of, rgb_scene, row_count,
-    start_row, unit,
+    start_row, unit, whole_in,
 };
 use crate::task_env::DiscreteActions;
 use crate::task_params::task_params;
@@ -28,6 +31,9 @@ pub const WILDFIRE_ID: &str = "rs/fields/wildfire";
 
 /// Grid cells per side.
 pub const N: usize = 32;
+/// The last grid coordinate, signed.
+const LAST: i32 = 31;
+const _: () = assert!(LAST as usize + 1 == N);
 /// Cells in the grid.
 pub const CELLS: usize = N * N;
 
@@ -81,7 +87,7 @@ fn spawn(key: u32, state: &mut [f32]) {
         state[FUEL + c] = 1.0;
         state[FIRE + c] = START_BURN;
     }
-    let angle = unit(hash3(key, SALT_SPAWN, CELLS as u32 + 3)) * 6.283_185_5;
+    let angle = unit(hash3(key, SALT_SPAWN, CELLS as u32 + 3)) * TAU;
     state[WIND_X] = angle.cos();
     state[WIND_Y] = angle.sin();
     let mut burning = 0.0;
@@ -107,6 +113,14 @@ pub(crate) const NEIGHBOURS: [(i32, i32, f32); 8] = [
     (1, 1, 0.7),
 ];
 
+/// Fuelled cells that are not burning: the most the fire could still take.
+#[must_use]
+pub fn unburnt(state: &[f32]) -> f32 {
+    (0..CELLS)
+        .filter(|c| state[FUEL + c] > 0.0 && state[FIRE + c] <= 0.0)
+        .count() as f32
+}
+
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
     let key = key_of(state);
     let step = state[STEP] as u32;
@@ -121,8 +135,8 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
         4 => crew_i -= 1,
         _ => {}
     }
-    let crew_i = crew_i.clamp(0, N as i32 - 1) as usize;
-    let crew_j = crew_j.clamp(0, N as i32 - 1) as usize;
+    let crew_i = crew_i.clamp(0, LAST) as usize;
+    let crew_j = crew_j.clamp(0, LAST) as usize;
     next[CREW_X] = crew_i as f32;
     next[CREW_Y] = crew_j as f32;
     let (wind_x, wind_y) = (state[WIND_X], state[WIND_Y]);
@@ -144,16 +158,18 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
             } else if fuel > 0.0 {
                 let mut spared = 1.0_f32;
                 for (di, dj, weight) in NEIGHBOURS {
-                    let (ni, nj) = (i as i32 + di, j as i32 + dj);
-                    if ni >= 0 && nj >= 0 && ni < N as i32 && nj < N as i32 {
-                        if state[FIRE + at(ni as usize, nj as usize)] > 0.0 {
-                            // Direction from the neighbour to this cell is (-di, -dj).
-                            let norm = if weight < 1.0 { 0.707_106_77 } else { 1.0 };
-                            let along = (-(di as f32) * wind_x - (dj as f32) * wind_y) * norm;
-                            let chance =
-                                clamp(spread * fuel * weight * (1.0 + wind * along), 0.0, 1.0);
-                            spared *= 1.0 - chance;
-                        }
+                    let (Some(ni), Some(nj)) = (
+                        i.checked_add_signed(di as isize),
+                        j.checked_add_signed(dj as isize),
+                    ) else {
+                        continue;
+                    };
+                    if ni < N && nj < N && state[FIRE + at(ni, nj)] > 0.0 {
+                        // Direction from the neighbour to this cell is (-di, -dj).
+                        let norm = if weight < 1.0 { 0.707_106_77 } else { 1.0 };
+                        let along = (-(di as f32) * wind_x - (dj as f32) * wind_y) * norm;
+                        let chance = clamp(spread * fuel * weight * (1.0 + wind * along), 0.0, 1.0);
+                        spared *= 1.0 - chance;
                     }
                 }
                 if unit(hash3(key ^ SALT_SPREAD, step, c as u32)) < 1.0 - spared {
@@ -168,7 +184,7 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
     let mut reward = -params[P_BURN_COST] * ignitions;
     if next[FIRE + crew] > 0.0 {
         next[TERMINAL] = 1.0;
-        reward -= params[P_CREW_PENALTY];
+        reward -= params[P_CREW_PENALTY] + params[P_BURN_COST] * unburnt(next);
     } else {
         next[FUEL + crew] = 0.0;
     }
@@ -276,6 +292,11 @@ impl DeviceTask for Wildfire {
 
     fn scene_from_observation(_params: &WildfireParams, observation: &[f32]) -> Option<Scene> {
         rgb_scene(observation, N, N)
+    }
+
+    fn invalid(state: &[f32]) -> Option<&'static str> {
+        (!whole_in(state, CREW_X, N - 1) || !whole_in(state, CREW_Y, N - 1))
+            .then_some("the crew must stand on a grid cell")
     }
 }
 

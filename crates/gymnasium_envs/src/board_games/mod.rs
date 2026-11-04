@@ -13,6 +13,10 @@
 //! the top-left corner) followed by the action mask. A win pays `+1`, a loss `-1` and a draw `0`
 //! on the step that ends the game; every other step pays `0`, and an illegal move forfeits with
 //! `illegal_reward`.
+//!
+//! These conventions are the two-player board games'. The block tower ([`block_tower`]) keeps
+//! the masking and the forfeit but has its own observation, rewards (`+1` per standing move when
+//! solo) and opponent, documented in its module.
 
 pub mod block_tower;
 pub mod four_in_a_row;

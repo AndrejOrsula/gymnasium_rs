@@ -260,10 +260,11 @@ then left, then right; capped at 36 levels). After the pull and again after the
 placement, every interface must carry the centre of mass of everything above it
 inside the convex hull of its contact patches, or the tower topples; the
 signed distance to that hull is the published stability margin. Blocks have
-four thickness grades and only each level's thickest carry load: pulling a
-load-bearing block drags the tower above along the pull by up to
-`extraction_drag` widths (scaled by the load it carries), loose blocks slide out
-freely, and each placement lands off by up to `placement_noise` widths. State is
+four thickness grades and each level's thickest grip the levels above:
+pulling one of these load-bearing blocks drags the tower above along the pull by
+up to `extraction_drag` widths (scaled by the load it carries), loose blocks
+slide out freely (the grades govern this drag only; every present block is a
+contact for the statics), and each placement lands off by up to `placement_noise` widths. State is
 `u128` occupancy and grade bitboards plus `i8` offsets in 1/64 widths. Solo
 (default) pays `1` per standing move and `0` for a topple; with `versus`, a
 built-in opponent moves after the agent inside the step (the move whose
@@ -308,8 +309,9 @@ repeating the previous observation, and `survival_bonus` reproduces the 0.01
 survival wrapper. Info adds lives, the serve hold, the opponent's action and its
 12-value observation. AirHockey drives a mallet towards a commanded velocity
 under an acceleration limit, four substeps per decision, against a puck that
-glides with `puck_friction`, loses `wall_restitution` off the rails and bounces
-off mallets as off infinitely heavy discs; goals need the puck's centre across
+glides with `puck_friction`, keeps `wall_restitution` of its normal speed off the
+rails and bounces off mallets as off infinitely heavy discs (contacts are swept
+within each substep, so a fast puck cannot pass through a mallet); goals need the puck's centre across
 the end line inside the mouth, the conceding side receives the next puck at
 rest, and a puck held in one half for `possession_limit` seconds goes to the
 other side. Its opponent guards its goal while the puck is away and otherwise
@@ -339,7 +341,8 @@ herds 32 tracer particles; it pays the change in the fraction inside the target
 and `1` more on reaching `success_fraction`. Wildfire spreads fire with one
 hashed draw per cell and step, biased downwind; the crew clears every cell it
 walks, each new ignition costs `burn_cost`, and the episode ends when the fire is
-out or the crew stands in it. PatternSculpting runs four Gray-Scott substeps per
+out or the crew stands in it, which costs `crew_penalty` plus `burn_cost` for
+every fuelled cell not yet burning (so sacrificing the crew never pays). PatternSculpting runs four Gray-Scott substeps per
 decision on a periodic grid and pays the change in the activator contrast
 between the keyed target shape and the rest. CellGarden ticks B3/S23 every
 `tick_every` decisions, sprouts weeds outside the 12 × 12 garden and pays each
@@ -351,15 +354,13 @@ flight from the dog and pays `1/48` per penned sheep. HiddenLander redraws
 gravity, wind and engine efficiency from the key every episode, never observed,
 and pays `1` for a soft touchdown on the pad and `-1` for a crash. All ten have
 host batches and default features; their `LANE_STEP_NS` hints are cloud-host
-release smoke timings, not reference-host records. Under `cubecl-wgpu` or
-`cubecl-cpu`, `Resident*` versions (`ResidentMazeBeacon`, ..., with `Wgpu*` and
-`Cpu*` aliases) keep every lane's row on the device and run the `#[cube]`
-transcription of the host step, one GPU thread per lane, with next-step
-autoreset, the end flag split into terminated and truncated, and the observation
-written on the device; the discrete pixel rows implement `ResidentPixelEnv` and
-the continuous rows `ResidentContinuousEnv`. Their kernels have only been
-compiled so far: their host-parity suite (`device_task_resident`) awaits a CubeCL
-CPU or GPU run.
+release smoke timings, not reference-host records. Under `cubecl-wgpu` or `cubecl-cpu`, `Resident*`
+versions (`ResidentMazeBeacon`, ..., with `Wgpu*` and `Cpu*` aliases) keep every lane's row on the
+device and run the `#[cube]` transcription of the host step, one GPU thread per lane, with next-step
+autoreset, the end flag split into terminated and truncated, and the observation written on the
+device; the discrete pixel rows implement `ResidentPixelEnv` and the continuous rows
+`ResidentContinuousEnv`. Their kernels have only been compiled so far: their host-parity suite
+(`device_task_resident`) awaits a CubeCL CPU or GPU run.
 
 Lander and LanderContinuous classify a new foot contact as an impact crash when
 downward center-of-mass speed exceeds 2.0 m/s at the start of that physics
