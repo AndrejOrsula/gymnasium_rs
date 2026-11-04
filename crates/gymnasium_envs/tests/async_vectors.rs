@@ -106,7 +106,7 @@ fn compare(id: &str, lanes: usize, mode: VectorAutoResetMode) {
     sync.close().expect("close sync vector env");
 }
 #[test]
-fn classic_control_and_toy_rows_match_at_1_8_64_lanes() {
+fn host_rows_match_at_1_8_64_lanes() {
     for id in [
         "rs/classic_control/cart_pole",
         "rs/classic_control/mountain_car",
@@ -129,6 +129,12 @@ fn classic_control_and_toy_rows_match_at_1_8_64_lanes() {
         "rs/toy_text/taxi",
         "rs/toy_text/blackjack",
         "rs/toy_text/grid_world",
+        "rs/board_games/four_in_a_row",
+        "rs/board_games/reversi",
+        "rs/combinatorial/tsp",
+        "rs/combinatorial/knapsack",
+        "rs/swarm/flocking",
+        "rs/swarm/target_tracking",
     ] {
         for mode in [
             VectorAutoResetMode::NextStep,

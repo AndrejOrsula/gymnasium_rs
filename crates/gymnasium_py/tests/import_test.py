@@ -74,6 +74,38 @@ _LOCOMOTION_INFO_KEYS = {
 }
 
 
+# Info of the masked decision and swarm rows: `(keys on every reset and step, keys a step may
+# add)`. The masked rows publish their action mask, the swarm rows their per-agent rewards.
+_DECISION_INFO_KEYS = {
+    "rs/board_games/four_in_a_row": ({"action_mask"}, {"outcome", "illegal_action"}),
+    "rs/board_games/reversi": (
+        {"action_mask", "agent_discs", "opponent_discs"},
+        {"outcome", "illegal_action"},
+    ),
+    "rs/combinatorial/tsp": (
+        {"action_mask", "tour_length"},
+        {"nearest_neighbour_length", "illegal_action"},
+    ),
+    "rs/combinatorial/knapsack": (
+        {"action_mask", "packed_value", "remaining_capacity"},
+        {"greedy_value", "illegal_action"},
+    ),
+    "rs/swarm/flocking": (
+        {"agent_rewards", "polarization", "collisions", "mean_neighbours"},
+        set(),
+    ),
+    "rs/swarm/target_tracking": (
+        {"agent_rewards", "coverage", "collisions", "mean_nearest_distance"},
+        set(),
+    ),
+}
+
+
+def _assert_decision_info(env_id: str, keys: set, *, step: bool) -> None:
+    required, optional = _DECISION_INFO_KEYS[env_id]
+    assert required <= keys <= (required | optional if step else required), (env_id, keys)
+
+
 def test_import_exports_python_wrapper():
     assert hasattr(gymnasium_rs, "NativeEnv")
     assert hasattr(gymnasium_rs, "NativeVectorEnv")
@@ -435,7 +467,10 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             assert isinstance(observation, np.ndarray)
             assert observation.shape == env.observation_space.shape
             assert observation.dtype == np.float32
-            assert info == {}
+            if env_id in _DECISION_INFO_KEYS:
+                _assert_decision_info(env_id, set(info), step=False)
+            else:
+                assert info == {}
 
             action = env.action_space.sample()
             observation, reward, terminated, truncated, info = env.step(action)
@@ -483,6 +518,15 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             elif env_id in _LOCOMOTION_INFO_KEYS:
                 assert set(info) == _LOCOMOTION_INFO_KEYS[env_id]
                 assert all(isinstance(value, float) for value in info.values())
+            elif env_id in _DECISION_INFO_KEYS:
+                _assert_decision_info(env_id, set(info), step=True)
+                mask = info.get("action_mask")
+                if mask is not None:
+                    assert len(mask) == env.action_space.n
+                    np.testing.assert_array_equal(
+                        np.asarray(mask, dtype=np.float32),
+                        observation[-env.action_space.n :],
+                    )
             else:
                 assert info == {}
         finally:
@@ -505,7 +549,12 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             assert isinstance(observations, np.ndarray)
             assert observations.shape == envs.observation_space.shape
             assert observations.dtype == np.float32
-            assert infos == {}
+            if env_id in _DECISION_INFO_KEYS:
+                keys = {key for key in infos if not key.startswith("_")}
+                _assert_decision_info(env_id, keys, step=False)
+                assert all(np.all(infos[f"_{key}"]) for key in keys)
+            else:
+                assert infos == {}
 
             observations, rewards, terminations, truncations, infos = envs.step(actions)
             assert observations.shape == envs.observation_space.shape
@@ -608,6 +657,14 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
                     assert infos[key].shape == (envs.num_envs,)
                     assert infos[f"_{key}"].dtype == np.bool_
                     assert np.all(infos[f"_{key}"])
+            elif env_id in _DECISION_INFO_KEYS:
+                keys = {key for key in infos if not key.startswith("_")}
+                # Under next-step autoreset a lane's terminal-only keys may be absent.
+                required, optional = _DECISION_INFO_KEYS[env_id]
+                assert keys <= required | optional, (env_id, keys)
+                for key in keys:
+                    assert infos[key].shape == (envs.num_envs,)
+                    assert infos[f"_{key}"].dtype == np.bool_
             else:
                 assert infos == {}
         finally:

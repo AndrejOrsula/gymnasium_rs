@@ -4,13 +4,19 @@
 use gymnasium_core::{GymnasiumResult, Registry};
 
 #[cfg(feature = "ndarray")]
+pub mod board_games;
+#[cfg(feature = "ndarray")]
 pub mod catalog;
 #[cfg(feature = "ndarray")]
 pub mod classic_control;
 #[cfg(feature = "ndarray")]
 mod cleanup;
 #[cfg(feature = "ndarray")]
+pub mod combinatorial;
+#[cfg(feature = "ndarray")]
 pub mod control_suite;
+#[cfg(feature = "ndarray")]
+pub mod masked;
 #[cfg(feature = "rapier")]
 pub mod physics;
 #[cfg(feature = "ndarray")]
@@ -18,10 +24,19 @@ pub mod preview;
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
 pub mod rollout;
 #[cfg(feature = "ndarray")]
+pub mod swarm;
+#[cfg(feature = "ndarray")]
+mod task_params;
+#[cfg(feature = "ndarray")]
 mod threading;
 #[cfg(feature = "ndarray")]
 pub mod toy_text;
 
+#[cfg(feature = "ndarray")]
+pub use board_games::{
+    FOUR_IN_A_ROW_ID, FourInARowConfig, FourInARowEnv, FourInARowParams, FourInARowState,
+    REVERSI_ID, ReversiConfig, ReversiEnv, ReversiParams, ReversiState,
+};
 #[cfg(feature = "ndarray")]
 pub use catalog::{
     AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
@@ -122,6 +137,11 @@ pub use classic_control::{
     WgpuResidentAcrobot, WgpuResidentFlappy, WgpuResidentMountainCar,
     WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
 };
+#[cfg(feature = "ndarray")]
+pub use combinatorial::{
+    KNAPSACK_ID, KNAPSACK_ITEMS, KnapsackConfig, KnapsackEnv, KnapsackParams, KnapsackState,
+    TSP_CITIES, TSP_ID, TspConfig, TspEnv, TspParams, TspState,
+};
 #[cfg(feature = "rapier")]
 pub use control_suite::{
     ACROBOT_SWINGUP_ID, ACROBOT_SWINGUP_SPARSE_ID, AcrobotSwingupConfig, AcrobotSwingupEnv,
@@ -157,6 +177,8 @@ pub use control_suite::{
     WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunConfig, WalkerRunEnv, WalkerRunParams, WalkerState,
     WalkerWalkConfig, WalkerWalkEnv, WalkerWalkParams,
 };
+#[cfg(feature = "ndarray")]
+pub use masked::{ACTION_MASK_KEY, ILLEGAL_ACTION_KEY};
 #[cfg(feature = "rapier3d")]
 pub use physics::{
     ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HUMANOID_STANDUP_ID,
@@ -189,6 +211,12 @@ pub use rollout::{
     NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
     NativeRecordedVectorStep, NativeRolloutChunking, NativeRolloutConfig, NativeRolloutRecorder,
     NativeStreamedRolloutReport, NativeVectorRolloutConfig,
+};
+#[cfg(feature = "ndarray")]
+pub use swarm::{
+    AGENT_REWARDS_KEY, FLOCKING_AGENTS, FLOCKING_ID, FlockingConfig, FlockingEnv, FlockingParams,
+    FlockingState, TARGET_TRACKING_AGENTS, TARGET_TRACKING_ID, TARGET_TRACKING_TARGETS,
+    TargetTrackingConfig, TargetTrackingEnv, TargetTrackingParams, TargetTrackingState,
 };
 #[cfg(feature = "ndarray")]
 pub use toy_text::{

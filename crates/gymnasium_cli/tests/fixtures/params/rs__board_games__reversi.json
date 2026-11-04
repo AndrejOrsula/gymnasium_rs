@@ -1,0 +1,75 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/board_games/reversi",
+  "fields": [
+    {
+      "name": "opponent_depth",
+      "aliases": [],
+      "kind": "i64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        4.0
+      ],
+      "default": 1.0,
+      "default_range": [
+        0.0,
+        3.0
+      ],
+      "doc": "plies the opponent searches; 0 plays uniformly at random"
+    },
+    {
+      "name": "opponent_noise",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        1.0
+      ],
+      "default": 0.0,
+      "default_range": [
+        0.0,
+        0.5
+      ],
+      "doc": "probability the opponent plays a random legal move instead of searching"
+    },
+    {
+      "name": "agent_first_probability",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        1.0
+      ],
+      "default": 0.5,
+      "default_range": [
+        0.0,
+        1.0
+      ],
+      "doc": "probability the agent plays black and opens the game"
+    },
+    {
+      "name": "illegal_reward",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        -1.0,
+        0.0
+      ],
+      "default": -1.0,
+      "default_range": [
+        -1.0,
+        0.0
+      ],
+      "doc": "reward of a forfeiting illegal move"
+    }
+  ],
+  "init_fields": []
+}

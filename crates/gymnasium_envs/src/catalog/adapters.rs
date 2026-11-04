@@ -4,6 +4,7 @@ use gymnasium_core::{
     Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv, WrappedEnv,
 };
 
+use crate::board_games::{FourInARow, FourInARowEnv, Reversi, ReversiEnv};
 use crate::classic_control::acrobot_params::AcrobotParams;
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::cart_pole_params::CartPoleParams;
@@ -20,6 +21,9 @@ use crate::classic_control::{
     register_cart_pole, register_flappy, register_mountain_car, register_mountain_car_continuous,
     register_pendulum, register_point_mass,
 };
+use crate::combinatorial::{Knapsack, KnapsackEnv, Tsp, TspEnv};
+use crate::masked::MaskedTask;
+use crate::swarm::{Flocking, FlockingEnv, SwarmTask, TargetTracking, TargetTrackingEnv};
 use crate::toy_text::{
     BLACKJACK_ID, BlackjackEnv, BlackjackParams, CLIFF_WALKING_ID, CliffWalkingEnv,
     CliffWalkingParams, FROZEN_LAKE_ID, FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID,
@@ -107,6 +111,10 @@ pub enum NativeEnvKind {
     Taxi,
     Blackjack,
     GridWorld,
+    FourInARow,
+    Reversi,
+    Tsp,
+    Knapsack,
     #[cfg(feature = "rapier")]
     Lander,
 }
@@ -122,6 +130,10 @@ impl NativeEnvKind {
         Self::Taxi,
         Self::Blackjack,
         Self::GridWorld,
+        Self::FourInARow,
+        Self::Reversi,
+        Self::Tsp,
+        Self::Knapsack,
         #[cfg(feature = "rapier")]
         Self::Lander,
     ];
@@ -142,6 +154,10 @@ impl NativeEnvKind {
             Self::Taxi => TAXI_ID,
             Self::Blackjack => BLACKJACK_ID,
             Self::GridWorld => GRID_WORLD_ID,
+            Self::FourInARow => crate::board_games::FOUR_IN_A_ROW_ID,
+            Self::Reversi => crate::board_games::REVERSI_ID,
+            Self::Tsp => crate::combinatorial::TSP_ID,
+            Self::Knapsack => crate::combinatorial::KNAPSACK_ID,
             #[cfg(feature = "rapier")]
             Self::Lander => LANDER_ID,
         }
@@ -769,6 +785,55 @@ cartpole_row!(CartpoleSwingupSparseEnv);
 cartpole_row!(CartpoleBalanceEnv);
 cartpole_row!(CartpoleBalanceSparseEnv);
 
+/// One catalog row of a masked discrete (`MaskedEnv`) task: `Discrete(n)` actions and a `[0, 1]`
+/// observation box whose tail is the action mask.
+macro_rules! masked_row {
+    ($env:ty, $task:ty) => {
+        impl CatalogRow for $env {
+            const ID: &'static str = <$task as MaskedTask>::ID;
+            const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+                crate::masked::register_task::<$task>;
+            const ACTION_SCHEMA: NativeSpaceSchema =
+                discrete_actions(<$task as MaskedTask>::NUM_ACTIONS);
+            const OBSERVATION_SCHEMA: NativeSpaceSchema =
+                uniform_box(<$task as MaskedTask>::OBSERVATION_SHAPE, 0.0, 1.0);
+            const CAPABILITIES: NativeEnvCapabilities =
+                native_capabilities(<$task as MaskedTask>::FRAME_RATE);
+            const PARAMS_SCHEMA: fn() -> ParamSchema =
+                <<$task as MaskedTask>::Params as EnvParams>::schema;
+            const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+        }
+    };
+}
+
+masked_row!(FourInARowEnv, FourInARow);
+masked_row!(ReversiEnv, Reversi);
+masked_row!(TspEnv, Tsp);
+masked_row!(KnapsackEnv, Knapsack);
+
+/// One catalog row of a swarm (`SwarmEnv`) task: `[agents, 2]` commands in `[-1, 1]` and an
+/// `[agents, features]` observation in `[-1, 1]`.
+macro_rules! swarm_row {
+    ($env:ty, $task:ty) => {
+        impl CatalogRow for $env {
+            const ID: &'static str = <$task as SwarmTask>::ID;
+            const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+                crate::swarm::register_task::<$task>;
+            const ACTION_SCHEMA: NativeSpaceSchema =
+                uniform_box(<$task as SwarmTask>::ACTION_SHAPE, -1.0, 1.0);
+            const OBSERVATION_SCHEMA: NativeSpaceSchema =
+                uniform_box(<$task as SwarmTask>::OBSERVATION_SHAPE, -1.0, 1.0);
+            const CAPABILITIES: NativeEnvCapabilities = native_capabilities(10);
+            const PARAMS_SCHEMA: fn() -> ParamSchema =
+                <<$task as SwarmTask>::Params as EnvParams>::schema;
+            const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+        }
+    };
+}
+
+swarm_row!(FlockingEnv, Flocking);
+swarm_row!(TargetTrackingEnv, TargetTracking);
+
 /// One catalog row of an articulated (`LocomotionEnv`) task with a uniform action box.
 #[cfg(feature = "rapier")]
 macro_rules! articulated_row {
@@ -1291,6 +1356,12 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<CartpoleSwingupSparseEnv>(),
     host_row::<CartpoleBalanceEnv>(),
     host_row::<CartpoleBalanceSparseEnv>(),
+    host_row::<FourInARowEnv>(),
+    host_row::<ReversiEnv>(),
+    host_row::<TspEnv>(),
+    host_row::<KnapsackEnv>(),
+    host_row::<FlockingEnv>(),
+    host_row::<TargetTrackingEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<LanderEnv>(),
     #[cfg(feature = "rapier")]

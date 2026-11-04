@@ -24,6 +24,12 @@ _NATIVE_CASES = [
     ("rs/control_suite/cartpole_swingup_sparse", (5,), "box", (1,), 1000),
     ("rs/control_suite/cartpole_balance", (5,), "box", (1,), 1000),
     ("rs/control_suite/cartpole_balance_sparse", (5,), "box", (1,), 1000),
+    ("rs/board_games/four_in_a_row", (91,), "discrete", 7, 50),
+    ("rs/board_games/reversi", (193,), "discrete", 65, 100),
+    ("rs/combinatorial/tsp", (100,), "discrete", 20, 20),
+    ("rs/combinatorial/knapsack", (122,), "discrete", 30, 30),
+    ("rs/swarm/flocking", (64, 34), "box", (64, 2), 500),
+    ("rs/swarm/target_tracking", (16, 36), "box", (16, 2), 500),
     ("rs/physics/lander", (9,), "discrete", 4, 600),
     ("rs/physics/lander_continuous", (9,), "box", (2,), 600),
     ("rs/physics/reacher", (14,), "box", (2,), 200),
@@ -76,6 +82,39 @@ _OPTIONAL_RAPIER_IDS = {
         and case[0] not in _DEFAULT_CONTROL_SUITE_IDS
     )
 } - _OPTIONAL_RAPIER3D_IDS
+
+
+# Rows whose reset and step info is not empty: the masked rows publish their action mask, the
+# swarm rows their per-agent rewards, and both their task metrics.
+_RESET_INFO_KEYS = {
+    "rs/board_games/four_in_a_row": {"action_mask"},
+    "rs/board_games/reversi": {"action_mask", "agent_discs", "opponent_discs"},
+    "rs/combinatorial/tsp": {"action_mask", "tour_length"},
+    "rs/combinatorial/knapsack": {"action_mask", "packed_value", "remaining_capacity"},
+    "rs/swarm/flocking": {"agent_rewards", "polarization", "collisions", "mean_neighbours"},
+    "rs/swarm/target_tracking": {
+        "agent_rewards",
+        "coverage",
+        "collisions",
+        "mean_nearest_distance",
+    },
+}
+
+
+def _assert_reset_info(native_id: str, info: dict, control: dict) -> None:
+    expected = _RESET_INFO_KEYS.get(native_id, set())
+    assert set(info) == set(control) == expected
+    for key in expected:
+        np.testing.assert_array_equal(np.asarray(info[key]), np.asarray(control[key]))
+
+
+def _assert_vector_reset_info(native_id: str, info: dict, control: dict) -> None:
+    expected = _RESET_INFO_KEYS.get(native_id, set())
+    assert set(info) == set(control) == expected | {f"_{key}" for key in expected}
+    for key in expected:
+        assert info[f"_{key}"].all()
+        for lane, control_lane in zip(info[key], control[key]):
+            np.testing.assert_array_equal(np.asarray(lane), np.asarray(control_lane))
 
 
 def _require_case_available(native_id: str) -> None:
@@ -152,7 +191,7 @@ def test_expanded_native_scalar_and_vector_adapters(
         control_observation, control_info = scalar_control.reset(seed=183)
         _assert_observation(observation, observation_shape)
         np.testing.assert_array_equal(observation, control_observation)
-        assert info == control_info == {}
+        _assert_reset_info(native_id, info, control_info)
 
         action = scalar.action_space.sample()
         assert scalar.action_space.contains(action)
@@ -172,7 +211,7 @@ def test_expanded_native_scalar_and_vector_adapters(
         assert vector.observation_space.dtype == np.float32
         _assert_observation(vector_observation, (2, *observation_shape))
         np.testing.assert_array_equal(vector_observation, vector_control_observation)
-        assert vector_info == vector_control_info == {}
+        _assert_vector_reset_info(native_id, vector_info, vector_control_info)
 
         vector_action = vector.action_space.sample()
         assert vector.action_space.contains(vector_action)

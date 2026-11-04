@@ -1,0 +1,9 @@
+$ gymnasium params rs/board_games/four_in_a_row
+opponent_noise=uniform(0, 0.5)
+agent_first_probability=uniform(0, 1)
+illegal_reward=uniform(-1, 0)
+$ gymnasium params rs/board_games/four_in_a_row --all
+opponent_depth=int(0, 4)
+opponent_noise=uniform(0, 0.5)
+agent_first_probability=uniform(0, 1)
+illegal_reward=uniform(-1, 0)

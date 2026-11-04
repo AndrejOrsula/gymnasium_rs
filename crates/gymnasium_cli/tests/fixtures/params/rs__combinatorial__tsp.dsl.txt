@@ -1,0 +1,4 @@
+$ gymnasium params rs/combinatorial/tsp
+illegal_penalty=uniform(1, 2)
+$ gymnasium params rs/combinatorial/tsp --all
+illegal_penalty=uniform(1, 2)

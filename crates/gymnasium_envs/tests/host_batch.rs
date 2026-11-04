@@ -257,7 +257,15 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
                     let mut vector = catalog
                         .make_continuous_vector(vector_config(&id, mode))
                         .expect("vector");
-                    let action_shape = [LANES, bounds.len()];
+                    // The lane count, then one lane's (possibly multi-dimensional) action shape.
+                    let mut action_shape = vec![LANES];
+                    action_shape.extend_from_slice(
+                        catalog
+                            .descriptor(&id)
+                            .expect("host id")
+                            .action_schema()
+                            .shape(),
+                    );
                     let reset = vector.reset(VectorResetOptions::new()).expect("reset");
                     assert_eq!(
                         bits(reset.observations.as_slice().expect("as_slice succeeds")),

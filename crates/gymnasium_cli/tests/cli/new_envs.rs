@@ -30,6 +30,19 @@ fn continuous_control_rows_are_listed_discoverable_and_runnable() {
 }
 
 #[test]
+#[cfg(feature = "envs")]
+fn masked_decision_and_swarm_rows_are_listed_discoverable_and_runnable() {
+    smoke_new_envs(&[
+        "rs/board_games/four_in_a_row",
+        "rs/board_games/reversi",
+        "rs/combinatorial/tsp",
+        "rs/combinatorial/knapsack",
+        "rs/swarm/flocking",
+        "rs/swarm/target_tracking",
+    ]);
+}
+
+#[test]
 #[cfg(feature = "rapier")]
 fn rapier_envs_are_listed_discoverable_and_runnable() {
     let ids = [

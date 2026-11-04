@@ -193,6 +193,12 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::FROZEN_LAKE_ID => owner::<envs::FrozenLakeParams>(),
         envs::GRID_WORLD_ID => owner::<envs::GridWorldParams>(),
         envs::TAXI_ID => owner::<envs::TaxiParams>(),
+        envs::FOUR_IN_A_ROW_ID => owner::<envs::FourInARowParams>(),
+        envs::REVERSI_ID => owner::<envs::ReversiParams>(),
+        envs::TSP_ID => owner::<envs::TspParams>(),
+        envs::KNAPSACK_ID => owner::<envs::KnapsackParams>(),
+        envs::FLOCKING_ID => owner::<envs::FlockingParams>(),
+        envs::TARGET_TRACKING_ID => owner::<envs::TargetTrackingParams>(),
         #[cfg(feature = "rapier")]
         envs::LANDER_ID | envs::LANDER_CONTINUOUS_ID => owner::<envs::LanderParams>(),
         #[cfg(feature = "rapier")]

@@ -1,0 +1,177 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/swarm/target_tracking",
+  "fields": [
+    {
+      "name": "arena_size",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "static",
+      "scale": "linear",
+      "domain": [
+        4.0,
+        40.0
+      ],
+      "default": 10.0,
+      "default_range": [
+        8.0,
+        12.0
+      ],
+      "doc": "side of the walled square arena"
+    },
+    {
+      "name": "tracking_radius",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        5.0
+      ],
+      "default": 1.0,
+      "default_range": [
+        0.75,
+        1.25
+      ],
+      "doc": "distance within which a tracker covers a target"
+    },
+    {
+      "name": "collision_distance",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        2.0
+      ],
+      "default": 0.3,
+      "default_range": [
+        0.2,
+        0.4
+      ],
+      "doc": "distance below which two trackers collide"
+    },
+    {
+      "name": "target_speed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        2.0
+      ],
+      "default": 0.5,
+      "default_range": [
+        0.3,
+        0.7
+      ],
+      "doc": "target speed"
+    },
+    {
+      "name": "target_turn",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        2.0
+      ],
+      "default": 0.3,
+      "default_range": [
+        0.1,
+        0.5
+      ],
+      "doc": "largest per-step perturbation of a target heading"
+    },
+    {
+      "name": "max_speed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        5.0
+      ],
+      "default": 1.0,
+      "default_range": [
+        0.8,
+        1.2
+      ],
+      "doc": "tracker speed limit"
+    },
+    {
+      "name": "max_accel",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        10.0
+      ],
+      "default": 1.0,
+      "default_range": [
+        0.8,
+        1.2
+      ],
+      "doc": "tracker acceleration of a full command"
+    },
+    {
+      "name": "drag",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        5.0
+      ],
+      "default": 0.1,
+      "default_range": [
+        0.0,
+        0.2
+      ],
+      "doc": "tracker linear drag rate"
+    },
+    {
+      "name": "collision_penalty",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        5.0
+      ],
+      "default": 0.5,
+      "default_range": [
+        0.25,
+        0.75
+      ],
+      "doc": "penalty per colliding tracker"
+    },
+    {
+      "name": "control_cost",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        1.0
+      ],
+      "default": 0.01,
+      "default_range": [
+        0.0,
+        0.05
+      ],
+      "doc": "weight of the squared command"
+    }
+  ],
+  "init_fields": []
+}

@@ -21,7 +21,9 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 21] = [
+const EXPECTED_CATALOG_IDS: [&str; 27] = [
+    "rs/board_games/four_in_a_row",
+    "rs/board_games/reversi",
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
@@ -34,10 +36,14 @@ const EXPECTED_CATALOG_IDS: [&str; 21] = [
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
+    "rs/combinatorial/knapsack",
+    "rs/combinatorial/tsp",
     "rs/control_suite/cartpole_balance",
     "rs/control_suite/cartpole_balance_sparse",
     "rs/control_suite/cartpole_swingup",
     "rs/control_suite/cartpole_swingup_sparse",
+    "rs/swarm/flocking",
+    "rs/swarm/target_tracking",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -86,7 +92,9 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 27] = [
 // Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
 // analytic chain solver) own a simulation per environment and support scalar/vector
 // construction only.
-const EXPECTED_BATCH_IDS: [&str; 21] = [
+const EXPECTED_BATCH_IDS: [&str; 27] = [
+    "rs/board_games/four_in_a_row",
+    "rs/board_games/reversi",
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
@@ -99,10 +107,14 @@ const EXPECTED_BATCH_IDS: [&str; 21] = [
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
+    "rs/combinatorial/knapsack",
+    "rs/combinatorial/tsp",
     "rs/control_suite/cartpole_balance",
     "rs/control_suite/cartpole_balance_sparse",
     "rs/control_suite/cartpole_swingup",
     "rs/control_suite/cartpole_swingup_sparse",
+    "rs/swarm/flocking",
+    "rs/swarm/target_tracking",
     "rs/toy_text/blackjack",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/frozen_lake",
@@ -661,6 +673,42 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
                 high: 1.0,
             },
         ),
+        (
+            "rs/board_games/four_in_a_row",
+            7,
+            &[91][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/board_games/reversi",
+            65,
+            &[193][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/combinatorial/tsp",
+            20,
+            &[100][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/combinatorial/knapsack",
+            30,
+            &[122][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
     ] {
         let descriptor = catalog.descriptor(id).unwrap();
         assert_discrete_schema(
@@ -702,6 +750,29 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
         },
         "CartPoleSwingUp observation",
     );
+
+    for (id, agents, features) in [
+        ("rs/swarm/flocking", 64, 34),
+        ("rs/swarm/target_tracking", 16, 36),
+    ] {
+        let descriptor = catalog.descriptor(id).unwrap();
+        let unit = NativeBoxBounds::Identical {
+            low: -1.0,
+            high: 1.0,
+        };
+        assert_box_schema_bounds(
+            descriptor.action_schema(),
+            &[agents, 2],
+            unit,
+            &format!("{id} action"),
+        );
+        assert_box_schema_bounds(
+            descriptor.observation_schema(),
+            &[agents, features],
+            unit,
+            &format!("{id} observation"),
+        );
+    }
 
     let independent = |id: &str,
                        action: (&[usize], NativeBoxBounds),
@@ -1438,7 +1509,7 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 21] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
     (
         "rs/control_suite/cartpole_balance",
         &[
@@ -1710,6 +1781,65 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 21] = [
         &[
             ("slipperiness", "f64", "dynamic"),
             ("step_cost", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/board_games/four_in_a_row",
+        &[
+            ("opponent_depth", "i64", "dynamic"),
+            ("opponent_noise", "f64", "dynamic"),
+            ("agent_first_probability", "f64", "dynamic"),
+            ("illegal_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/board_games/reversi",
+        &[
+            ("opponent_depth", "i64", "dynamic"),
+            ("opponent_noise", "f64", "dynamic"),
+            ("agent_first_probability", "f64", "dynamic"),
+            ("illegal_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/combinatorial/tsp",
+        &[("illegal_penalty", "f64", "dynamic")],
+    ),
+    (
+        "rs/combinatorial/knapsack",
+        &[
+            ("capacity", "f64", "dynamic"),
+            ("illegal_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/swarm/flocking",
+        &[
+            ("arena_size", "f64", "static"),
+            ("sensing_radius", "f64", "static"),
+            ("collision_distance", "f64", "dynamic"),
+            ("max_speed", "f64", "dynamic"),
+            ("max_accel", "f64", "dynamic"),
+            ("drag", "f64", "dynamic"),
+            ("alignment_weight", "f64", "dynamic"),
+            ("collision_penalty", "f64", "dynamic"),
+            ("isolation_penalty", "f64", "dynamic"),
+            ("control_cost", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/swarm/target_tracking",
+        &[
+            ("arena_size", "f64", "static"),
+            ("tracking_radius", "f64", "dynamic"),
+            ("collision_distance", "f64", "dynamic"),
+            ("target_speed", "f64", "dynamic"),
+            ("target_turn", "f64", "dynamic"),
+            ("max_speed", "f64", "dynamic"),
+            ("max_accel", "f64", "dynamic"),
+            ("drag", "f64", "dynamic"),
+            ("collision_penalty", "f64", "dynamic"),
+            ("control_cost", "f64", "dynamic"),
         ],
     ),
 ];

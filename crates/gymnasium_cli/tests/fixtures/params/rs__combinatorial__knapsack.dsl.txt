@@ -1,0 +1,6 @@
+$ gymnasium params rs/combinatorial/knapsack
+capacity=uniform(5, 10)
+illegal_reward=uniform(-1, 0)
+$ gymnasium params rs/combinatorial/knapsack --all
+capacity=uniform(5, 10)
+illegal_reward=uniform(-1, 0)

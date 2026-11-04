@@ -21,9 +21,10 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 17 of the 51 native environments (all but the
+editable parametric heuristics for 17 of the 57 native environments (all but the
 four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
-Quadrotor2D, and the 30 Gymnasium MuJoCo-style and Control Suite tasks). In Lab, choose
+Quadrotor2D, the 30 Gymnasium MuJoCo-style and Control Suite tasks, and the six
+board-game, combinatorial and swarm tasks). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -109,6 +110,12 @@ families.
 | `rs/classic_control/ball_beam` | `Box([1])`, `[-1, 1]` pivot torque | `Box([5])`, `[r, ṙ, α, α̇, target]` | 500 |
 | `rs/classic_control/furuta_pendulum` | `Box([1])`, `[-1, 1]` motor voltage | `Box([6])`, `[cos θ, sin θ, cos α, sin α, θ̇, α̇]` | 500 |
 | `rs/classic_control/quadrotor_2d` | `Box([2])`, `[left, right]` rotor commands in `[-1, 1]²` | `Box([9])`, `[x, z, ẋ, ż, cos φ, sin φ, φ̇, target x, target z]` | 500 |
+| `rs/board_games/four_in_a_row` | `Discrete(7)`: drop into column | `Box([91])`, agent and opponent planes (42 each), action mask (7) | 50 |
+| `rs/board_games/reversi` | `Discrete(65)`: place at `8 row + column`, `64` passes | `Box([193])`, agent and opponent planes (64 each), action mask (65) | 100 |
+| `rs/combinatorial/tsp` | `Discrete(20)`: next city | `Box([100])`, city x, city y, visit order, current city (20 each), action mask (20) | 20 |
+| `rs/combinatorial/knapsack` | `Discrete(30)`: pack item | `Box([122])`, weights, values, packed flags (30 each), remaining fraction, capacity / 30, action mask (30) | 30 |
+| `rs/swarm/flocking` | `Box([64, 2])`, per-agent acceleration in `[-1, 1]²` | `Box([64, 34])`, per agent: position, velocity, 6 nearest sensed neighbours | 500 |
+| `rs/swarm/target_tracking` | `Box([16, 2])`, per-tracker acceleration in `[-1, 1]²` | `Box([16, 36])`, per tracker: position, velocity, 4 nearest targets, 4 nearest trackers | 500 |
 | `rs/physics/lander`¹ | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/lander_continuous`¹ | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/reacher`¹ | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
@@ -218,6 +225,39 @@ ball's spin (Hauser's `J + J_b`); FurutaPendulum and Quadrotor2D add RK4
 substeps for parameter sets stiff enough to need them. None of them claims
 trajectory parity with another implementation.
 
+The board-game, combinatorial and swarm tasks are native designs with no
+upstream counterpart or trajectory-parity claim; all six have host batches and
+default features. The four discrete ones mask their actions: the last `n`
+observation values are the action mask (`1` legal), repeated as
+`info["action_mask"]` (a `0`/`1` list, Gymnasium's `int8` convention) on every
+scalar reset and step, and a step terminates when it leaves the mask empty. A
+masked action inside the action space is not an error: it forfeits (the state
+stays, the step pays the row's forfeit reward and terminates, and
+`info["illegal_action"]` is `true`); steps after the end pay `0`. FourInARow
+(6 x 7, gravity) and Reversi (8 x 8) play against a built-in opponent inside the
+step, so every observation has the agent to move: `opponent_depth` plies of
+alpha-beta negamax on the rows' bitboards (`0` is uniformly random), uniform
+tie-breaking, `opponent_noise` random moves and `agent_first_probability` set
+the curriculum; a win pays `1`, a loss `-1`, a draw `0`. Tsp (20 cities in the
+unit square) and Knapsack (30 items, `capacity` 7.5) draw a fresh `f32` instance
+at every reset, or pin one through `initial_state`; Tsp pays minus each leg (the
+last step also closes the tour, so the return is minus its length) and a forfeit
+`illegal_penalty` per leg left, Knapsack pays each packed item's value and ends
+when nothing fits; their info reports the nearest-neighbour tour and greedy
+packing as baselines. The swarm tasks control `N` point-mass agents at once:
+`Box([N, 2])` commands, a `Box([N, K])` observation whose row `i` is agent `i`'s
+egocentric view (so one policy can be shared across rows), the agents' mean
+reward, and `info["agent_rewards"]` in agent order beside swarm metrics.
+Flocking rewards each agent's velocity alignment with its sensed neighbours on a
+periodic square and penalizes isolation, crowding within `collision_distance`
+and effort; TargetTracking pays every tracker the fraction of eight wandering
+targets within `tracking_radius` of some tracker, less crowding and effort.
+Swarm steps use only `+ - * / sqrt` on `f32` structure-of-arrays state, so they
+are bit-identical across targets, and Flocking's neighbour queries use a
+counting-sorted uniform cell grid. The swarm reward ranges are declared
+unbounded. All six rows' `LANE_STEP_NS` thread-split hints are cloud-host
+release smoke timings, not reference-host records.
+
 Lander and LanderContinuous classify a new foot contact as an impact crash when
 downward center-of-mass speed exceeds 2.0 m/s at the start of that physics
 substep. The boundary is inclusive: 2.0 m/s remains admissible. Each foot and
@@ -229,7 +269,8 @@ Discrete and continuous families have typed scalar/vector factories; PointMass
 has two-dimensional actions with independent bounds, and Flappy observes one
 `[1, 16, 16]` pixel frame. Upstream Gymnasium registration is scalar-only;
 native vectors use `gymnasium_rs.make_vec`. Default native resets return empty
-info. Python `render_mode="scene"` returns aspect_ratio and typed primitive
+info, except the masked and swarm tasks above (their mask or agent rewards and
+metrics). Python `render_mode="scene"` returns aspect_ratio and typed primitive
 dictionaries; `render_mode="rgb_array"` returns a `(height, width, 3)` uint8
 array of that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 

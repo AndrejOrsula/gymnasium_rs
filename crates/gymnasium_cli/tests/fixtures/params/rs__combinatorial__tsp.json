@@ -1,0 +1,24 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/combinatorial/tsp",
+  "fields": [
+    {
+      "name": "illegal_penalty",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        2.0
+      ],
+      "default": 1.4142135623730951,
+      "default_range": [
+        1.0,
+        2.0
+      ],
+      "doc": "penalty per remaining leg of a forfeited tour"
+    }
+  ],
+  "init_fields": []
+}

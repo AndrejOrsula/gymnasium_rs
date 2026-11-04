@@ -1,0 +1,41 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/combinatorial/knapsack",
+  "fields": [
+    {
+      "name": "capacity",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        1.0,
+        15.0
+      ],
+      "default": 7.5,
+      "default_range": [
+        5.0,
+        10.0
+      ],
+      "doc": "capacity of each freshly drawn knapsack"
+    },
+    {
+      "name": "illegal_reward",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        -1.0,
+        0.0
+      ],
+      "default": -1.0,
+      "default_range": [
+        -1.0,
+        0.0
+      ],
+      "doc": "reward of a forfeiting illegal pick"
+    }
+  ],
+  "init_fields": []
+}

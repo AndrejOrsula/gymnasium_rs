@@ -145,6 +145,10 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
         NativeEnvKind::Taxi,
         NativeEnvKind::Blackjack,
         NativeEnvKind::GridWorld,
+        NativeEnvKind::FourInARow,
+        NativeEnvKind::Reversi,
+        NativeEnvKind::Tsp,
+        NativeEnvKind::Knapsack,
     ];
     #[cfg(feature = "rapier")]
     let expected_native_kinds = expected_native_kinds

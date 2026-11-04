@@ -31,6 +31,7 @@ use std::num::NonZeroUsize;
 
 use super::adapters::{HostAdapter, NativeFamilyAdapter};
 use super::{NativeActionKind, NativeEnvKind};
+use crate::board_games::{FourInARowEnv, ReversiEnv};
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::lanes::LaneDynamics;
 use crate::classic_control::{
@@ -40,6 +41,7 @@ use crate::classic_control::{
 use crate::classic_control::{
     BallBeamEnv, CartPoleSwingUpEnv, DoubleCartPoleEnv, FurutaPendulumEnv, Quadrotor2DEnv,
 };
+use crate::combinatorial::{KnapsackEnv, TspEnv};
 #[cfg(feature = "rapier")]
 use crate::control_suite::{
     AcrobotSwingupEnv, AcrobotSwingupSparseEnv, CheetahRunEnv, FingerSpinEnv, PendulumSwingupEnv,
@@ -61,6 +63,7 @@ use crate::physics::{HalfCheetahEnv, HopperEnv, Walker2dEnv};
 use crate::physics::{InvertedDoublePendulumEnv, InvertedPendulumEnv, SwimmerEnv};
 #[cfg(feature = "rapier")]
 use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
+use crate::swarm::{FlockingEnv, TargetTrackingEnv};
 use crate::toy_text::{BlackjackEnv, CliffWalkingEnv, FrozenLakeEnv, GridWorldEnv, TaxiEnv};
 
 /// One roster row's host environment type, and the erased variants that hold it.
@@ -386,6 +389,10 @@ native_roster! {
         Taxi => TaxiEnv,
         Blackjack => BlackjackEnv,
         GridWorld => GridWorldEnv,
+        FourInARow => FourInARowEnv,
+        Reversi => ReversiEnv,
+        Tsp => TspEnv,
+        Knapsack => KnapsackEnv,
     ],
     boxed_discrete: [
         #[cfg(feature = "rapier")]
@@ -404,6 +411,8 @@ native_roster! {
         CartpoleSwingupSparse => CartpoleSwingupSparseEnv,
         CartpoleBalance => CartpoleBalanceEnv,
         CartpoleBalanceSparse => CartpoleBalanceSparseEnv,
+        Flocking => FlockingEnv,
+        TargetTracking => TargetTrackingEnv,
     ],
     boxed_continuous: [
         #[cfg(feature = "rapier")]

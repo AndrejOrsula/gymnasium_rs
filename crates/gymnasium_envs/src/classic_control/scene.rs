@@ -80,6 +80,12 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "taxi" => crate::toy_text::taxi::scene_from_observation(obs, params),
         "blackjack" => crate::toy_text::blackjack::scene_from_observation(obs, params),
         "gridworld" => crate::toy_text::grid_world::scene_from_observation(obs, params),
+        "fourinarow" => crate::board_games::four_in_a_row::scene_from_observation(obs, params),
+        "reversi" => crate::board_games::reversi::scene_from_observation(obs, params),
+        "tsp" => crate::combinatorial::tsp::scene_from_observation(obs, params),
+        "knapsack" => crate::combinatorial::knapsack::scene_from_observation(obs, params),
+        "flocking" => crate::swarm::flocking::scene_from_observation(obs, params),
+        "targettracking" => crate::swarm::target_tracking::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
         "lander" => lander_scene(obs, params),
         #[cfg(feature = "rapier")]
@@ -674,6 +680,77 @@ mod tests {
         assert!(scene_from_obs("rs/control_suite/hopper_hop", &[0.0; 15]).is_some());
         // The suite's hopper keeps its family and does not draw as Gymnasium's.
         assert!(scene_from_obs("rs/physics/hopper", &[0.0; 15]).is_none());
+    }
+
+    #[test]
+    fn scene_routes_the_masked_and_swarm_rows() {
+        use gymnasium_core::Env;
+
+        type Direct = fn(&[f32], Option<&[f64]>) -> Option<Scene>;
+        fn first_observation<E: Env<TensorLike = super::super::Observation>>() -> Vec<f32>
+        where
+            E::Config: Default,
+        {
+            let mut env = E::new(E::Config::default()).expect("environment");
+            env.reset()
+                .expect("reset")
+                .observation
+                .iter()
+                .copied()
+                .collect()
+        }
+        let rows: [(&str, &str, Vec<f32>, Direct); 6] = [
+            (
+                "rs/board_games/four_in_a_row",
+                "FourInARow-v0",
+                first_observation::<crate::board_games::FourInARowEnv>(),
+                crate::board_games::four_in_a_row::scene_from_observation,
+            ),
+            (
+                "rs/board_games/reversi",
+                "Reversi-v0",
+                first_observation::<crate::board_games::ReversiEnv>(),
+                crate::board_games::reversi::scene_from_observation,
+            ),
+            (
+                "rs/combinatorial/tsp",
+                "Tsp-v0",
+                first_observation::<crate::combinatorial::TspEnv>(),
+                crate::combinatorial::tsp::scene_from_observation,
+            ),
+            (
+                "rs/combinatorial/knapsack",
+                "Knapsack-v0",
+                first_observation::<crate::combinatorial::KnapsackEnv>(),
+                crate::combinatorial::knapsack::scene_from_observation,
+            ),
+            (
+                "rs/swarm/flocking",
+                "Flocking-v0",
+                first_observation::<crate::swarm::FlockingEnv>(),
+                crate::swarm::flocking::scene_from_observation,
+            ),
+            (
+                "rs/swarm/target_tracking",
+                "TargetTracking-v0",
+                first_observation::<crate::swarm::TargetTrackingEnv>(),
+                crate::swarm::target_tracking::scene_from_observation,
+            ),
+        ];
+        for (id, alias, observation, direct) in rows {
+            let routed = scene_from_obs(id, &observation);
+            assert!(routed.is_some(), "{id}");
+            assert_eq!(routed, direct(&observation, None), "{id}");
+            assert_eq!(scene_from_obs(alias, &observation), routed, "{alias}");
+            assert!(
+                scene_from_obs(id, &observation[1..]).is_none(),
+                "{id} short"
+            );
+            assert!(
+                scene_from_obs_with_params(id, &observation, &[]).is_none(),
+                "{id} params"
+            );
+        }
     }
 
     #[test]

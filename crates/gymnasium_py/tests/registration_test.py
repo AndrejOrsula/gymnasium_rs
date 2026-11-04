@@ -40,6 +40,12 @@ _DEFAULT_NATIVE_IDS = {
     "rs/control_suite/cartpole_swingup_sparse",
     "rs/control_suite/cartpole_balance",
     "rs/control_suite/cartpole_balance_sparse",
+    "rs/board_games/four_in_a_row",
+    "rs/board_games/reversi",
+    "rs/combinatorial/tsp",
+    "rs/combinatorial/knapsack",
+    "rs/swarm/flocking",
+    "rs/swarm/target_tracking",
 }
 _RAPIER_NATIVE_IDS = {
     "rs/physics/lander",
@@ -98,6 +104,12 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/ControlSuiteCartpoleSwingupSparse-v0",
     "rs/ControlSuiteCartpoleBalance-v0",
     "rs/ControlSuiteCartpoleBalanceSparse-v0",
+    "rs/BoardGamesFourInARow-v0",
+    "rs/BoardGamesReversi-v0",
+    "rs/CombinatorialTsp-v0",
+    "rs/CombinatorialKnapsack-v0",
+    "rs/SwarmFlocking-v0",
+    "rs/SwarmTargetTracking-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/PhysicsLander-v0",

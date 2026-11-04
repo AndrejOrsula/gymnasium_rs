@@ -1,0 +1,21 @@
+$ gymnasium params rs/swarm/target_tracking
+tracking_radius=uniform(0.75, 1.25)
+collision_distance=uniform(0.2, 0.4)
+target_speed=uniform(0.3, 0.7)
+target_turn=uniform(0.1, 0.5)
+max_speed=uniform(0.8, 1.2)
+max_accel=uniform(0.8, 1.2)
+drag=uniform(0, 0.2)
+collision_penalty=uniform(0.25, 0.75)
+control_cost=uniform(0, 0.05)
+$ gymnasium params rs/swarm/target_tracking --all
+arena_size=10
+tracking_radius=uniform(0.75, 1.25)
+collision_distance=uniform(0.2, 0.4)
+target_speed=uniform(0.3, 0.7)
+target_turn=uniform(0.1, 0.5)
+max_speed=uniform(0.8, 1.2)
+max_accel=uniform(0.8, 1.2)
+drag=uniform(0, 0.2)
+collision_penalty=uniform(0.25, 0.75)
+control_cost=uniform(0, 0.05)
