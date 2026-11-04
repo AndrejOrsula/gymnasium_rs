@@ -40,13 +40,6 @@ impl ParamScalar for bool {
 }
 
 /// A field default as its `f64` transport, in a `const` context.
-#[cfg_attr(
-    not(feature = "rapier"),
-    expect(
-        unused_macro_rules,
-        reason = "only the articulated tasks, behind `rapier`, declare bool fields"
-    )
-)]
 macro_rules! param_default {
     (f64, $value:expr) => {
         $value

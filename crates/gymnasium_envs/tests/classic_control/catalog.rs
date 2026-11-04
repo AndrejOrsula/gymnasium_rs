@@ -149,6 +149,7 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
         NativeEnvKind::Reversi,
         NativeEnvKind::Tsp,
         NativeEnvKind::Knapsack,
+        NativeEnvKind::BlockTower,
     ];
     #[cfg(feature = "rapier")]
     let expected_native_kinds = expected_native_kinds

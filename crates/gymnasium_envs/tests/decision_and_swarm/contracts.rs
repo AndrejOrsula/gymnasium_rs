@@ -5,9 +5,10 @@ use gymnasium_core::{
     check_params_reset_stability,
 };
 use gymnasium_envs::{
-    FlockingConfig, FlockingEnv, FlockingParams, FourInARowConfig, FourInARowEnv, FourInARowParams,
-    KnapsackConfig, KnapsackEnv, KnapsackParams, ReversiConfig, ReversiEnv, ReversiParams,
-    TargetTrackingConfig, TargetTrackingEnv, TargetTrackingParams, TspConfig, TspEnv, TspParams,
+    BlockTowerConfig, BlockTowerEnv, BlockTowerParams, FlockingConfig, FlockingEnv, FlockingParams,
+    FourInARowConfig, FourInARowEnv, FourInARowParams, KnapsackConfig, KnapsackEnv, KnapsackParams,
+    ReversiConfig, ReversiEnv, ReversiParams, TargetTrackingConfig, TargetTrackingEnv,
+    TargetTrackingParams, TspConfig, TspEnv, TspParams,
 };
 
 macro_rules! contract_tests {
@@ -76,6 +77,13 @@ contract_tests!(
     KnapsackConfig,
     KnapsackParams,
     |params| params.capacity = 12.0
+);
+contract_tests!(
+    block_tower,
+    BlockTowerEnv,
+    BlockTowerConfig,
+    BlockTowerParams,
+    |params| params.extraction_drag = 1.0
 );
 contract_tests!(
     flocking,

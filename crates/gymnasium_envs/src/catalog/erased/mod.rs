@@ -31,7 +31,7 @@ use std::num::NonZeroUsize;
 
 use super::adapters::{HostAdapter, NativeFamilyAdapter};
 use super::{NativeActionKind, NativeEnvKind};
-use crate::board_games::{FourInARowEnv, ReversiEnv};
+use crate::board_games::{BlockTowerEnv, FourInARowEnv, ReversiEnv};
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::lanes::LaneDynamics;
 use crate::classic_control::{
@@ -393,6 +393,7 @@ native_roster! {
         Reversi => ReversiEnv,
         Tsp => TspEnv,
         Knapsack => KnapsackEnv,
+        BlockTower => BlockTowerEnv,
     ],
     boxed_discrete: [
         #[cfg(feature = "rapier")]

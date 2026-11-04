@@ -259,6 +259,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             "rs/board_games/four_in_a_row" => (490, 420),
             "rs/board_games/reversi" | "rs/combinatorial/tsp" => (480, 480),
             "rs/combinatorial/knapsack" => (480, 360),
+            "rs/board_games/block_tower" => (480, 640),
             "rs/swarm/flocking" | "rs/swarm/target_tracking" => (500, 500),
             other => panic!("missing RGB dimensions for {other}"),
         };
@@ -574,6 +575,7 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/board_games/reversi" => "Reversi (X agent ",
             "rs/combinatorial/tsp" => "Tsp visited ",
             "rs/combinatorial/knapsack" => "Knapsack value=",
+            "rs/board_games/block_tower" => "BlockTower (grades 1-4, ",
             "rs/swarm/flocking" => "Flocking agents=",
             "rs/swarm/target_tracking" => "TargetTracking trackers=",
             other => panic!("unhandled catalog env {other}; add its render label here"),

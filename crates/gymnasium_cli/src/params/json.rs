@@ -197,6 +197,7 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::REVERSI_ID => owner::<envs::ReversiParams>(),
         envs::TSP_ID => owner::<envs::TspParams>(),
         envs::KNAPSACK_ID => owner::<envs::KnapsackParams>(),
+        envs::BLOCK_TOWER_ID => owner::<envs::BlockTowerParams>(),
         envs::FLOCKING_ID => owner::<envs::FlockingParams>(),
         envs::TARGET_TRACKING_ID => owner::<envs::TargetTrackingParams>(),
         #[cfg(feature = "rapier")]

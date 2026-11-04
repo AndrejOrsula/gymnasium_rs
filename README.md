@@ -21,10 +21,10 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 17 of the 57 native environments (all but the
+editable parametric heuristics for 17 of the 58 native environments (all but the
 four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
-Quadrotor2D, the 30 Gymnasium MuJoCo-style and Control Suite tasks, and the six
-board-game, combinatorial and swarm tasks). In Lab, choose
+Quadrotor2D, the 30 Gymnasium MuJoCo-style and Control Suite tasks, and the seven
+board-game, block-tower, combinatorial and swarm tasks). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -112,6 +112,7 @@ families.
 | `rs/classic_control/quadrotor_2d` | `Box([2])`, `[left, right]` rotor commands in `[-1, 1]²` | `Box([9])`, `[x, z, ẋ, ż, cos φ, sin φ, φ̇, target x, target z]` | 500 |
 | `rs/board_games/four_in_a_row` | `Discrete(7)`: drop into column | `Box([91])`, agent and opponent planes (42 each), action mask (7) | 50 |
 | `rs/board_games/reversi` | `Discrete(65)`: place at `8 row + column`, `64` passes | `Box([193])`, agent and opponent planes (64 each), action mask (65) | 100 |
+| `rs/board_games/block_tower` | `Discrete(108)`: pull the block in slot `3 level + slot` | `Box([505])`, blocks with grades, long offsets, load shares (108 each), level offsets, stability margins (36 each), outcome, action mask (108) | 54 |
 | `rs/combinatorial/tsp` | `Discrete(20)`: next city | `Box([100])`, city x, city y, visit order, current city (20 each), action mask (20) | 20 |
 | `rs/combinatorial/knapsack` | `Discrete(30)`: pack item | `Box([122])`, weights, values, packed flags (30 each), remaining fraction, capacity / 30, action mask (30) | 30 |
 | `rs/swarm/flocking` | `Box([64, 2])`, per-agent acceleration in `[-1, 1]²` | `Box([64, 34])`, per agent: position, velocity, 6 nearest sensed neighbours | 500 |
@@ -225,9 +226,9 @@ ball's spin (Hauser's `J + J_b`); FurutaPendulum and Quadrotor2D add RK4
 substeps for parameter sets stiff enough to need them. None of them claims
 trajectory parity with another implementation.
 
-The board-game, combinatorial and swarm tasks are native designs with no
-upstream counterpart or trajectory-parity claim; all six have host batches and
-default features. The four discrete ones mask their actions: the last `n`
+The board-game, block-tower, combinatorial and swarm tasks are native designs
+with no upstream counterpart or trajectory-parity claim; all seven have host
+batches and default features. The five discrete ones mask their actions: the last `n`
 observation values are the action mask (`1` legal), repeated as
 `info["action_mask"]` (a `0`/`1` list, Gymnasium's `int8` convention) on every
 scalar reset and step, and a step terminates when it leaves the mask empty. A
@@ -238,7 +239,23 @@ stays, the step pays the row's forfeit reward and terminates, and
 step, so every observation has the agent to move: `opponent_depth` plies of
 alpha-beta negamax on the rows' bitboards (`0` is uniformly random), uniform
 tie-breaking, `opponent_noise` random moves and `agent_first_probability` set
-the curriculum; a win pays `1`, a loss `-1`, a draw `0`. Tsp (20 cities in the
+the curriculum; a win pays `1`, a loss `-1`, a draw `0`. BlockTower is a
+tumbling block tower of 54 blocks in 18 crosswise levels of three: a move pulls a
+block from below the highest complete level and restacks it on top (centre,
+then left, then right; capped at 36 levels). After the pull and again after the
+placement, every interface must carry the centre of mass of everything above it
+inside the convex hull of its contact patches, or the tower topples; the
+signed distance to that hull is the published stability margin. Blocks have
+four thickness grades and only each level's thickest carry load: pulling a
+load-bearing block drags the tower above along the pull by up to
+`extraction_drag` widths (scaled by the load it carries), loose blocks slide out
+freely, and each placement lands off by up to `placement_noise` widths. State is
+`u128` occupancy and grade bitboards plus `i8` offsets in 1/64 widths. Solo
+(default) pays `1` per standing move and `0` for a topple; with `versus`, a
+built-in opponent moves after the agent inside the step (the move whose
+worst-case drag keeps the largest margin, or a random one with probability
+`opponent_noise`), and the step pays `-1` when the agent topples the tower and
+`1` when the opponent does. Info reports `height` and `min_margin`. Tsp (20 cities in the
 unit square) and Knapsack (30 items, `capacity` 7.5) draw a fresh `f32` instance
 at every reset, or pin one through `initial_state`; Tsp pays minus each leg (the
 last step also closes the tour, so the return is minus its length) and a forfeit
@@ -255,7 +272,7 @@ targets within `tracking_radius` of some tracker, less crowding and effort.
 Swarm steps use only `+ - * / sqrt` on `f32` structure-of-arrays state, so they
 are bit-identical across targets, and Flocking's neighbour queries use a
 counting-sorted uniform cell grid. The swarm reward ranges are declared
-unbounded. All six rows' `LANE_STEP_NS` thread-split hints are cloud-host
+unbounded. All seven rows' `LANE_STEP_NS` thread-split hints are cloud-host
 release smoke timings, not reference-host records.
 
 Lander and LanderContinuous classify a new foot contact as an impact crash when

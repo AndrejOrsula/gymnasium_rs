@@ -84,6 +84,7 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "reversi" => crate::board_games::reversi::scene_from_observation(obs, params),
         "tsp" => crate::combinatorial::tsp::scene_from_observation(obs, params),
         "knapsack" => crate::combinatorial::knapsack::scene_from_observation(obs, params),
+        "blocktower" => crate::board_games::block_tower::scene_from_observation(obs, params),
         "flocking" => crate::swarm::flocking::scene_from_observation(obs, params),
         "targettracking" => crate::swarm::target_tracking::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
@@ -699,7 +700,7 @@ mod tests {
                 .copied()
                 .collect()
         }
-        let rows: [(&str, &str, Vec<f32>, Direct); 6] = [
+        let rows: [(&str, &str, Vec<f32>, Direct); 7] = [
             (
                 "rs/board_games/four_in_a_row",
                 "FourInARow-v0",
@@ -723,6 +724,12 @@ mod tests {
                 "Knapsack-v0",
                 first_observation::<crate::combinatorial::KnapsackEnv>(),
                 crate::combinatorial::knapsack::scene_from_observation,
+            ),
+            (
+                "rs/board_games/block_tower",
+                "BlockTower-v0",
+                first_observation::<crate::board_games::BlockTowerEnv>(),
+                crate::board_games::block_tower::scene_from_observation,
             ),
             (
                 "rs/swarm/flocking",

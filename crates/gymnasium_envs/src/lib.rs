@@ -34,8 +34,10 @@ pub mod toy_text;
 
 #[cfg(feature = "ndarray")]
 pub use board_games::{
+    BLOCK_TOWER_ID, BlockTowerConfig, BlockTowerEnv, BlockTowerParams, BlockTowerState,
     FOUR_IN_A_ROW_ID, FourInARowConfig, FourInARowEnv, FourInARowParams, FourInARowState,
-    REVERSI_ID, ReversiConfig, ReversiEnv, ReversiParams, ReversiState,
+    REVERSI_ID, ReversiConfig, ReversiEnv, ReversiParams, ReversiState, TOWER_BLOCKS, TOWER_LEVELS,
+    TOWER_SLOTS, TowerOutcome,
 };
 #[cfg(feature = "ndarray")]
 pub use catalog::{

@@ -90,6 +90,10 @@ _DECISION_INFO_KEYS = {
         {"action_mask", "packed_value", "remaining_capacity"},
         {"greedy_value", "illegal_action"},
     ),
+    "rs/board_games/block_tower": (
+        {"action_mask", "height", "min_margin"},
+        {"outcome", "illegal_action"},
+    ),
     "rs/swarm/flocking": (
         {"agent_rewards", "polarization", "collisions", "mean_neighbours"},
         set(),

@@ -8,11 +8,12 @@ use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig};
 use super::{Mix, mask_of, values};
 
 /// `(id, actions, observation length, declared reward range)`.
-const ROWS: [(&str, usize, usize, (f32, f32)); 4] = [
+const ROWS: [(&str, usize, usize, (f32, f32)); 5] = [
     ("rs/board_games/four_in_a_row", 7, 91, (-1.0, 1.0)),
     ("rs/board_games/reversi", 65, 193, (-1.0, 1.0)),
     ("rs/combinatorial/tsp", 20, 100, (-40.0, 0.0)),
     ("rs/combinatorial/knapsack", 30, 122, (-1.0, 1.0)),
+    ("rs/board_games/block_tower", 108, 505, (-1.0, 1.0)),
 ];
 
 fn tail(observation: &[f32], actions: usize) -> Vec<bool> {

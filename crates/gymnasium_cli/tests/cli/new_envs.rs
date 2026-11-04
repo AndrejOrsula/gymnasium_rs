@@ -37,6 +37,7 @@ fn masked_decision_and_swarm_rows_are_listed_discoverable_and_runnable() {
         "rs/board_games/reversi",
         "rs/combinatorial/tsp",
         "rs/combinatorial/knapsack",
+        "rs/board_games/block_tower",
         "rs/swarm/flocking",
         "rs/swarm/target_tracking",
     ]);

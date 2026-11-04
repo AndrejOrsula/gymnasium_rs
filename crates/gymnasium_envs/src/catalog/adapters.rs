@@ -4,7 +4,9 @@ use gymnasium_core::{
     Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv, WrappedEnv,
 };
 
-use crate::board_games::{FourInARow, FourInARowEnv, Reversi, ReversiEnv};
+use crate::board_games::{
+    BlockTower, BlockTowerEnv, FourInARow, FourInARowEnv, Reversi, ReversiEnv,
+};
 use crate::classic_control::acrobot_params::AcrobotParams;
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::cart_pole_params::CartPoleParams;
@@ -115,6 +117,7 @@ pub enum NativeEnvKind {
     Reversi,
     Tsp,
     Knapsack,
+    BlockTower,
     #[cfg(feature = "rapier")]
     Lander,
 }
@@ -134,6 +137,7 @@ impl NativeEnvKind {
         Self::Reversi,
         Self::Tsp,
         Self::Knapsack,
+        Self::BlockTower,
         #[cfg(feature = "rapier")]
         Self::Lander,
     ];
@@ -158,6 +162,7 @@ impl NativeEnvKind {
             Self::Reversi => crate::board_games::REVERSI_ID,
             Self::Tsp => crate::combinatorial::TSP_ID,
             Self::Knapsack => crate::combinatorial::KNAPSACK_ID,
+            Self::BlockTower => crate::board_games::BLOCK_TOWER_ID,
             #[cfg(feature = "rapier")]
             Self::Lander => LANDER_ID,
         }
@@ -810,6 +815,7 @@ masked_row!(FourInARowEnv, FourInARow);
 masked_row!(ReversiEnv, Reversi);
 masked_row!(TspEnv, Tsp);
 masked_row!(KnapsackEnv, Knapsack);
+masked_row!(BlockTowerEnv, BlockTower);
 
 /// One catalog row of a swarm (`SwarmEnv`) task: `[agents, 2]` commands in `[-1, 1]` and an
 /// `[agents, features]` observation in `[-1, 1]`.
@@ -1360,6 +1366,7 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<ReversiEnv>(),
     host_row::<TspEnv>(),
     host_row::<KnapsackEnv>(),
+    host_row::<BlockTowerEnv>(),
     host_row::<FlockingEnv>(),
     host_row::<TargetTrackingEnv>(),
     #[cfg(feature = "rapier")]

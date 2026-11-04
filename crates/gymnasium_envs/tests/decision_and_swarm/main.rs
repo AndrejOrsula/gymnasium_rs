@@ -1,19 +1,22 @@
 #![cfg(feature = "ndarray")]
 
-// Integration suite for the masked discrete decision rows (FourInARow, Reversi, Tsp, Knapsack)
-// and the multi-agent swarm rows (Flocking, TargetTracking). Each row is checked against an
-// oracle built independently of its implementation: cell-by-cell rule engines for the board
-// games (no bitboards), dynamic programming and closed-form tours for the combinatorial rows, and
-// symmetry and conservation laws for the swarms.
+// Integration suite for the masked discrete decision rows (FourInARow, Reversi, BlockTower, Tsp,
+// Knapsack) and the multi-agent swarm rows (Flocking, TargetTracking). Each row is checked
+// against an oracle built independently of its implementation: cell-by-cell rule engines for the
+// board games (no bitboards), a brute-force statics oracle for the block tower, dynamic
+// programming and closed-form tours for the combinatorial rows, and symmetry and conservation
+// laws for the swarms.
 //
 // Seam map:
 // - `contracts`     — strict env checker, parameter contract and reset-stream stability
 // - `masking`       — the published mask (observation tail and info), forfeits, absorption
 // - `board_games`   — naive rule engines replay every published transition; opponent strength
+// - `block_tower`   — brute-force hull margins of every published tower, restacking rules, play
 // - `combinatorial` — closed-form and DP optima reached through the public step, baselines
 // - `swarm`         — free flight, permutation and translation symmetry, reward recomputation,
 //                     threaded host batches against serial vectors
 
+mod block_tower;
 mod board_games;
 mod combinatorial;
 mod contracts;

@@ -1,4 +1,5 @@
-//! Two-player board games against a built-in opponent, on bitboards, with action masking.
+//! Tabletop games on bitboards with action masking: two-player board games against a built-in
+//! opponent, and a tumbling block tower played solo or against one.
 //!
 //! Each row is a single-agent [`crate::masked::MaskedEnv`]: the agent moves, then the built-in
 //! opponent replies inside the same step, so every observation is a position with the agent to
@@ -13,9 +14,14 @@
 //! on the step that ends the game; every other step pays `0`, and an illegal move forfeits with
 //! `illegal_reward`.
 
+pub mod block_tower;
 pub mod four_in_a_row;
 pub mod reversi;
 
+pub use block_tower::{
+    BLOCK_TOWER_ID, BlockTower, BlockTowerConfig, BlockTowerEnv, BlockTowerParams, BlockTowerState,
+    TOWER_BLOCKS, TOWER_LEVELS, TOWER_SLOTS, TowerOutcome,
+};
 pub use four_in_a_row::{
     FOUR_IN_A_ROW_ID, FourInARow, FourInARowConfig, FourInARowEnv, FourInARowParams,
     FourInARowState,

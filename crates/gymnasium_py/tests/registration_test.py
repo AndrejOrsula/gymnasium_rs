@@ -44,6 +44,7 @@ _DEFAULT_NATIVE_IDS = {
     "rs/board_games/reversi",
     "rs/combinatorial/tsp",
     "rs/combinatorial/knapsack",
+    "rs/board_games/block_tower",
     "rs/swarm/flocking",
     "rs/swarm/target_tracking",
 }
@@ -108,6 +109,7 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/BoardGamesReversi-v0",
     "rs/CombinatorialTsp-v0",
     "rs/CombinatorialKnapsack-v0",
+    "rs/BoardGamesBlockTower-v0",
     "rs/SwarmFlocking-v0",
     "rs/SwarmTargetTracking-v0",
 }

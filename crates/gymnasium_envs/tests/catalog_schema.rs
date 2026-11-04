@@ -21,7 +21,8 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 27] = [
+const EXPECTED_CATALOG_IDS: [&str; 28] = [
+    "rs/board_games/block_tower",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
     "rs/classic_control/acrobot",
@@ -92,7 +93,8 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 27] = [
 // Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
 // analytic chain solver) own a simulation per environment and support scalar/vector
 // construction only.
-const EXPECTED_BATCH_IDS: [&str; 27] = [
+const EXPECTED_BATCH_IDS: [&str; 28] = [
+    "rs/board_games/block_tower",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
     "rs/classic_control/acrobot",
@@ -668,6 +670,15 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             "rs/toy_text/grid_world",
             4,
             &[5, 5, 5][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/board_games/block_tower",
+            108,
+            &[505][..],
             NativeBoxBounds::Identical {
                 low: 0.0,
                 high: 1.0,
@@ -1509,7 +1520,7 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 28] = [
     (
         "rs/control_suite/cartpole_balance",
         &[
@@ -1789,6 +1800,17 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
             ("opponent_depth", "i64", "dynamic"),
             ("opponent_noise", "f64", "dynamic"),
             ("agent_first_probability", "f64", "dynamic"),
+            ("illegal_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/board_games/block_tower",
+        &[
+            ("versus", "bool", "dynamic"),
+            ("opponent_noise", "f64", "dynamic"),
+            ("agent_first_probability", "f64", "dynamic"),
+            ("placement_noise", "f64", "dynamic"),
+            ("extraction_drag", "f64", "dynamic"),
             ("illegal_reward", "f64", "dynamic"),
         ],
     ),

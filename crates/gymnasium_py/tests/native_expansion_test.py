@@ -28,6 +28,7 @@ _NATIVE_CASES = [
     ("rs/board_games/reversi", (193,), "discrete", 65, 100),
     ("rs/combinatorial/tsp", (100,), "discrete", 20, 20),
     ("rs/combinatorial/knapsack", (122,), "discrete", 30, 30),
+    ("rs/board_games/block_tower", (505,), "discrete", 108, 54),
     ("rs/swarm/flocking", (64, 34), "box", (64, 2), 500),
     ("rs/swarm/target_tracking", (16, 36), "box", (16, 2), 500),
     ("rs/physics/lander", (9,), "discrete", 4, 600),
@@ -91,6 +92,7 @@ _RESET_INFO_KEYS = {
     "rs/board_games/reversi": {"action_mask", "agent_discs", "opponent_discs"},
     "rs/combinatorial/tsp": {"action_mask", "tour_length"},
     "rs/combinatorial/knapsack": {"action_mask", "packed_value", "remaining_capacity"},
+    "rs/board_games/block_tower": {"action_mask", "height", "min_margin"},
     "rs/swarm/flocking": {"agent_rewards", "polarization", "collisions", "mean_neighbours"},
     "rs/swarm/target_tracking": {
         "agent_rewards",

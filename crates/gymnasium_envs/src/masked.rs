@@ -203,11 +203,13 @@ impl<T: MaskedTask> ClassicConfig for MaskedConfig<T> {
 /// [module documentation](self)).
 #[derive(Debug)]
 pub struct MaskedEnv<T: MaskedTask> {
-    cfg: MaskedConfig<T>,
+    /// Boxed with the state below: a pinned state can be hundreds of bytes (the block tower),
+    /// and the erased catalog enums hold environments inline.
+    cfg: Box<MaskedConfig<T>>,
     action_space: DiscreteSpace,
     observation_space: BoxSpace<f32>,
     rng: StdRng,
-    state: Option<T::State>,
+    state: Option<Box<T::State>>,
     /// Whether an illegal action forfeited the current episode.
     forfeited: bool,
 }
@@ -215,15 +217,15 @@ pub struct MaskedEnv<T: MaskedTask> {
 impl<T: MaskedTask> MaskedEnv<T> {
     /// Copy of the current state, or `None` before the first successful reset.
     #[must_use]
-    pub const fn state(&self) -> Option<T::State> {
-        self.state
+    pub fn state(&self) -> Option<T::State> {
+        self.state.as_deref().copied()
     }
 
     /// The legal actions of the current state as `0`/`1` per action, or `None` before the first
     /// reset. After a forfeit the mask is the one the forfeited state had.
     #[must_use]
     pub fn action_mask(&self) -> Option<Vec<bool>> {
-        let state = self.state?;
+        let state = self.state()?;
         let legal = T::legal_actions(&self.cfg.params, &state);
         Some((0..T::NUM_ACTIONS).map(|a| legal >> a & 1 == 1).collect())
     }
@@ -303,7 +305,7 @@ impl<T: MaskedTask> MaskedEnv<T> {
                 .initial_state
                 .unwrap_or_else(|| T::sample(&self.cfg.params, &mut self.rng)),
         };
-        self.state = Some(state);
+        self.store(state);
         self.forfeited = false;
         Ok(ResetReturn {
             observation: Self::observation_of(&self.cfg.params, &state)?,
@@ -315,8 +317,16 @@ impl<T: MaskedTask> MaskedEnv<T> {
         })
     }
 
+    /// Overwrite the boxed state in place, allocating only on the first reset.
+    fn store(&mut self, state: T::State) {
+        match &mut self.state {
+            Some(slot) => **slot = state,
+            None => self.state = Some(Box::new(state)),
+        }
+    }
+
     fn render_text(&self) -> String {
-        match self.state {
+        match self.state() {
             Some(state) => {
                 let legal = T::legal_actions(&self.cfg.params, &state);
                 let actions: Vec<String> = (0..T::NUM_ACTIONS)
@@ -387,7 +397,7 @@ impl<T: MaskedTask> Env for MaskedEnv<T> {
         contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         Ok(Self {
             rng: classic_control::seeded_rng(cfg.seed),
-            cfg,
+            cfg: Box::new(cfg),
             action_space: DiscreteSpace::new(T::NUM_ACTIONS)?,
             observation_space: BoxSpace::new_identical_bounds(
                 T::OBSERVATION_SHAPE.to_vec(),
@@ -404,13 +414,13 @@ impl<T: MaskedTask> Env for MaskedEnv<T> {
             classic_control::extract_discrete_action(&self.action_space, &action, T::NAME)?;
         let raw = [action];
         <Self as LaneDynamics>::admit_action(&self.cfg.params, &raw)?;
-        let state = self.state.ok_or_else(|| step_before_reset(T::NAME))?;
+        let state = self.state().ok_or_else(|| step_before_reset(T::NAME))?;
         let legal_before = T::legal_actions(&self.cfg.params, &state);
         let mut forfeited = self.forfeited;
         let step = Self::step_lane(&self.cfg.params, state, &mut forfeited, &raw, &mut self.rng)?;
         let forfeit_now = forfeited && !self.forfeited;
         self.forfeited = forfeited;
-        self.state = Some(step.state);
+        self.store(step.state);
         let mut info = Info::new();
         if forfeit_now {
             debug_assert_eq!(legal_before >> action & 1, 0);
@@ -447,7 +457,7 @@ impl<T: MaskedTask> Env for MaskedEnv<T> {
             RenderSize::Fixed { width, height },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset(T::NAME))?;
+                let state = self.state().ok_or_else(|| scene_before_reset(T::NAME))?;
                 Ok(T::scene(&self.cfg.params, &state))
             },
         )

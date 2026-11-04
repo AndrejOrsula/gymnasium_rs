@@ -133,6 +133,7 @@ fn host_rows_match_at_1_8_64_lanes() {
         "rs/board_games/reversi",
         "rs/combinatorial/tsp",
         "rs/combinatorial/knapsack",
+        "rs/board_games/block_tower",
         "rs/swarm/flocking",
         "rs/swarm/target_tracking",
     ] {
