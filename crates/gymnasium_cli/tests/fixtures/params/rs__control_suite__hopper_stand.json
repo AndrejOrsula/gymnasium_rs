@@ -1,0 +1,24 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/control_suite/hopper_stand",
+  "fields": [
+    {
+      "name": "stand_height",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.2,
+        1.0
+      ],
+      "default": 0.6,
+      "default_range": [
+        0.5,
+        0.7
+      ],
+      "doc": "least torso-over-foot height that counts as standing"
+    }
+  ],
+  "init_fields": []
+}

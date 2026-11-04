@@ -53,6 +53,11 @@ pub(crate) enum Sigmoid {
     )]
     Linear,
     Quadratic,
+    #[allow(
+        dead_code,
+        reason = "only the Rapier-gated swimmer rows use the long tail"
+    )]
+    LongTail,
 }
 
 /// `1` inside `bounds`, falling to `value_at_margin` at `margin` beyond them along `sigmoid`
@@ -92,6 +97,10 @@ pub(crate) fn tolerance<M: Transcendental>(
                 0.0
             }
         }
+        Sigmoid::LongTail => {
+            let scaled = distance * M::sqrt(1.0 / value_at_margin - 1.0);
+            1.0 / (scaled * scaled + 1.0)
+        }
     }
 }
 
@@ -110,6 +119,9 @@ mod tests {
         assert!((t(3.0, Sigmoid::Linear, 0.5) - 0.5).abs() < 1.0e-12);
         assert!((t(2.0, Sigmoid::Quadratic, 0.0) - 0.75).abs() < 1.0e-12);
         assert_eq!(t(4.0, Sigmoid::Quadratic, 0.0), 0.0);
+        assert!((t(3.0, Sigmoid::LongTail, 0.1) - 0.1).abs() < 1.0e-12);
+        // 1 / ((2 * 3)^2 + 1) two margins out.
+        assert!((t(5.0, Sigmoid::LongTail, 0.1) - 1.0 / 37.0).abs() < 1.0e-12);
         assert_eq!(
             tolerance::<StdMath>(1.5, (0.0, 1.0), 0.0, Sigmoid::Gaussian, 0.1),
             0.0

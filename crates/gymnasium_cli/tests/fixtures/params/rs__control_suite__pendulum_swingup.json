@@ -12,10 +12,10 @@
         1.0,
         90.0
       ],
-      "default": 30.0,
+      "default": 8.0,
       "default_range": [
-        20.0,
-        40.0
+        5.0,
+        15.0
       ],
       "doc": "largest rewarded angle from upright, in degrees"
     }

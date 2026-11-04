@@ -5,9 +5,14 @@
 //! `alpha == pi` hanging. Both links are slender uniform rods (Cazzolato and Prime 2011, "On the
 //! dynamics of the Furuta pendulum"). The action is the motor voltage as a fraction of
 //! `max_voltage`; the motor produces `k (V - k theta_dot) / R` of torque, so back-EMF damps the
-//! arm. The defaults follow the Quanser QUBE-Servo 2. Leaving `±arm_angle_limit` terminates the
+//! arm. The default masses, lengths, damping and motor constants are the Quanser QUBE-Servo 2's
+//! published values; the arm is modeled as a rod turning about one end (Quanser's own model takes
+//! the arm's inertia about its center, `m L^2 / 12`). Leaving `±arm_angle_limit` terminates the
 //! episode. A fourth-order Runge-Kutta step split into fixed substeps integrates the coupled
-//! equations; the fixed integration interval is part of the spec.
+//! equations: eight per decision, or more where a parameter set's back-EMF and damping would
+//! make that step unstable (so every in-range set integrates); the fixed decision interval is
+//! part of the spec. `theta` is not wrapped; `(cos theta, sin theta)` stays unambiguous because
+//! `arm_angle_limit` (at most 3) is below `pi`.
 
 use std::f64::consts::PI;
 use std::time::Duration;
@@ -652,9 +657,10 @@ impl LaneDynamics for FurutaPendulumEnv {
         let control = f64::from(action[0].clamp(-1.0, 1.0));
         let voltage = control * params.max_voltage;
         let model = Model::new(params);
-        let h = params.dt / INTEGRATION_SUBSTEPS as f64;
+        let substeps = model.substeps(params.dt);
+        let h = params.dt / substeps as f64;
         let mut values = [state.theta, state.alpha, state.theta_dot, state.alpha_dot];
-        for _ in 0..INTEGRATION_SUBSTEPS {
+        for _ in 0..substeps {
             values = rk4_step(values, h, |y| model.derivative(y, voltage));
         }
         let [theta, alpha, theta_dot, alpha_dot] = values;
@@ -733,6 +739,18 @@ impl Model {
         }
     }
 
+    /// Fourth-order Runge-Kutta substeps for decision interval `dt`: [`INTEGRATION_SUBSTEPS`], or
+    /// enough that the stiffest damping eigenvalue `lambda` keeps `|lambda| h <= 2` (RK4 is
+    /// stable to about 2.79). The mass matrix's determinant is smallest at `alpha = 0`, where the
+    /// arm's damping `k^2 / R + b_arm` and the pendulum's damping act through `M^-1`.
+    fn substeps(&self, dt: f64) -> usize {
+        let (m11, m12, m22) = (self.arm_inertia, self.coupling, self.pendulum_inertia);
+        let determinant = m11 * m22 - m12 * m12;
+        let stiffest =
+            ((self.back_emf + self.arm_damping) * m22 + self.pendulum_damping * m11) / determinant;
+        INTEGRATION_SUBSTEPS.max((dt * stiffest / 2.0).ceil() as usize)
+    }
+
     /// Time derivative of `[theta, alpha, theta_dot, alpha_dot]` under the motor `voltage`.
     fn derivative(&self, y: &[f64; 4], voltage: f64) -> [f64; 4] {
         let [_, alpha, theta_dot, alpha_dot] = *y;
@@ -758,7 +776,8 @@ impl Model {
 /// The reward of the pre-step state and effort: pendulum uprightness in `[0, 1]`, less an arm
 /// centering and an effort cost. It lies in `[-0.06, 1]`.
 fn swing_up_reward(params: &FurutaPendulumParams, state: FurutaPendulumState, control: f64) -> f32 {
-    let centered = state.theta / params.arm_angle_limit;
+    // Clamped so a step taken after termination (the arm past its limit) stays in range.
+    let centered = (state.theta / params.arm_angle_limit).clamp(-1.0, 1.0);
     let reward =
         0.5 * (1.0 + state.alpha.cos()) - 0.05 * centered * centered - 0.01 * control * control;
     reward as f32

@@ -1,0 +1,7 @@
+$ gymnasium params rs/control_suite/swimmer_swimmer6
+margin_radii=uniform(3, 8)
+close_target_probability=uniform(0.1, 0.5)
+$ gymnasium params rs/control_suite/swimmer_swimmer6 --all
+target_size=0.1
+margin_radii=uniform(3, 8)
+close_target_probability=uniform(0.1, 0.5)

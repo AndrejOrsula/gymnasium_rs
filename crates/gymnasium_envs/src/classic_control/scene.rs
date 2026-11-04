@@ -162,6 +162,30 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "controlsuitefingerspin" => {
             crate::control_suite::FingerSpinEnv::scene_from_observation(obs, params)
         }
+        #[cfg(feature = "rapier")]
+        "controlsuiteswimmerswimmer6" => {
+            crate::control_suite::Swimmer6Env::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuiteswimmerswimmer15" => {
+            crate::control_suite::Swimmer15Env::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitecartpoletwopoles" => {
+            crate::control_suite::CartpoleTwoPolesEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitecartpolethreepoles" => {
+            crate::control_suite::CartpoleThreePolesEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitehopperstand" => {
+            crate::control_suite::HopperStandEnv::scene_from_observation(obs, params)
+        }
+        #[cfg(feature = "rapier")]
+        "controlsuitehopperhop" => {
+            crate::control_suite::HopperHopEnv::scene_from_observation(obs, params)
+        }
         // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
         // pixels because the frame does not determine the state, and the four-value state row
         // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs, which it draws like every
@@ -639,6 +663,17 @@ mod tests {
         let finger = [0.0, 0.0, 0.0, 0.13, 0.0, 0.0, 0.0, 0.0, 0.0];
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger).is_some());
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger[..8]).is_none());
+        assert!(scene_from_obs("rs/control_suite/swimmer_swimmer6", &[0.0; 25]).is_some());
+        assert!(scene_from_obs("rs/control_suite/swimmer_swimmer15", &[0.0; 61]).is_some());
+        assert!(scene_from_obs("rs/control_suite/swimmer_swimmer6", &[0.0; 61]).is_none());
+        let poles = [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(scene_from_obs("rs/control_suite/cartpole_two_poles", &poles).is_some());
+        let poles = [0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(scene_from_obs("rs/control_suite/cartpole_three_poles", &poles).is_some());
+        assert!(scene_from_obs("rs/control_suite/hopper_stand", &[0.0; 15]).is_some());
+        assert!(scene_from_obs("rs/control_suite/hopper_hop", &[0.0; 15]).is_some());
+        // The suite's hopper keeps its family and does not draw as Gymnasium's.
+        assert!(scene_from_obs("rs/physics/hopper", &[0.0; 15]).is_none());
     }
 
     #[test]

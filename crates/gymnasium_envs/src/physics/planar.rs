@@ -18,9 +18,11 @@
 //! the slide coordinates of the `rooty` pivot point, so their rates are that point's velocity.
 //!
 //! Joints are Rapier impulse joints stepped at a small fixed substep, as for the other Rapier
-//! rows. MuJoCo joint stiffness, damping and actuator gear are applied as torques; MuJoCo's joint
-//! armature is approximated by extra rotational inertia on the child link. Links collide only
-//! with the ground, never with each other.
+//! rows. MuJoCo joint stiffness, damping, dry friction (`frictionloss`, regularized near zero
+//! rate) and actuator gear are applied as torques; MuJoCo's joint armature is approximated by
+//! extra rotational inertia on the child link. Links collide with the ground and, in models with
+//! self-collision, with each other (never with the link they are jointed to); a capsule without
+//! contact only weighs. Gravity is the model's own (zero where the source disables it).
 //!
 //! Trace-path math calls `libm` (see the module docs of [`super`]).
 
@@ -40,6 +42,8 @@ pub(crate) struct Capsule {
     pub(crate) to: [f64; 2],
     pub(crate) radius: f64,
     pub(crate) friction: f64,
+    /// Whether the capsule collides (MuJoCo `contype="0" conaffinity="0"` geoms only weigh).
+    pub(crate) contact: bool,
 }
 
 impl Capsule {
@@ -49,7 +53,14 @@ impl Capsule {
             to,
             radius,
             friction,
+            contact: true,
         }
+    }
+
+    /// The capsule weighs but never collides.
+    pub(crate) const fn without_contact(mut self) -> Self {
+        self.contact = false;
+        self
     }
 
     /// A capsule of MuJoCo `size = [radius, half_length]` centered at `center` whose axis is
@@ -103,6 +114,8 @@ pub(crate) struct Link {
     pub(crate) stiffness: f64,
     pub(crate) damping: f64,
     pub(crate) armature: f64,
+    /// MuJoCo's joint `frictionloss`: the largest dry-friction torque, in newton meters.
+    pub(crate) frictionloss: f64,
     pub(crate) capsules: Vec<Capsule>,
 }
 
@@ -123,6 +136,7 @@ impl Link {
             stiffness: 0.0,
             damping: 0.0,
             armature: 0.0,
+            frictionloss: 0.0,
             capsules,
         }
     }
@@ -136,6 +150,12 @@ impl Link {
     /// Drop the joint limits (a continuous hinge).
     pub(crate) fn unlimited(mut self) -> Self {
         self.range = None;
+        self
+    }
+
+    /// Add MuJoCo's dry joint friction of at most `torque`.
+    pub(crate) fn frictionloss(mut self, torque: f64) -> Self {
+        self.frictionloss = torque;
         self
     }
 
@@ -163,6 +183,7 @@ impl Link {
             stiffness,
             damping,
             armature,
+            frictionloss: 0.0,
             capsules,
         }
     }
@@ -176,6 +197,8 @@ pub struct Model {
     /// `qpos[0..2]` (`rootx`, `rootz`) at the reference pose.
     pub(crate) root_reference: [f64; 2],
     pub(crate) density: f64,
+    /// Gravitational acceleration along `-z`, zero when the source disables gravity.
+    pub(crate) gravity: f64,
     pub(crate) ground_friction: f64,
     /// Whether the model stands on a ground plane at `z = 0`.
     pub(crate) ground: bool,
@@ -213,6 +236,19 @@ impl Model {
 
     pub(crate) fn nu(&self) -> usize {
         self.actuated().count()
+    }
+
+    /// Set the density so the model weighs `total` kilograms, as MuJoCo's
+    /// `<compiler settotalmass>` rescales a uniformly dense model.
+    pub(crate) fn with_total_mass(mut self, total: f64) -> Self {
+        let volume: f64 = self
+            .links
+            .iter()
+            .flat_map(|link| &link.capsules)
+            .map(|capsule| capsule.mass(1.0))
+            .sum();
+        self.density = total / volume;
+        self
     }
 
     fn local_center_of_mass(&self, link: &Link) -> ([f64; 2], f64) {
@@ -458,10 +494,10 @@ impl PlanarSim {
                             .friction_combine_rule(CoefficientCombineRule::Max)
                             .collision_groups(InteractionGroups::new(
                                 ROBOT_GROUP,
-                                if model.self_collision {
-                                    GROUND_GROUP | ROBOT_GROUP
-                                } else {
-                                    GROUND_GROUP
+                                match (capsule.contact, model.self_collision) {
+                                    (false, _) => Group::NONE,
+                                    (true, true) => GROUND_GROUP | ROBOT_GROUP,
+                                    (true, false) => GROUND_GROUP,
                                 },
                                 InteractionTestMode::And,
                             )),
@@ -606,9 +642,13 @@ impl PlanarSim {
                 let Some(coordinate) = model.coordinate(index) else {
                     continue;
                 };
+                let rate = qvel[coordinate];
+                // Dry friction regularized over `FRICTIONLOSS_RATE` so it never chatters.
+                let dry = link.frictionloss * rate / rate.abs().max(FRICTIONLOSS_RATE);
                 let tau = gear_torque[index]
                     - link.stiffness * qpos[coordinate]
-                    - link.damping * qvel[coordinate];
+                    - link.damping * rate
+                    - dry;
                 let torque = -link.axis * tau;
                 self.world.bodies[self.bodies[index]].add_torque(torque, true);
                 if let Some(parent) = link.parent {
@@ -638,6 +678,37 @@ impl PlanarSim {
                 .contact_pair(ground, *collider)
                 .is_some_and(rapier2d_f64::geometry::ContactPair::has_any_active_contact)
         })
+    }
+
+    /// Ground contacts of link `index`: each contact point on the link, in world coordinates, and
+    /// the normal force it carried over the last substep, in newtons.
+    pub(crate) fn ground_contacts(&self, index: usize) -> Vec<([f64; 2], f64)> {
+        let Some(ground) = self.ground else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for collider in &self.colliders[index] {
+            let Some(pair) = self.world.narrow_phase.contact_pair(ground, *collider) else {
+                continue;
+            };
+            let first = pair.collider1 == *collider;
+            let pose = self.world.colliders[*collider].position();
+            for manifold in pair.manifolds() {
+                for point in &manifold.points {
+                    if point.data.impulse <= 0.0 {
+                        continue;
+                    }
+                    let local = if first {
+                        point.local_p1
+                    } else {
+                        point.local_p2
+                    };
+                    let world = pose.transform_point(local);
+                    out.push(([world.x, world.y], point.data.impulse / self.substep_dt));
+                }
+            }
+        }
+        out
     }
 
     /// Contacts between links `a` and `b`: each manifold's world normal (pointing from `a` toward
@@ -705,7 +776,7 @@ impl super::locomotion::Mechanism for Model {
     }
 
     fn build(&self, qpos: &[f64], qvel: &[f64], substep_dt: f64) -> PlanarSim {
-        PlanarSim::new(self, qpos, qvel, GRAVITY, substep_dt)
+        PlanarSim::new(self, qpos, qvel, self.gravity, substep_dt)
     }
 
     fn step(&self, sim: &mut PlanarSim, ctrl: &[f64], substeps: usize) {
@@ -822,14 +893,28 @@ impl super::locomotion::Mechanism for Model {
     }
 }
 
-/// Gravitational acceleration of every planar task, in meters per second squared.
+/// Gravitational acceleration of every planar model with gravity, in meters per second squared.
 pub(crate) const GRAVITY: f64 = 9.81;
+
+/// Joint rate, in radians per second, below which dry friction scales down linearly.
+const FRICTIONLOSS_RATE: f64 = 0.05;
 
 /// DeepMind Control's `randomize_limited_and_rotational_joints` for a planar model: each limited
 /// hinge uniform within its range, each unlimited hinge (the root pitch included) uniform in
-/// `[-pi, pi)`, slides at their reference values; then the root is lifted until no capsule is
-/// below the ground. Rates are zero.
+/// `[-pi, pi)`, slides at their reference values. The suite leaves an interpenetrating pose for
+/// MuJoCo's soft contacts to push apart; Rapier's stiffer contacts would launch the body, so the
+/// root is then lifted until no capsule is below the ground. Rates are zero.
 pub(crate) fn randomized_joints(model: &Model, rng: &mut rand::rngs::StdRng) -> Vec<f64> {
+    randomized(model, rng, true)
+}
+
+/// [`randomized_joints`] for a task that randomizes only the limited hinges (the suite's
+/// cheetah): the root pitch stays at zero.
+pub(crate) fn randomized_limited_joints(model: &Model, rng: &mut rand::rngs::StdRng) -> Vec<f64> {
+    randomized(model, rng, false)
+}
+
+fn randomized(model: &Model, rng: &mut rand::rngs::StdRng, root_pitch: bool) -> Vec<f64> {
     use rand::RngExt;
     use std::f64::consts::PI;
 
@@ -837,7 +922,9 @@ pub(crate) fn randomized_joints(model: &Model, rng: &mut rand::rngs::StdRng) -> 
     if model.coordinate(0).is_none() {
         qpos[0] = model.root_reference[0];
         qpos[1] = model.root_reference[1];
-        qpos[2] = rng.random_range(-PI..PI);
+        if root_pitch {
+            qpos[2] = rng.random_range(-PI..PI);
+        }
     }
     for (index, link) in model.links.iter().enumerate() {
         let Some(coordinate) = model.coordinate(index) else {
@@ -845,7 +932,8 @@ pub(crate) fn randomized_joints(model: &Model, rng: &mut rand::rngs::StdRng) -> 
         };
         qpos[coordinate] = match link.range {
             Some((low, high)) => rng.random_range(low..high),
-            None => rng.random_range(-PI..PI),
+            None if root_pitch => rng.random_range(-PI..PI),
+            None => 0.0,
         };
     }
     if model.ground && model.coordinate(0).is_none() {

@@ -3,7 +3,10 @@
 //! Threaded Rapier vector steps against serial ones. Every worker owns its world, so
 //! `SyncVectorEnv::step_threaded` must return bit-identical outputs to `VectorEnv::step` for the
 //! same seeds and actions, at 1, 8, 64 and 1,024 lanes and through autoresets in both modes; the
-//! catalog's Rapier rows, which step threaded, must match a serial vector built from the registry.
+//! catalog's Rapier-gated rows, which step threaded, must match a serial vector built from the
+//! registry: Lander and Pusher, and one articulated row per mechanism (the planar Gymnasium
+//! Hopper, the analytic-chain Control Suite swimmer, the planar Control Suite hopper and, with
+//! `rapier3d`, the spatial Ant) at 64 lanes in both autoreset modes.
 
 use std::num::NonZeroUsize;
 
@@ -397,5 +400,77 @@ fn the_catalog_pusher_vector_matches_a_serial_registry_vector() {
             ),
             "catalog Pusher diverged at step {step}"
         );
+    }
+}
+
+/// Step the catalog's threaded vector of an articulated row against a serial registry vector of
+/// the same seeds for [`CATALOG_STEPS`] steps at 64 lanes, in `mode`.
+macro_rules! articulated_catalog_matches {
+    ($env:ty, $config:ty, $id:expr, $nu:expr, $mode:expr) => {{
+        const LANES: usize = 64;
+        let seeds: Vec<u64> = (0..LANES as u64).map(|lane| SEED + 31 * lane).collect();
+        let catalog = NativeEnvCatalog::new().expect("native catalog registers");
+        let mut actual = catalog
+            .make_continuous_vector(
+                NativeVectorEnvConfig::new($id, LANES)
+                    .with_worker_seeds(seeds.iter().copied().map(Some).collect::<Vec<_>>())
+                    .with_auto_reset_mode($mode),
+            )
+            .expect("catalog vector constructs");
+        actual
+            .reset(VectorResetOptions::new())
+            .expect("catalog vector resets");
+        let mut registry = Registry::new();
+        <$env>::register(&mut registry).expect("row registers");
+        let registry = &registry;
+        let mut expected = SyncVectorEnv::from_env_fns(
+            seeds.iter().map(|&seed| {
+                move || registry.make::<$env>($id, <$config>::default().with_seed(seed))
+            }),
+            $mode,
+        )
+        .expect("registry vector construction succeeds");
+        expected
+            .reset(VectorResetOptions::new())
+            .expect("registry vector resets");
+        let mut mix = Mix(SEED);
+        for step in 0..CATALOG_STEPS {
+            let actions = ArrayD::from_shape_vec(
+                IxDyn(&[LANES, $nu]),
+                (0..LANES * $nu).map(|_| mix.uniform(-1.0)).collect(),
+            )
+            .expect("action tensor shape matches");
+            assert_eq!(
+                snapshot(&actual.step(actions.clone()).expect("catalog step succeeds")),
+                snapshot(&expected.step(actions).expect("registry step succeeds")),
+                "{} diverged at step {step} in {:?}",
+                $id,
+                $mode
+            );
+        }
+    }};
+}
+
+#[test]
+fn the_catalog_articulated_vectors_match_serial_registry_vectors() {
+    use gymnasium_envs::{
+        HOPPER_ID, HOPPER_STAND_ID, HopperConfig, HopperEnv, HopperStandConfig, HopperStandEnv,
+        SWIMMER6_ID, Swimmer6Config, Swimmer6Env,
+    };
+
+    for mode in [VectorAutoResetMode::NextStep, VectorAutoResetMode::SameStep] {
+        articulated_catalog_matches!(HopperEnv, HopperConfig, HOPPER_ID, 3, mode);
+        articulated_catalog_matches!(Swimmer6Env, Swimmer6Config, SWIMMER6_ID, 5, mode);
+        articulated_catalog_matches!(HopperStandEnv, HopperStandConfig, HOPPER_STAND_ID, 4, mode);
+    }
+}
+
+#[cfg(feature = "rapier3d")]
+#[test]
+fn the_catalog_ant_vector_matches_a_serial_registry_vector() {
+    use gymnasium_envs::{ANT_ID, AntConfig, AntEnv};
+
+    for mode in [VectorAutoResetMode::NextStep, VectorAutoResetMode::SameStep] {
+        articulated_catalog_matches!(AntEnv, AntConfig, ANT_ID, 8, mode);
     }
 }

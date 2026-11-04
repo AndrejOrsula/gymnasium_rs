@@ -4,7 +4,7 @@
 //! moment (see `crate::physics::chain_models::dmc_pendulum`). Reset draws the hinge uniformly in
 //! `[-pi, pi)` at rest. The observation is the suite's `orientation` (the pole's `zz` and `xz`
 //! rotation entries: `cos` and `sin` of the hinge, 2) then `velocity` (1). The reward is `1`
-//! while the pole is within 30 degrees of upright, else `0`; the task never terminates and runs
+//! while the pole is within 8 degrees of upright (the suite's `_ANGLE_BOUND`), else `0`; the task never terminates and runs
 //! 1,000 steps of 0.02 s.
 
 use rand::RngExt;
@@ -24,7 +24,7 @@ task_params! {
     /// Pendulum swing-up reward parameters.
     PendulumSwingupParams {
         /// Largest angle from upright, in degrees, that is rewarded.
-        upright_angle_deg: f64 = (F64, 30.0, (1.0, 90.0), (20.0, 40.0), Dynamic, "largest rewarded angle from upright, in degrees"),
+        upright_angle_deg: f64 = (F64, 8.0, (1.0, 90.0), (5.0, 15.0), Dynamic, "largest rewarded angle from upright, in degrees"),
     }
 }
 

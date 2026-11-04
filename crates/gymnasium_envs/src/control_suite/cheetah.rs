@@ -1,9 +1,9 @@
 //! DeepMind Control Suite `cheetah-run` on the planar Rapier cheetah.
 //!
-//! The model is the suite's (and Gymnasium's) planar cheetah; see
-//! `crate::physics::models`. Reset randomizes every limited hinge within its range and the root
-//! pitch in `[-pi, pi)`, lifts the body clear of the ground and lets it settle for 2 s under zero
-//! control, as the suite does. The observation is the suite's `position` (`qpos[1:]`, 8) then
+//! The model is the suite's `cheetah.xml` (see `crate::physics::models::dmc_cheetah`). Reset
+//! randomizes every limited hinge within its range (the root stays level, as the suite leaves its
+//! unlimited root joints alone), lifts the body clear of the ground where a leg would start
+//! inside it, and lets it settle for 2 s under zero control, as the suite does. The observation is the suite's `position` (`qpos[1:]`, 8) then
 //! `velocity` (`qvel`, 9). The reward is `tolerance(v, bounds=(run_speed, inf), margin=run_speed,
 //! sigmoid="linear", value_at_margin=0)` of the whole body's center-of-mass forward velocity: `v /
 //! run_speed` clipped to `[0, 1]`. The task never terminates; 1,000 steps of 0.01 s.
@@ -12,7 +12,7 @@ use rand::rngs::StdRng;
 
 use super::rewards::{LibmMath, Sigmoid, tolerance};
 use crate::physics::locomotion::{
-    Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, randomized_joints,
+    Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, randomized_limited_joints,
     task_params, task_state,
 };
 use crate::physics::models;
@@ -55,18 +55,18 @@ impl LocomotionTask for CheetahRun {
     const MAX_EPISODE_STEPS: u64 = 1000;
     const FRAME_SKIP: usize = 2;
     const SUBSTEP_DT: f64 = 0.005;
-    // Scaled estimate against Reacher (31,500 on the reference host) on a cloud host, 2026-11-03.
-    const LANE_STEP_NS: u64 = 22_000;
+    // Release-build cloud-host timing, 2026-11-04; not a reference-host record.
+    const LANE_STEP_NS: u64 = 33_000;
     const RENDER_SIZE: (usize, usize) = (320, 240);
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(0.0), Some(1.0));
     const VIEW: (f64, f64) = (-0.5, 1.5);
 
     fn model(_params: &Self::Params) -> Model {
-        models::cheetah()
+        models::dmc_cheetah()
     }
 
     fn sample(_params: &Self::Params, model: &Model, rng: &mut StdRng) -> Self::State {
-        let qpos = randomized_joints(model, rng);
+        let qpos = randomized_limited_joints(model, rng);
         CheetahRunState::new(qpos.try_into().expect("nine coordinates"), [0.0; 9])
     }
 

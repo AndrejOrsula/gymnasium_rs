@@ -1,4 +1,8 @@
-//! Rapier-backed native 2D physics environments.
+//! Native physics environments: the Rapier 2D rows (Lander, Reacher, Pusher and the planar
+//! Gymnasium MuJoCo and Control Suite locomotion rows), the Rapier 3D rows (Ant, Humanoid and
+//! HumanoidStandup, behind `rapier3d`) and the contact-free rows on the analytic planar chain
+//! solver (`chain`), which calls no Rapier code but shares the articulated-task layer behind
+//! `rapier`.
 //!
 //! Trace-path math, meaning anything that feeds a published observation, reward, flag, info
 //! value or physics state, calls the `libm` crate instead of std's platform `f64` transcendentals

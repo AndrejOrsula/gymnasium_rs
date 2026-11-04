@@ -187,7 +187,7 @@
         2.5,
         4.0
       ],
-      "doc": "height of the arena; touching the floor or ceiling terminates the episode"
+      "doc": "height of the arena; crossing the floor or ceiling terminates the episode"
     },
     {
       "name": "max_speed",

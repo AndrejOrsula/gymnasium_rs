@@ -155,7 +155,7 @@ fn pusher_trace_digest_is_pinned() {
 fn half_cheetah_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/half_cheetah", 6),
-        "89d2350bc7ef59f4"
+        "f91f3f07bce209c1"
     );
 }
 
@@ -163,7 +163,7 @@ fn half_cheetah_trace_digest_is_pinned() {
 fn hopper_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/hopper", 3),
-        "bdc49013df7c67cd"
+        "6ff8f8496bf3f231"
     );
 }
 
@@ -171,7 +171,7 @@ fn hopper_trace_digest_is_pinned() {
 fn walker2d_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/walker2d", 6),
-        "5d91cc829686c825"
+        "dda0c4d2597417b1"
     );
 }
 
@@ -179,7 +179,7 @@ fn walker2d_trace_digest_is_pinned() {
 fn cheetah_run_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/cheetah_run", 6),
-        "ee36251573518d55"
+        "da6ffbc6311f0bf2"
     );
 }
 
@@ -187,7 +187,7 @@ fn cheetah_run_trace_digest_is_pinned() {
 fn walker_walk_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/walker_walk", 6),
-        "4909ab35f0cedb28"
+        "d9e3de3152bd1721"
     );
 }
 
@@ -195,7 +195,7 @@ fn walker_walk_trace_digest_is_pinned() {
 fn walker_run_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/walker_run", 6),
-        "f65c963a4982a11a"
+        "15f589d045f805e9"
     );
 }
 
@@ -203,7 +203,7 @@ fn walker_run_trace_digest_is_pinned() {
 fn finger_spin_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/finger_spin", 2),
-        "533e7efc74d78c87"
+        "740c5f8df13955dc"
     );
 }
 
@@ -211,7 +211,7 @@ fn finger_spin_trace_digest_is_pinned() {
 fn inverted_pendulum_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/inverted_pendulum", 1),
-        "938e3092d84afe6c"
+        "6f61393ff7a01a0a"
     );
 }
 
@@ -235,7 +235,7 @@ fn swimmer_trace_digest_is_pinned() {
 fn walker_stand_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/walker_stand", 6),
-        "dc008f7ee40c1504"
+        "58255c5041846416"
     );
 }
 
@@ -243,7 +243,7 @@ fn walker_stand_trace_digest_is_pinned() {
 fn pendulum_swingup_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/pendulum_swingup", 1),
-        "a8afd72114cebac7"
+        "93d34d407ca533bc"
     );
 }
 
@@ -251,7 +251,7 @@ fn pendulum_swingup_trace_digest_is_pinned() {
 fn acrobot_swingup_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/acrobot_swingup", 1),
-        "3bdf702ee2122ccc"
+        "ff954df04b25f9b1"
     );
 }
 
@@ -259,7 +259,7 @@ fn acrobot_swingup_trace_digest_is_pinned() {
 fn acrobot_swingup_sparse_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/acrobot_swingup_sparse", 1),
-        "928efb69db644ed0"
+        "879a977721f89ec1"
     );
 }
 
@@ -281,6 +281,54 @@ fn point_mass_easy_trace_digest_is_pinned() {
     );
 }
 
+#[test]
+fn swimmer6_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/swimmer_swimmer6", 5),
+        "adf156e18f5b2096"
+    );
+}
+
+#[test]
+fn swimmer15_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/swimmer_swimmer15", 14),
+        "c98f09f6f3ee969b"
+    );
+}
+
+#[test]
+fn cartpole_two_poles_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/cartpole_two_poles", 1),
+        "1118377cfb5b8d74"
+    );
+}
+
+#[test]
+fn cartpole_three_poles_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/cartpole_three_poles", 1),
+        "4cb0307a936272ff"
+    );
+}
+
+#[test]
+fn hopper_stand_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/hopper_stand", 4),
+        "0d7fcdbc190fd00b"
+    );
+}
+
+#[test]
+fn hopper_hop_trace_digest_is_pinned() {
+    assert_eq!(
+        continuous_digest_n("rs/control_suite/hopper_hop", 4),
+        "7ce3235fdcc69702"
+    );
+}
+
 #[cfg(feature = "rapier3d")]
 #[test]
 fn ant_trace_digest_is_pinned() {
@@ -292,7 +340,7 @@ fn ant_trace_digest_is_pinned() {
 fn humanoid_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/humanoid", 17),
-        "ed30cb39f42edd72"
+        "829dc3392db5337c"
     );
 }
 
@@ -301,6 +349,6 @@ fn humanoid_trace_digest_is_pinned() {
 fn humanoid_standup_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/humanoid_standup", 17),
-        "ecfadae63e5a4b0f"
+        "a3c05324bcc2ee9f"
     );
 }

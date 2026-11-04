@@ -3,7 +3,9 @@
 //!
 //! A solid ball rolls without slipping along a beam driven by a torque at its central pivot
 //! (Hauser, Sastry and Kokotovic 1992, "Nonlinear control via approximate input-output
-//! linearization: the ball and beam example"). Positive beam angle raises the `+r` end, so gravity
+//! linearization: the ball and beam example"), in that model's small-ball form: the beam's
+//! inertia is `beam_inertia + m r^2`, `beam_inertia` standing for the beam and the ball's own
+//! spin inertia (Hauser's `J + J_b`). Positive beam angle raises the `+r` end, so gravity
 //! then rolls the ball toward `-r`. The beam rotates between inelastic mechanical stops at
 //! `±max_beam_angle`; the episode terminates when the ball rolls off either end. A fourth-order
 //! Runge-Kutta step split into fixed substeps integrates the coupled equations; the fixed
@@ -146,7 +148,8 @@ pub struct BallBeamParams {
     pub gravity: f64,
     /// Mass of the solid rolling ball, in kilograms.
     pub ball_mass: f64,
-    /// Beam moment of inertia about its pivot, in kilogram square meters.
+    /// Beam moment of inertia about its pivot (including the ball's own spin inertia), in
+    /// kilogram square meters.
     pub beam_inertia: f64,
     /// Pivot torque applied by unit-magnitude actions, in newton meters.
     pub max_torque: f64,
@@ -686,7 +689,8 @@ fn apply_beam_stops(params: &BallBeamParams, values: &mut [f64; 4]) {
 /// The reward of the pre-step state and effort: one less the ball's distance from the target as a
 /// fraction of the beam length, less a small effort cost. It lies in `[-0.01, 1]`.
 fn set_point_reward(params: &BallBeamParams, state: BallBeamState, control: f64) -> f32 {
-    let error = (state.r - state.target).abs() / params.beam_length;
+    // Clamped so a step taken after termination (the ball off the beam) stays in range.
+    let error = ((state.r - state.target).abs() / params.beam_length).min(1.0);
     (1.0 - error - 0.01 * control * control) as f32
 }
 

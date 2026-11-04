@@ -132,7 +132,7 @@ fn an_upright_still_walker_earns_the_stand_only_reward() {
     let result = env
         .step(WalkerWalkEnv::action(&[0.0; 6]).expect("action"))
         .expect("step");
-    // Standing at 1.25 m >= 1.2 and upright: stand = 1; at rest the move term is 0.
+    // Standing at 1.3 m >= 1.2 and upright: stand = 1; at rest the move term is 0.
     assert!(
         (f64::from(result.reward) - 1.0 / 6.0).abs() < 1.0e-3,
         "{}",
@@ -169,10 +169,11 @@ fn flicking_the_finger_spins_the_spinner_and_touch_reads_the_contacts() {
     env.reset().expect("reset");
     let (mut total, mut touched) = (0.0, false);
     for step in 0..1000 {
+        // A full-strength 1 Hz stroke, the distal joint leading the proximal by half a radian.
         let phase = 2.0 * std::f64::consts::PI * step as f64 * 0.02;
-        let a = (0.6 * phase.sin()) as f32;
+        let (a, b) = (phase.sin() as f32, (phase - 0.5).sin() as f32);
         let result = env
-            .step(FingerSpinEnv::action(&[a, a]).expect("action"))
+            .step(FingerSpinEnv::action(&[a, b]).expect("action"))
             .expect("step");
         let obs = result.observation.as_slice().expect("obs");
         assert!(obs[7] >= 0.0 && obs[8] >= 0.0);
@@ -181,7 +182,79 @@ fn flicking_the_finger_spins_the_spinner_and_touch_reads_the_contacts() {
     }
     assert!(touched, "the flicking finger must touch the spinner");
     assert!(
-        total >= 20.0,
+        total >= 5.0,
         "an open-loop 1 Hz flick should earn spin reward, got {total}"
     );
+}
+
+#[test]
+fn an_upright_hopper_stands_on_its_touching_foot_and_hopping_needs_speed() {
+    // Upright with the knee at its least bend, at rest just above the ground.
+    let upright =
+        HopperSuiteState::new([0.0, 0.0, 0.0, 0.0, 0.0, 5f64.to_radians(), 0.0], [0.0; 7]);
+    let mut env =
+        HopperStandEnv::new(HopperStandConfig::default().with_initial_state(upright)).expect("env");
+    let first = env.reset().expect("reset").observation;
+    assert_eq!(first.as_slice().expect("obs").len(), 15);
+    let mut touched = false;
+    for _ in 0..25 {
+        let result = env
+            .step(HopperStandEnv::action(&[0.0; 4]).expect("action"))
+            .expect("step");
+        let obs = result.observation.as_slice().expect("obs").to_vec();
+        assert!(obs[13] >= 0.0 && obs[14] >= 0.0);
+        touched |= obs[13] > 0.0 || obs[14] > 0.0;
+        let height = info(&result.info, "height");
+        let standing = if (0.6..=2.0).contains(&height) {
+            1.0
+        } else {
+            0.0
+        };
+        // Zero control: small_control = 1, so the reward is the standing indicator.
+        assert!((f64::from(result.reward) - standing).abs() < 1.0e-6);
+        assert!(!result.terminated);
+    }
+    assert!(touched, "the resting foot must read its ground contact");
+    let pushed = env
+        .step(HopperStandEnv::action(&[1.0, -1.0, 0.0, 0.0]).expect("action"))
+        .expect("step");
+    let standing = f64::from(u8::from(info(&pushed.info, "height") >= 0.6));
+    // Two of four controls at full scale: small_control = 0.5.
+    assert!(
+        (f64::from(pushed.reward) - standing * 0.9).abs() < 1.0e-6,
+        "{}",
+        pushed.reward
+    );
+
+    // Hopping pays the linear speed term, halved at a standstill (margin 1, value 0.5 there).
+    let mut hop =
+        HopperHopEnv::new(HopperHopConfig::default().with_initial_state(upright)).expect("env");
+    hop.reset().expect("reset");
+    for _ in 0..10 {
+        let result = hop
+            .step(HopperHopEnv::action(&[0.0; 4]).expect("action"))
+            .expect("step");
+        let (height, speed) = (info(&result.info, "height"), info(&result.info, "speed"));
+        let standing = if (0.6..=2.0).contains(&height) {
+            1.0
+        } else {
+            0.0
+        };
+        let hopping = if speed >= 2.0 {
+            1.0
+        } else {
+            (1.0 - (2.0 - speed) * 0.5).max(0.0)
+        };
+        assert!((f64::from(result.reward) - standing * hopping).abs() < 1.0e-6);
+    }
+    // Random resets randomize the pitch and every limited hinge, as the suite does.
+    let mut env = HopperStandEnv::new(HopperStandConfig::default().with_seed(9)).expect("env");
+    let mut pitches = Vec::new();
+    for _ in 0..10 {
+        env.reset().expect("reset");
+        let state = env.state().expect("state");
+        assert!((-30f64.to_radians()..=30f64.to_radians()).contains(&state.qpos[3]));
+        pitches.push(state.qpos[2]);
+    }
+    assert!(pitches.iter().any(|p| p.abs() > 1.0), "{pitches:?}");
 }

@@ -151,7 +151,7 @@ fn classic_control_matches_at_1024_lanes() {
 }
 #[cfg(feature = "rapier")]
 #[test]
-fn all_four_rapier_rows_match_at_1_8_64_lanes() {
+fn lander_reacher_and_pusher_rows_match_at_1_8_64_lanes() {
     for id in [
         "rs/physics/lander",
         "rs/physics/lander_continuous",
@@ -190,6 +190,12 @@ fn locomotion_and_control_suite_rows_match_at_1_and_8_lanes() {
         "rs/control_suite/reacher_easy",
         "rs/control_suite/reacher_hard",
         "rs/control_suite/point_mass_easy",
+        "rs/control_suite/swimmer_swimmer6",
+        "rs/control_suite/swimmer_swimmer15",
+        "rs/control_suite/cartpole_two_poles",
+        "rs/control_suite/cartpole_three_poles",
+        "rs/control_suite/hopper_stand",
+        "rs/control_suite/hopper_hop",
         #[cfg(feature = "rapier3d")]
         "rs/physics/ant",
         #[cfg(feature = "rapier3d")]

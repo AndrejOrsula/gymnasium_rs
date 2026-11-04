@@ -48,6 +48,11 @@ use crate::control_suite::{
 use crate::control_suite::{
     CartpoleBalanceEnv, CartpoleBalanceSparseEnv, CartpoleSwingupEnv, CartpoleSwingupSparseEnv,
 };
+#[cfg(feature = "rapier")]
+use crate::control_suite::{
+    CartpoleThreePolesEnv, CartpoleTwoPolesEnv, HopperHopEnv, HopperStandEnv, Swimmer6Env,
+    Swimmer15Env,
+};
 #[cfg(feature = "rapier3d")]
 use crate::physics::{AntEnv, HumanoidEnv, HumanoidStandupEnv};
 #[cfg(feature = "rapier")]
@@ -441,6 +446,18 @@ native_roster! {
         ReacherHard => ReacherHardEnv,
         #[cfg(feature = "rapier")]
         PointMassEasy => PointMassEasyEnv,
+        #[cfg(feature = "rapier")]
+        Swimmer6 => Swimmer6Env,
+        #[cfg(feature = "rapier")]
+        Swimmer15 => Swimmer15Env,
+        #[cfg(feature = "rapier")]
+        CartpoleTwoPoles => CartpoleTwoPolesEnv,
+        #[cfg(feature = "rapier")]
+        CartpoleThreePoles => CartpoleThreePolesEnv,
+        #[cfg(feature = "rapier")]
+        HopperStand => HopperStandEnv,
+        #[cfg(feature = "rapier")]
+        HopperHop => HopperHopEnv,
         #[cfg(feature = "rapier3d")]
         Ant => AntEnv,
         #[cfg(feature = "rapier3d")]

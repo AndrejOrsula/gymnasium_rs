@@ -1,11 +1,12 @@
 //! DeepMind Control Suite `walker-stand`, `walker-walk` and `walker-run` on a planar Rapier biped.
 //!
-//! The biped is Gymnasium's Walker2d morphology with its root pivot at the torso, as the suite's
-//! `walker.xml` places it (see `crate::physics::models::walker_torso_rooted`). Reset randomizes
-//! every limited hinge within its range and the root pitch in `[-pi, pi)` and lifts the body clear
-//! of the ground, as the suite does. The observation is the suite's: `orientations` (the `xx` and
-//! `xz` entries of each of the seven bodies' rotation, 14), `height` (torso height, 1) and
-//! `velocity` (`qvel`, 9). The reward is the suite's `stand * (5 * move + 1) / 6`, where `stand =
+//! The biped is the suite's `walker.xml` (see `crate::physics::models::dmc_walker`). Reset
+//! randomizes every limited hinge within its range and the root pitch in `[-pi, pi)`, as the
+//! suite does, then lifts the body clear of the ground where it would start inside it (MuJoCo's
+//! soft contacts push such a pose apart; Rapier's would launch it). The observation is the
+//! suite's: `orientations` (the `xx` and `xz` entries of each of the seven bodies' rotation, 14),
+//! `height` (torso height, 1) and `velocity` (`qvel` in `walker.xml` order: `rootz`, `rootx`,
+//! `rooty`, then the six leg hinges, 9). The reward is the suite's `stand * (5 * move + 1) / 6`, where `stand =
 //! (3 * standing + upright) / 4`, `standing = tolerance(height, (stand_height, inf),
 //! stand_height / 2)`, `upright = (1 + cos pitch) / 2` and `move = tolerance(v, (move_speed, inf),
 //! move_speed / 2, "linear", 0.5)` of the center-of-mass forward velocity; walker-stand, whose
@@ -57,8 +58,9 @@ task_params! {
 }
 
 task_state! {
-    /// Walker generalized coordinates: root slides (relative to the torso) and pitch, then the
-    /// right and left leg hinges.
+    /// Walker generalized coordinates: root slides (the torso's offset from its reference pose)
+    /// and pitch, then the right and left leg hinges. `walker.xml` declares `rootz` before
+    /// `rootx`; this state lists `rootx` first, as every planar state does.
     WalkerState, 9,
     [
         "rootx", "rootz", "rooty", "right_hip", "right_knee", "right_ankle",
@@ -100,7 +102,10 @@ fn walker_observation(model: &Model, sim: &PlanarSim) -> Vec<f64> {
         obs.extend([libm::cos(pitch), libm::sin(pitch)]);
     }
     obs.push(torso_height(model, sim));
-    obs.extend(sim.qvel(model));
+    let qvel = sim.qvel(model);
+    // `walker.xml` order: `rootz`, `rootx`, then the rest.
+    obs.extend([qvel[1], qvel[0]]);
+    obs.extend(&qvel[2..]);
     obs
 }
 
@@ -193,15 +198,14 @@ macro_rules! walker_task {
             const MAX_EPISODE_STEPS: u64 = 1000;
             const FRAME_SKIP: usize = 10;
             const SUBSTEP_DT: f64 = 0.0025;
-            // Scaled estimate against Reacher (31,500 on the reference host) on a cloud host,
-            // 2026-11-03.
-            const LANE_STEP_NS: u64 = 62_000;
+            // Release-build cloud-host timing, 2026-11-04; not a reference-host record.
+            const LANE_STEP_NS: u64 = 160_000;
             const RENDER_SIZE: (usize, usize) = (320, 240);
             const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(0.0), Some(1.0));
             const VIEW: (f64, f64) = (-0.25, 1.75);
 
             fn model(_params: &Self::Params) -> Model {
-                models::walker_torso_rooted()
+                models::dmc_walker()
             }
 
             fn sample(_params: &Self::Params, model: &Model, rng: &mut StdRng) -> Self::State {

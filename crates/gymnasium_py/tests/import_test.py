@@ -10,6 +10,8 @@ import gymnasium_rs
 
 
 # Step-info keys of the locomotion and Control Suite rows; every value is a float.
+# Gymnasium v4's planar-position keys of Ant, Humanoid and Swimmer.
+_PLANE_INFO_KEYS = {"y_position", "distance_from_origin", "y_velocity", "forward_reward"}
 _HEALTHY_LOCOMOTION_INFO_KEYS = {
     "x_position",
     "x_velocity",
@@ -21,8 +23,15 @@ _LOCOMOTION_INFO_KEYS = {
     "rs/physics/half_cheetah": {"x_position", "x_velocity", "reward_run", "reward_ctrl"},
     "rs/physics/hopper": _HEALTHY_LOCOMOTION_INFO_KEYS,
     "rs/physics/walker2d": _HEALTHY_LOCOMOTION_INFO_KEYS,
-    "rs/physics/ant": _HEALTHY_LOCOMOTION_INFO_KEYS | {"y_position"},
-    "rs/physics/humanoid": _HEALTHY_LOCOMOTION_INFO_KEYS | {"y_position"},
+    "rs/physics/ant": _HEALTHY_LOCOMOTION_INFO_KEYS | _PLANE_INFO_KEYS,
+    "rs/physics/humanoid": {
+        "x_position",
+        "x_velocity",
+        "reward_linvel",
+        "reward_quadctrl",
+        "reward_alive",
+    }
+    | _PLANE_INFO_KEYS,
     "rs/physics/humanoid_standup": {
         "x_position",
         "y_position",
@@ -47,6 +56,7 @@ _LOCOMOTION_INFO_KEYS = {
         "y_velocity",
         "reward_fwd",
         "reward_ctrl",
+        "forward_reward",
     },
     "rs/control_suite/walker_stand": {"height", "speed"},
     "rs/control_suite/pendulum_swingup": {"pole_vertical"},
@@ -55,6 +65,12 @@ _LOCOMOTION_INFO_KEYS = {
     "rs/control_suite/reacher_easy": {"finger_to_target_dist"},
     "rs/control_suite/reacher_hard": {"finger_to_target_dist"},
     "rs/control_suite/point_mass_easy": {"distance"},
+    "rs/control_suite/swimmer_swimmer6": {"nose_to_target_dist"},
+    "rs/control_suite/swimmer_swimmer15": {"nose_to_target_dist"},
+    "rs/control_suite/cartpole_two_poles": {"upright", "cart_position"},
+    "rs/control_suite/cartpole_three_poles": {"upright", "cart_position"},
+    "rs/control_suite/hopper_stand": {"height", "speed"},
+    "rs/control_suite/hopper_hop": {"height", "speed"},
 }
 
 

@@ -1,5 +1,6 @@
-//! The environment layer shared by every Rapier articulated-body task (the Gymnasium locomotion
-//! rows and the DeepMind Control Suite rows, planar and spatial): one generic [`LocomotionEnv`]
+//! The environment layer shared by every articulated-body task (the Gymnasium MuJoCo rows and the
+//! DeepMind Control Suite rows on Rapier, planar and spatial, and on the analytic chain solver):
+//! one generic [`LocomotionEnv`]
 //! over a [`LocomotionTask`] that supplies its [`Mechanism`] (the model and its simulation), reset
 //! distribution, observation, reward, termination and view.
 //!
@@ -289,6 +290,8 @@ pub trait LocomotionTask: Debug + Send + Sync + 'static {
 
     fn observation_bounds(params: &Self::Params, model: &Self::Mechanism) -> Vec<(f32, f32)>;
 
+    /// Score a step. `ctrl` is the action as given, before the actuators clip it to the action
+    /// space.
     fn transition(
         params: &Self::Params,
         model: &Self::Mechanism,
@@ -699,7 +702,10 @@ impl<T: LocomotionTask> Env for LocomotionEnv<T> {
             )));
         }
         // Index logically: a reversed view is contiguous, but its memory order is reversed.
-        let mut ctrl = Vec::with_capacity(nu);
+        // The rewards price the action as given (Gymnasium's `data.ctrl`, DeepMind Control's
+        // `physics.control()`); the actuators see it clipped to the action space, as MuJoCo's
+        // `ctrlrange` clamps it.
+        let (mut ctrl, mut applied) = (Vec::with_capacity(nu), Vec::with_capacity(nu));
         for index in 0..nu {
             let value = action[[index].as_slice()];
             if !value.is_finite() {
@@ -708,7 +714,8 @@ impl<T: LocomotionTask> Env for LocomotionEnv<T> {
                     T::NAME
                 )));
             }
-            ctrl.push(f64::from(value.clamp(-T::ACTION_BOUND, T::ACTION_BOUND)));
+            ctrl.push(f64::from(value));
+            applied.push(f64::from(value.clamp(-T::ACTION_BOUND, T::ACTION_BOUND)));
         }
         let Some(episode) = self.episode.as_mut() else {
             return Err(classic_control::step_before_reset(T::NAME));
@@ -717,7 +724,7 @@ impl<T: LocomotionTask> Env for LocomotionEnv<T> {
             qpos: episode.state.qpos().to_vec(),
             center_of_mass: self.model.center_of_mass(&episode.sim),
         };
-        self.model.step(&mut episode.sim, &ctrl, T::FRAME_SKIP);
+        self.model.step(&mut episode.sim, &applied, T::FRAME_SKIP);
         let state = read_state::<T>(&self.model, &episode.sim)?;
         episode.state = state;
         let transition = T::transition(&self.cfg.params, &self.model, &before, &episode.sim, &ctrl);
@@ -847,4 +854,4 @@ pub(crate) fn uniform_noise(rng: &mut StdRng, scale: f64) -> f64 {
     }
 }
 
-pub(crate) use super::planar::randomized_joints;
+pub(crate) use super::planar::{randomized_joints, randomized_limited_joints};

@@ -746,6 +746,12 @@ fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
         "rs/control_suite/reacher_easy",
         "rs/control_suite/reacher_hard",
         "rs/control_suite/point_mass_easy",
+        "rs/control_suite/swimmer_swimmer6",
+        "rs/control_suite/swimmer_swimmer15",
+        "rs/control_suite/cartpole_two_poles",
+        "rs/control_suite/cartpole_three_poles",
+        "rs/control_suite/hopper_stand",
+        "rs/control_suite/hopper_hop",
         #[cfg(feature = "rapier3d")]
         "rs/physics/ant",
         #[cfg(feature = "rapier3d")]

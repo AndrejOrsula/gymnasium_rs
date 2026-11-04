@@ -63,6 +63,12 @@ _RAPIER_NATIVE_IDS = {
     "rs/control_suite/reacher_easy",
     "rs/control_suite/reacher_hard",
     "rs/control_suite/point_mass_easy",
+    "rs/control_suite/swimmer_swimmer6",
+    "rs/control_suite/swimmer_swimmer15",
+    "rs/control_suite/cartpole_two_poles",
+    "rs/control_suite/cartpole_three_poles",
+    "rs/control_suite/hopper_stand",
+    "rs/control_suite/hopper_hop",
 }
 # Present only when the wheel is built with the `rapier3d` feature (which implies `rapier`).
 _RAPIER3D_NATIVE_IDS = {
@@ -115,6 +121,12 @@ _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/ControlSuiteReacherEasy-v0",
     "rs/ControlSuiteReacherHard-v0",
     "rs/ControlSuitePointMassEasy-v0",
+    "rs/ControlSuiteSwimmerSwimmer6-v0",
+    "rs/ControlSuiteSwimmerSwimmer15-v0",
+    "rs/ControlSuiteCartpoleTwoPoles-v0",
+    "rs/ControlSuiteCartpoleThreePoles-v0",
+    "rs/ControlSuiteHopperStand-v0",
+    "rs/ControlSuiteHopperHop-v0",
 }
 _EXPECTED_RAPIER3D_PUBLIC_IDS = {
     "rs/PhysicsAnt-v0",

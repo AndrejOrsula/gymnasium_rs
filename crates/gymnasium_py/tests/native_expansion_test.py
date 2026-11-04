@@ -45,6 +45,12 @@ _NATIVE_CASES = [
     ("rs/control_suite/reacher_easy", (6,), "box", (2,), 1000),
     ("rs/control_suite/reacher_hard", (6,), "box", (2,), 1000),
     ("rs/control_suite/point_mass_easy", (4,), "box", (2,), 1000),
+    ("rs/control_suite/swimmer_swimmer6", (25,), "box", (5,), 1000),
+    ("rs/control_suite/swimmer_swimmer15", (61,), "box", (14,), 1000),
+    ("rs/control_suite/cartpole_two_poles", (8,), "box", (1,), 1000),
+    ("rs/control_suite/cartpole_three_poles", (11,), "box", (1,), 1000),
+    ("rs/control_suite/hopper_stand", (15,), "box", (4,), 1000),
+    ("rs/control_suite/hopper_hop", (15,), "box", (4,), 1000),
     ("rs/physics/ant", (27,), "box", (8,), 1000),
     ("rs/physics/humanoid", (45,), "box", (17,), 1000),
     ("rs/physics/humanoid_standup", (45,), "box", (17,), 1000),
@@ -54,13 +60,20 @@ _OPTIONAL_RAPIER3D_IDS = {
     "rs/physics/humanoid",
     "rs/physics/humanoid_standup",
 }
+# The analytic single-pole cartpoles build without Rapier; every other Control Suite row needs it.
+_DEFAULT_CONTROL_SUITE_IDS = {
+    "rs/control_suite/cartpole_swingup",
+    "rs/control_suite/cartpole_swingup_sparse",
+    "rs/control_suite/cartpole_balance",
+    "rs/control_suite/cartpole_balance_sparse",
+}
 _OPTIONAL_RAPIER_IDS = {
     case[0]
     for case in _NATIVE_CASES
     if case[0].startswith("rs/physics/")
     or (
         case[0].startswith("rs/control_suite/")
-        and not case[0].startswith("rs/control_suite/cartpole_")
+        and case[0] not in _DEFAULT_CONTROL_SUITE_IDS
     )
 } - _OPTIONAL_RAPIER3D_IDS
 

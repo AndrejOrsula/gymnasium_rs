@@ -17,11 +17,11 @@
 //! (`M = sum m Jc^T Jc + I Jphi^T Jphi + armature`), adds actuator, damping, joint-limit and fluid
 //! forces, and solves for the accelerations by Cholesky factorization; fixed substeps advance
 //! the state by fourth-order Runge-Kutta, MuJoCo's `RK4` integrator. Geometry masses and
-//! inertias follow MuJoCo's volume-based rules for capsules and spheres.
+//! inertias follow MuJoCo's volume-based rules for capsules, spheres and body-aligned boxes.
 //!
 //! Joint limits are soft and unilateral: past `range` (less `margin`) a joint feels a critically
-//! damped spring with MuJoCo's default 0.02 s time constant, scaled by the joint's effective
-//! inertia. This approximates, and does not reproduce, MuJoCo's constraint solver. The fluid
+//! damped spring with the joint's `solreflimit` time constant (MuJoCo's default 0.02 s unless the
+//! model sets one), scaled by the joint's effective inertia. This approximates, and does not reproduce, MuJoCo's constraint solver. The fluid
 //! forces are MuJoCo's inertia-box model (Stokes viscosity plus quadratic drag of each body's
 //! equivalent inertia box). *Frozen* coordinates (a task target's position) are part of `qpos`
 //! but never move. There is no MuJoCo trajectory-parity claim.
@@ -73,6 +73,8 @@ pub(crate) struct Joint {
     pub(crate) gear: f64,
     /// A frozen coordinate is part of the state but never moves.
     pub(crate) frozen: bool,
+    /// Time constant of the soft limit (MuJoCo's `solreflimit[0]`).
+    pub(crate) limit_time_constant: f64,
 }
 
 impl Joint {
@@ -94,6 +96,7 @@ impl Joint {
             armature: 0.0,
             gear: 0.0,
             frozen: false,
+            limit_time_constant: LIMIT_TIME_CONSTANT,
         }
     }
 
@@ -126,6 +129,12 @@ impl Joint {
         self.frozen = true;
         self
     }
+
+    /// Soften the limit to time constant `seconds` (MuJoCo's `solreflimit="seconds 1"`).
+    pub(crate) const fn limit_time_constant(mut self, seconds: f64) -> Self {
+        self.limit_time_constant = seconds;
+        self
+    }
 }
 
 /// How a geometry is drawn.
@@ -141,7 +150,18 @@ pub(crate) enum Role {
     Decor,
 }
 
-/// A capsule between two body-frame points (a sphere when they coincide).
+/// A geometry's solid: what its mass and inertia are computed from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Solid {
+    /// A capsule of radius `radius` between `from` and `to` (a sphere when they coincide).
+    Capsule,
+    /// A box centered between `from` and `to`, aligned with the body frame, of half-sizes
+    /// `[x, y, normal]` (the two plane axes, then the plane normal).
+    Cuboid([f64; 3]),
+}
+
+/// A body geometry. It is drawn as a capsule between two body-frame points; [`Solid`] says
+/// which solid it weighs as.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Geom {
     pub(crate) from: [f64; 2],
@@ -150,6 +170,17 @@ pub(crate) struct Geom {
     /// Explicit mass, or `None` for the model density times the volume.
     pub(crate) mass: Option<f64>,
     pub(crate) role: Role,
+    pub(crate) solid: Solid,
+}
+
+/// One geometry's mass, moment about the plane normal through its center, and MuJoCo
+/// equivalent inertia box `[along, across, normal]` with the body-frame unit `axis` of `along`.
+#[derive(Clone, Copy, Debug)]
+struct GeomInertia {
+    mass: f64,
+    moment: f64,
+    box_dims: [f64; 3],
+    axis: [f64; 2],
 }
 
 impl Geom {
@@ -160,6 +191,25 @@ impl Geom {
             radius,
             mass: None,
             role: Role::Body,
+            solid: Solid::Capsule,
+        }
+    }
+
+    /// A body-aligned box centered at `center` with half-sizes `[x, y, normal]`, drawn as a bar
+    /// along its longer plane axis.
+    pub(crate) const fn cuboid(center: [f64; 2], half: [f64; 3]) -> Self {
+        let (along, radius) = if half[0] >= half[1] {
+            ([half[0] - half[1], 0.0], half[1])
+        } else {
+            ([0.0, half[1] - half[0]], half[0])
+        };
+        Self {
+            from: [center[0] - along[0], center[1] - along[1]],
+            to: [center[0] + along[0], center[1] + along[1]],
+            radius,
+            mass: None,
+            role: Role::Body,
+            solid: Solid::Cuboid(half),
         }
     }
 
@@ -188,8 +238,56 @@ impl Geom {
         ]
     }
 
-    /// Mass and principal moments `(axial, perpendicular)` about the center, MuJoCo's capsule
-    /// rule: a cylinder of the segment's length plus two hemispherical caps.
+    /// Mass, planar moment and equivalent inertia box (see [`GeomInertia`]).
+    fn inertia(&self, density: f64) -> GeomInertia {
+        let empty = GeomInertia {
+            mass: 0.0,
+            moment: 0.0,
+            box_dims: [0.0; 3],
+            axis: [1.0, 0.0],
+        };
+        match self.solid {
+            Solid::Cuboid([x, y, normal]) => {
+                let mass = self.mass.unwrap_or(density * 8.0 * x * y * normal);
+                if mass <= 0.0 {
+                    return empty;
+                }
+                GeomInertia {
+                    mass,
+                    moment: mass * (x * x + y * y) / 3.0,
+                    box_dims: [2.0 * x, 2.0 * y, 2.0 * normal],
+                    axis: [1.0, 0.0],
+                }
+            }
+            Solid::Capsule => {
+                let (mass, axial, perpendicular) = self.inertial(density);
+                if mass <= 0.0 {
+                    return empty;
+                }
+                // MuJoCo's box of a body with moments (Ia, Ip, Ip): each side
+                // sqrt(6 (I_j + I_k - I_i) / m).
+                let side = |value: f64| libm::sqrt((6.0 * value / mass).max(1.0e-15));
+                let length = self.length();
+                let axis = if length > 0.0 {
+                    [
+                        (self.to[0] - self.from[0]) / length,
+                        (self.to[1] - self.from[1]) / length,
+                    ]
+                } else {
+                    [1.0, 0.0]
+                };
+                GeomInertia {
+                    mass,
+                    moment: perpendicular,
+                    box_dims: [side(2.0 * perpendicular - axial), side(axial), side(axial)],
+                    axis,
+                }
+            }
+        }
+    }
+
+    /// Capsule mass and principal moments `(axial, perpendicular)` about the center, MuJoCo's
+    /// capsule rule: a cylinder of the segment's length plus two hemispherical caps.
     fn inertial(&self, density: f64) -> (f64, f64, f64) {
         use std::f64::consts::PI;
 
@@ -275,6 +373,9 @@ pub struct Chain {
     inertials: Vec<Inertial>,
     /// Index of each body's first joint.
     first_joint: Vec<usize>,
+    /// The coordinates that move each body (its own and its ancestors' joints), ascending: the
+    /// only nonzero columns of its Jacobians.
+    dependencies: Vec<Vec<usize>>,
 }
 
 /// Soft joint-limit time constant, MuJoCo's default `solref`.
@@ -306,6 +407,14 @@ impl Chain {
             .iter()
             .map(|body| Self::lump(body, density))
             .collect();
+        let mut dependencies: Vec<Vec<usize>> = Vec::with_capacity(bodies.len());
+        for (index, body) in bodies.iter().enumerate() {
+            let mut own = body
+                .parent
+                .map_or_else(Vec::new, |parent| dependencies[parent].clone());
+            own.extend(first_joint[index]..first_joint[index] + body.joints.len());
+            dependencies.push(own);
+        }
         Self {
             plane,
             bodies,
@@ -315,6 +424,7 @@ impl Chain {
             tracked: Vec::new(),
             inertials,
             first_joint,
+            dependencies,
         }
     }
 
@@ -330,44 +440,32 @@ impl Chain {
         let parts: Vec<_> = body
             .geoms
             .iter()
-            .map(|geom| (geom, geom.inertial(density)))
+            .map(|geom| (geom, geom.inertia(density)))
             .collect();
-        for (geom, (m, _, _)) in &parts {
+        for (geom, part) in &parts {
             let c = geom.center();
-            mass += m;
-            com[0] += m * c[0];
-            com[1] += m * c[1];
+            mass += part.mass;
+            com[0] += part.mass * c[0];
+            com[1] += part.mass * c[1];
         }
         if mass > 0.0 {
             com = [com[0] / mass, com[1] / mass];
         }
         let mut inertia = 0.0;
-        for (geom, (m, _, perpendicular)) in &parts {
+        for (geom, part) in &parts {
             let c = geom.center();
             let (dx, dy) = (c[0] - com[0], c[1] - com[1]);
-            // A sphere's perpendicular moment is its only moment; a capsule turns end over end.
-            inertia += perpendicular + m * (dx * dx + dy * dy);
+            inertia += part.moment + part.mass * (dx * dx + dy * dy);
         }
-        let (mut box_dims, mut axis) = ([0.0; 3], [1.0, 0.0]);
-        if let Some((geom, (m, axial, perpendicular))) = parts
+        // The fluid sees the heaviest geometry's box (every fluid model here has one massive
+        // geometry per body, where this is MuJoCo's body box exactly).
+        let (box_dims, axis) = parts
             .iter()
-            .filter(|(_, (m, _, _))| *m > 0.0)
-            .max_by(|a, b| a.1.0.total_cmp(&b.1.0))
-        {
-            let side = |value: f64| libm::sqrt((6.0 * value / m).max(1.0e-15));
-            box_dims = [
-                side(2.0 * perpendicular - axial),
-                side(*axial),
-                side(*axial),
-            ];
-            let length = geom.length();
-            if length > 0.0 {
-                axis = [
-                    (geom.to[0] - geom.from[0]) / length,
-                    (geom.to[1] - geom.from[1]) / length,
-                ];
-            }
-        }
+            .filter(|(_, part)| part.mass > 0.0)
+            .max_by(|a, b| a.1.mass.total_cmp(&b.1.mass))
+            .map_or(([0.0; 3], [1.0, 0.0]), |(_, part)| {
+                (part.box_dims, part.axis)
+            });
         Inertial {
             mass,
             com,
@@ -400,7 +498,8 @@ impl Chain {
         self.frames(qpos)[body].apply(local)
     }
 
-    fn kinematics(&self, q: &[f64], qd: &[f64]) -> Vec<Frame> {
+    /// World frames of every body at `q` moving at rates `qd`.
+    pub(crate) fn kinematics(&self, q: &[f64], qd: &[f64]) -> Vec<Frame> {
         let n = q.len();
         let sign = self.plane.hinge_sign();
         let mut frames: Vec<Frame> = Vec::with_capacity(self.bodies.len());
@@ -448,26 +547,46 @@ impl Chain {
             Plane::Xz => [0.0, -self.gravity],
             Plane::Xy => [0.0, 0.0],
         };
-        for (frame, inertial) in frames.iter().zip(&self.inertials) {
+        // The center-of-mass Jacobian columns of one body, for its moving coordinates only.
+        let mut columns: Vec<[f64; 2]> = Vec::with_capacity(n);
+        for ((frame, inertial), moving) in
+            frames.iter().zip(&self.inertials).zip(&self.dependencies)
+        {
             if inertial.mass <= 0.0 {
                 continue;
             }
-            let point = frame.point(inertial.com);
-            for i in 0..n {
-                for j in 0..n {
-                    mass[i * n + j] += inertial.mass * dot(point.jacobian[i], point.jacobian[j])
+            // The center of mass relative to the frame origin, and its motion.
+            let r = rotate(frame.angle, inertial.com);
+            let pr = perp(r);
+            let omega = frame.omega;
+            let velocity = [
+                frame.velocity[0] + omega * pr[0],
+                frame.velocity[1] + omega * pr[1],
+            ];
+            let bias = [
+                frame.bias[0] - omega * omega * r[0],
+                frame.bias[1] - omega * omega * r[1],
+            ];
+            columns.clear();
+            columns.extend(moving.iter().map(|&k| {
+                let (jo, rate) = (frame.jo[k], frame.jphi[k]);
+                [jo[0] + rate * pr[0], jo[1] + rate * pr[1]]
+            }));
+            let load = [
+                inertial.mass * (gravity[0] - bias[0]),
+                inertial.mass * (gravity[1] - bias[1]),
+            ];
+            for (a, &i) in moving.iter().enumerate() {
+                for (b, &j) in moving.iter().enumerate() {
+                    mass[i * n + j] += inertial.mass * dot(columns[a], columns[b])
                         + inertial.inertia * frame.jphi[i] * frame.jphi[j];
                 }
-                let load = [
-                    inertial.mass * (gravity[0] - point.bias[0]),
-                    inertial.mass * (gravity[1] - point.bias[1]),
-                ];
-                rhs[i] += dot(point.jacobian[i], load);
+                rhs[i] += dot(columns[a], load);
             }
             if let Some(fluid) = self.fluid {
-                let (force, torque) = fluid_force(fluid, inertial, frame, point.velocity);
-                for ((rhs, column), rate) in rhs.iter_mut().zip(&point.jacobian).zip(&frame.jphi) {
-                    *rhs += dot(*column, force) + rate * torque;
+                let (force, torque) = fluid_force(fluid, inertial, frame, velocity);
+                for (a, &i) in moving.iter().enumerate() {
+                    rhs[i] += dot(columns[a], force) + frame.jphi[i] * torque;
                 }
             }
         }
@@ -505,10 +624,8 @@ impl Chain {
             let mut unit = vec![0.0; n];
             unit[k] = 1.0;
             let effective = 1.0 / solve(&factor, n, &unit)[k];
-            let (stiffness, damping) = (
-                1.0 / (LIMIT_TIME_CONSTANT * LIMIT_TIME_CONSTANT),
-                2.0 / LIMIT_TIME_CONSTANT,
-            );
+            let tau = joint.limit_time_constant;
+            let (stiffness, damping) = (1.0 / (tau * tau), 2.0 / tau);
             limits[k] = if upper > 0.0 {
                 (effective * (-stiffness * upper - damping * qd[k])).min(0.0)
             } else {
@@ -586,13 +703,6 @@ pub(crate) struct Frame {
     jphi: Vec<f64>,
 }
 
-/// A point on a body: world position, velocity, bias acceleration and Jacobian.
-struct PointMotion {
-    velocity: [f64; 2],
-    bias: [f64; 2],
-    jacobian: Vec<[f64; 2]>,
-}
-
 impl Frame {
     fn world(n: usize) -> Self {
         Self {
@@ -611,6 +721,25 @@ impl Frame {
         [self.origin[0] + d[0], self.origin[1] + d[1]]
     }
 
+    /// Counter-clockwise plane angular velocity.
+    pub(crate) fn omega(&self) -> f64 {
+        self.omega
+    }
+
+    /// World velocity of body-frame point `local`.
+    pub(crate) fn velocity_at(&self, local: [f64; 2]) -> [f64; 2] {
+        let arm = perp(rotate(self.angle, local));
+        [
+            self.velocity[0] + self.omega * arm[0],
+            self.velocity[1] + self.omega * arm[1],
+        ]
+    }
+
+    /// World vector `v` in body-frame components.
+    pub(crate) fn to_local(&self, v: [f64; 2]) -> [f64; 2] {
+        rotate(-self.angle, v)
+    }
+
     /// Move the origin by body-frame offset `local`.
     fn translate(&mut self, local: [f64; 2]) {
         self.translate_world(rotate(self.angle, local));
@@ -627,16 +756,6 @@ impl Frame {
         for (column, rate) in self.jo.iter_mut().zip(&self.jphi) {
             column[0] += rate * p[0];
             column[1] += rate * p[1];
-        }
-    }
-
-    fn point(&self, local: [f64; 2]) -> PointMotion {
-        let mut moved = self.clone();
-        moved.translate(local);
-        PointMotion {
-            velocity: moved.velocity,
-            bias: moved.bias,
-            jacobian: moved.jo,
         }
     }
 }
@@ -975,10 +1094,10 @@ mod tests {
             let mut kinetic = 0.0;
             let mut momentum = 0.0;
             for (frame, inertial) in frames.iter().zip(&model.inertials) {
-                let p = frame.point(inertial.com);
-                kinetic += 0.5 * inertial.mass * dot(p.velocity, p.velocity)
+                let v = frame.velocity_at(inertial.com);
+                kinetic += 0.5 * inertial.mass * dot(v, v)
                     + 0.5 * inertial.inertia * frame.omega * frame.omega;
-                momentum += inertial.mass * p.velocity[0];
+                momentum += inertial.mass * v[0];
             }
             let height = model.center_of_mass_planar(&sim.qpos)[1];
             let total_mass: f64 = model.inertials.iter().map(|i| i.mass).sum();
@@ -1006,6 +1125,41 @@ mod tests {
         let (mass, _, _) = Geom::capsule([0.0, 0.0], [0.0, 0.6], 0.045).inertial(1000.0);
         let expected = 1000.0 * std::f64::consts::PI * 0.045 * 0.045 * (0.6 + 0.06);
         assert!((mass - expected).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn cuboid_inertia_and_box_match_the_solid() {
+        let plate = Geom::cuboid([0.0, 0.5], [0.001, 0.05, 0.01]).mass(0.01);
+        let part = plate.inertia(1000.0);
+        assert!(
+            (part.moment - 0.01 * (0.001_f64.powi(2) + 0.05_f64.powi(2)) / 3.0).abs() < 1.0e-15
+        );
+        assert_eq!(part.box_dims, [0.002, 0.1, 0.02]);
+        // Drawn along its longer plane axis, centered where it was placed.
+        assert!(plate.from[0] == 0.0 && plate.to[0] == 0.0);
+        assert!((plate.center()[1] - 0.5).abs() < 1.0e-15);
+        // A capsule's box recovers a solid whose principal moments are the capsule's.
+        let rod = Geom::capsule([0.0, 0.0], [1.0, 0.0], 0.1).mass(2.0);
+        let (_, axial, perpendicular) = rod.inertial(1000.0);
+        let [a, b, c] = rod.inertia(1000.0).box_dims;
+        assert!((2.0 * (b * b + c * c) / 12.0 - axial).abs() < 1.0e-12);
+        assert!((2.0 * (a * a + c * c) / 12.0 - perpendicular).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn body_point_velocities_follow_the_rates() {
+        // A unit rod turning at 2 rad/s about the origin of a horizontal plane.
+        let model = pendulum(Plane::Xy);
+        let frames = model.kinematics(&[0.0], &[2.0]);
+        let v = frames[0].velocity_at([1.0, 0.0]);
+        assert!(
+            v[0].abs() < 1.0e-12 && (v[1] - 2.0).abs() < 1.0e-12,
+            "{v:?}"
+        );
+        assert!((frames[0].omega() - 2.0).abs() < 1.0e-12);
+        let quarter = model.kinematics(&[std::f64::consts::FRAC_PI_2], &[0.0]);
+        let local = quarter[0].to_local([0.0, 1.0]);
+        assert!((local[0] - 1.0).abs() < 1.0e-12 && local[1].abs() < 1.0e-12);
     }
 
     #[test]

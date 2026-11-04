@@ -5,8 +5,11 @@
 //! action and observation layout, reward terms, health and termination rules, reset noise and
 //! decision interval. The dynamics are this crate's Rapier impulse-joint simulation of the same
 //! morphology (see `super::planar`), so returns are comparable in kind but not in value: there
-//! is no MuJoCo trajectory-parity claim. Observations exclude `rootx`, as in Gymnasium, and the
-//! IDs carry no version suffix.
+//! is no MuJoCo trajectory-parity claim. Observations exclude `rootx`, as in Gymnasium. Step info
+//! carries `v4`'s keys (HalfCheetah's include `reward_run` and `reward_ctrl`) and, for Hopper and
+//! Walker2d, `v5`'s reward terms (`reward_forward`, `reward_ctrl`, `reward_survive`) as well. The
+//! control cost prices the action as given, as Gymnasium prices `data.ctrl`, while the actuators
+//! see it clipped. The IDs carry no version suffix.
 
 use gymnasium_core::Info;
 use rand::rngs::StdRng;

@@ -53,15 +53,21 @@ const EXPECTED_RAPIER3D_CATALOG_IDS: [&str; 3] = [
 ];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_CATALOG_IDS: [&str; 21] = [
+const EXPECTED_RAPIER_CATALOG_IDS: [&str; 27] = [
     "rs/control_suite/acrobot_swingup",
     "rs/control_suite/acrobot_swingup_sparse",
+    "rs/control_suite/cartpole_three_poles",
+    "rs/control_suite/cartpole_two_poles",
     "rs/control_suite/cheetah_run",
     "rs/control_suite/finger_spin",
+    "rs/control_suite/hopper_hop",
+    "rs/control_suite/hopper_stand",
     "rs/control_suite/pendulum_swingup",
     "rs/control_suite/point_mass_easy",
     "rs/control_suite/reacher_easy",
     "rs/control_suite/reacher_hard",
+    "rs/control_suite/swimmer_swimmer15",
+    "rs/control_suite/swimmer_swimmer6",
     "rs/control_suite/walker_run",
     "rs/control_suite/walker_stand",
     "rs/control_suite/walker_walk",
@@ -77,8 +83,9 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 21] = [
     "rs/physics/walker2d",
 ];
 
-// Catalog rows with a lane-batch implementation. Rapier owns a solver world per
-// environment and supports scalar/vector construction only.
+// Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
+// analytic chain solver) own a simulation per environment and support scalar/vector
+// construction only.
 const EXPECTED_BATCH_IDS: [&str; 21] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
@@ -1708,7 +1715,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 21] = [
 ];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 21] = [
+const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
     (
         "rs/physics/inverted_pendulum",
         &[
@@ -1764,6 +1771,47 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 21] = [
     (
         "rs/control_suite/point_mass_easy",
         &[("target_size", "f64", "dynamic")],
+    ),
+    (
+        "rs/control_suite/swimmer_swimmer6",
+        &[
+            ("target_size", "f64", "static"),
+            ("margin_radii", "f64", "dynamic"),
+            ("close_target_probability", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/swimmer_swimmer15",
+        &[
+            ("target_size", "f64", "static"),
+            ("margin_radii", "f64", "dynamic"),
+            ("close_target_probability", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/cartpole_two_poles",
+        &[
+            ("centered_margin", "f64", "dynamic"),
+            ("velocity_margin", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/cartpole_three_poles",
+        &[
+            ("centered_margin", "f64", "dynamic"),
+            ("velocity_margin", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/control_suite/hopper_stand",
+        &[("stand_height", "f64", "dynamic")],
+    ),
+    (
+        "rs/control_suite/hopper_hop",
+        &[
+            ("hop_speed", "f64", "dynamic"),
+            ("stand_height", "f64", "dynamic"),
+        ],
     ),
     (
         "rs/physics/half_cheetah",

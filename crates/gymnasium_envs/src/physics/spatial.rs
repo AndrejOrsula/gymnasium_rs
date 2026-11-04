@@ -950,9 +950,6 @@ impl super::locomotion::Mechanism for SpatialModel {
     }
 }
 
-/// Ant (Gymnasium `ant.xml`): a spherical torso and four two-hinge legs; eight actuators with
-/// gear 150 in Gymnasium's actuator order (`hip_4, ankle_4, hip_1, ankle_1, ...`). Geoms use
-/// [`ANT_DENSITY`] in place of MuJoCo's density and armature.
 /// Ant's link density. MuJoCo's `ant.xml` uses density 5 with joint armature 1, a joint-space
 /// rotor inertia that dominates each leg's response to its gear-150 motor; impulse-jointed rigid
 /// bodies cannot carry joint-space inertia, and at density 5 the bare links fly off under
@@ -960,6 +957,9 @@ impl super::locomotion::Mechanism for SpatialModel {
 /// that armature, so the legs respond comparably.
 const ANT_DENSITY: f64 = 100.0;
 
+/// Ant (Gymnasium `ant.xml`): a spherical torso and four two-hinge legs; eight actuators with
+/// gear 150 in Gymnasium's actuator order (`hip_4, ankle_4, hip_1, ankle_1, ...`). Geoms use
+/// [`ANT_DENSITY`] in place of MuJoCo's density and armature.
 pub(crate) fn ant() -> SpatialModel {
     let torso_z = 0.75;
     let passive = (0.0, 1.0, 1.0);
@@ -1030,8 +1030,15 @@ pub(crate) fn ant() -> SpatialModel {
 pub(crate) fn humanoid() -> SpatialModel {
     let s6 = 6.0_f64.sqrt();
     let s2 = 2.0_f64.sqrt();
-    let hinge = |name, axis, range, stiffness, armature| {
-        Hinge::new(name, axis, range, (stiffness, 5.0, armature))
+    // `humanoid.xml` damps the abdomen and hips at 5; the knees, shoulders and elbows take the
+    // default damping of 1.
+    let hinge = |name: &'static str, axis, range, stiffness, armature| {
+        let damping = if name.starts_with("abdomen") || name.contains("_hip_") {
+            5.0
+        } else {
+            1.0
+        };
+        Hinge::new(name, axis, range, (stiffness, damping, armature))
     };
     let bodies = vec![
         Body {
@@ -1241,6 +1248,241 @@ pub(crate) fn humanoid() -> SpatialModel {
         bodies,
         actuators,
         root_origin: [0.0, 0.0, 1.4],
+        density: 1000.0,
+        friction: 1.0,
+        armature: true,
+    }
+}
+
+/// HumanoidStandup's model (Gymnasium `humanoidstandup.xml`): the Humanoid's bodies, joints
+/// and actuators laid out lying on the floor, the torso 0.105 m up with the head toward `-x`, the
+/// legs along `+x` and the arms in their standing-model offsets (so the hands start slightly
+/// below the floor, as in the file); the left hip's pitch reaches `-120` degrees.
+pub(crate) fn humanoid_standup() -> SpatialModel {
+    let s6 = 6.0_f64.sqrt();
+    let s2 = 2.0_f64.sqrt();
+    // `humanoid.xml` damps the abdomen and hips at 5; the knees, shoulders and elbows take the
+    // default damping of 1.
+    let hinge = |name: &'static str, axis, range, stiffness, armature| {
+        let damping = if name.starts_with("abdomen") || name.contains("_hip_") {
+            5.0
+        } else {
+            1.0
+        };
+        Hinge::new(name, axis, range, (stiffness, damping, armature))
+    };
+    let bodies = vec![
+        Body {
+            name: "torso",
+            parent: None,
+            anchor: [0.0, 0.0, 0.105],
+            hinges: Vec::new(),
+            geoms: vec![
+                Geom::capsule([0.0, -0.07, 0.105], [0.0, 0.07, 0.105], 0.07),
+                Geom::sphere([-0.15, 0.0, 0.105], 0.09),
+                Geom::capsule([0.11, -0.06, 0.105], [0.11, 0.06, 0.105], 0.06),
+            ],
+        },
+        Body {
+            name: "lwaist",
+            parent: Some(0),
+            anchor: [0.21, 0.0, 0.17],
+            hinges: vec![
+                hinge("abdomen_z", [0.0, 0.0, 1.0], (-45.0, 45.0), 20.0, 0.02),
+                hinge("abdomen_y", [0.0, 1.0, 0.0], (-75.0, 30.0), 10.0, 0.02),
+            ],
+            geoms: vec![Geom::capsule(
+                [0.21, -0.06, 0.105],
+                [0.21, 0.06, 0.105],
+                0.06,
+            )],
+        },
+        Body {
+            name: "pelvis",
+            parent: Some(1),
+            anchor: [0.375, 0.0, 0.205],
+            hinges: vec![hinge(
+                "abdomen_x",
+                [1.0, 0.0, 0.0],
+                (-35.0, 35.0),
+                10.0,
+                0.02,
+            )],
+            geoms: vec![Geom::capsule(
+                [0.355, -0.07, 0.105],
+                [0.355, 0.07, 0.105],
+                0.09,
+            )],
+        },
+        Body {
+            name: "right_thigh",
+            parent: Some(2),
+            anchor: [0.375, -0.1, 0.105],
+            hinges: vec![
+                hinge("right_hip_x", [1.0, 0.0, 0.0], (-25.0, 5.0), 10.0, 0.01),
+                hinge("right_hip_z", [0.0, 0.0, 1.0], (-60.0, 35.0), 10.0, 0.01),
+                hinge("right_hip_y", [0.0, 1.0, 0.0], (-110.0, 20.0), 20.0, 0.008),
+            ],
+            geoms: vec![Geom::capsule(
+                [0.375, -0.1, 0.105],
+                [0.715, -0.09, 0.105],
+                0.06,
+            )],
+        },
+        Body {
+            name: "right_shin",
+            parent: Some(3),
+            anchor: [0.778, -0.09, 0.125],
+            hinges: vec![hinge(
+                "right_knee",
+                [0.0, -1.0, 0.0],
+                (-160.0, -2.0),
+                0.0,
+                0.006,
+            )],
+            geoms: vec![
+                Geom::capsule([0.778, -0.09, 0.105], [1.078, -0.09, 0.105], 0.049),
+                Geom::sphere([1.128, -0.09, 0.105], 0.075),
+            ],
+        },
+        Body {
+            name: "left_thigh",
+            parent: Some(2),
+            anchor: [0.375, 0.1, 0.105],
+            hinges: vec![
+                hinge("left_hip_x", [-1.0, 0.0, 0.0], (-25.0, 5.0), 10.0, 0.01),
+                hinge("left_hip_z", [0.0, 0.0, -1.0], (-60.0, 35.0), 10.0, 0.01),
+                hinge("left_hip_y", [0.0, 1.0, 0.0], (-120.0, 20.0), 20.0, 0.01),
+            ],
+            geoms: vec![Geom::capsule(
+                [0.375, 0.1, 0.105],
+                [0.715, 0.09, 0.105],
+                0.06,
+            )],
+        },
+        Body {
+            name: "left_shin",
+            parent: Some(5),
+            anchor: [0.778, 0.09, 0.125],
+            hinges: vec![hinge(
+                "left_knee",
+                [0.0, -1.0, 0.0],
+                (-160.0, -2.0),
+                1.0,
+                0.006,
+            )],
+            geoms: vec![
+                Geom::capsule([0.778, 0.09, 0.105], [1.078, 0.09, 0.105], 0.049),
+                Geom::sphere([1.128, 0.09, 0.105], 0.075),
+            ],
+        },
+        Body {
+            name: "right_upper_arm",
+            parent: Some(0),
+            anchor: [0.0, -0.17, 0.165],
+            hinges: vec![
+                hinge(
+                    "right_shoulder1",
+                    [2.0 / s6, 1.0 / s6, 1.0 / s6],
+                    (-85.0, 60.0),
+                    1.0,
+                    0.0068,
+                ),
+                hinge(
+                    "right_shoulder2",
+                    [0.0, -1.0 / s2, 1.0 / s2],
+                    (-85.0, 60.0),
+                    1.0,
+                    0.0051,
+                ),
+            ],
+            geoms: vec![Geom::capsule(
+                [0.0, -0.17, 0.165],
+                [0.16, -0.33, 0.005],
+                0.04,
+            )],
+        },
+        Body {
+            name: "right_lower_arm",
+            parent: Some(7),
+            anchor: [0.18, -0.35, -0.015],
+            hinges: vec![hinge(
+                "right_elbow",
+                [0.0, -1.0, 1.0],
+                (-90.0, 50.0),
+                0.0,
+                0.0028,
+            )],
+            geoms: vec![
+                Geom::capsule([0.19, -0.34, -0.005], [0.35, -0.18, 0.155], 0.031),
+                Geom::sphere([0.36, -0.17, 0.165], 0.04),
+            ],
+        },
+        Body {
+            name: "left_upper_arm",
+            parent: Some(0),
+            anchor: [0.0, 0.17, 0.165],
+            hinges: vec![
+                hinge(
+                    "left_shoulder1",
+                    [2.0 / s6, -1.0 / s6, 1.0 / s6],
+                    (-60.0, 85.0),
+                    1.0,
+                    0.0068,
+                ),
+                hinge(
+                    "left_shoulder2",
+                    [0.0, 1.0 / s2, 1.0 / s2],
+                    (-60.0, 85.0),
+                    1.0,
+                    0.0051,
+                ),
+            ],
+            geoms: vec![Geom::capsule([0.0, 0.17, 0.165], [0.16, 0.33, 0.005], 0.04)],
+        },
+        Body {
+            name: "left_lower_arm",
+            parent: Some(9),
+            anchor: [0.18, 0.35, -0.015],
+            hinges: vec![hinge(
+                "left_elbow",
+                [0.0, -1.0, -1.0],
+                (-90.0, 50.0),
+                0.0,
+                0.0028,
+            )],
+            geoms: vec![
+                Geom::capsule([0.19, 0.34, -0.005], [0.35, 0.18, 0.155], 0.031),
+                Geom::sphere([0.36, 0.17, 0.165], 0.04),
+            ],
+        },
+    ];
+    // Gymnasium's actuator order with gears: abdomen_y, abdomen_z, abdomen_x, right hip x/z/y,
+    // right knee, left hip x/z/y, left knee, right shoulder1/2, right elbow, left shoulder1/2,
+    // left elbow.
+    let actuators = vec![
+        (1, 1, 100.0),
+        (1, 0, 100.0),
+        (2, 0, 100.0),
+        (3, 0, 100.0),
+        (3, 1, 100.0),
+        (3, 2, 300.0),
+        (4, 0, 200.0),
+        (5, 0, 100.0),
+        (5, 1, 100.0),
+        (5, 2, 300.0),
+        (6, 0, 200.0),
+        (7, 0, 25.0),
+        (7, 1, 25.0),
+        (8, 0, 25.0),
+        (9, 0, 25.0),
+        (9, 1, 25.0),
+        (10, 0, 25.0),
+    ];
+    SpatialModel {
+        bodies,
+        actuators,
+        root_origin: [0.0, 0.0, 0.105],
         density: 1000.0,
         friction: 1.0,
         armature: true,

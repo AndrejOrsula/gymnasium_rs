@@ -316,3 +316,55 @@ fn every_declared_parameter_endpoint_rolls_out_with_finite_in_space_observations
         }
     }
 }
+
+#[test]
+fn every_corner_of_the_inertia_damping_and_motor_ranges_integrates() {
+    // Single endpoints are safe; combinations of extremes (a light short arm on a strong,
+    // low-resistance motor) make the back-EMF damping stiff, so the substep count must adapt.
+    let corner_fields = [
+        "arm_mass",
+        "arm_length",
+        "pendulum_mass",
+        "pendulum_length",
+        "arm_damping",
+        "pendulum_damping",
+        "motor_resistance",
+        "motor_constant",
+    ];
+    let schema = FurutaPendulumParams::schema();
+    let defaults = FurutaPendulumParams::default().to_values();
+    for corner in 0..(1u32 << corner_fields.len()) {
+        let mut values = defaults.clone();
+        for (bit, name) in corner_fields.iter().enumerate() {
+            let (index, field) = schema
+                .fields()
+                .iter()
+                .enumerate()
+                .find(|(_, field)| field.name == *name)
+                .unwrap_or_else(|| panic!("{name} is a parameter"));
+            values[index] = if corner & (1 << bit) == 0 {
+                field.domain.0
+            } else {
+                field.domain.1
+            };
+        }
+        let params = FurutaPendulumParams::from_values_checked(&values).expect("corner params");
+        let mut env = FurutaPendulumEnv::new(
+            FurutaPendulumConfig::default()
+                .with_params(params)
+                .with_seed(1),
+        )
+        .expect("corner environment");
+        env.reset().expect("corner reset");
+        for step_index in 0..40 {
+            let voltage = if step_index % 7 < 3 { 1.0 } else { -1.0 };
+            let result = env
+                .step(FurutaPendulumEnv::action(voltage).expect("action"))
+                .unwrap_or_else(|error| panic!("corner {corner:#010b}: {error}"));
+            assert!(env.observation_space().contains(&result.observation));
+            if result.terminated {
+                env.reset().expect("corner re-reset");
+            }
+        }
+    }
+}

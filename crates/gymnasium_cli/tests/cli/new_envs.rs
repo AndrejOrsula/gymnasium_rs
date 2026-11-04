@@ -86,6 +86,19 @@ fn analytic_chain_and_more_control_suite_rows_are_listed_discoverable_and_runnab
 }
 
 #[test]
+#[cfg(feature = "rapier")]
+fn control_suite_swimmer_multi_pole_and_hopper_rows_are_listed_discoverable_and_runnable() {
+    smoke_new_envs(&[
+        "rs/control_suite/swimmer_swimmer6",
+        "rs/control_suite/swimmer_swimmer15",
+        "rs/control_suite/cartpole_two_poles",
+        "rs/control_suite/cartpole_three_poles",
+        "rs/control_suite/hopper_stand",
+        "rs/control_suite/hopper_hop",
+    ]);
+}
+
+#[test]
 #[cfg(feature = "rapier3d")]
 fn spatial_locomotion_rows_are_listed_discoverable_and_runnable() {
     smoke_new_envs(&[

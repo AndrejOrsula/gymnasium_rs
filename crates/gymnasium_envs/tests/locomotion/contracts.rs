@@ -318,6 +318,66 @@ row_contracts!(
         p.target_size = 0.02;
     }
 );
+row_contracts!(
+    swimmer6,
+    Swimmer6Env,
+    Swimmer6Config,
+    Swimmer6Params,
+    5,
+    |p| {
+        p.margin_radii = 4.0;
+    }
+);
+row_contracts!(
+    swimmer15,
+    Swimmer15Env,
+    Swimmer15Config,
+    Swimmer15Params,
+    14,
+    |p| {
+        p.margin_radii = 4.0;
+    }
+);
+row_contracts!(
+    cartpole_two_poles,
+    CartpoleTwoPolesEnv,
+    CartpoleTwoPolesConfig,
+    CartpoleTwoPolesParams,
+    1,
+    |p| {
+        p.velocity_margin = 4.0;
+    }
+);
+row_contracts!(
+    cartpole_three_poles,
+    CartpoleThreePolesEnv,
+    CartpoleThreePolesConfig,
+    CartpoleThreePolesParams,
+    1,
+    |p| {
+        p.velocity_margin = 4.0;
+    }
+);
+row_contracts!(
+    hopper_stand,
+    HopperStandEnv,
+    HopperStandConfig,
+    HopperStandParams,
+    4,
+    |p| {
+        p.stand_height = 0.65;
+    }
+);
+row_contracts!(
+    hopper_hop,
+    HopperHopEnv,
+    HopperHopConfig,
+    HopperHopParams,
+    4,
+    |p| {
+        p.hop_speed = 1.5;
+    }
+);
 #[cfg(feature = "rapier3d")]
 row_contracts!(ant, AntEnv, AntConfig, AntParams, 8, |p| {
     p.ctrl_cost_weight = 0.25;

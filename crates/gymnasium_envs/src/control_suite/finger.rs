@@ -1,9 +1,10 @@
 //! DeepMind Control Suite `finger-spin` on a planar Rapier finger and spinner.
 //!
-//! A two-link finger hinged to the world must flick a free spinner (see
+//! A two-link finger hinged to the world must flick a free spinner in a gravity-free plane (see
 //! `crate::physics::models::finger`). Reset draws both finger hinges within their ranges and the
-//! spinner angle in `[-pi, pi)`, redrawing until no finger capsule overlaps the spinner, as the
-//! suite does. The observation is the suite's: `position` (the two finger angles, then the
+//! spinner angle in `[-pi, pi)`, redrawing until no colliding finger capsule overlaps the spinner,
+//! as the suite does (where the suite raises after 1,000 failed draws, this layer keeps the last
+//! one). The observation is the suite's: `position` (the two finger angles, then the
 //! spinner tip relative to its hinge, 4), `velocity` (the two finger rates and the spinner rate,
 //! 3) and `touch` (`log1p` of the normal contact force on the fingertip's two faces, 2). The
 //! reward is `1` while the spinner turns at `spin_velocity` or faster in the negative sense,
@@ -87,23 +88,27 @@ fn segment_distance(p1: [f64; 2], q1: [f64; 2], p2: [f64; 2], q2: [f64; 2]) -> f
         .min(point_segment(q2, p1, q1))
 }
 
-/// Whether any finger capsule overlaps a spinner capsule at `qpos`.
+/// Whether any colliding finger capsule overlaps a spinner capsule at `qpos`.
 fn finger_overlaps_spinner(model: &Model, qpos: &[f64]) -> bool {
     let poses = forward_kinematics(model, qpos, &[0.0; 3]);
     let spinner = &model.links[SPINNER];
     [PROXIMAL, DISTAL].iter().any(|&finger| {
-        model.links[finger].capsules.iter().any(|a| {
-            spinner.capsules.iter().any(|b| {
-                let pa = poses[finger].0;
-                let pb = poses[SPINNER].0;
-                segment_distance(
-                    pa.apply(a.from),
-                    pa.apply(a.to),
-                    pb.apply(b.from),
-                    pb.apply(b.to),
-                ) < a.radius + b.radius
+        model.links[finger]
+            .capsules
+            .iter()
+            .filter(|a| a.contact)
+            .any(|a| {
+                spinner.capsules.iter().any(|b| {
+                    let pa = poses[finger].0;
+                    let pb = poses[SPINNER].0;
+                    segment_distance(
+                        pa.apply(a.from),
+                        pa.apply(a.to),
+                        pb.apply(b.from),
+                        pb.apply(b.to),
+                    ) < a.radius + b.radius
+                })
             })
-        })
     })
 }
 
@@ -111,8 +116,9 @@ fn finger_overlaps_spinner(model: &Model, qpos: &[f64]) -> bool {
 /// of the finger the contact normal points from.
 fn touch(sim: &PlanarSim) -> [f64; 2] {
     let pose = sim.pose(DISTAL);
-    // The distal link points down its length at angle 0; its lateral axis is the rotated +x.
-    let lateral = [libm::cos(pose.angle), libm::sin(pose.angle)];
+    // At angle 0 the distal link points along +x; its top face (the suite's `touchtop` side)
+    // faces the rotated +z.
+    let lateral = [-libm::sin(pose.angle), libm::cos(pose.angle)];
     let mut faces = [0.0, 0.0];
     for (normal, force) in sim.contact_forces(DISTAL, SPINNER) {
         let side = usize::from(normal[0] * lateral[0] + normal[1] * lateral[1] < 0.0);
@@ -131,8 +137,8 @@ impl LocomotionTask for FingerSpin {
     const MAX_EPISODE_STEPS: u64 = 1000;
     const FRAME_SKIP: usize = 10;
     const SUBSTEP_DT: f64 = 0.002;
-    // Scaled estimate against Reacher (31,500 on the reference host) on a cloud host, 2026-11-03.
-    const LANE_STEP_NS: u64 = 30_000;
+    // Release-build cloud-host timing, 2026-11-04; not a reference-host record.
+    const LANE_STEP_NS: u64 = 73_000;
     const RENDER_SIZE: (usize, usize) = (320, 240);
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(0.0), Some(1.0));
     const VIEW: (f64, f64) = (0.05, 0.65);

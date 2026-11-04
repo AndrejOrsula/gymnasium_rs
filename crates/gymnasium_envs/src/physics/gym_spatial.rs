@@ -7,8 +7,10 @@
 //! Gymnasium's default (`qpos[2:]` then `qvel`, 27 values, contact forces excluded). Humanoid's
 //! observation is `qpos[2:]` then `qvel` (45 values): Gymnasium's MuJoCo-internal `cinert`,
 //! `cvel`, `qfrc_actuator` and `cfrc_ext` terms, and the reward's contact cost, have no Rapier
-//! counterpart and are omitted. HumanoidStandup is the Humanoid started lying on its back and
-//! rewarded for torso height; it omits Gymnasium's impact cost for the same reason. There is no
+//! counterpart and are omitted. HumanoidStandup is `humanoidstandup.xml`'s humanoid, lying on its
+//! back, rewarded for torso height; it omits Gymnasium's impact cost for the same reason. Step
+//! info carries the `v4` keys of each task (HumanoidStandup's are `v5`'s, a superset of `v4`'s,
+//! less `reward_impact`). There is no
 //! MuJoCo trajectory-parity claim, and the IDs carry no version suffix.
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info};
@@ -27,22 +29,15 @@ pub const HUMANOID_ID: &str = "rs/physics/humanoid";
 /// Registration ID of the humanoid stand-up task.
 pub const HUMANOID_STANDUP_ID: &str = "rs/physics/humanoid_standup";
 
-/// HumanoidStandup's lying start: the torso 0.105 m up, turned `-90` degrees about `y` so the
-/// body lies on its back with the head toward `-x`.
-const STANDUP_ROOT: [f64; 7] = [
-    0.0,
-    0.0,
-    0.105,
-    std::f64::consts::FRAC_1_SQRT_2,
-    0.0,
-    -std::f64::consts::FRAC_1_SQRT_2,
-    0.0,
-];
+/// HumanoidStandup's lying start, `humanoidstandup.xml`'s root: the torso 0.105 m up, unrotated
+/// (the file lays the body out on its back with the head toward `-x`).
+const STANDUP_ROOT: [f64; 7] = [0.0, 0.0, 0.105, 1.0, 0.0, 0.0, 0.0];
 
 const UNIT_QUATERNION_TOLERANCE: f64 = 1.0e-6;
 
 task_params! {
-    /// Ant reward, health and reset parameters (Gymnasium's `v4` keyword arguments).
+    /// Ant reward, health and reset parameters (Gymnasium's `v4` keyword arguments, plus `v5`'s
+    /// `forward_reward_weight`, whose default of 1 is `v4`'s fixed weight).
     AntParams {
         /// Weight of the forward-velocity reward.
         forward_reward_weight: f64 = (F64, 1.0, (0.0, 10.0), (0.5, 2.0), Dynamic, "weight of the forward-velocity reward"),
@@ -116,8 +111,8 @@ task_state! {
 }
 
 task_params! {
-    /// HumanoidStandup reward and reset parameters (Gymnasium's `v5` keyword arguments, less
-    /// the impact cost).
+    /// HumanoidStandup reward and reset parameters: Gymnasium's `v5` keyword arguments (less the
+    /// impact cost) at their defaults, which are `v4`'s fixed values.
     HumanoidStandupParams {
         /// Weight of the torso-height reward (`qpos[2]` over the physics timestep).
         uph_cost_weight: f64 = (F64, 1.0, (0.0, 10.0), (0.5, 2.0), Dynamic, "weight of the torso-height reward"),
@@ -150,7 +145,8 @@ pub type AntConfig = LocomotionConfig<Ant>;
 pub type HumanoidEnv = LocomotionEnv<Humanoid>;
 /// Construction options for [`HumanoidEnv`].
 pub type HumanoidConfig = LocomotionConfig<Humanoid>;
-/// Humanoid stand-up: the Humanoid lying on its back; seventeen hinges in `[-0.4, 0.4]`;
+/// Humanoid stand-up: `humanoidstandup.xml`'s humanoid lying on its back; seventeen hinges in
+/// `[-0.4, 0.4]`;
 /// observation as Humanoid's (45); reward `uph_cost_weight * z_torso / 0.003 -
 /// ctrl_cost_weight * |a|^2 + 1`; never terminates; 1000-step limit at 0.015 s per step.
 pub type HumanoidStandupEnv = LocomotionEnv<HumanoidStandup>;
@@ -230,21 +226,31 @@ struct Terms {
     healthy_reward: f64,
     terminate: bool,
     z_range: (f64, f64),
+    /// Whether the healthy height range excludes its ends (Humanoid's `min_z < z < max_z`) or
+    /// includes them (Ant's `min_z <= z <= max_z`).
+    strict: bool,
+    /// The `v4` info keys of the forward, control and survival terms.
+    keys: [&'static str; 3],
 }
 
 fn healthy_transition(
     terms: &Terms,
-    x: (f64, f64),
+    (before, after): ([f64; 2], [f64; 2]),
     qpos: &[f64],
     qvel: &[f64],
     ctrl: &[f64],
     dt: f64,
 ) -> Transition {
     let z = qpos[2];
-    let healthy = qpos.iter().chain(qvel).all(|v| v.is_finite())
-        && z >= terms.z_range.0
-        && z <= terms.z_range.1;
-    let x_velocity = (x.1 - x.0) / dt;
+    let (low, high) = terms.z_range;
+    let in_range = if terms.strict {
+        z > low && z < high
+    } else {
+        z >= low && z <= high
+    };
+    let healthy = qpos.iter().chain(qvel).all(|v| v.is_finite()) && in_range;
+    let x_velocity = (after[0] - before[0]) / dt;
+    let y_velocity = (after[1] - before[1]) / dt;
     let forward = terms.forward_weight * x_velocity;
     let control = terms.ctrl_weight * ctrl.iter().map(|u| u * u).sum::<f64>();
     let survive = if healthy || terms.terminate {
@@ -252,13 +258,17 @@ fn healthy_transition(
     } else {
         0.0
     };
+    let [forward_key, ctrl_key, survive_key] = terms.keys;
     let mut info = Info::new();
-    info.insert("x_position", qpos[0]);
-    info.insert("y_position", qpos[1]);
+    info.insert(forward_key, forward);
+    info.insert(ctrl_key, -control);
+    info.insert(survive_key, survive);
+    info.insert("x_position", after[0]);
+    info.insert("y_position", after[1]);
+    info.insert("distance_from_origin", libm::hypot(after[0], after[1]));
     info.insert("x_velocity", x_velocity);
-    info.insert("reward_forward", forward);
-    info.insert("reward_ctrl", -control);
-    info.insert("reward_survive", survive);
+    info.insert("y_velocity", y_velocity);
+    info.insert("forward_reward", forward);
     Transition {
         reward: forward + survive - control,
         terminated: terms.terminate && !healthy,
@@ -324,8 +334,10 @@ impl LocomotionTask for Ant {
                 healthy_reward: params.healthy_reward,
                 terminate: params.terminate_when_unhealthy,
                 z_range: (params.healthy_z_min, params.healthy_z_max),
+                strict: false,
+                keys: ["reward_forward", "reward_ctrl", "reward_survive"],
             },
-            (before.qpos[0], qpos[0]),
+            ([before.qpos[0], before.qpos[1]], [qpos[0], qpos[1]]),
             &qpos,
             &qvel,
             ctrl,
@@ -401,8 +413,13 @@ impl LocomotionTask for Humanoid {
                 healthy_reward: params.healthy_reward,
                 terminate: params.terminate_when_unhealthy,
                 z_range: (params.healthy_z_min, params.healthy_z_max),
+                strict: true,
+                keys: ["reward_linvel", "reward_quadctrl", "reward_alive"],
             },
-            (before.center_of_mass[0], after[0]),
+            (
+                [before.center_of_mass[0], before.center_of_mass[1]],
+                [after[0], after[1]],
+            ),
             &qpos,
             &qvel,
             ctrl,
@@ -437,7 +454,7 @@ impl LocomotionTask for HumanoidStandup {
     const ACTION_BOUND: f32 = 0.4;
 
     fn model(_params: &Self::Params) -> SpatialModel {
-        spatial::humanoid()
+        spatial::humanoid_standup()
     }
 
     /// Gymnasium's reset about the lying pose: `init + U(-scale, scale)` on every coordinate

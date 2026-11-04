@@ -50,6 +50,13 @@ use crate::control_suite::{
 };
 #[cfg(feature = "rapier")]
 use crate::control_suite::{
+    CARTPOLE_THREE_POLES_ID, CARTPOLE_TWO_POLES_ID, CartpoleThreePolesEnv,
+    CartpoleThreePolesParams, CartpoleTwoPolesEnv, CartpoleTwoPolesParams, HOPPER_HOP_ID,
+    HOPPER_STAND_ID, HopperHopEnv, HopperHopParams, HopperStandEnv, HopperStandParams, SWIMMER6_ID,
+    SWIMMER15_ID, Swimmer6Env, Swimmer6Params, Swimmer15Env, Swimmer15Params,
+};
+#[cfg(feature = "rapier")]
+use crate::control_suite::{
     CHEETAH_RUN_ID, CheetahRunEnv, CheetahRunParams, FINGER_SPIN_ID, FingerSpinEnv,
     FingerSpinParams, WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunEnv, WalkerRunParams, WalkerWalkEnv,
     WalkerWalkParams,
@@ -901,6 +908,93 @@ articulated_row!(
 );
 
 #[cfg(feature = "rapier")]
+articulated_row!(
+    Swimmer6Env,
+    SWIMMER6_ID,
+    Swimmer6Params,
+    [5, 1.0],
+    uniform_box(&[25], f32::NEG_INFINITY, f32::INFINITY),
+    33
+);
+#[cfg(feature = "rapier")]
+articulated_row!(
+    Swimmer15Env,
+    SWIMMER15_ID,
+    Swimmer15Params,
+    [14, 1.0],
+    uniform_box(&[61], f32::NEG_INFINITY, f32::INFINITY),
+    33
+);
+#[cfg(feature = "rapier")]
+articulated_row!(
+    CartpoleTwoPolesEnv,
+    CARTPOLE_TWO_POLES_ID,
+    CartpoleTwoPolesParams,
+    [1, 1.0],
+    per_element_box(
+        &[8],
+        &[
+            UNBOUNDED, UNIT, UNIT, UNIT, UNIT, UNBOUNDED, UNBOUNDED, UNBOUNDED,
+        ],
+    ),
+    100
+);
+#[cfg(feature = "rapier")]
+articulated_row!(
+    CartpoleThreePolesEnv,
+    CARTPOLE_THREE_POLES_ID,
+    CartpoleThreePolesParams,
+    [1, 1.0],
+    per_element_box(
+        &[11],
+        &[
+            UNBOUNDED, UNIT, UNIT, UNIT, UNIT, UNIT, UNIT, UNBOUNDED, UNBOUNDED, UNBOUNDED,
+            UNBOUNDED,
+        ],
+    ),
+    100
+);
+#[cfg(feature = "rapier")]
+const HOPPER_SUITE_OBSERVATION: NativeSpaceSchema = per_element_box(
+    &[15],
+    &[
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        UNBOUNDED,
+        (0.0, f32::INFINITY),
+        (0.0, f32::INFINITY),
+    ],
+);
+#[cfg(feature = "rapier")]
+articulated_row!(
+    HopperStandEnv,
+    HOPPER_STAND_ID,
+    HopperStandParams,
+    [4, 1.0],
+    HOPPER_SUITE_OBSERVATION,
+    50
+);
+#[cfg(feature = "rapier")]
+articulated_row!(
+    HopperHopEnv,
+    HOPPER_HOP_ID,
+    HopperHopParams,
+    [4, 1.0],
+    HOPPER_SUITE_OBSERVATION,
+    50
+);
+
+#[cfg(feature = "rapier")]
 impl CatalogRow for HalfCheetahEnv {
     const ID: &'static str = HALF_CHEETAH_ID;
     const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
@@ -1239,6 +1333,18 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<ReacherHardEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<PointMassEasyEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<Swimmer6Env>(),
+    #[cfg(feature = "rapier")]
+    host_row::<Swimmer15Env>(),
+    #[cfg(feature = "rapier")]
+    host_row::<CartpoleTwoPolesEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<CartpoleThreePolesEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<HopperStandEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<HopperHopEnv>(),
     #[cfg(feature = "rapier3d")]
     host_row::<AntEnv>(),
     #[cfg(feature = "rapier3d")]

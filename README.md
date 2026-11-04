@@ -21,9 +21,9 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 17 of the 45 native environments (all but the
+editable parametric heuristics for 17 of the 51 native environments (all but the
 four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
-Quadrotor2D, and the 24 Gymnasium MuJoCo-style and Control Suite tasks). In Lab, choose
+Quadrotor2D, and the 30 Gymnasium MuJoCo-style and Control Suite tasks). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -137,15 +137,22 @@ families.
 | `rs/control_suite/walker_walk`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([24])`, `orientations` (14), `height`, `velocity` (9) | 1000 |
 | `rs/control_suite/walker_run`¹ | `Box([6])`, `[-1, 1]⁶` | `Box([24])`, `orientations` (14), `height`, `velocity` (9) | 1000 |
 | `rs/control_suite/finger_spin`¹ | `Box([2])`, proximal/distal torques in `[-1, 1]²` | `Box([9])`, `position` (4), `velocity` (3), `touch` (2) | 1000 |
+| `rs/control_suite/swimmer_swimmer6`¹ | `Box([5])`, joint torques in `[-1, 1]⁵` | `Box([25])`, `joints` (5), `to_target` (2), `body_velocities` (18) | 1000 |
+| `rs/control_suite/swimmer_swimmer15`¹ | `Box([14])`, joint torques in `[-1, 1]¹⁴` | `Box([61])`, `joints` (14), `to_target` (2), `body_velocities` (45) | 1000 |
+| `rs/control_suite/cartpole_two_poles`¹ | `Box([1])`, `[-1, 1]` cart force | `Box([8])`, `position` (5), `velocity` (3) | 1000 |
+| `rs/control_suite/cartpole_three_poles`¹ | `Box([1])`, `[-1, 1]` cart force | `Box([11])`, `position` (7), `velocity` (4) | 1000 |
+| `rs/control_suite/hopper_stand`¹ | `Box([4])`, waist/hip/knee/ankle torques in `[-1, 1]⁴` | `Box([15])`, `position` (6), `velocity` (7), `touch` (2) | 1000 |
+| `rs/control_suite/hopper_hop`¹ | `Box([4])`, waist/hip/knee/ankle torques in `[-1, 1]⁴` | `Box([15])`, `position` (6), `velocity` (7), `touch` (2) | 1000 |
 
 ¹ Rapier tasks require the optional `rapier` feature. The native toy tasks use
 Rust `StdRng`: seeding makes runs reproducible within this implementation, but
 does not promise Gymnasium seeded-draw or trajectory parity. Toy observations
 are native `f32` Box encodings, even where upstream Gymnasium uses discrete or
-structured spaces. The physics tasks use custom Rapier 2D dynamics with f64
-solver state and f32 observations; they do not claim Box2D or MuJoCo numerical
-or trajectory parity. ² Ant and Humanoid also require the optional `rapier3d`
-feature (it implies `rapier`), which adds the Rapier 3D solver.
+structured spaces. The Lander, Reacher and Pusher tasks use custom Rapier 2D
+dynamics with f64 solver state and f32 observations; no physics task claims
+Box2D or MuJoCo numerical or trajectory parity. ² Ant, Humanoid and
+HumanoidStandup also require the optional `rapier3d` feature (it implies
+`rapier`), which adds the Rapier 3D solver.
 
 The articulated tasks follow Gymnasium's MuJoCo `v4` definitions (HalfCheetah,
 Hopper, Walker2d, Ant, Humanoid, HumanoidStandup, InvertedPendulum,
@@ -153,27 +160,43 @@ InvertedDoublePendulum, Swimmer) and the DeepMind Control Suite tasks (`cartpole
 `cartpole-balance_sparse`, `cartpole-swingup`, `cartpole-swingup_sparse`,
 `pendulum-swingup`, `acrobot-swingup`, `acrobot-swingup_sparse`,
 `reacher-easy`, `reacher-hard`, `point_mass-easy`, `cheetah-run`,
-`walker-stand`, `walker-walk`, `walker-run`, `finger-spin`) for morphology,
+`walker-stand`, `walker-walk`, `walker-run`, `finger-spin`, `swimmer-swimmer6`,
+`swimmer-swimmer15`, `cartpole-two_poles`, `cartpole-three_poles`,
+`hopper-stand`, `hopper-hop`) for morphology,
 action and observation layout, reward terms, health and termination rules,
 reset noise, decision interval and episode length; their IDs carry no version
-suffix. The four Cartpole tasks are analytic (f64 RK4, host batch, default
-features). The contact-free MuJoCo models (InvertedPendulum,
-InvertedDoublePendulum, Swimmer and the Control Suite pendulum, acrobot,
-reacher and point mass) run on an analytic reduced-coordinate planar multibody
-solver with MuJoCo's RK4 integrator, damping, armature and inertia-box fluid
-drag; its joint limits are soft critically damped springs rather than MuJoCo's
-constraint solver, and InvertedDoublePendulum's constraint-force entries are
-those springs' forces. The contact-rich tasks run on Rapier impulse joints
-transcribed from the MuJoCo XML. Returns are comparable in kind, not value, and
-there is no MuJoCo trajectory parity. Known differences: joint damping and limits are solver-implicit;
-armature is approximated as extra inertia about each hinge (Humanoid only); Ant
-uses a body density of 100 instead of MuJoCo's 5 plus armature, which Rapier
-cannot stabilize; Ant excludes contact forces from its observation, as
-Gymnasium's default does; Humanoid observes `qpos[2:]` and `qvel` only (45
-values) because `cinert`, `cvel`, `qfrc_actuator` and `cfrc_ext` have no Rapier
-counterpart, and its reward omits the contact cost; HumanoidStandup observes
-the same 45 values, starts lying on its back and omits the impact cost. Gymnasium tasks emit their
-reward terms and positions in step info; Control Suite tasks never terminate.
+suffix. The four single-pole Cartpole tasks are analytic (f64 RK4, host batch,
+default features; the slider's ±1.8 m ends are soft limits). The contact-free
+MuJoCo models (InvertedPendulum, InvertedDoublePendulum, Swimmer and the
+Control Suite pendulum, acrobot, reacher, point mass, swimmers and multi-pole
+cart-poles) run on an analytic reduced-coordinate planar multibody solver with
+MuJoCo's RK4 integrator, damping, armature, capsule, sphere and box inertia and
+inertia-box fluid drag; its joint limits are soft critically damped springs
+with each joint's `solreflimit` time constant rather than MuJoCo's constraint
+solver, and InvertedDoublePendulum's constraint-force entries are those
+springs' forces. The Control Suite swimmers integrate six 0.005 s RK4 substeps
+per decision instead of the file's fifteen 0.002 s Euler steps. The
+contact-rich tasks run on Rapier impulse joints transcribed from each task's
+own MuJoCo XML (the Control Suite cheetah, walker, hopper and finger from the
+suite's files, not Gymnasium's). Returns are comparable in kind, not value,
+and there is no MuJoCo trajectory parity. Known differences: joint damping and
+limits are solver-implicit and dry joint friction (`frictionloss`) is
+regularized near zero rate; armature is approximated as extra inertia about
+each hinge; a randomized Control Suite pose that would start inside the floor
+is lifted clear of it (MuJoCo's soft contacts push it out instead), and the
+suite cheetah's back-foot limit is cut from `-230` to `-176` degrees because
+Rapier hinge limits stay within a half turn; Ant uses a body density of 100
+instead of MuJoCo's 5 plus armature, which Rapier cannot stabilize; Ant
+excludes contact forces from its observation, as Gymnasium's default does;
+Humanoid observes `qpos[2:]` and `qvel` only (45 values) because `cinert`,
+`cvel`, `qfrc_actuator` and `cfrc_ext` have no Rapier counterpart, and its
+reward omits the contact cost; HumanoidStandup uses `humanoidstandup.xml`'s
+lying model, observes the same 45 values and omits the impact cost; touch
+sensors count ground (Hopper) or spinner (Finger) contacts only. Gymnasium
+tasks emit their `v4` reward terms and positions in step info (InvertedPendulum
+has none); Control Suite tasks never terminate. Both families price the action
+as given in their control costs (Gymnasium's `data.ctrl`, the suite's
+`physics.control()`) and actuate it clipped to the action space.
 
 The four continuous-control tasks are host-only (no resident implementation)
 and integrate fixed 0.02 s decisions with f64 Runge-Kutta substeps.
@@ -182,14 +205,18 @@ DoubleCartPole balances two uniform rods in series on a cart from near upright
 terminates). BallBeam tilts a beam between inelastic stops so a rolling solid
 ball settles on a target drawn at reset; the ball leaving the beam terminates.
 FurutaPendulum swings a rotary inverted pendulum up from hanging through a DC
-motor whose back-EMF damps the arm (QUBE-Servo 2 defaults); the arm passing
+motor whose back-EMF damps the arm (QUBE-Servo 2 masses, lengths and motor
+constants by default); the arm passing
 `arm_angle_limit` terminates. Quadrotor2D flies a planar two-rotor vehicle to a
 target drawn at reset; action `0` is hover at the default thrust-to-weight ratio
 of 2, and leaving the arena terminates. Rewards use the pre-step state and
-effort; per-step rewards lie in `[-0.01, 1]` (BallBeam, Quadrotor2D),
+effort (Quadrotor2D's is relative to the zero action); per-step rewards lie in `[-0.01, 1]` (BallBeam, Quadrotor2D),
 `[-0.06, 1]` (FurutaPendulum) and above 0.8 while DoubleCartPole stays inside its
-default thresholds, so surviving is rewarded. None of them claims trajectory
-parity with another implementation.
+default thresholds, so surviving is rewarded (a step taken after termination
+stays in these ranges). BallBeam's beam inertia stands for the beam and the
+ball's spin (Hauser's `J + J_b`); FurutaPendulum and Quadrotor2D add RK4
+substeps for parameter sets stiff enough to need them. None of them claims
+trajectory parity with another implementation.
 
 Lander and LanderContinuous classify a new foot contact as an impact crash when
 downward center-of-mass speed exceeds 2.0 m/s at the start of that physics
@@ -208,7 +235,7 @@ array of that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 
 The `rapier` and `rapier3d` features are forwarded by the Rust facade, CLI and
 Python package. For a Rust facade dependency, enable `features = ["envs",
-"rapier"]` (or `"rapier3d"` for Ant and Humanoid); for CLI
+"rapier"]` (or `"rapier3d"` for Ant, Humanoid and HumanoidStandup); for CLI
 use, for example:
 
 ```bash
@@ -235,7 +262,7 @@ env.close()
 | ndarray | Facade default CPU tensor storage |
 | envs | Native environments |
 | rapier | Optional Rapier physics environments; implies envs |
-| rapier3d | Ant and Humanoid on the Rapier 3D solver; implies rapier |
+| rapier3d | Ant, Humanoid and HumanoidStandup on the Rapier 3D solver; implies rapier |
 | python | Object-backed PyO3 interop without the Rust NumPy feature |
 | numpy | NumPy array tensors; implies python |
 | dataset | Scalar/vector trajectory recording and JSONL |

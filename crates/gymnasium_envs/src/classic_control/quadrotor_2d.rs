@@ -7,7 +7,9 @@
 //! (`-1`) to `thrust_to_weight * m g / 2` (`+1`), so the zero action hovers when
 //! `thrust_to_weight == 2`. Linear drag opposes the velocity. Leaving the arena (the ground, the
 //! ceiling or either side wall) terminates the episode. A fourth-order Runge-Kutta step split into
-//! fixed substeps integrates the motion; the fixed integration interval is part of the spec.
+//! fixed substeps integrates the motion (four per decision, or more for a parameter set whose
+//! rotors could turn the body sharply within one); the fixed decision interval is part of the
+//! spec.
 
 use std::f64::consts::PI;
 use std::time::Duration;
@@ -113,7 +115,7 @@ const PARAM_FIELDS: &[ParamField] = &[
     )
     .with_mutability(ParamMutability::Static)
     .with_default_range(2.5, 4.0)
-    .with_doc("height of the arena; touching the floor or ceiling terminates the episode"),
+    .with_doc("height of the arena; crossing the floor or ceiling terminates the episode"),
     ParamField::new("max_speed", ParamKind::F64, DEFAULT_MAX_SPEED, (2.0, 20.0))
         .with_mutability(ParamMutability::Static)
         .with_default_range(5.0, 15.0)
@@ -152,7 +154,7 @@ pub struct Quadrotor2DParams {
     pub dt: f64,
     /// Arena half-width, in meters; crossing a side wall terminates the episode.
     pub arena_half_width: f64,
-    /// Arena height, in meters; touching the floor or ceiling terminates the episode.
+    /// Arena height, in meters; crossing the floor or ceiling terminates the episode.
     pub arena_height: f64,
     /// Per-axis velocity clamp and observation bound, in meters per second.
     pub max_speed: f64,
@@ -659,7 +661,8 @@ impl LaneDynamics for Quadrotor2DEnv {
             0.5 * (1.0 + left) * max_thrust,
             0.5 * (1.0 + right) * max_thrust,
         );
-        let h = params.dt / INTEGRATION_SUBSTEPS as f64;
+        let substeps = substeps(params);
+        let h = params.dt / substeps as f64;
         let mut values = [
             state.x,
             state.z,
@@ -668,7 +671,7 @@ impl LaneDynamics for Quadrotor2DEnv {
             state.z_dot,
             state.phi_dot,
         ];
-        for _ in 0..INTEGRATION_SUBSTEPS {
+        for _ in 0..substeps {
             values = rk4_step(values, h, |y| derivative(params, y, thrusts));
         }
         let [x, z, phi, x_dot, z_dot, phi_dot] = values;
@@ -730,8 +733,21 @@ fn derivative(params: &Quadrotor2DParams, y: &[f64; 6], thrusts: (f64, f64)) -> 
     [x_dot, z_dot, phi_dot, x_ddot, z_ddot, phi_ddot]
 }
 
-/// The reward of the pre-step state and effort: `exp(-distance)` to the target, less a small cost
-/// on deviation from the hover command. It lies in `[-0.01, 1]`.
+/// Fourth-order Runge-Kutta substeps per decision: [`INTEGRATION_SUBSTEPS`], or enough that one
+/// rotor at full thrust turns the body at most [`MAX_SUBSTEP_TURN`] radians from rest within a
+/// substep (a light, long-armed vehicle with strong rotors would otherwise alias its own pitch).
+fn substeps(params: &Quadrotor2DParams) -> usize {
+    let pitch_acceleration = params.arm_length * params.max_rotor_thrust() / params.inertia;
+    let longest = (2.0 * MAX_SUBSTEP_TURN / pitch_acceleration).sqrt();
+    INTEGRATION_SUBSTEPS.max((params.dt / longest).ceil() as usize)
+}
+
+/// Largest pitch change, in radians, one substep's full differential thrust may cause from rest.
+const MAX_SUBSTEP_TURN: f64 = 0.05;
+
+/// The reward of the pre-step state and effort: `exp(-distance)` to the target, less a small
+/// effort cost `0.01 * (left^2 + right^2) / 2` on the actions (zero at the zero action, which
+/// hovers only at `thrust_to_weight == 2`). It lies in `[-0.01, 1]`.
 fn hover_reward(state: Quadrotor2DState, left: f64, right: f64) -> f32 {
     let effort = 0.5 * (left * left + right * right);
     ((-state.target_distance()).exp() - 0.01 * effort) as f32

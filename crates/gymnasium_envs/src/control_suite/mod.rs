@@ -3,19 +3,25 @@
 //!
 //! Each row follows its suite task (`domain-task`) for the action and observation layout, reward
 //! shaping (`rewards`), reset distribution, control interval and 1,000-step episode, and renders
-//! RGB frames for pixel-based learning. Cartpole is an analytic host row; Pendulum, Acrobot,
-//! Reacher and Point-mass run on this crate's analytic planar multibody solver and Cheetah, Walker
-//! and Finger on its Rapier 2D articulated-body simulation (both behind the `rapier` feature,
-//! which carries the shared articulated-task layer), so there is no MuJoCo trajectory-parity
-//! claim. IDs carry no version suffix.
+//! RGB frames for pixel-based learning. The single-pole Cartpoles are analytic host rows;
+//! Pendulum, Acrobot, Reacher, Point-mass, Swimmer and the multi-pole Cartpoles run on this
+//! crate's analytic planar multibody solver, and Cheetah, Walker, Hopper and Finger on its Rapier
+//! 2D articulated-body simulation (both behind the `rapier` feature, which carries the shared
+//! articulated-task layer), so there is no MuJoCo trajectory-parity claim. Rewards price the
+//! action as given, as the suite's `physics.control()` does; the actuators see it clipped. IDs
+//! carry no version suffix.
 
 #[cfg(feature = "rapier")]
 pub mod acrobot;
 pub mod cartpole;
 #[cfg(feature = "rapier")]
+pub mod cartpole_poles;
+#[cfg(feature = "rapier")]
 pub mod cheetah;
 #[cfg(feature = "rapier")]
 pub mod finger;
+#[cfg(feature = "rapier")]
+pub mod hopper;
 #[cfg(feature = "rapier")]
 pub mod pendulum;
 #[cfg(feature = "rapier")]
@@ -23,6 +29,8 @@ pub mod point_mass;
 #[cfg(feature = "rapier")]
 pub mod reacher;
 pub(crate) mod rewards;
+#[cfg(feature = "rapier")]
+pub mod swimmer;
 #[cfg(feature = "rapier")]
 pub mod walker;
 
@@ -39,12 +47,23 @@ pub use cartpole::{
     CartpoleSwingupParams, CartpoleSwingupSparseEnv, CartpoleSwingupState, CartpoleTask,
 };
 #[cfg(feature = "rapier")]
+pub use cartpole_poles::{
+    CARTPOLE_THREE_POLES_ID, CARTPOLE_TWO_POLES_ID, CartpoleThreePolesConfig,
+    CartpoleThreePolesEnv, CartpoleThreePolesParams, CartpoleThreePolesState,
+    CartpoleTwoPolesConfig, CartpoleTwoPolesEnv, CartpoleTwoPolesParams, CartpoleTwoPolesState,
+};
+#[cfg(feature = "rapier")]
 pub use cheetah::{
     CHEETAH_RUN_ID, CheetahRunConfig, CheetahRunEnv, CheetahRunParams, CheetahRunState,
 };
 #[cfg(feature = "rapier")]
 pub use finger::{
     FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams, FingerSpinState,
+};
+#[cfg(feature = "rapier")]
+pub use hopper::{
+    HOPPER_HOP_ID, HOPPER_STAND_ID, HopperHopConfig, HopperHopEnv, HopperHopParams,
+    HopperStandConfig, HopperStandEnv, HopperStandParams, HopperSuiteState,
 };
 #[cfg(feature = "rapier")]
 pub use pendulum::{
@@ -60,6 +79,11 @@ pub use point_mass::{
 pub use reacher::{
     REACHER_EASY_ID, REACHER_HARD_ID, ReacherEasyConfig, ReacherEasyEnv, ReacherEasyParams,
     ReacherHardConfig, ReacherHardEnv, ReacherHardParams, ReacherSuiteState,
+};
+#[cfg(feature = "rapier")]
+pub use swimmer::{
+    SWIMMER6_ID, SWIMMER15_ID, Swimmer6Config, Swimmer6Env, Swimmer6Params, Swimmer6State,
+    Swimmer15Config, Swimmer15Env, Swimmer15Params, Swimmer15State,
 };
 #[cfg(feature = "rapier")]
 pub use walker::{

@@ -236,10 +236,16 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             | "rs/control_suite/walker_stand"
             | "rs/control_suite/pendulum_swingup"
             | "rs/control_suite/acrobot_swingup"
-            | "rs/control_suite/acrobot_swingup_sparse" => (320, 240),
+            | "rs/control_suite/acrobot_swingup_sparse"
+            | "rs/control_suite/cartpole_two_poles"
+            | "rs/control_suite/cartpole_three_poles"
+            | "rs/control_suite/hopper_stand"
+            | "rs/control_suite/hopper_hop" => (320, 240),
             "rs/control_suite/reacher_easy"
             | "rs/control_suite/reacher_hard"
-            | "rs/control_suite/point_mass_easy" => (240, 240),
+            | "rs/control_suite/point_mass_easy"
+            | "rs/control_suite/swimmer_swimmer6"
+            | "rs/control_suite/swimmer_swimmer15" => (240, 240),
             PENDULUM_ID
             | ACROBOT_ID
             | "rs/classic_control/furuta_pendulum"
@@ -547,6 +553,12 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/control_suite/reacher_easy" => "ReacherEasy shoulder=",
             "rs/control_suite/reacher_hard" => "ReacherHard shoulder=",
             "rs/control_suite/point_mass_easy" => "PointMassEasy root_x=",
+            "rs/control_suite/swimmer_swimmer6" => "Swimmer6 rootx=",
+            "rs/control_suite/swimmer_swimmer15" => "Swimmer15 rootx=",
+            "rs/control_suite/cartpole_two_poles" => "CartpoleTwoPoles slider=",
+            "rs/control_suite/cartpole_three_poles" => "CartpoleThreePoles slider=",
+            "rs/control_suite/hopper_stand" => "HopperStand x=",
+            "rs/control_suite/hopper_hop" => "HopperHop x=",
             "rs/physics/inverted_pendulum" => "InvertedPendulum slider=",
             "rs/physics/inverted_double_pendulum" => "InvertedDoublePendulum slider=",
             "rs/physics/swimmer" => "Swimmer slider1=",

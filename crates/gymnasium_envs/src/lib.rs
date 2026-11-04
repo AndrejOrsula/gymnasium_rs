@@ -142,6 +142,16 @@ pub use control_suite::{
 };
 #[cfg(feature = "rapier")]
 pub use control_suite::{
+    CARTPOLE_THREE_POLES_ID, CARTPOLE_TWO_POLES_ID, CartpoleThreePolesConfig,
+    CartpoleThreePolesEnv, CartpoleThreePolesParams, CartpoleThreePolesState,
+    CartpoleTwoPolesConfig, CartpoleTwoPolesEnv, CartpoleTwoPolesParams, CartpoleTwoPolesState,
+    HOPPER_HOP_ID, HOPPER_STAND_ID, HopperHopConfig, HopperHopEnv, HopperHopParams,
+    HopperStandConfig, HopperStandEnv, HopperStandParams, HopperSuiteState, SWIMMER6_ID,
+    SWIMMER15_ID, Swimmer6Config, Swimmer6Env, Swimmer6Params, Swimmer6State, Swimmer15Config,
+    Swimmer15Env, Swimmer15Params, Swimmer15State,
+};
+#[cfg(feature = "rapier")]
+pub use control_suite::{
     CHEETAH_RUN_ID, CheetahRunConfig, CheetahRunEnv, CheetahRunParams, CheetahRunState,
     FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams, FingerSpinState,
     WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunConfig, WalkerRunEnv, WalkerRunParams, WalkerState,

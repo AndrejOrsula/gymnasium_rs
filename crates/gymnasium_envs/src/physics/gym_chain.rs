@@ -3,8 +3,8 @@
 //!
 //! Each follows the Gymnasium task of the same name (the `v4` definitions) for its model, action
 //! and observation layout, reward, termination, reset noise and decision interval. The dynamics
-//! are reduced-coordinate rigid-body equations with MuJoCo's RK4 integrator, damping, armature
-//! and inertia-box fluid model; joint limits are soft springs rather than MuJoCo's constraint
+//! are reduced-coordinate rigid-body equations with MuJoCo's RK4 integrator at each file's own
+//! timestep, damping, armature and inertia-box fluid model; joint limits are soft springs rather than MuJoCo's constraint
 //! solver, so there is no trajectory-parity claim. The IDs carry no version suffix.
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info};
@@ -129,10 +129,11 @@ impl LocomotionTask for InvertedPendulum {
     const ID: &'static str = INVERTED_PENDULUM_ID;
     const NAME: &'static str = "InvertedPendulum";
     const MAX_EPISODE_STEPS: u64 = 1000;
-    const FRAME_SKIP: usize = 4;
-    const SUBSTEP_DT: f64 = 0.01;
-    // Release-build cloud-host timing, 2026-11-03; not a reference-host record.
-    const LANE_STEP_NS: u64 = 18_000;
+    // `inverted_pendulum.xml`'s 0.02 s timestep, two per decision.
+    const FRAME_SKIP: usize = 2;
+    const SUBSTEP_DT: f64 = 0.02;
+    // Release-build cloud-host timing, 2026-11-04; not a reference-host record.
+    const LANE_STEP_NS: u64 = 6_000;
     const RENDER_SIZE: (usize, usize) = (480, 480);
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(0.0), Some(1.0));
     const VIEW: (f64, f64) = (-1.0, 1.2);
@@ -337,6 +338,7 @@ impl LocomotionTask for Swimmer {
         info.insert("y_velocity", y_velocity);
         info.insert("reward_fwd", forward);
         info.insert("reward_ctrl", -control);
+        info.insert("forward_reward", forward);
         Transition {
             reward: forward - control,
             terminated: false,

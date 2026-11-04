@@ -68,7 +68,7 @@
         0.5,
         1.5
       ],
-      "doc": "full pole length; the pole is a uniform rod"
+      "doc": "full pole length; the pole is a 0.045 m capsule"
     },
     {
       "name": "gear",

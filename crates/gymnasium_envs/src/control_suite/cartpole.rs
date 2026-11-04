@@ -1,12 +1,14 @@
 //! DeepMind Control Suite `cartpole-balance`, `cartpole-balance_sparse`, `cartpole-swingup` and
 //! `cartpole-swingup_sparse` with a fixed-step, double-precision host solver.
 //!
-//! The cart (1 kg) slides on an unbounded rail under `10 * action` newtons; a uniform 1 m pole
-//! (0.1 kg) hinges on it. `theta == 0` is upright. Slider and hinge damping follow
-//! `cartpole.xml`. The balance tasks start near upright (cart `U(-0.1, 0.1)`, pole
+//! The cart (1 kg) slides under `10 * action` newtons on a rail whose ends at `+-1.8` m are soft
+//! limits (a critically damped spring with `cartpole.xml`'s 0.08 s `solreflimit`, scaled by the
+//! cart's effective mass); a 1 m capsule pole (radius 0.045, 0.1 kg, MuJoCo's capsule inertia)
+//! hinges on it. `theta == 0` is upright. Slider and hinge damping follow `cartpole.xml`. The balance tasks start near upright (cart `U(-0.1, 0.1)`, pole
 //! `U(-0.034, 0.034)`), the swing-up tasks near hanging (each coordinate `0.01 * N(0, 1)` about
 //! it); every task draws both rates `0.01 * N(0, 1)`. The smooth tasks pay DeepMind Control's
-//! smooth reward of the post-step state and the applied action; the sparse tasks pay `1` while the
+//! smooth reward of the post-step state and the action as given (the cart feels it clipped to
+//! `[-1, 1]`); the sparse tasks pay `1` while the
 //! cart is within `[-0.25, 0.25]` and the pole's cosine is at least 0.995, else `0`. No task
 //! terminates; each runs 1,000 steps of 0.01 s. The equations are the cart-pole's Lagrangian
 //! mass-matrix form integrated by fourth-order Runge-Kutta substeps; there is no MuJoCo
@@ -112,6 +114,12 @@ const BALANCE_POLE_NOISE: f64 = 0.034;
 const SPARSE_CART_RANGE: (f64, f64) = (-0.25, 0.25);
 /// The sparse tasks' least rewarded pole cosine.
 const SPARSE_COSINE_MIN: f64 = 0.995;
+/// The soft limits of the suite's slider.
+const SLIDER_LIMIT: f64 = 1.8;
+/// Time constant of the slider limit (`solreflimit`).
+const SLIDER_LIMIT_TIME_CONSTANT: f64 = 0.08;
+/// Radius of the suite's capsule pole.
+const POLE_RADIUS: f64 = 0.045;
 /// The view's half-width in meters; the cart is drawn at its edge beyond it.
 const VIEW_HALF_WIDTH: f64 = 3.0;
 
@@ -127,7 +135,7 @@ const PARAM_FIELDS: &[ParamField] = &[
         .with_doc("pole mass"),
     ParamField::new("pole_length", ParamKind::F64, 1.0, (0.2, 3.0))
         .with_default_range(0.5, 1.5)
-        .with_doc("full pole length; the pole is a uniform rod"),
+        .with_doc("full pole length; the pole is a 0.045 m capsule"),
     ParamField::new("gear", ParamKind::F64, 10.0, (0.1, 50.0))
         .with_default_range(5.0, 20.0)
         .with_doc("cart force in newtons per unit action"),
@@ -579,8 +587,9 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
         action: &[f32],
         _rng: &mut StdRng,
     ) -> GymnasiumResult<LaneStep<CartpoleSwingupState>> {
-        let control = f64::from(action[0].clamp(-1.0, 1.0));
-        let force = control * params.gear;
+        // The suite prices `physics.control()`, the action as given; the motor clips it.
+        let control = f64::from(action[0]);
+        let force = control.clamp(-1.0, 1.0) * params.gear;
         let h = params.dt / INTEGRATION_SUBSTEPS as f64;
         let mut values = [state.x, state.theta, state.x_dot, state.theta_dot];
         for _ in 0..INTEGRATION_SUBSTEPS {
@@ -629,19 +638,44 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
     }
 }
 
+/// A capsule pole's moment of inertia about its end: MuJoCo's capsule rule (a cylinder of the
+/// pole's length plus two hemispherical caps, mass split by volume) moved to the hinge.
+fn pole_pivot_inertia(mass: f64, length: f64) -> f64 {
+    let r = POLE_RADIUS;
+    let sphere_volume = 4.0 / 3.0 * PI * r * r * r;
+    let cylinder_volume = PI * r * r * length;
+    let sphere_mass = mass * sphere_volume / (sphere_volume + cylinder_volume);
+    let cylinder_mass = mass - sphere_mass;
+    let center = cylinder_mass * (3.0 * r * r + length * length) / 12.0
+        + sphere_mass * (2.0 * r * r / 5.0 + length * length / 4.0 + 3.0 * length * r / 8.0);
+    center + mass * length * length / 4.0
+}
+
 /// Time derivative of `[x, theta, x_dot, theta_dot]` under the cart `force`, from the 2x2 mass
-/// matrix of a cart and a uniform pole hinged on it.
+/// matrix of a cart and a capsule pole hinged on it, with the slider's soft limits.
 fn derivative(params: &CartpoleSwingupParams, y: &[f64; 4], force: f64) -> [f64; 4] {
-    let [_, theta, x_dot, theta_dot] = *y;
+    let [x, theta, x_dot, theta_dot] = *y;
     let (sin, cos) = (theta.sin(), theta.cos());
     let m = params.mass_pole;
     let l = 0.5 * params.pole_length;
-    let pivot_inertia = m * params.pole_length * params.pole_length / 3.0;
+    let pivot_inertia = pole_pivot_inertia(m, params.pole_length);
     let m11 = params.mass_cart + m;
     let m12 = m * l * cos;
-    let rhs_x = force - params.slider_damping * x_dot + m * l * sin * theta_dot * theta_dot;
-    let rhs_theta = m * params.gravity * l * sin - params.hinge_damping * theta_dot;
     let determinant = m11 * pivot_inertia - m12 * m12;
+    let limit = {
+        let effective_mass = determinant / pivot_inertia;
+        let tau = SLIDER_LIMIT_TIME_CONSTANT;
+        let (stiffness, damping) = (1.0 / (tau * tau), 2.0 / tau);
+        if x > SLIDER_LIMIT {
+            (effective_mass * (-stiffness * (x - SLIDER_LIMIT) - damping * x_dot)).min(0.0)
+        } else if x < -SLIDER_LIMIT {
+            (effective_mass * (stiffness * (-SLIDER_LIMIT - x) - damping * x_dot)).max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let rhs_x = force + limit - params.slider_damping * x_dot + m * l * sin * theta_dot * theta_dot;
+    let rhs_theta = m * params.gravity * l * sin - params.hinge_damping * theta_dot;
     let x_ddot = (pivot_inertia * rhs_x - m12 * rhs_theta) / determinant;
     let theta_ddot = (m11 * rhs_theta - m12 * rhs_x) / determinant;
     [x_dot, theta_dot, x_ddot, theta_ddot]

@@ -69,7 +69,8 @@ fn ant_and_humanoid_terminate_when_the_torso_leaves_the_healthy_band() {
             .step(HumanoidEnv::action(&[0.0; 17]).expect("action"))
             .expect("step");
         let z = humanoid.state().expect("state").qpos[2];
-        assert_eq!(result.terminated, !(1.0..=2.0).contains(&z), "step {step}");
+        // Gymnasium's Humanoid is healthy strictly inside (1, 2).
+        assert_eq!(result.terminated, !(z > 1.0 && z < 2.0), "step {step}");
         if result.terminated {
             fell = Some(step);
             break;
@@ -79,7 +80,7 @@ fn ant_and_humanoid_terminate_when_the_torso_leaves_the_healthy_band() {
 }
 
 #[test]
-fn humanoid_clips_actions_to_its_bound_and_rewards_center_of_mass_progress() {
+fn humanoid_prices_the_action_as_given_and_rewards_center_of_mass_progress() {
     let params = HumanoidParams::default();
     let mut env = HumanoidEnv::new(HumanoidConfig::default().with_seed(3)).expect("env");
     assert_eq!(env.action_dim(), 17);
@@ -87,17 +88,23 @@ fn humanoid_clips_actions_to_its_bound_and_rewards_center_of_mass_progress() {
     let result = env
         .step(HumanoidEnv::action(&[1.0; 17]).expect("action"))
         .expect("step");
-    let control = params.ctrl_cost_weight * 17.0 * 0.4_f64.powi(2);
-    assert!((info(&result.info, "reward_ctrl") + control).abs() < 1.0e-6);
-    let parts = info(&result.info, "reward_forward")
-        + info(&result.info, "reward_survive")
-        + info(&result.info, "reward_ctrl");
+    // The actuators see the action clipped to 0.4; the cost prices it as given, as Gymnasium
+    // prices `data.ctrl`.
+    let control = params.ctrl_cost_weight * 17.0;
+    assert!((info(&result.info, "reward_quadctrl") + control).abs() < 1.0e-6);
+    let parts = info(&result.info, "reward_linvel")
+        + info(&result.info, "reward_alive")
+        + info(&result.info, "reward_quadctrl");
     assert!((parts - f64::from(result.reward)).abs() < 1.0e-4);
     assert!(
-        (info(&result.info, "reward_forward")
+        (info(&result.info, "reward_linvel")
             - params.forward_reward_weight * info(&result.info, "x_velocity"))
         .abs()
             < 1.0e-9
+    );
+    assert_eq!(
+        info(&result.info, "forward_reward"),
+        info(&result.info, "reward_linvel")
     );
 }
 
@@ -161,6 +168,8 @@ fn humanoid_standup_starts_lying_stays_stable_and_pays_for_torso_height() {
     env.reset().expect("reset");
     let start = env.state().expect("state").qpos;
     assert!((start[2] - 0.105).abs() < 0.02, "lying start: {start:?}");
+    // `humanoidstandup.xml` lays the body out on its back, so the root starts unrotated.
+    assert!((start[3] - 1.0).abs() < 0.02, "unrotated root: {start:?}");
     let mut heights = Vec::new();
     for step in 0..300 {
         let action = gait(17, 0.4, step);

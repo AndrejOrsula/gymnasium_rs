@@ -25,12 +25,30 @@ fn step(env: &mut CartpoleSwingupEnv, u: f32) -> CartpoleSwingupState {
     env.state().expect("state")
 }
 
-/// Cart and uniform-pole energy from the pole's center-of-mass kinematics.
+/// Moment of a solid capsule (radius `r`, segment length `h`, mass `m`) about its center,
+/// across its axis: a cylinder plus two hemispheres sharing the mass by volume (the
+/// hemispheres' moment by the parallel-axis theorem from their own centroid, `3 r / 8` out).
+fn capsule_moment(m: f64, r: f64, h: f64) -> f64 {
+    use std::f64::consts::PI;
+
+    let (cylinder, sphere) = (PI * r * r * h, 4.0 / 3.0 * PI * r * r * r);
+    let (mc, ms) = (
+        m * cylinder / (cylinder + sphere),
+        m * sphere / (cylinder + sphere),
+    );
+    let hemisphere_centroid = 3.0 * r / 8.0;
+    let hemisphere_own = 0.4 * r * r - hemisphere_centroid * hemisphere_centroid;
+    let hemisphere_offset = h / 2.0 + hemisphere_centroid;
+    mc * (3.0 * r * r + h * h) / 12.0
+        + ms * (hemisphere_own + hemisphere_offset * hemisphere_offset)
+}
+
+/// Cart and capsule-pole (radius 0.045) energy from the pole's center-of-mass kinematics.
 fn energy(p: &CartpoleSwingupParams, s: CartpoleSwingupState) -> f64 {
     let l = 0.5 * p.pole_length;
     let vx = s.x_dot + l * s.theta.cos() * s.theta_dot;
     let vz = -l * s.theta.sin() * s.theta_dot;
-    let rod = p.mass_pole * p.pole_length.powi(2) / 12.0;
+    let rod = capsule_moment(p.mass_pole, 0.045, p.pole_length);
     0.5 * p.mass_cart * s.x_dot.powi(2)
         + 0.5 * p.mass_pole * (vx * vx + vz * vz)
         + 0.5 * rod * s.theta_dot.powi(2)

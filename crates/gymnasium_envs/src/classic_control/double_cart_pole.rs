@@ -812,7 +812,8 @@ fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
 /// The reward of the pre-step state and effort: mean pole uprightness, less a centering and an
 /// effort cost. While both poles are within the default threshold it stays above 0.8.
 fn balance_reward(params: &DoubleCartPoleParams, state: DoubleCartPoleState, control: f64) -> f32 {
-    let centered_x = state.x / params.x_threshold;
+    // Clamped so a step taken after termination (the cart past its threshold) stays in range.
+    let centered_x = (state.x / params.x_threshold).clamp(-1.0, 1.0);
     let reward = 0.5 * (state.theta_1.cos() + state.theta_2.cos())
         - 0.05 * centered_x * centered_x
         - 0.001 * control * control;
