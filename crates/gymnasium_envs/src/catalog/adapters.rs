@@ -4,6 +4,9 @@ use gymnasium_core::{
     Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv, WrappedEnv,
 };
 
+use crate::arcade::{
+    AirHockey, AirHockeyEnv, ArcadeTask, PaddleBall, PaddleBallEnv, Volleyball, VolleyballEnv,
+};
 use crate::board_games::{
     BlockTower, BlockTowerEnv, FourInARow, FourInARowEnv, Reversi, ReversiEnv,
 };
@@ -118,6 +121,8 @@ pub enum NativeEnvKind {
     Tsp,
     Knapsack,
     BlockTower,
+    Volleyball,
+    PaddleBall,
     #[cfg(feature = "rapier")]
     Lander,
 }
@@ -138,6 +143,8 @@ impl NativeEnvKind {
         Self::Tsp,
         Self::Knapsack,
         Self::BlockTower,
+        Self::Volleyball,
+        Self::PaddleBall,
         #[cfg(feature = "rapier")]
         Self::Lander,
     ];
@@ -163,6 +170,8 @@ impl NativeEnvKind {
             Self::Tsp => crate::combinatorial::TSP_ID,
             Self::Knapsack => crate::combinatorial::KNAPSACK_ID,
             Self::BlockTower => crate::board_games::BLOCK_TOWER_ID,
+            Self::Volleyball => crate::arcade::VOLLEYBALL_ID,
+            Self::PaddleBall => crate::arcade::PADDLE_BALL_ID,
             #[cfg(feature = "rapier")]
             Self::Lander => LANDER_ID,
         }
@@ -840,6 +849,33 @@ macro_rules! swarm_row {
 swarm_row!(FlockingEnv, Flocking);
 swarm_row!(TargetTrackingEnv, TargetTracking);
 
+/// One catalog row of an arcade (`ArcadeEnv`) task: its action kind's schema and a uniform
+/// observation box.
+macro_rules! arcade_row {
+    ($env:ty, $task:ty, $actions:expr) => {
+        impl CatalogRow for $env {
+            const ID: &'static str = <$task as ArcadeTask>::ID;
+            const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+                crate::arcade::register_task::<$task>;
+            const ACTION_SCHEMA: NativeSpaceSchema = $actions;
+            const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(
+                <$task as ArcadeTask>::OBSERVATION_SHAPE,
+                <$task as ArcadeTask>::OBSERVATION_BOUNDS.0,
+                <$task as ArcadeTask>::OBSERVATION_BOUNDS.1,
+            );
+            const CAPABILITIES: NativeEnvCapabilities =
+                native_capabilities(<$task as ArcadeTask>::FRAME_RATE);
+            const PARAMS_SCHEMA: fn() -> ParamSchema =
+                <<$task as ArcadeTask>::Params as EnvParams>::schema;
+            const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
+        }
+    };
+}
+
+arcade_row!(VolleyballEnv, Volleyball, discrete_actions(6));
+arcade_row!(AirHockeyEnv, AirHockey, uniform_box(&[2], -1.0, 1.0));
+arcade_row!(PaddleBallEnv, PaddleBall, discrete_actions(3));
+
 /// One catalog row of an articulated (`LocomotionEnv`) task with a uniform action box.
 #[cfg(feature = "rapier")]
 macro_rules! articulated_row {
@@ -1369,6 +1405,9 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<BlockTowerEnv>(),
     host_row::<FlockingEnv>(),
     host_row::<TargetTrackingEnv>(),
+    host_row::<VolleyballEnv>(),
+    host_row::<AirHockeyEnv>(),
+    host_row::<PaddleBallEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<LanderEnv>(),
     #[cfg(feature = "rapier")]

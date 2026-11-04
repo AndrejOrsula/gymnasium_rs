@@ -21,10 +21,10 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 17 of the 58 native environments (all but the
+editable parametric heuristics for 17 of the 61 native environments (all but the
 four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
-Quadrotor2D, the 30 Gymnasium MuJoCo-style and Control Suite tasks, and the seven
-board-game, block-tower, combinatorial and swarm tasks). In Lab, choose
+Quadrotor2D, the 30 Gymnasium MuJoCo-style and Control Suite tasks, the seven
+board-game, block-tower, combinatorial and swarm tasks, and the three arcade tasks). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -117,6 +117,9 @@ families.
 | `rs/combinatorial/knapsack` | `Discrete(30)`: pack item | `Box([122])`, weights, values, packed flags (30 each), remaining fraction, capacity / 30, action mask (30) | 30 |
 | `rs/swarm/flocking` | `Box([64, 2])`, per-agent acceleration in `[-1, 1]²` | `Box([64, 34])`, per agent: position, velocity, 6 nearest sensed neighbours | 500 |
 | `rs/swarm/target_tracking` | `Box([16, 2])`, per-tracker acceleration in `[-1, 1]²` | `Box([16, 36])`, per tracker: position, velocity, 4 nearest targets, 4 nearest trackers | 500 |
+| `rs/arcade/volleyball` | `Discrete(6)`: no-op, forward, forward + jump, jump, backward + jump, backward | `Box([12])`, unbounded: agent, ball and opponent `[x, y, vx, vy]` / 10, agent's frame | 3000 |
+| `rs/arcade/air_hockey` | `Box([2])`, mallet target velocity in `[-1, 1]²` (unit disc) | `Box([15])`, mallet, puck, opponent `[x, 2y, vx, vy]` (scaled), possession clock, both scores | 3600 |
+| `rs/arcade/paddle_ball` | `Discrete(3)`: hold, up, down | `Box([11])`, ball `[x, y, vx, vy]`, both paddles `[y, vy]` (scaled), serve hold, both scores | 10000 |
 | `rs/physics/lander`¹ | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/lander_continuous`¹ | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/reacher`¹ | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
@@ -274,6 +277,39 @@ are bit-identical across targets, and Flocking's neighbour queries use a
 counting-sorted uniform cell grid. The swarm reward ranges are declared
 unbounded. All seven rows' `LANE_STEP_NS` thread-split hints are cloud-host
 release smoke timings, not reference-host records.
+
+The arcade tasks are two-player ball games on one generic layer (`ArcadeEnv`):
+the agent plays the right side against a built-in scripted opponent inside the
+step, each point won pays `1` and each point lost `-1` (plus optional shaping),
+the step that ends the match terminates and later steps pay `0`, and physics
+runs in `f64` with `+ - * / sqrt` only, so seeded trajectories are
+bit-identical across targets. Volleyball follows the open-source
+`slimevolleygym` benchmark (Apache-2.0): its court, physics constants, `1/30 s`
+step, nudge-out circle bounces, 30-step serve hold, `Discrete(6)` Atari action
+table, 12-value state observation in the agent's frame, five lives a side and
+3,000-step limit, so its state-observation policies transfer; the suite replays
+every transition against a transcription of its Python game loop. Its opponent
+is a scripted predictor (it stands behind the ball's predicted landing point and
+jumps under it), not `slimevolleygym`'s recurrent baseline, so scores against
+the two differ; the step that scores publishes the new serve instead of
+repeating the previous observation, and `survival_bonus` reproduces the 0.01
+survival wrapper. Info adds lives, the serve hold, the opponent's action and its
+12-value observation. AirHockey drives a mallet towards a commanded velocity
+under an acceleration limit, four substeps per decision, against a puck that
+glides with `puck_friction`, loses `wall_restitution` off the rails and bounces
+off mallets as off infinitely heavy discs; goals need the puck's centre across
+the end line inside the mouth, the conceding side receives the next puck at
+rest, and a puck held in one half for `possession_limit` seconds goes to the
+other side. Its opponent guards its goal while the puck is away and otherwise
+lines up behind the puck and shoots at the half of the goal away from the
+agent's mallet, at `opponent_speed` of the agent's top speed. PaddleBall is the
+two-paddle table-tennis video game: returns leave at up to 60 degrees by where
+they strike the paddle and `speed_up` faster, the ball's flight is solved
+exactly between wall, paddle and goal-line crossings, and the opponent moves at
+`opponent_speed` towards the predicted intercept once the ball enters its half.
+First to `points_to_win` (7 and 11) wins. All three have host batches and
+default features; their `LANE_STEP_NS` hints are cloud-host release smoke
+timings, not reference-host records.
 
 Lander and LanderContinuous classify a new foot contact as an impact crash when
 downward center-of-mass speed exceeds 2.0 m/s at the start of that physics

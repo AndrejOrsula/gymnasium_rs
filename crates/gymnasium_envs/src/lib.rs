@@ -4,6 +4,8 @@
 use gymnasium_core::{GymnasiumResult, Registry};
 
 #[cfg(feature = "ndarray")]
+pub mod arcade;
+#[cfg(feature = "ndarray")]
 pub mod board_games;
 #[cfg(feature = "ndarray")]
 pub mod catalog;
@@ -32,6 +34,12 @@ mod threading;
 #[cfg(feature = "ndarray")]
 pub mod toy_text;
 
+#[cfg(feature = "ndarray")]
+pub use arcade::{
+    AIR_HOCKEY_ID, AirHockeyConfig, AirHockeyEnv, AirHockeyParams, AirHockeyState, Body,
+    PADDLE_BALL_ID, PaddleBallConfig, PaddleBallEnv, PaddleBallParams, PaddleBallState,
+    VOLLEYBALL_ID, VolleyballConfig, VolleyballEnv, VolleyballParams, VolleyballState,
+};
 #[cfg(feature = "ndarray")]
 pub use board_games::{
     BLOCK_TOWER_ID, BlockTowerConfig, BlockTowerEnv, BlockTowerParams, BlockTowerState,

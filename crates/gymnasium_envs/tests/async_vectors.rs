@@ -134,6 +134,9 @@ fn host_rows_match_at_1_8_64_lanes() {
         "rs/combinatorial/tsp",
         "rs/combinatorial/knapsack",
         "rs/board_games/block_tower",
+        "rs/arcade/volleyball",
+        "rs/arcade/air_hockey",
+        "rs/arcade/paddle_ball",
         "rs/swarm/flocking",
         "rs/swarm/target_tracking",
     ] {

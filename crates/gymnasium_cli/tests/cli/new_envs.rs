@@ -44,6 +44,16 @@ fn masked_decision_and_swarm_rows_are_listed_discoverable_and_runnable() {
 }
 
 #[test]
+#[cfg(feature = "envs")]
+fn arcade_rows_are_listed_discoverable_and_runnable() {
+    smoke_new_envs(&[
+        "rs/arcade/volleyball",
+        "rs/arcade/air_hockey",
+        "rs/arcade/paddle_ball",
+    ]);
+}
+
+#[test]
 #[cfg(feature = "rapier")]
 fn rapier_envs_are_listed_discoverable_and_runnable() {
     let ids = [

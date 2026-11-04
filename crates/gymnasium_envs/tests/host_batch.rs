@@ -113,9 +113,17 @@ fn bits(values: &[f32]) -> Vec<u32> {
 }
 
 fn vector_config(id: &str, mode: VectorAutoResetMode) -> NativeVectorEnvConfig {
-    NativeVectorEnvConfig::new(id, LANES)
+    let config = NativeVectorEnvConfig::new(id, LANES)
         .with_seed(17)
-        .with_auto_reset_mode(mode)
+        .with_auto_reset_mode(mode);
+    // Default arcade matches outlast the window, so play them to one point and autoreset runs.
+    match id {
+        "rs/arcade/volleyball" => config.with_param("lives", 1_i64),
+        "rs/arcade/air_hockey" | "rs/arcade/paddle_ball" => {
+            config.with_param("points_to_win", 1_i64)
+        }
+        _ => config,
+    }
 }
 
 /// Compare one vector step with the batch's published step.

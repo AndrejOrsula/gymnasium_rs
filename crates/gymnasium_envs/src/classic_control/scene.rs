@@ -87,6 +87,9 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "blocktower" => crate::board_games::block_tower::scene_from_observation(obs, params),
         "flocking" => crate::swarm::flocking::scene_from_observation(obs, params),
         "targettracking" => crate::swarm::target_tracking::scene_from_observation(obs, params),
+        "volleyball" => crate::arcade::volleyball::scene_from_observation(obs, params),
+        "airhockey" => crate::arcade::air_hockey::scene_from_observation(obs, params),
+        "paddleball" => crate::arcade::paddle_ball::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
         "lander" => lander_scene(obs, params),
         #[cfg(feature = "rapier")]
@@ -684,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_routes_the_masked_and_swarm_rows() {
+    fn scene_routes_the_masked_swarm_and_arcade_rows() {
         use gymnasium_core::Env;
 
         type Direct = fn(&[f32], Option<&[f64]>) -> Option<Scene>;
@@ -700,7 +703,7 @@ mod tests {
                 .copied()
                 .collect()
         }
-        let rows: [(&str, &str, Vec<f32>, Direct); 7] = [
+        let rows: [(&str, &str, Vec<f32>, Direct); 10] = [
             (
                 "rs/board_games/four_in_a_row",
                 "FourInARow-v0",
@@ -742,6 +745,24 @@ mod tests {
                 "TargetTracking-v0",
                 first_observation::<crate::swarm::TargetTrackingEnv>(),
                 crate::swarm::target_tracking::scene_from_observation,
+            ),
+            (
+                "rs/arcade/volleyball",
+                "Volleyball-v0",
+                first_observation::<crate::arcade::VolleyballEnv>(),
+                crate::arcade::volleyball::scene_from_observation,
+            ),
+            (
+                "rs/arcade/air_hockey",
+                "AirHockey-v0",
+                first_observation::<crate::arcade::AirHockeyEnv>(),
+                crate::arcade::air_hockey::scene_from_observation,
+            ),
+            (
+                "rs/arcade/paddle_ball",
+                "PaddleBall-v0",
+                first_observation::<crate::arcade::PaddleBallEnv>(),
+                crate::arcade::paddle_ball::scene_from_observation,
             ),
         ];
         for (id, alias, observation, direct) in rows {

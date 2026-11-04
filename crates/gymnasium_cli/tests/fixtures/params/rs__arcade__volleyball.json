@@ -1,0 +1,58 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/arcade/volleyball",
+  "fields": [
+    {
+      "name": "lives",
+      "aliases": [],
+      "kind": "i64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        1.0,
+        20.0
+      ],
+      "default": 5.0,
+      "default_range": [
+        3.0,
+        7.0
+      ],
+      "doc": "lives each side starts a match with; a conceded point costs one"
+    },
+    {
+      "name": "survival_bonus",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.1
+      ],
+      "default": 0.0,
+      "default_range": [
+        0.0,
+        0.02
+      ],
+      "doc": "reward added to every step (slimevolleygym's survival wrapper uses 0.01)"
+    },
+    {
+      "name": "opponent_noise",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        1.0
+      ],
+      "default": 0.0,
+      "default_range": [
+        0.0,
+        0.3
+      ],
+      "doc": "probability the opponent presses a uniformly random button combination in a step"
+    }
+  ],
+  "init_fields": []
+}

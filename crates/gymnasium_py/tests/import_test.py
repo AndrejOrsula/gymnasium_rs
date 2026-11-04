@@ -102,6 +102,12 @@ _DECISION_INFO_KEYS = {
         {"agent_rewards", "coverage", "collisions", "mean_nearest_distance"},
         set(),
     ),
+    "rs/arcade/volleyball": (
+        {"lives", "opponent_lives", "serve_delay", "opponent_action", "opponent_observation"},
+        set(),
+    ),
+    "rs/arcade/air_hockey": ({"score", "opponent_score", "touched"}, set()),
+    "rs/arcade/paddle_ball": ({"score", "opponent_score", "hit"}, set()),
 }
 
 

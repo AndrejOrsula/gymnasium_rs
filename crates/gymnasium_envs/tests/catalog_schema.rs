@@ -21,7 +21,10 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 28] = [
+const EXPECTED_CATALOG_IDS: [&str; 31] = [
+    "rs/arcade/air_hockey",
+    "rs/arcade/paddle_ball",
+    "rs/arcade/volleyball",
     "rs/board_games/block_tower",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
@@ -93,7 +96,10 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 27] = [
 // Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
 // analytic chain solver) own a simulation per environment and support scalar/vector
 // construction only.
-const EXPECTED_BATCH_IDS: [&str; 28] = [
+const EXPECTED_BATCH_IDS: [&str; 31] = [
+    "rs/arcade/air_hockey",
+    "rs/arcade/paddle_ball",
+    "rs/arcade/volleyball",
     "rs/board_games/block_tower",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
@@ -340,10 +346,12 @@ fn assert_vector_render_conformance(
 }
 
 fn expected_render_background(id: &str) -> [u8; 3] {
-    if id == "rs/physics/pusher" {
-        [24, 30, 42]
-    } else {
-        [0, 0, 0]
+    match id {
+        "rs/physics/pusher" => [24, 30, 42],
+        "rs/arcade/volleyball" => [22, 30, 48],
+        "rs/arcade/air_hockey" => [236, 242, 248],
+        "rs/arcade/paddle_ball" => [16, 20, 26],
+        _ => [0, 0, 0],
     }
 }
 
@@ -676,6 +684,24 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
+            "rs/arcade/volleyball",
+            6,
+            &[12][..],
+            NativeBoxBounds::Identical {
+                low: f32::NEG_INFINITY,
+                high: f32::INFINITY,
+            },
+        ),
+        (
+            "rs/arcade/paddle_ball",
+            3,
+            &[11][..],
+            NativeBoxBounds::Identical {
+                low: -1.0,
+                high: 1.0,
+            },
+        ),
+        (
             "rs/board_games/block_tower",
             108,
             &[505][..],
@@ -784,6 +810,19 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             &format!("{id} observation"),
         );
     }
+
+    let air_hockey = catalog.descriptor("rs/arcade/air_hockey").unwrap();
+    let unit = NativeBoxBounds::Identical {
+        low: -1.0,
+        high: 1.0,
+    };
+    assert_box_schema_bounds(air_hockey.action_schema(), &[2], unit, "AirHockey action");
+    assert_box_schema_bounds(
+        air_hockey.observation_schema(),
+        &[15],
+        unit,
+        "AirHockey observation",
+    );
 
     let independent = |id: &str,
                        action: (&[usize], NativeBoxBounds),
@@ -1520,7 +1559,7 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 28] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 31] = [
     (
         "rs/control_suite/cartpole_balance",
         &[
@@ -1862,6 +1901,45 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 28] = [
             ("drag", "f64", "dynamic"),
             ("collision_penalty", "f64", "dynamic"),
             ("control_cost", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/arcade/volleyball",
+        &[
+            ("lives", "i64", "dynamic"),
+            ("survival_bonus", "f64", "dynamic"),
+            ("opponent_noise", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/arcade/air_hockey",
+        &[
+            ("points_to_win", "i64", "dynamic"),
+            ("goal_half_width", "f64", "dynamic"),
+            ("mallet_speed", "f64", "dynamic"),
+            ("mallet_accel", "f64", "dynamic"),
+            ("puck_friction", "f64", "dynamic"),
+            ("puck_max_speed", "f64", "dynamic"),
+            ("wall_restitution", "f64", "dynamic"),
+            ("mallet_restitution", "f64", "dynamic"),
+            ("possession_limit", "f64", "dynamic"),
+            ("opponent_speed", "f64", "dynamic"),
+            ("opponent_noise", "f64", "dynamic"),
+            ("touch_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/arcade/paddle_ball",
+        &[
+            ("points_to_win", "i64", "dynamic"),
+            ("paddle_half_height", "f64", "dynamic"),
+            ("paddle_speed", "f64", "dynamic"),
+            ("serve_speed", "f64", "dynamic"),
+            ("speed_up", "f64", "dynamic"),
+            ("max_ball_speed", "f64", "dynamic"),
+            ("opponent_speed", "f64", "dynamic"),
+            ("opponent_noise", "f64", "dynamic"),
+            ("hit_reward", "f64", "dynamic"),
         ],
     ),
 ];

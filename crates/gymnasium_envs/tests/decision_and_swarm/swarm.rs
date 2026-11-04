@@ -305,4 +305,7 @@ fn threaded_host_batches_reproduce_serial_vectors_bit_for_bit() {
     batch_matches_vector("rs/combinatorial/tsp", 4096, 25);
     batch_matches_vector("rs/combinatorial/knapsack", 2048, 25);
     batch_matches_vector("rs/board_games/block_tower", 64, 30);
+    batch_matches_vector("rs/arcade/volleyball", 4096, 40);
+    batch_matches_vector("rs/arcade/air_hockey", 4096, 40);
+    batch_matches_vector("rs/arcade/paddle_ball", 4096, 40);
 }

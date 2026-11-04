@@ -31,6 +31,7 @@ use std::num::NonZeroUsize;
 
 use super::adapters::{HostAdapter, NativeFamilyAdapter};
 use super::{NativeActionKind, NativeEnvKind};
+use crate::arcade::{AirHockeyEnv, PaddleBallEnv, VolleyballEnv};
 use crate::board_games::{BlockTowerEnv, FourInARowEnv, ReversiEnv};
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::lanes::LaneDynamics;
@@ -394,6 +395,8 @@ native_roster! {
         Tsp => TspEnv,
         Knapsack => KnapsackEnv,
         BlockTower => BlockTowerEnv,
+        Volleyball => VolleyballEnv,
+        PaddleBall => PaddleBallEnv,
     ],
     boxed_discrete: [
         #[cfg(feature = "rapier")]
@@ -414,6 +417,7 @@ native_roster! {
         CartpoleBalanceSparse => CartpoleBalanceSparseEnv,
         Flocking => FlockingEnv,
         TargetTracking => TargetTrackingEnv,
+        AirHockey => AirHockeyEnv,
     ],
     boxed_continuous: [
         #[cfg(feature = "rapier")]

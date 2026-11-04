@@ -47,6 +47,9 @@ _DEFAULT_NATIVE_IDS = {
     "rs/board_games/block_tower",
     "rs/swarm/flocking",
     "rs/swarm/target_tracking",
+    "rs/arcade/volleyball",
+    "rs/arcade/air_hockey",
+    "rs/arcade/paddle_ball",
 }
 _RAPIER_NATIVE_IDS = {
     "rs/physics/lander",
@@ -112,6 +115,9 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/BoardGamesBlockTower-v0",
     "rs/SwarmFlocking-v0",
     "rs/SwarmTargetTracking-v0",
+    "rs/ArcadeVolleyball-v0",
+    "rs/ArcadeAirHockey-v0",
+    "rs/ArcadePaddleBall-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/PhysicsLander-v0",

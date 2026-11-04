@@ -31,6 +31,9 @@ _NATIVE_CASES = [
     ("rs/board_games/block_tower", (505,), "discrete", 108, 54),
     ("rs/swarm/flocking", (64, 34), "box", (64, 2), 500),
     ("rs/swarm/target_tracking", (16, 36), "box", (16, 2), 500),
+    ("rs/arcade/volleyball", (12,), "discrete", 6, 3000),
+    ("rs/arcade/air_hockey", (15,), "box", (2,), 3600),
+    ("rs/arcade/paddle_ball", (11,), "discrete", 3, 10000),
     ("rs/physics/lander", (9,), "discrete", 4, 600),
     ("rs/physics/lander_continuous", (9,), "box", (2,), 600),
     ("rs/physics/reacher", (14,), "box", (2,), 200),
@@ -86,7 +89,7 @@ _OPTIONAL_RAPIER_IDS = {
 
 
 # Rows whose reset and step info is not empty: the masked rows publish their action mask, the
-# swarm rows their per-agent rewards, and both their task metrics.
+# swarm rows their per-agent rewards, both their task metrics, and the arcade rows their score.
 _RESET_INFO_KEYS = {
     "rs/board_games/four_in_a_row": {"action_mask"},
     "rs/board_games/reversi": {"action_mask", "agent_discs", "opponent_discs"},
@@ -100,6 +103,15 @@ _RESET_INFO_KEYS = {
         "collisions",
         "mean_nearest_distance",
     },
+    "rs/arcade/volleyball": {
+        "lives",
+        "opponent_lives",
+        "serve_delay",
+        "opponent_action",
+        "opponent_observation",
+    },
+    "rs/arcade/air_hockey": {"score", "opponent_score", "touched"},
+    "rs/arcade/paddle_ball": {"score", "opponent_score", "hit"},
 }
 
 

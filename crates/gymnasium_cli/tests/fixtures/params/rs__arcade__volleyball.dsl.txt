@@ -1,0 +1,7 @@
+$ gymnasium params rs/arcade/volleyball
+survival_bonus=uniform(0, 0.02)
+opponent_noise=uniform(0, 0.3)
+$ gymnasium params rs/arcade/volleyball --all
+lives=int(3, 7)
+survival_bonus=uniform(0, 0.02)
+opponent_noise=uniform(0, 0.3)

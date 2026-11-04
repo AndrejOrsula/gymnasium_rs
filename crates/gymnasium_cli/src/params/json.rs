@@ -200,6 +200,9 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::BLOCK_TOWER_ID => owner::<envs::BlockTowerParams>(),
         envs::FLOCKING_ID => owner::<envs::FlockingParams>(),
         envs::TARGET_TRACKING_ID => owner::<envs::TargetTrackingParams>(),
+        envs::VOLLEYBALL_ID => owner::<envs::VolleyballParams>(),
+        envs::AIR_HOCKEY_ID => owner::<envs::AirHockeyParams>(),
+        envs::PADDLE_BALL_ID => owner::<envs::PaddleBallParams>(),
         #[cfg(feature = "rapier")]
         envs::LANDER_ID | envs::LANDER_CONTINUOUS_ID => owner::<envs::LanderParams>(),
         #[cfg(feature = "rapier")]
