@@ -21,10 +21,11 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 17 of the 61 native environments (all but the
+editable parametric heuristics for 17 of the 71 native environments (all but the
 four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
 Quadrotor2D, the 30 Gymnasium MuJoCo-style and Control Suite tasks, the seven
-board-game, block-tower, combinatorial and swarm tasks, and the three arcade tasks). In Lab, choose
+board-game, block-tower, combinatorial and swarm tasks, the three arcade tasks and the ten
+device tasks). In Lab, choose
 **RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
 Robustness offer the first three. The Lab and Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
@@ -120,6 +121,16 @@ families.
 | `rs/arcade/volleyball` | `Discrete(6)`: no-op, forward, forward + jump, jump, backward + jump, backward | `Box([12])`, unbounded: agent, ball and opponent `[x, y, vx, vy]` / 10, agent's frame | 3000 |
 | `rs/arcade/air_hockey` | `Box([2])`, mallet target velocity in `[-1, 1]²` (unit disc) | `Box([15])`, mallet, puck, opponent `[x, 2y, vx, vy]` (scaled), possession clock, both scores | 3600 |
 | `rs/arcade/paddle_ball` | `Discrete(3)`: hold, up, down | `Box([11])`, ball `[x, y, vx, vy]`, both paddles `[y, vy]` (scaled), serve hold, both scores | 10000 |
+| `rs/maze/beacon` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view | 500 |
+| `rs/maze/keys` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view | 500 |
+| `rs/maze/recall` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view, cue bar for 8 steps | 500 |
+| `rs/fields/fluid_herding` | `Box([4])`, jet motion and push in `[-1, 1]` | `Box([3, 32, 32])` in `[0, 1]`: tracers, target, jet | 300 |
+| `rs/fields/wildfire` | `Discrete(5)`: stay, north, east, south, west | `Box([3, 32, 32])` in `[0, 1]`: fire, fuel, spent ground, crew | 400 |
+| `rs/fields/pattern_sculpting` | `Box([3])`, brush motion and deposit in `[-1, 1]` | `Box([3, 32, 32])` in `[0, 1]`: activator, target, brush | 400 |
+| `rs/fields/cell_garden` | `Discrete(6)`: stay, north, east, south, west, toggle | `Box([3, 32, 32])` in `[0, 1]`: garden and weed cells, garden ground, cursor | 600 |
+| `rs/fields/echo_locate` | `Box([3])`, probe motion and ping in `[-1, 1]` | `Box([35])` in `[-1, 1]`: probe position, ping ready, 4 microphones × 8 readings | 400 |
+| `rs/swarm/shepherd` | `Box([2])`, dog velocity in `[-1, 1]²` | `Box([103])` in `[-1, 1]`: dog position and velocity, pen, 48 sheep positions, penned fraction | 600 |
+| `rs/meta/hidden_lander` | `Box([2])`, throttle and torque in `[-1, 1]` | `Box([7])` in `[-1, 1]`: pad offset, height, velocity, `sin`/`cos` tilt, spin | 500 |
 | `rs/physics/lander`¹ | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/lander_continuous`¹ | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/reacher`¹ | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
@@ -278,7 +289,8 @@ counting-sorted uniform cell grid. The swarm reward ranges are declared
 unbounded. All seven rows' `LANE_STEP_NS` thread-split hints are cloud-host
 release smoke timings, not reference-host records.
 
-The arcade tasks are two-player ball games on one generic layer (`ArcadeEnv`):
+The arcade tasks are two-player ball games on the generic host engine
+(`HostTaskEnv`, shared with the device tasks below):
 the agent plays the right side against a built-in scripted opponent inside the
 step, each point won pays `1` and each point lost `-1` (plus optional shaping),
 the step that ends the match terminates and later steps pay `0`, and physics
@@ -310,6 +322,36 @@ exactly between wall, paddle and goal-line crossings, and the opponent moves at
 First to `points_to_win` (7 and 11) wins. All three have host batches and
 default features; their `LANE_STEP_NS` hints are cloud-host release smoke
 timings, not reference-host records.
+
+The device tasks are written for lane-parallel hardware: each episode's whole
+state is one flat `f32` row in the layout a GPU kernel holds, every random draw
+is a counter hash of a per-episode key (the `key` reset field pins an episode),
+and the host step is a scalar transcription of the device step over the same
+values, so host and device agree to `f32` rounding rather than bit for bit. The
+mazes are 8 × 8-cell binary-tree mazes computed from the key on demand (no
+stored map) and rendered by a per-column DDA raycast; Beacon pays `1` at the
+green cell, Keys pays `key_reward` for the yellow key and `1` at the exit once it
+is held, and Recall shows a red or blue bar for its first 8 steps and then pays
+`1` at the named one of two identical white cells and `-wrong_penalty` at the
+other. FluidHerding steps a 32 × 32 stable-fluids grid (semi-Lagrangian velocity
+advection with the jet's force, then a warm-started Gauss-Seidel projection) and
+herds 32 tracer particles; it pays the change in the fraction inside the target
+and `1` more on reaching `success_fraction`. Wildfire spreads fire with one
+hashed draw per cell and step, biased downwind; the crew clears every cell it
+walks, each new ignition costs `burn_cost`, and the episode ends when the fire is
+out or the crew stands in it. PatternSculpting runs four Gray-Scott substeps per
+decision on a periodic grid and pays the change in the activator contrast
+between the keyed target shape and the rest. CellGarden ticks B3/S23 every
+`tick_every` decisions, sprouts weeds outside the 12 × 12 garden and pays each
+tick the garden's live fraction minus `weed_penalty` times the ring's around it.
+EchoLocate advances a 2D wave field four leapfrog substeps per decision, with a
+border sponge and a hidden sound-soft reflector, and pays `1` once the probe is
+within `find_radius` of it. Shepherd moves 48 sheep by all-pairs flocking and
+flight from the dog and pays `1/48` per penned sheep. HiddenLander redraws
+gravity, wind and engine efficiency from the key every episode, never observed,
+and pays `1` for a soft touchdown on the pad and `-1` for a crash. All ten have
+host batches and default features; their `LANE_STEP_NS` hints are cloud-host
+release smoke timings, not reference-host records.
 
 Lander and LanderContinuous classify a new foot contact as an impact crash when
 downward center-of-mass speed exceeds 2.0 m/s at the start of that physics

@@ -1,0 +1,126 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/fields/echo_locate",
+  "fields": [
+    {
+      "name": "wave_speed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        0.7
+      ],
+      "default": 0.5,
+      "default_range": [
+        0.45,
+        0.55
+      ],
+      "doc": "wave speed in cells per substep, stable up to 0.707"
+    },
+    {
+      "name": "absorb",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.5
+      ],
+      "default": 0.15,
+      "default_range": [
+        0.1,
+        0.2
+      ],
+      "doc": "fraction of the wave the outermost sponge cell absorbs per substep"
+    },
+    {
+      "name": "probe_speed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        2.0
+      ],
+      "default": 0.6,
+      "default_range": [
+        0.5,
+        0.8
+      ],
+      "doc": "cells the probe moves per decision at full command"
+    },
+    {
+      "name": "ping_amplitude",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        5.0
+      ],
+      "default": 1.0,
+      "default_range": [
+        0.8,
+        1.2
+      ],
+      "doc": "peak pressure of a ping"
+    },
+    {
+      "name": "ping_cooldown",
+      "aliases": [],
+      "kind": "i64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        1.0,
+        50.0
+      ],
+      "default": 10.0,
+      "default_range": [
+        8.0,
+        12.0
+      ],
+      "doc": "decisions between pings"
+    },
+    {
+      "name": "find_radius",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        2.6,
+        10.0
+      ],
+      "default": 4.0,
+      "default_range": [
+        3.5,
+        4.5
+      ],
+      "doc": "distance to the reflector's centre that counts as found, in cells"
+    },
+    {
+      "name": "step_cost",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.1
+      ],
+      "default": 0.005,
+      "default_range": [
+        0.002,
+        0.01
+      ],
+      "doc": "cost of every step"
+    }
+  ],
+  "init_fields": []
+}

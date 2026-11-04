@@ -262,6 +262,16 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             "rs/board_games/block_tower" => (480, 640),
             "rs/arcade/volleyball" | "rs/arcade/air_hockey" => (800, 400),
             "rs/arcade/paddle_ball" => (640, 480),
+            "rs/maze/beacon"
+            | "rs/maze/keys"
+            | "rs/maze/recall"
+            | "rs/fields/fluid_herding"
+            | "rs/fields/wildfire"
+            | "rs/fields/pattern_sculpting"
+            | "rs/fields/cell_garden"
+            | "rs/fields/echo_locate"
+            | "rs/swarm/shepherd" => (512, 512),
+            "rs/meta/hidden_lander" => (600, 400),
             "rs/swarm/flocking" | "rs/swarm/target_tracking" => (500, 500),
             other => panic!("missing RGB dimensions for {other}"),
         };
@@ -581,6 +591,16 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/arcade/volleyball" => "Volleyball  lives 5 (agent) : 5 (opponent)",
             "rs/arcade/air_hockey" => "AirHockey  score 0 (agent) : 0 (opponent)",
             "rs/arcade/paddle_ball" => "PaddleBall  score 0 (agent) : 0 (opponent)",
+            "rs/maze/beacon" => "MazeBeacon  step 0  at (",
+            "rs/maze/keys" => "MazeKeys  step 0  at (",
+            "rs/maze/recall" => "MazeRecall  step 0  at (",
+            "rs/fields/fluid_herding" => "FluidHerding  step 0  jet (",
+            "rs/fields/wildfire" => "Wildfire  step 0  crew (",
+            "rs/fields/pattern_sculpting" => "PatternSculpting  step 0  target ",
+            "rs/fields/cell_garden" => "CellGarden  step 0  tick 0 (next in 3)",
+            "rs/fields/echo_locate" => "EchoLocate  step 0  probe (",
+            "rs/swarm/shepherd" => "Shepherd  step 0  dog (",
+            "rs/meta/hidden_lander" => "HiddenLander  step 0  at (",
             "rs/swarm/flocking" => "Flocking agents=",
             "rs/swarm/target_tracking" => "TargetTracking trackers=",
             other => panic!("unhandled catalog env {other}; add its render label here"),

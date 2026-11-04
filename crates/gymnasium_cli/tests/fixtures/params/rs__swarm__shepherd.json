@@ -1,0 +1,143 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/swarm/shepherd",
+  "fields": [
+    {
+      "name": "dog_speed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        1.5
+      ],
+      "default": 0.5,
+      "default_range": [
+        0.4,
+        0.6
+      ],
+      "doc": "distance the dog covers per decision at full command"
+    },
+    {
+      "name": "flee_radius",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        1.0,
+        10.0
+      ],
+      "default": 5.0,
+      "default_range": [
+        4.0,
+        6.0
+      ],
+      "doc": "distance within which sheep flee the dog"
+    },
+    {
+      "name": "flee_strength",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.5
+      ],
+      "default": 0.12,
+      "default_range": [
+        0.1,
+        0.15
+      ],
+      "doc": "peak acceleration of a fleeing sheep, per decision"
+    },
+    {
+      "name": "cohesion",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.1
+      ],
+      "default": 0.01,
+      "default_range": [
+        0.005,
+        0.02
+      ],
+      "doc": "pull towards the centroid of the sheep within 4"
+    },
+    {
+      "name": "separation",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.3
+      ],
+      "default": 0.05,
+      "default_range": [
+        0.03,
+        0.08
+      ],
+      "doc": "push away from sheep closer than 0.8"
+    },
+    {
+      "name": "jitter",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.2
+      ],
+      "default": 0.02,
+      "default_range": [
+        0.01,
+        0.03
+      ],
+      "doc": "peak random acceleration per axis, per decision"
+    },
+    {
+      "name": "max_speed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.05,
+        1.0
+      ],
+      "default": 0.4,
+      "default_range": [
+        0.3,
+        0.5
+      ],
+      "doc": "largest sheep speed per decision"
+    },
+    {
+      "name": "pen_target",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.1,
+        1.0
+      ],
+      "default": 0.9,
+      "default_range": [
+        0.8,
+        0.95
+      ],
+      "doc": "fraction of the flock whose penning ends the episode"
+    }
+  ],
+  "init_fields": []
+}

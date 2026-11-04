@@ -1,0 +1,58 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/fields/cell_garden",
+  "fields": [
+    {
+      "name": "tick_every",
+      "aliases": [],
+      "kind": "i64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        1.0,
+        10.0
+      ],
+      "default": 3.0,
+      "default_range": [
+        2.0,
+        4.0
+      ],
+      "doc": "decisions between automaton ticks"
+    },
+    {
+      "name": "weed_rate",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        0.05
+      ],
+      "default": 0.004,
+      "default_range": [
+        0.002,
+        0.008
+      ],
+      "doc": "probability a dead cell outside the garden sprouts a weed on a tick"
+    },
+    {
+      "name": "weed_penalty",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        2.0
+      ],
+      "default": 0.5,
+      "default_range": [
+        0.25,
+        1.0
+      ],
+      "doc": "weight of the live fraction of the ring around the garden"
+    }
+  ],
+  "init_fields": []
+}

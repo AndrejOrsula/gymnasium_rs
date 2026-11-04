@@ -35,9 +35,8 @@ use std::fmt::Write as _;
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
 
-use super::{
-    ArcadeConfig, ArcadeEnv, ArcadeTask, Body, ContinuousActions, count, uniform, uniform_in,
-};
+use super::{Body, count, uniform, uniform_in};
+use crate::task_env::{ContinuousActions, HostTask, HostTaskConfig, HostTaskEnv};
 use crate::task_params::{ResetState, task_params};
 
 /// Registration ID of the air-hockey row.
@@ -117,9 +116,9 @@ pub struct AirHockeyState {
 }
 
 /// Registered air-hockey environment.
-pub type AirHockeyEnv = ArcadeEnv<AirHockey>;
+pub type AirHockeyEnv = HostTaskEnv<AirHockey>;
 /// Construction options for [`AirHockeyEnv`].
-pub type AirHockeyConfig = ArcadeConfig<AirHockey>;
+pub type AirHockeyConfig = HostTaskConfig<AirHockey>;
 
 /// Marker type of the air-hockey row.
 #[derive(Clone, Copy, Debug)]
@@ -433,7 +432,7 @@ fn pips(primitives: &mut Vec<Primitive>, score: u32, dir: f32, color: [u8; 4]) {
     }
 }
 
-impl ArcadeTask for AirHockey {
+impl HostTask for AirHockey {
     type Params = AirHockeyParams;
     type State = AirHockeyState;
     type Actions = ContinuousActions<2>;
@@ -695,7 +694,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    super::register_task::<AirHockey>(registry)
+    crate::task_env::register_task::<AirHockey>(registry)
 }
 
 #[cfg(test)]

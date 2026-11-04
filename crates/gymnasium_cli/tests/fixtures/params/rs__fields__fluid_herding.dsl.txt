@@ -1,0 +1,11 @@
+$ gymnasium params rs/fields/fluid_herding
+jet_speed=uniform(0.6, 1)
+push=uniform(0.4, 0.6)
+damping=uniform(0.01, 0.05)
+success_fraction=uniform(0.4, 0.6)
+$ gymnasium params rs/fields/fluid_herding --all
+jet_speed=uniform(0.6, 1)
+push=uniform(0.4, 0.6)
+damping=uniform(0.01, 0.05)
+pressure_iterations=int(15, 25)
+success_fraction=uniform(0.4, 0.6)

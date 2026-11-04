@@ -152,6 +152,11 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
         NativeEnvKind::BlockTower,
         NativeEnvKind::Volleyball,
         NativeEnvKind::PaddleBall,
+        NativeEnvKind::MazeBeacon,
+        NativeEnvKind::MazeKeys,
+        NativeEnvKind::MazeRecall,
+        NativeEnvKind::Wildfire,
+        NativeEnvKind::CellGarden,
     ];
     #[cfg(feature = "rapier")]
     let expected_native_kinds = expected_native_kinds

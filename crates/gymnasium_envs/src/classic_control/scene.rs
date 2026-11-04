@@ -90,6 +90,18 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "volleyball" => crate::arcade::volleyball::scene_from_observation(obs, params),
         "airhockey" => crate::arcade::air_hockey::scene_from_observation(obs, params),
         "paddleball" => crate::arcade::paddle_ball::scene_from_observation(obs, params),
+        "mazebeacon" => crate::device_tasks::maze::beacon_scene_from_observation(obs, params),
+        "mazekeys" => crate::device_tasks::maze::keys_scene_from_observation(obs, params),
+        "mazerecall" => crate::device_tasks::maze::recall_scene_from_observation(obs, params),
+        "wildfire" => crate::device_tasks::wildfire::scene_from_observation(obs, params),
+        "cellgarden" => crate::device_tasks::cell_garden::scene_from_observation(obs, params),
+        "fluidherding" => crate::device_tasks::fluid_herding::scene_from_observation(obs, params),
+        "patternsculpting" => {
+            crate::device_tasks::pattern_sculpting::scene_from_observation(obs, params)
+        }
+        "echolocate" => crate::device_tasks::echo_locate::scene_from_observation(obs, params),
+        "shepherd" => crate::device_tasks::shepherd::scene_from_observation(obs, params),
+        "hiddenlander" => crate::device_tasks::hidden_lander::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
         "lander" => lander_scene(obs, params),
         #[cfg(feature = "rapier")]
@@ -306,8 +318,11 @@ fn normalize_name(env: &str) -> String {
     // Control Suite rows keep their family in the key: `rs/control_suite/cartpole_swingup` and
     // `rs/classic_control/cart_pole_swing_up` share a tail, and the Python-folded name
     // (`ControlSuiteCartpoleSwingup-v0`) already carries the family.
+    // The maze rows' tails (`beacon`, `keys`, `recall`) need their family the same way.
     let family = if env.contains("control_suite/") {
         "controlsuite"
+    } else if env.contains("maze/") {
+        "maze"
     } else {
         ""
     };
@@ -687,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_routes_the_masked_swarm_and_arcade_rows() {
+    fn scene_routes_the_masked_swarm_arcade_and_device_task_rows() {
         use gymnasium_core::Env;
 
         type Direct = fn(&[f32], Option<&[f64]>) -> Option<Scene>;
@@ -703,7 +718,7 @@ mod tests {
                 .copied()
                 .collect()
         }
-        let rows: [(&str, &str, Vec<f32>, Direct); 10] = [
+        let rows: [(&str, &str, Vec<f32>, Direct); 20] = [
             (
                 "rs/board_games/four_in_a_row",
                 "FourInARow-v0",
@@ -763,6 +778,66 @@ mod tests {
                 "PaddleBall-v0",
                 first_observation::<crate::arcade::PaddleBallEnv>(),
                 crate::arcade::paddle_ball::scene_from_observation,
+            ),
+            (
+                "rs/maze/beacon",
+                "MazeBeacon-v0",
+                first_observation::<crate::device_tasks::MazeBeaconEnv>(),
+                crate::device_tasks::maze::beacon_scene_from_observation,
+            ),
+            (
+                "rs/maze/keys",
+                "MazeKeys-v0",
+                first_observation::<crate::device_tasks::MazeKeysEnv>(),
+                crate::device_tasks::maze::keys_scene_from_observation,
+            ),
+            (
+                "rs/maze/recall",
+                "MazeRecall-v0",
+                first_observation::<crate::device_tasks::MazeRecallEnv>(),
+                crate::device_tasks::maze::recall_scene_from_observation,
+            ),
+            (
+                "rs/fields/wildfire",
+                "Wildfire-v0",
+                first_observation::<crate::device_tasks::WildfireEnv>(),
+                crate::device_tasks::wildfire::scene_from_observation,
+            ),
+            (
+                "rs/fields/cell_garden",
+                "CellGarden-v0",
+                first_observation::<crate::device_tasks::CellGardenEnv>(),
+                crate::device_tasks::cell_garden::scene_from_observation,
+            ),
+            (
+                "rs/fields/fluid_herding",
+                "FluidHerding-v0",
+                first_observation::<crate::device_tasks::FluidHerdingEnv>(),
+                crate::device_tasks::fluid_herding::scene_from_observation,
+            ),
+            (
+                "rs/fields/pattern_sculpting",
+                "PatternSculpting-v0",
+                first_observation::<crate::device_tasks::PatternSculptingEnv>(),
+                crate::device_tasks::pattern_sculpting::scene_from_observation,
+            ),
+            (
+                "rs/fields/echo_locate",
+                "EchoLocate-v0",
+                first_observation::<crate::device_tasks::EchoLocateEnv>(),
+                crate::device_tasks::echo_locate::scene_from_observation,
+            ),
+            (
+                "rs/swarm/shepherd",
+                "Shepherd-v0",
+                first_observation::<crate::device_tasks::ShepherdEnv>(),
+                crate::device_tasks::shepherd::scene_from_observation,
+            ),
+            (
+                "rs/meta/hidden_lander",
+                "HiddenLander-v0",
+                first_observation::<crate::device_tasks::HiddenLanderEnv>(),
+                crate::device_tasks::hidden_lander::scene_from_observation,
             ),
         ];
         for (id, alias, observation, direct) in rows {

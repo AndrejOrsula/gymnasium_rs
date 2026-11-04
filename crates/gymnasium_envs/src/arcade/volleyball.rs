@@ -35,10 +35,8 @@ use std::fmt::Write as _;
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
 
-use super::{
-    ArcadeConfig, ArcadeEnv, ArcadeTask, Body, DiscreteActions, arc_points, count, uniform,
-    uniform_in,
-};
+use super::{Body, arc_points, count, uniform, uniform_in};
+use crate::task_env::{DiscreteActions, HostTask, HostTaskConfig, HostTaskEnv};
 use crate::task_params::{ResetState, task_params};
 
 /// Registration ID of the volleyball row.
@@ -122,9 +120,9 @@ pub struct VolleyballState {
 }
 
 /// Registered volleyball environment.
-pub type VolleyballEnv = ArcadeEnv<Volleyball>;
+pub type VolleyballEnv = HostTaskEnv<Volleyball>;
 /// Construction options for [`VolleyballEnv`].
-pub type VolleyballConfig = ArcadeConfig<Volleyball>;
+pub type VolleyballConfig = HostTaskConfig<Volleyball>;
 
 /// Marker type of the volleyball row.
 #[derive(Clone, Copy, Debug)]
@@ -517,7 +515,7 @@ fn frame_length(length: f64) -> f32 {
     (length / (COURT / 2.0)) as f32
 }
 
-impl ArcadeTask for Volleyball {
+impl HostTask for Volleyball {
     type Params = VolleyballParams;
     type State = VolleyballState;
     type Actions = DiscreteActions<6>;
@@ -710,7 +708,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    super::register_task::<Volleyball>(registry)
+    crate::task_env::register_task::<Volleyball>(registry)
 }
 
 #[cfg(test)]

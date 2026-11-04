@@ -1,0 +1,10 @@
+$ gymnasium params rs/maze/keys
+step_cost=uniform(0.005, 0.02)
+forward_speed=uniform(0.25, 0.35)
+turn_angle=uniform(0.2, 0.35)
+key_reward=uniform(0.25, 0.75)
+$ gymnasium params rs/maze/keys --all
+step_cost=uniform(0.005, 0.02)
+forward_speed=uniform(0.25, 0.35)
+turn_angle=uniform(0.2, 0.35)
+key_reward=uniform(0.25, 0.75)

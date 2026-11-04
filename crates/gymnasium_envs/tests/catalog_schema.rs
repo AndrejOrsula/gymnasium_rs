@@ -21,7 +21,17 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 31] = [
+const EXPECTED_CATALOG_IDS: [&str; 41] = [
+    "rs/fields/cell_garden",
+    "rs/fields/echo_locate",
+    "rs/fields/fluid_herding",
+    "rs/fields/pattern_sculpting",
+    "rs/fields/wildfire",
+    "rs/maze/beacon",
+    "rs/maze/keys",
+    "rs/maze/recall",
+    "rs/meta/hidden_lander",
+    "rs/swarm/shepherd",
     "rs/arcade/air_hockey",
     "rs/arcade/paddle_ball",
     "rs/arcade/volleyball",
@@ -96,7 +106,17 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 27] = [
 // Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
 // analytic chain solver) own a simulation per environment and support scalar/vector
 // construction only.
-const EXPECTED_BATCH_IDS: [&str; 31] = [
+const EXPECTED_BATCH_IDS: [&str; 41] = [
+    "rs/fields/cell_garden",
+    "rs/fields/echo_locate",
+    "rs/fields/fluid_herding",
+    "rs/fields/pattern_sculpting",
+    "rs/fields/wildfire",
+    "rs/maze/beacon",
+    "rs/maze/keys",
+    "rs/maze/recall",
+    "rs/meta/hidden_lander",
+    "rs/swarm/shepherd",
     "rs/arcade/air_hockey",
     "rs/arcade/paddle_ball",
     "rs/arcade/volleyball",
@@ -203,7 +223,7 @@ fn assert_box_schema_bounds(
 fn assert_render_output(
     output: RenderOutput,
     mode: &RenderMode,
-    expected_background: [u8; 3],
+    expected_background: Option<[u8; 3]>,
     context: &str,
 ) {
     match mode {
@@ -245,10 +265,12 @@ fn assert_render_output(
                     .any(|&pixel| pixel != [0, 0, 0]),
                 "{context}: blank image"
             );
-            assert!(
-                data.as_chunks::<3>().0.contains(&expected_background),
-                "{context}: missing expected background {expected_background:?}"
-            );
+            if let Some(background) = expected_background {
+                assert!(
+                    data.as_chunks::<3>().0.contains(&background),
+                    "{context}: missing expected background {background:?}"
+                );
+            }
         }
         other @ RenderMode::Other(_) => {
             panic!("{context}: unsupported declared render mode {other}")
@@ -345,13 +367,20 @@ fn assert_vector_render_conformance(
     }
 }
 
-fn expected_render_background(id: &str) -> [u8; 3] {
+/// The colour a row's frame must contain: its letterbox or its own painted background. The
+/// device-task rows paint every pixel from their state (a raycast view or a field), so they have
+/// no fixed background.
+fn expected_render_background(id: &str) -> Option<[u8; 3]> {
     match id {
-        "rs/physics/pusher" => [24, 30, 42],
-        "rs/arcade/volleyball" => [22, 30, 48],
-        "rs/arcade/air_hockey" => [236, 242, 248],
-        "rs/arcade/paddle_ball" => [16, 20, 26],
-        _ => [0, 0, 0],
+        "rs/physics/pusher" => Some([24, 30, 42]),
+        "rs/arcade/volleyball" => Some([22, 30, 48]),
+        "rs/arcade/air_hockey" => Some([236, 242, 248]),
+        "rs/arcade/paddle_ball" => Some([16, 20, 26]),
+        "rs/fields/echo_locate" => Some([12, 16, 28]),
+        "rs/swarm/shepherd" => Some([70, 120, 60]),
+        "rs/meta/hidden_lander" => Some([10, 12, 30]),
+        _ if id.starts_with("rs/maze/") || id.starts_with("rs/fields/") => None,
+        _ => Some([0, 0, 0]),
     }
 }
 
@@ -702,6 +731,51 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
+            "rs/maze/beacon",
+            3,
+            &[3, 32, 32][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/maze/keys",
+            3,
+            &[3, 32, 32][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/maze/recall",
+            3,
+            &[3, 32, 32][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/fields/wildfire",
+            5,
+            &[3, 32, 32][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/fields/cell_garden",
+            6,
+            &[3, 32, 32][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
             "rs/board_games/block_tower",
             108,
             &[505][..],
@@ -823,6 +897,37 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
         unit,
         "AirHockey observation",
     );
+    for (id, action, observation, (low, high)) in [
+        (
+            "rs/fields/fluid_herding",
+            4,
+            &[3, 32, 32][..],
+            (0.0_f32, 1.0_f32),
+        ),
+        (
+            "rs/fields/pattern_sculpting",
+            3,
+            &[3, 32, 32][..],
+            (0.0_f32, 1.0_f32),
+        ),
+        ("rs/fields/echo_locate", 3, &[35][..], (-1.0_f32, 1.0_f32)),
+        ("rs/swarm/shepherd", 2, &[103][..], (-1.0_f32, 1.0_f32)),
+        ("rs/meta/hidden_lander", 2, &[7][..], (-1.0_f32, 1.0_f32)),
+    ] {
+        let descriptor = catalog.descriptor(id).unwrap();
+        assert_box_schema_bounds(
+            descriptor.action_schema(),
+            &[action],
+            unit,
+            &format!("{id} action"),
+        );
+        assert_box_schema_bounds(
+            descriptor.observation_schema(),
+            observation,
+            NativeBoxBounds::Identical { low, high },
+            &format!("{id} observation"),
+        );
+    }
 
     let independent = |id: &str,
                        action: (&[usize], NativeBoxBounds),
@@ -1559,7 +1664,7 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 31] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 41] = [
     (
         "rs/control_suite/cartpole_balance",
         &[
@@ -1940,6 +2045,105 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 31] = [
             ("opponent_speed", "f64", "dynamic"),
             ("opponent_noise", "f64", "dynamic"),
             ("hit_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/maze/beacon",
+        &[
+            ("step_cost", "f64", "dynamic"),
+            ("forward_speed", "f64", "dynamic"),
+            ("turn_angle", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/maze/keys",
+        &[
+            ("step_cost", "f64", "dynamic"),
+            ("forward_speed", "f64", "dynamic"),
+            ("turn_angle", "f64", "dynamic"),
+            ("key_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/maze/recall",
+        &[
+            ("step_cost", "f64", "dynamic"),
+            ("forward_speed", "f64", "dynamic"),
+            ("turn_angle", "f64", "dynamic"),
+            ("wrong_penalty", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/fields/wildfire",
+        &[
+            ("spread_rate", "f64", "dynamic"),
+            ("wind_strength", "f64", "dynamic"),
+            ("burn_time", "i64", "dynamic"),
+            ("burn_cost", "f64", "dynamic"),
+            ("crew_penalty", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/fields/cell_garden",
+        &[
+            ("tick_every", "i64", "dynamic"),
+            ("weed_rate", "f64", "dynamic"),
+            ("weed_penalty", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/fields/fluid_herding",
+        &[
+            ("jet_speed", "f64", "dynamic"),
+            ("push", "f64", "dynamic"),
+            ("damping", "f64", "dynamic"),
+            ("pressure_iterations", "i64", "dynamic"),
+            ("success_fraction", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/fields/pattern_sculpting",
+        &[
+            ("feed", "f64", "dynamic"),
+            ("kill", "f64", "dynamic"),
+            ("brush_speed", "f64", "dynamic"),
+            ("deposit", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/fields/echo_locate",
+        &[
+            ("wave_speed", "f64", "dynamic"),
+            ("absorb", "f64", "dynamic"),
+            ("probe_speed", "f64", "dynamic"),
+            ("ping_amplitude", "f64", "dynamic"),
+            ("ping_cooldown", "i64", "dynamic"),
+            ("find_radius", "f64", "dynamic"),
+            ("step_cost", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/swarm/shepherd",
+        &[
+            ("dog_speed", "f64", "dynamic"),
+            ("flee_radius", "f64", "dynamic"),
+            ("flee_strength", "f64", "dynamic"),
+            ("cohesion", "f64", "dynamic"),
+            ("separation", "f64", "dynamic"),
+            ("jitter", "f64", "dynamic"),
+            ("max_speed", "f64", "dynamic"),
+            ("pen_target", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/meta/hidden_lander",
+        &[
+            ("gravity_low", "f64", "dynamic"),
+            ("gravity_high", "f64", "dynamic"),
+            ("max_wind", "f64", "dynamic"),
+            ("efficiency_low", "f64", "dynamic"),
+            ("efficiency_high", "f64", "dynamic"),
+            ("fuel_cost", "f64", "dynamic"),
         ],
     ),
 ];

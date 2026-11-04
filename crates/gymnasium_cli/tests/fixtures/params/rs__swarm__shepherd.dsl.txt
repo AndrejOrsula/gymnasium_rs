@@ -1,0 +1,18 @@
+$ gymnasium params rs/swarm/shepherd
+dog_speed=uniform(0.4, 0.6)
+flee_radius=uniform(4, 6)
+flee_strength=uniform(0.1, 0.15)
+cohesion=uniform(0.005, 0.02)
+separation=uniform(0.03, 0.08)
+jitter=uniform(0.01, 0.03)
+max_speed=uniform(0.3, 0.5)
+pen_target=uniform(0.8, 0.95)
+$ gymnasium params rs/swarm/shepherd --all
+dog_speed=uniform(0.4, 0.6)
+flee_radius=uniform(4, 6)
+flee_strength=uniform(0.1, 0.15)
+cohesion=uniform(0.005, 0.02)
+separation=uniform(0.03, 0.08)
+jitter=uniform(0.01, 0.03)
+max_speed=uniform(0.3, 0.5)
+pen_target=uniform(0.8, 0.95)

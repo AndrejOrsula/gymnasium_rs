@@ -108,6 +108,16 @@ _DECISION_INFO_KEYS = {
     ),
     "rs/arcade/air_hockey": ({"score", "opponent_score", "touched"}, set()),
     "rs/arcade/paddle_ball": ({"score", "opponent_score", "hit"}, set()),
+    "rs/maze/beacon": ({"key", "tile_x", "tile_y"}, set()),
+    "rs/maze/keys": ({"has_key", "key", "tile_x", "tile_y"}, set()),
+    "rs/maze/recall": ({"cue", "cue_steps_left", "key", "tile_x", "tile_y"}, set()),
+    "rs/fields/fluid_herding": ({"key", "target_fraction"}, set()),
+    "rs/fields/wildfire": ({"burning", "ignited", "key"}, set()),
+    "rs/fields/pattern_sculpting": ({"key", "score", "shape"}, set()),
+    "rs/fields/cell_garden": ({"garden_alive", "key", "ring_alive", "ticks"}, set()),
+    "rs/fields/echo_locate": ({"key", "reflector_distance"}, set()),
+    "rs/swarm/shepherd": ({"key", "penned"}, set()),
+    "rs/meta/hidden_lander": ({"key", "outcome"}, set()),
 }
 
 

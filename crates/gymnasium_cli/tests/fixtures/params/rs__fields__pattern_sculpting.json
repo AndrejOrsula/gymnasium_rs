@@ -1,0 +1,75 @@
+{
+  "schema": "gymnasium.params/1",
+  "id": "rs/fields/pattern_sculpting",
+  "fields": [
+    {
+      "name": "feed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.01,
+        0.08
+      ],
+      "default": 0.035,
+      "default_range": [
+        0.03,
+        0.04
+      ],
+      "doc": "Gray-Scott feed rate F"
+    },
+    {
+      "name": "kill",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.04,
+        0.075
+      ],
+      "default": 0.065,
+      "default_range": [
+        0.06,
+        0.068
+      ],
+      "doc": "Gray-Scott kill rate k"
+    },
+    {
+      "name": "brush_speed",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.2,
+        4.0
+      ],
+      "default": 1.5,
+      "default_range": [
+        1.0,
+        2.0
+      ],
+      "doc": "cells the brush moves per decision at full command"
+    },
+    {
+      "name": "deposit",
+      "aliases": [],
+      "kind": "f64",
+      "mutability": "dynamic",
+      "scale": "linear",
+      "domain": [
+        0.0,
+        1.0
+      ],
+      "default": 0.25,
+      "default_range": [
+        0.2,
+        0.3
+      ],
+      "doc": "activator a full deposit adds per decision"
+    }
+  ],
+  "init_fields": []
+}

@@ -5,7 +5,7 @@ use gymnasium_core::{
 };
 
 use crate::arcade::{
-    AirHockey, AirHockeyEnv, ArcadeTask, PaddleBall, PaddleBallEnv, Volleyball, VolleyballEnv,
+    AirHockey, AirHockeyEnv, PaddleBall, PaddleBallEnv, Volleyball, VolleyballEnv,
 };
 use crate::board_games::{
     BlockTower, BlockTowerEnv, FourInARow, FourInARowEnv, Reversi, ReversiEnv,
@@ -27,8 +27,15 @@ use crate::classic_control::{
     register_pendulum, register_point_mass,
 };
 use crate::combinatorial::{Knapsack, KnapsackEnv, Tsp, TspEnv};
+use crate::device_tasks::{
+    CellGarden, CellGardenEnv, Device, EchoLocate, EchoLocateEnv, FluidHerding, FluidHerdingEnv,
+    HiddenLander, HiddenLanderEnv, MazeBeacon, MazeBeaconEnv, MazeKeys, MazeKeysEnv, MazeRecall,
+    MazeRecallEnv, PatternSculpting, PatternSculptingEnv, Shepherd, ShepherdEnv, Wildfire,
+    WildfireEnv,
+};
 use crate::masked::MaskedTask;
 use crate::swarm::{Flocking, FlockingEnv, SwarmTask, TargetTracking, TargetTrackingEnv};
+use crate::task_env::HostTask;
 use crate::toy_text::{
     BLACKJACK_ID, BlackjackEnv, BlackjackParams, CLIFF_WALKING_ID, CliffWalkingEnv,
     CliffWalkingParams, FROZEN_LAKE_ID, FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID,
@@ -123,6 +130,11 @@ pub enum NativeEnvKind {
     BlockTower,
     Volleyball,
     PaddleBall,
+    MazeBeacon,
+    MazeKeys,
+    MazeRecall,
+    Wildfire,
+    CellGarden,
     #[cfg(feature = "rapier")]
     Lander,
 }
@@ -145,6 +157,11 @@ impl NativeEnvKind {
         Self::BlockTower,
         Self::Volleyball,
         Self::PaddleBall,
+        Self::MazeBeacon,
+        Self::MazeKeys,
+        Self::MazeRecall,
+        Self::Wildfire,
+        Self::CellGarden,
         #[cfg(feature = "rapier")]
         Self::Lander,
     ];
@@ -172,6 +189,11 @@ impl NativeEnvKind {
             Self::BlockTower => crate::board_games::BLOCK_TOWER_ID,
             Self::Volleyball => crate::arcade::VOLLEYBALL_ID,
             Self::PaddleBall => crate::arcade::PADDLE_BALL_ID,
+            Self::MazeBeacon => crate::device_tasks::MAZE_BEACON_ID,
+            Self::MazeKeys => crate::device_tasks::MAZE_KEYS_ID,
+            Self::MazeRecall => crate::device_tasks::MAZE_RECALL_ID,
+            Self::Wildfire => crate::device_tasks::WILDFIRE_ID,
+            Self::CellGarden => crate::device_tasks::CELL_GARDEN_ID,
             #[cfg(feature = "rapier")]
             Self::Lander => LANDER_ID,
         }
@@ -849,32 +871,58 @@ macro_rules! swarm_row {
 swarm_row!(FlockingEnv, Flocking);
 swarm_row!(TargetTrackingEnv, TargetTracking);
 
-/// One catalog row of an arcade (`ArcadeEnv`) task: its action kind's schema and a uniform
+/// One catalog row of a host-engine (`HostTaskEnv`) task: its action kind's schema and a uniform
 /// observation box.
-macro_rules! arcade_row {
+macro_rules! task_row {
     ($env:ty, $task:ty, $actions:expr) => {
         impl CatalogRow for $env {
-            const ID: &'static str = <$task as ArcadeTask>::ID;
+            const ID: &'static str = <$task as HostTask>::ID;
             const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-                crate::arcade::register_task::<$task>;
+                crate::task_env::register_task::<$task>;
             const ACTION_SCHEMA: NativeSpaceSchema = $actions;
             const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(
-                <$task as ArcadeTask>::OBSERVATION_SHAPE,
-                <$task as ArcadeTask>::OBSERVATION_BOUNDS.0,
-                <$task as ArcadeTask>::OBSERVATION_BOUNDS.1,
+                <$task as HostTask>::OBSERVATION_SHAPE,
+                <$task as HostTask>::OBSERVATION_BOUNDS.0,
+                <$task as HostTask>::OBSERVATION_BOUNDS.1,
             );
             const CAPABILITIES: NativeEnvCapabilities =
-                native_capabilities(<$task as ArcadeTask>::FRAME_RATE);
+                native_capabilities(<$task as HostTask>::FRAME_RATE);
             const PARAMS_SCHEMA: fn() -> ParamSchema =
-                <<$task as ArcadeTask>::Params as EnvParams>::schema;
+                <<$task as HostTask>::Params as EnvParams>::schema;
             const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
         }
     };
 }
 
-arcade_row!(VolleyballEnv, Volleyball, discrete_actions(6));
-arcade_row!(AirHockeyEnv, AirHockey, uniform_box(&[2], -1.0, 1.0));
-arcade_row!(PaddleBallEnv, PaddleBall, discrete_actions(3));
+task_row!(VolleyballEnv, Volleyball, discrete_actions(6));
+task_row!(AirHockeyEnv, AirHockey, uniform_box(&[2], -1.0, 1.0));
+task_row!(PaddleBallEnv, PaddleBall, discrete_actions(3));
+task_row!(MazeBeaconEnv, Device<MazeBeacon>, discrete_actions(3));
+task_row!(MazeKeysEnv, Device<MazeKeys>, discrete_actions(3));
+task_row!(MazeRecallEnv, Device<MazeRecall>, discrete_actions(3));
+task_row!(WildfireEnv, Device<Wildfire>, discrete_actions(5));
+task_row!(CellGardenEnv, Device<CellGarden>, discrete_actions(6));
+task_row!(
+    FluidHerdingEnv,
+    Device<FluidHerding>,
+    uniform_box(&[4], -1.0, 1.0)
+);
+task_row!(
+    PatternSculptingEnv,
+    Device<PatternSculpting>,
+    uniform_box(&[3], -1.0, 1.0)
+);
+task_row!(
+    EchoLocateEnv,
+    Device<EchoLocate>,
+    uniform_box(&[3], -1.0, 1.0)
+);
+task_row!(ShepherdEnv, Device<Shepherd>, uniform_box(&[2], -1.0, 1.0));
+task_row!(
+    HiddenLanderEnv,
+    Device<HiddenLander>,
+    uniform_box(&[2], -1.0, 1.0)
+);
 
 /// One catalog row of an articulated (`LocomotionEnv`) task with a uniform action box.
 #[cfg(feature = "rapier")]
@@ -1408,6 +1456,16 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<VolleyballEnv>(),
     host_row::<AirHockeyEnv>(),
     host_row::<PaddleBallEnv>(),
+    host_row::<MazeBeaconEnv>(),
+    host_row::<MazeKeysEnv>(),
+    host_row::<MazeRecallEnv>(),
+    host_row::<WildfireEnv>(),
+    host_row::<CellGardenEnv>(),
+    host_row::<FluidHerdingEnv>(),
+    host_row::<PatternSculptingEnv>(),
+    host_row::<EchoLocateEnv>(),
+    host_row::<ShepherdEnv>(),
+    host_row::<HiddenLanderEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<LanderEnv>(),
     #[cfg(feature = "rapier")]

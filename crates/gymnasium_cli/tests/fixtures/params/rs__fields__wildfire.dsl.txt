@@ -1,0 +1,11 @@
+$ gymnasium params rs/fields/wildfire
+spread_rate=uniform(0.2, 0.3)
+wind_strength=uniform(0.4, 0.8)
+burn_cost=uniform(0.005, 0.02)
+crew_penalty=uniform(0.5, 2)
+$ gymnasium params rs/fields/wildfire --all
+spread_rate=uniform(0.2, 0.3)
+wind_strength=uniform(0.4, 0.8)
+burn_time=int(3, 5)
+burn_cost=uniform(0.005, 0.02)
+crew_penalty=uniform(0.5, 2)

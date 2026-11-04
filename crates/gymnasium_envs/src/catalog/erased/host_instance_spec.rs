@@ -35,7 +35,7 @@ impl<V: crate::control_suite::CartpoleTask> HostInstanceSpec
 }
 impl<T: crate::masked::MaskedTask> HostInstanceSpec for crate::masked::MaskedEnv<T> {}
 impl<T: crate::swarm::SwarmTask> HostInstanceSpec for crate::swarm::SwarmEnv<T> {}
-impl<T: crate::arcade::ArcadeTask> HostInstanceSpec for crate::arcade::ArcadeEnv<T> {}
+impl<T: crate::task_env::HostTask> HostInstanceSpec for crate::task_env::HostTaskEnv<T> {}
 #[cfg(feature = "rapier")]
 impl<T: crate::physics::locomotion::LocomotionTask> HostInstanceSpec
     for crate::physics::locomotion::LocomotionEnv<T>

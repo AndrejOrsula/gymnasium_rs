@@ -54,6 +54,22 @@ fn arcade_rows_are_listed_discoverable_and_runnable() {
 }
 
 #[test]
+fn device_task_rows_are_listed_discoverable_and_runnable() {
+    smoke_new_envs(&[
+        "rs/maze/beacon",
+        "rs/maze/keys",
+        "rs/maze/recall",
+        "rs/fields/fluid_herding",
+        "rs/fields/wildfire",
+        "rs/fields/pattern_sculpting",
+        "rs/fields/cell_garden",
+        "rs/fields/echo_locate",
+        "rs/swarm/shepherd",
+        "rs/meta/hidden_lander",
+    ]);
+}
+
+#[test]
 #[cfg(feature = "rapier")]
 fn rapier_envs_are_listed_discoverable_and_runnable() {
     let ids = [

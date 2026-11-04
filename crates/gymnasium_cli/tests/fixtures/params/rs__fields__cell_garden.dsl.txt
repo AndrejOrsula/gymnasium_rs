@@ -1,0 +1,7 @@
+$ gymnasium params rs/fields/cell_garden
+weed_rate=uniform(0.002, 0.008)
+weed_penalty=uniform(0.25, 1)
+$ gymnasium params rs/fields/cell_garden --all
+tick_every=int(2, 4)
+weed_rate=uniform(0.002, 0.008)
+weed_penalty=uniform(0.25, 1)

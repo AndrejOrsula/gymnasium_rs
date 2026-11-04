@@ -1,0 +1,15 @@
+$ gymnasium params rs/fields/echo_locate
+wave_speed=uniform(0.45, 0.55)
+absorb=uniform(0.1, 0.2)
+probe_speed=uniform(0.5, 0.8)
+ping_amplitude=uniform(0.8, 1.2)
+find_radius=uniform(3.5, 4.5)
+step_cost=uniform(0.002, 0.01)
+$ gymnasium params rs/fields/echo_locate --all
+wave_speed=uniform(0.45, 0.55)
+absorb=uniform(0.1, 0.2)
+probe_speed=uniform(0.5, 0.8)
+ping_amplitude=uniform(0.8, 1.2)
+ping_cooldown=int(8, 12)
+find_radius=uniform(3.5, 4.5)
+step_cost=uniform(0.002, 0.01)

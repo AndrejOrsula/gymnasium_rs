@@ -308,4 +308,15 @@ fn threaded_host_batches_reproduce_serial_vectors_bit_for_bit() {
     batch_matches_vector("rs/arcade/volleyball", 4096, 40);
     batch_matches_vector("rs/arcade/air_hockey", 4096, 40);
     batch_matches_vector("rs/arcade/paddle_ball", 4096, 40);
+    // The device-task rows cost far more per lane, so far fewer lanes split.
+    batch_matches_vector("rs/maze/beacon", 256, 12);
+    batch_matches_vector("rs/maze/keys", 256, 12);
+    batch_matches_vector("rs/maze/recall", 256, 12);
+    batch_matches_vector("rs/fields/fluid_herding", 64, 6);
+    batch_matches_vector("rs/fields/wildfire", 128, 10);
+    batch_matches_vector("rs/fields/pattern_sculpting", 64, 6);
+    batch_matches_vector("rs/fields/cell_garden", 256, 12);
+    batch_matches_vector("rs/fields/echo_locate", 64, 6);
+    batch_matches_vector("rs/swarm/shepherd", 256, 10);
+    batch_matches_vector("rs/meta/hidden_lander", 8192, 40);
 }

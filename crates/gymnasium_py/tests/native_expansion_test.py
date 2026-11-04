@@ -34,6 +34,16 @@ _NATIVE_CASES = [
     ("rs/arcade/volleyball", (12,), "discrete", 6, 3000),
     ("rs/arcade/air_hockey", (15,), "box", (2,), 3600),
     ("rs/arcade/paddle_ball", (11,), "discrete", 3, 10000),
+    ("rs/maze/beacon", (3, 32, 32), "discrete", 3, 500),
+    ("rs/maze/keys", (3, 32, 32), "discrete", 3, 500),
+    ("rs/maze/recall", (3, 32, 32), "discrete", 3, 500),
+    ("rs/fields/fluid_herding", (3, 32, 32), "box", (4,), 300),
+    ("rs/fields/wildfire", (3, 32, 32), "discrete", 5, 400),
+    ("rs/fields/pattern_sculpting", (3, 32, 32), "box", (3,), 400),
+    ("rs/fields/cell_garden", (3, 32, 32), "discrete", 6, 600),
+    ("rs/fields/echo_locate", (35,), "box", (3,), 400),
+    ("rs/swarm/shepherd", (103,), "box", (2,), 600),
+    ("rs/meta/hidden_lander", (7,), "box", (2,), 500),
     ("rs/physics/lander", (9,), "discrete", 4, 600),
     ("rs/physics/lander_continuous", (9,), "box", (2,), 600),
     ("rs/physics/reacher", (14,), "box", (2,), 200),
@@ -89,7 +99,8 @@ _OPTIONAL_RAPIER_IDS = {
 
 
 # Rows whose reset and step info is not empty: the masked rows publish their action mask, the
-# swarm rows their per-agent rewards, both their task metrics, and the arcade rows their score.
+# swarm rows their per-agent rewards, both their task metrics, the arcade rows their score, and
+# the device-task rows their episode key and task metrics.
 _RESET_INFO_KEYS = {
     "rs/board_games/four_in_a_row": {"action_mask"},
     "rs/board_games/reversi": {"action_mask", "agent_discs", "opponent_discs"},
@@ -112,6 +123,16 @@ _RESET_INFO_KEYS = {
     },
     "rs/arcade/air_hockey": {"score", "opponent_score", "touched"},
     "rs/arcade/paddle_ball": {"score", "opponent_score", "hit"},
+    "rs/maze/beacon": {"key", "tile_x", "tile_y"},
+    "rs/maze/keys": {"has_key", "key", "tile_x", "tile_y"},
+    "rs/maze/recall": {"cue", "cue_steps_left", "key", "tile_x", "tile_y"},
+    "rs/fields/fluid_herding": {"key", "target_fraction"},
+    "rs/fields/wildfire": {"burning", "ignited", "key"},
+    "rs/fields/pattern_sculpting": {"key", "score", "shape"},
+    "rs/fields/cell_garden": {"garden_alive", "key", "ring_alive", "ticks"},
+    "rs/fields/echo_locate": {"key", "reflector_distance"},
+    "rs/swarm/shepherd": {"key", "penned"},
+    "rs/meta/hidden_lander": {"key", "outcome"},
 }
 
 

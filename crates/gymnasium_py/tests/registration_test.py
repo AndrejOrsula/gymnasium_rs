@@ -50,6 +50,16 @@ _DEFAULT_NATIVE_IDS = {
     "rs/arcade/volleyball",
     "rs/arcade/air_hockey",
     "rs/arcade/paddle_ball",
+    "rs/maze/beacon",
+    "rs/maze/keys",
+    "rs/maze/recall",
+    "rs/fields/fluid_herding",
+    "rs/fields/wildfire",
+    "rs/fields/pattern_sculpting",
+    "rs/fields/cell_garden",
+    "rs/fields/echo_locate",
+    "rs/swarm/shepherd",
+    "rs/meta/hidden_lander",
 }
 _RAPIER_NATIVE_IDS = {
     "rs/physics/lander",
@@ -118,6 +128,16 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/ArcadeVolleyball-v0",
     "rs/ArcadeAirHockey-v0",
     "rs/ArcadePaddleBall-v0",
+    "rs/MazeBeacon-v0",
+    "rs/MazeKeys-v0",
+    "rs/MazeRecall-v0",
+    "rs/FieldsFluidHerding-v0",
+    "rs/FieldsWildfire-v0",
+    "rs/FieldsPatternSculpting-v0",
+    "rs/FieldsCellGarden-v0",
+    "rs/FieldsEchoLocate-v0",
+    "rs/SwarmShepherd-v0",
+    "rs/MetaHiddenLander-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/PhysicsLander-v0",

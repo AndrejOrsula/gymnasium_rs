@@ -1,0 +1,10 @@
+$ gymnasium params rs/fields/pattern_sculpting
+feed=uniform(0.03, 0.04)
+kill=uniform(0.06, 0.068)
+brush_speed=uniform(1, 2)
+deposit=uniform(0.2, 0.3)
+$ gymnasium params rs/fields/pattern_sculpting --all
+feed=uniform(0.03, 0.04)
+kill=uniform(0.06, 0.068)
+brush_speed=uniform(1, 2)
+deposit=uniform(0.2, 0.3)

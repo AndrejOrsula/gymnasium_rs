@@ -18,6 +18,8 @@ pub mod combinatorial;
 #[cfg(feature = "ndarray")]
 pub mod control_suite;
 #[cfg(feature = "ndarray")]
+pub mod device_tasks;
+#[cfg(feature = "ndarray")]
 pub mod masked;
 #[cfg(feature = "rapier")]
 pub mod physics;
@@ -27,6 +29,8 @@ pub mod preview;
 pub mod rollout;
 #[cfg(feature = "ndarray")]
 pub mod swarm;
+#[cfg(feature = "ndarray")]
+pub mod task_env;
 #[cfg(feature = "ndarray")]
 mod task_params;
 #[cfg(feature = "ndarray")]
@@ -186,6 +190,19 @@ pub use control_suite::{
     FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams, FingerSpinState,
     WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunConfig, WalkerRunEnv, WalkerRunParams, WalkerState,
     WalkerWalkConfig, WalkerWalkEnv, WalkerWalkParams,
+};
+#[cfg(feature = "ndarray")]
+pub use device_tasks::{
+    CELL_GARDEN_ID, CellGardenConfig, CellGardenEnv, CellGardenParams, CellGardenState,
+    DeviceState, ECHO_LOCATE_ID, EchoLocateConfig, EchoLocateEnv, EchoLocateParams,
+    EchoLocateState, FLUID_HERDING_ID, FluidHerdingConfig, FluidHerdingEnv, FluidHerdingParams,
+    FluidHerdingState, HIDDEN_LANDER_ID, HiddenLanderConfig, HiddenLanderEnv, HiddenLanderParams,
+    HiddenLanderState, MAZE_BEACON_ID, MAZE_KEYS_ID, MAZE_RECALL_ID, MazeBeaconConfig,
+    MazeBeaconEnv, MazeBeaconParams, MazeBeaconState, MazeKeysConfig, MazeKeysEnv, MazeKeysParams,
+    MazeKeysState, MazeRecallConfig, MazeRecallEnv, MazeRecallParams, MazeRecallState,
+    PATTERN_SCULPTING_ID, PatternSculptingConfig, PatternSculptingEnv, PatternSculptingParams,
+    PatternSculptingState, SHEPHERD_ID, ShepherdConfig, ShepherdEnv, ShepherdParams, ShepherdState,
+    WILDFIRE_ID, WildfireConfig, WildfireEnv, WildfireParams, WildfireState,
 };
 #[cfg(feature = "ndarray")]
 pub use masked::{ACTION_MASK_KEY, ILLEGAL_ACTION_KEY};

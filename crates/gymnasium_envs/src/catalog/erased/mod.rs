@@ -56,6 +56,10 @@ use crate::control_suite::{
     CartpoleThreePolesEnv, CartpoleTwoPolesEnv, HopperHopEnv, HopperStandEnv, Swimmer6Env,
     Swimmer15Env,
 };
+use crate::device_tasks::{
+    CellGardenEnv, EchoLocateEnv, FluidHerdingEnv, HiddenLanderEnv, MazeBeaconEnv, MazeKeysEnv,
+    MazeRecallEnv, PatternSculptingEnv, ShepherdEnv, WildfireEnv,
+};
 #[cfg(feature = "rapier3d")]
 use crate::physics::{AntEnv, HumanoidEnv, HumanoidStandupEnv};
 #[cfg(feature = "rapier")]
@@ -397,6 +401,11 @@ native_roster! {
         BlockTower => BlockTowerEnv,
         Volleyball => VolleyballEnv,
         PaddleBall => PaddleBallEnv,
+        MazeBeacon => MazeBeaconEnv,
+        MazeKeys => MazeKeysEnv,
+        MazeRecall => MazeRecallEnv,
+        Wildfire => WildfireEnv,
+        CellGarden => CellGardenEnv,
     ],
     boxed_discrete: [
         #[cfg(feature = "rapier")]
@@ -418,6 +427,11 @@ native_roster! {
         Flocking => FlockingEnv,
         TargetTracking => TargetTrackingEnv,
         AirHockey => AirHockeyEnv,
+        FluidHerding => FluidHerdingEnv,
+        PatternSculpting => PatternSculptingEnv,
+        EchoLocate => EchoLocateEnv,
+        Shepherd => ShepherdEnv,
+        HiddenLander => HiddenLanderEnv,
     ],
     boxed_continuous: [
         #[cfg(feature = "rapier")]

@@ -203,6 +203,16 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::VOLLEYBALL_ID => owner::<envs::VolleyballParams>(),
         envs::AIR_HOCKEY_ID => owner::<envs::AirHockeyParams>(),
         envs::PADDLE_BALL_ID => owner::<envs::PaddleBallParams>(),
+        envs::MAZE_BEACON_ID => owner::<envs::MazeBeaconParams>(),
+        envs::MAZE_KEYS_ID => owner::<envs::MazeKeysParams>(),
+        envs::MAZE_RECALL_ID => owner::<envs::MazeRecallParams>(),
+        envs::FLUID_HERDING_ID => owner::<envs::FluidHerdingParams>(),
+        envs::WILDFIRE_ID => owner::<envs::WildfireParams>(),
+        envs::PATTERN_SCULPTING_ID => owner::<envs::PatternSculptingParams>(),
+        envs::CELL_GARDEN_ID => owner::<envs::CellGardenParams>(),
+        envs::ECHO_LOCATE_ID => owner::<envs::EchoLocateParams>(),
+        envs::SHEPHERD_ID => owner::<envs::ShepherdParams>(),
+        envs::HIDDEN_LANDER_ID => owner::<envs::HiddenLanderParams>(),
         #[cfg(feature = "rapier")]
         envs::LANDER_ID | envs::LANDER_CONTINUOUS_ID => owner::<envs::LanderParams>(),
         #[cfg(feature = "rapier")]
