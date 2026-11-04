@@ -94,11 +94,11 @@ mod failure_disposition_wgpu {
     mod witnesses;
 }
 
-pub(super) use runtime::{
+pub(crate) use runtime::{
     catch_provider_panic, kernel_array, launch_dims, runtime_client, validate_launch_elements,
 };
 
-pub(super) use lease::{ActionValidationSpec, validate_host_discrete_action_rows};
+pub(crate) use lease::{ActionValidationSpec, validate_host_discrete_action_rows};
 
 #[cfg(test)]
 pub(super) use host::provider_read_count;
@@ -107,7 +107,7 @@ pub(super) use host::{DeviceRead, read_device_bytes_batch, read_device_values};
 
 #[cfg(test)]
 pub(crate) use simulation::ResidentFailureStage;
-pub(super) use simulation::{ResidentCore, autoreset_flag_index, check_resident_params, hash_draw};
+pub(crate) use simulation::{ResidentCore, autoreset_flag_index, check_resident_params, hash_draw};
 
 use gymnasium_core::{
     CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult, VectorAutoResetMode,
@@ -140,7 +140,7 @@ macro_rules! runtime_generic {
 mod continuous;
 mod device_step;
 mod discrete;
-pub(super) mod family;
+pub(crate) mod family;
 mod host;
 mod lease;
 mod pixel;

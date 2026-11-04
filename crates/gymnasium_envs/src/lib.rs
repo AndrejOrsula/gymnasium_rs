@@ -191,6 +191,24 @@ pub use control_suite::{
     WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunConfig, WalkerRunEnv, WalkerRunParams, WalkerState,
     WalkerWalkConfig, WalkerWalkEnv, WalkerWalkParams,
 };
+#[cfg(feature = "cubecl-cpu")]
+pub use device_tasks::resident::{
+    CpuResidentCellGarden, CpuResidentEchoLocate, CpuResidentFluidHerding, CpuResidentHiddenLander,
+    CpuResidentMazeBeacon, CpuResidentMazeKeys, CpuResidentMazeRecall, CpuResidentPatternSculpting,
+    CpuResidentShepherd, CpuResidentWildfire,
+};
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use device_tasks::resident::{
+    ResidentCellGarden, ResidentEchoLocate, ResidentFluidHerding, ResidentHiddenLander,
+    ResidentMazeBeacon, ResidentMazeKeys, ResidentMazeRecall, ResidentPatternSculpting,
+    ResidentShepherd, ResidentWildfire,
+};
+#[cfg(feature = "cubecl-wgpu")]
+pub use device_tasks::resident::{
+    WgpuResidentCellGarden, WgpuResidentEchoLocate, WgpuResidentFluidHerding,
+    WgpuResidentHiddenLander, WgpuResidentMazeBeacon, WgpuResidentMazeKeys, WgpuResidentMazeRecall,
+    WgpuResidentPatternSculpting, WgpuResidentShepherd, WgpuResidentWildfire,
+};
 #[cfg(feature = "ndarray")]
 pub use device_tasks::{
     CELL_GARDEN_ID, CellGardenConfig, CellGardenEnv, CellGardenParams, CellGardenState,

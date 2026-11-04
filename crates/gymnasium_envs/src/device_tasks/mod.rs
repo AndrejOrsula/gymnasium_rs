@@ -43,6 +43,8 @@ pub mod fluid_herding;
 pub mod hidden_lander;
 pub mod maze;
 pub mod pattern_sculpting;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub mod resident;
 pub mod shepherd;
 pub mod wildfire;
 

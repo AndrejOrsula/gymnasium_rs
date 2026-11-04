@@ -351,7 +351,15 @@ flight from the dog and pays `1/48` per penned sheep. HiddenLander redraws
 gravity, wind and engine efficiency from the key every episode, never observed,
 and pays `1` for a soft touchdown on the pad and `-1` for a crash. All ten have
 host batches and default features; their `LANE_STEP_NS` hints are cloud-host
-release smoke timings, not reference-host records.
+release smoke timings, not reference-host records. Under `cubecl-wgpu` or
+`cubecl-cpu`, `Resident*` versions (`ResidentMazeBeacon`, ..., with `Wgpu*` and
+`Cpu*` aliases) keep every lane's row on the device and run the `#[cube]`
+transcription of the host step, one GPU thread per lane, with next-step
+autoreset, the end flag split into terminated and truncated, and the observation
+written on the device; the discrete pixel rows implement `ResidentPixelEnv` and
+the continuous rows `ResidentContinuousEnv`. Their kernels have only been
+compiled so far: their host-parity suite (`device_task_resident`) awaits a CubeCL
+CPU or GPU run.
 
 Lander and LanderContinuous classify a new foot contact as an impact crash when
 downward center-of-mass speed exceeds 2.0 m/s at the start of that physics
@@ -479,7 +487,7 @@ optional Rapier physics environments support scalar and sync/async vector host
 execution, but have no optimized batch or device-resident implementation. Their
 trace-path math uses `libm`, as Rapier's `enhanced-determinism` does, so their
 traces match bit for bit on x86_64 and aarch64; pinned digests check this on
-both. The original seven environments retain their resident implementations,
+both. The original seven environments and the ten device tasks have resident implementations,
 which keep state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native
 only). CubeCL CPU fetches an LLVM bundle at build time. This repository retains
 support for Linux x86_64/aarch64, macOS arm64 and Windows x86_64; Intel macOS

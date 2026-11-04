@@ -52,15 +52,15 @@ pub const OUTCOME: usize = HEADER + 7;
 /// Width of a lander state row.
 pub const STATE_DIM: usize = HEADER + 8;
 
-const P_GRAVITY_LOW: usize = 0;
-const P_GRAVITY_HIGH: usize = 1;
-const P_MAX_WIND: usize = 2;
-const P_EFFICIENCY_LOW: usize = 3;
-const P_EFFICIENCY_HIGH: usize = 4;
-const P_FUEL_COST: usize = 5;
+pub(crate) const P_GRAVITY_LOW: usize = 0;
+pub(crate) const P_GRAVITY_HIGH: usize = 1;
+pub(crate) const P_MAX_WIND: usize = 2;
+pub(crate) const P_EFFICIENCY_LOW: usize = 3;
+pub(crate) const P_EFFICIENCY_HIGH: usize = 4;
+pub(crate) const P_FUEL_COST: usize = 5;
 
-const SALT_SPAWN: u32 = 0x6c61_6e64;
-const SALT_HIDDEN: u32 = 0x6869_6464;
+pub(crate) const SALT_SPAWN: u32 = 0x6c61_6e64;
+pub(crate) const SALT_HIDDEN: u32 = 0x6869_6464;
 
 /// The episode's hidden gravity, wind and efficiency under the parameter row `params`.
 #[must_use]
@@ -167,7 +167,9 @@ impl DeviceTask for HiddenLander {
     const OBSERVATION_LEN: usize = 7;
     const OBSERVATION_BOUNDS: (f32, f32) = (-1.0, 1.0);
     const MAX_EPISODE_STEPS: u64 = 500;
-    const LANE_STEP_NS: u64 = 150;
+    // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
+    // steps), 2026-11-04; not a reference-host record. Sizes splits only.
+    const LANE_STEP_NS: u64 = 300;
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(-1.1), Some(1.0));
     const FRAME_RATE: u32 = 20;
     const RENDER_SIZE: (usize, usize) = (600, 400);

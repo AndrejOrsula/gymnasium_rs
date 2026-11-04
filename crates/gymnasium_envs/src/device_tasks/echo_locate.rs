@@ -59,24 +59,24 @@ pub const P_B: usize = P_A + CELLS;
 /// Width of an echo-location state row.
 pub const STATE_DIM: usize = P_B + CELLS;
 
-const P_WAVE_SPEED: usize = 0;
-const P_ABSORB: usize = 1;
-const P_PROBE_SPEED: usize = 2;
-const P_PING: usize = 3;
-const P_COOLDOWN: usize = 4;
-const P_FIND_RADIUS: usize = 5;
-const P_STEP_COST: usize = 6;
+pub(crate) const P_WAVE_SPEED: usize = 0;
+pub(crate) const P_ABSORB: usize = 1;
+pub(crate) const P_PROBE_SPEED: usize = 2;
+pub(crate) const P_PING: usize = 3;
+pub(crate) const P_COOLDOWN: usize = 4;
+pub(crate) const P_FIND_RADIUS: usize = 5;
+pub(crate) const P_STEP_COST: usize = 6;
 
-const SALT_SPAWN: u32 = 0x6563_686f;
+pub(crate) const SALT_SPAWN: u32 = 0x6563_686f;
 /// Microphone offsets: east, north, west, south.
-const MICS: [(f32, f32); 4] = [
+pub(crate) const MICS: [(f32, f32); 4] = [
     (MIC_OFFSET, 0.0),
     (0.0, MIC_OFFSET),
     (-MIC_OFFSET, 0.0),
     (0.0, -MIC_OFFSET),
 ];
 
-const fn at(i: usize, j: usize) -> usize {
+pub(crate) const fn at(i: usize, j: usize) -> usize {
     j * N + i
 }
 
@@ -239,7 +239,9 @@ impl DeviceTask for EchoLocate {
     const OBSERVATION_LEN: usize = 3 + 4 * HISTORY;
     const OBSERVATION_BOUNDS: (f32, f32) = (-1.0, 1.0);
     const MAX_EPISODE_STEPS: u64 = 400;
-    const LANE_STEP_NS: u64 = 30_000;
+    // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
+    // steps), 2026-11-04; not a reference-host record. Sizes splits only.
+    const LANE_STEP_NS: u64 = 17_500;
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(-0.1), Some(1.0));
     const FRAME_RATE: u32 = 15;
     const RENDER_SIZE: (usize, usize) = (512, 512);

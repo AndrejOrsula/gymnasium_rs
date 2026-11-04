@@ -47,18 +47,18 @@ pub const FIRE: usize = FUEL + CELLS;
 /// Width of a wildfire state row.
 pub const STATE_DIM: usize = FIRE + CELLS;
 
-const P_SPREAD: usize = 0;
-const P_WIND: usize = 1;
-const P_BURN_TIME: usize = 2;
-const P_BURN_COST: usize = 3;
-const P_CREW_PENALTY: usize = 4;
+pub(crate) const P_SPREAD: usize = 0;
+pub(crate) const P_WIND: usize = 1;
+pub(crate) const P_BURN_TIME: usize = 2;
+pub(crate) const P_BURN_COST: usize = 3;
+pub(crate) const P_CREW_PENALTY: usize = 4;
 
-const SALT_SPAWN: u32 = 0x6669_7265;
-const SALT_SPREAD: u32 = 0x7370_7264;
+pub(crate) const SALT_SPAWN: u32 = 0x6669_7265;
+pub(crate) const SALT_SPREAD: u32 = 0x7370_7264;
 /// Burn time of the starting fires.
-const START_BURN: f32 = 4.0;
+pub(crate) const START_BURN: f32 = 4.0;
 
-const fn at(i: usize, j: usize) -> usize {
+pub(crate) const fn at(i: usize, j: usize) -> usize {
     j * N + i
 }
 
@@ -96,7 +96,7 @@ fn spawn(key: u32, state: &mut [f32]) {
 
 /// The eight neighbour offsets with their spread weights (diagonals × 0.7) and unit directions
 /// from the neighbour to the cell.
-const NEIGHBOURS: [(i32, i32, f32); 8] = [
+pub(crate) const NEIGHBOURS: [(i32, i32, f32); 8] = [
     (-1, 0, 1.0),
     (1, 0, 1.0),
     (0, -1, 1.0),
@@ -237,7 +237,9 @@ impl DeviceTask for Wildfire {
     const OBSERVATION_LEN: usize = 3 * CELLS;
     const OBSERVATION_BOUNDS: (f32, f32) = (0.0, 1.0);
     const MAX_EPISODE_STEPS: u64 = 400;
-    const LANE_STEP_NS: u64 = 15_000;
+    // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
+    // steps), 2026-11-04; not a reference-host record. Sizes splits only.
+    const LANE_STEP_NS: u64 = 9_700;
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (None, Some(0.0));
     const FRAME_RATE: u32 = 10;
     const RENDER_SIZE: (usize, usize) = (512, 512);

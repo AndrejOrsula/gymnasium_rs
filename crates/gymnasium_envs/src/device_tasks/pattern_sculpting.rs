@@ -50,14 +50,14 @@ pub const V_B: usize = U_B + CELLS;
 /// Width of a pattern-sculpting state row.
 pub const STATE_DIM: usize = V_B + CELLS;
 
-const P_FEED: usize = 0;
-const P_KILL: usize = 1;
-const P_BRUSH_SPEED: usize = 2;
-const P_DEPOSIT: usize = 3;
+pub(crate) const P_FEED: usize = 0;
+pub(crate) const P_KILL: usize = 1;
+pub(crate) const P_BRUSH_SPEED: usize = 2;
+pub(crate) const P_DEPOSIT: usize = 3;
 
-const SALT_SPAWN: u32 = 0x7061_7474;
+pub(crate) const SALT_SPAWN: u32 = 0x7061_7474;
 
-const fn at(i: usize, j: usize) -> usize {
+pub(crate) const fn at(i: usize, j: usize) -> usize {
     j * N + i
 }
 
@@ -237,7 +237,9 @@ impl DeviceTask for PatternSculpting {
     const OBSERVATION_LEN: usize = 3 * CELLS;
     const OBSERVATION_BOUNDS: (f32, f32) = (0.0, 1.0);
     const MAX_EPISODE_STEPS: u64 = 400;
-    const LANE_STEP_NS: u64 = 30_000;
+    // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
+    // steps), 2026-11-04; not a reference-host record. Sizes splits only.
+    const LANE_STEP_NS: u64 = 21_000;
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(-2.0), Some(2.0));
     const FRAME_RATE: u32 = 15;
     const RENDER_SIZE: (usize, usize) = (512, 512);

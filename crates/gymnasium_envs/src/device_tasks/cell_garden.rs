@@ -45,18 +45,18 @@ pub const GRID: usize = 8;
 /// Width of a cell-garden state row.
 pub const STATE_DIM: usize = GRID + CELLS;
 
-const P_TICK_EVERY: usize = 0;
-const P_WEED_RATE: usize = 1;
-const P_WEED_PENALTY: usize = 2;
+pub(crate) const P_TICK_EVERY: usize = 0;
+pub(crate) const P_WEED_RATE: usize = 1;
+pub(crate) const P_WEED_PENALTY: usize = 2;
 
-const SALT_SPAWN: u32 = 0x6761_7264;
-const SALT_WEED: u32 = 0x7765_6564;
+pub(crate) const SALT_SPAWN: u32 = 0x6761_7264;
+pub(crate) const SALT_WEED: u32 = 0x7765_6564;
 /// Live density of the starting soup inside the garden.
-const SOUP: f32 = 0.35;
+pub(crate) const SOUP: f32 = 0.35;
 /// Decisions until the first tick.
-const FIRST_TICK: f32 = 3.0;
+pub(crate) const FIRST_TICK: f32 = 3.0;
 
-const fn at(i: usize, j: usize) -> usize {
+pub(crate) const fn at(i: usize, j: usize) -> usize {
     j * N + i
 }
 
@@ -109,11 +109,12 @@ fn census(row: &[f32]) -> (f32, f32) {
 }
 
 /// Cells in the ring.
-const RING_CELLS: f32 = ((GARDEN_HIGH - GARDEN_LOW + 2 * RING)
-    * (GARDEN_HIGH - GARDEN_LOW + 2 * RING)
-    - (GARDEN_HIGH - GARDEN_LOW) * (GARDEN_HIGH - GARDEN_LOW)) as f32;
+pub(crate) const RING_CELLS: f32 =
+    ((GARDEN_HIGH - GARDEN_LOW + 2 * RING) * (GARDEN_HIGH - GARDEN_LOW + 2 * RING)
+        - (GARDEN_HIGH - GARDEN_LOW) * (GARDEN_HIGH - GARDEN_LOW)) as f32;
 /// Cells in the garden.
-const GARDEN_CELLS: f32 = ((GARDEN_HIGH - GARDEN_LOW) * (GARDEN_HIGH - GARDEN_LOW)) as f32;
+pub(crate) const GARDEN_CELLS: f32 =
+    ((GARDEN_HIGH - GARDEN_LOW) * (GARDEN_HIGH - GARDEN_LOW)) as f32;
 
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
     let key = key_of(state);
@@ -223,7 +224,9 @@ impl DeviceTask for CellGarden {
     const OBSERVATION_LEN: usize = 3 * CELLS;
     const OBSERVATION_BOUNDS: (f32, f32) = (0.0, 1.0);
     const MAX_EPISODE_STEPS: u64 = 600;
-    const LANE_STEP_NS: u64 = 8_000;
+    // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
+    // steps), 2026-11-04; not a reference-host record. Sizes splits only.
+    const LANE_STEP_NS: u64 = 4_600;
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(-2.0), Some(1.0));
     const FRAME_RATE: u32 = 10;
     const RENDER_SIZE: (usize, usize) = (512, 512);

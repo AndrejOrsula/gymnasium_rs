@@ -46,21 +46,21 @@ pub const FLOCK: usize = 12;
 /// Width of a shepherd state row.
 pub const STATE_DIM: usize = FLOCK + SHEEP * SHEEP_WIDTH;
 
-const P_DOG_SPEED: usize = 0;
-const P_FLEE_RADIUS: usize = 1;
-const P_FLEE: usize = 2;
-const P_COHESION: usize = 3;
-const P_SEPARATION: usize = 4;
-const P_JITTER: usize = 5;
-const P_MAX_SPEED: usize = 6;
-const P_PEN_TARGET: usize = 7;
+pub(crate) const P_DOG_SPEED: usize = 0;
+pub(crate) const P_FLEE_RADIUS: usize = 1;
+pub(crate) const P_FLEE: usize = 2;
+pub(crate) const P_COHESION: usize = 3;
+pub(crate) const P_SEPARATION: usize = 4;
+pub(crate) const P_JITTER: usize = 5;
+pub(crate) const P_MAX_SPEED: usize = 6;
+pub(crate) const P_PEN_TARGET: usize = 7;
 
-const SALT_SPAWN: u32 = 0x7368_6570;
-const SALT_JITTER: u32 = 0x6a69_7474;
-const DAMPING: f32 = 0.8;
-const NEIGHBOUR: f32 = 4.0;
-const PERSONAL: f32 = 0.8;
-const WALL: f32 = 0.2;
+pub(crate) const SALT_SPAWN: u32 = 0x7368_6570;
+pub(crate) const SALT_JITTER: u32 = 0x6a69_7474;
+pub(crate) const DAMPING: f32 = 0.8;
+pub(crate) const NEIGHBOUR: f32 = 4.0;
+pub(crate) const PERSONAL: f32 = 0.8;
+pub(crate) const WALL: f32 = 0.2;
 
 fn spawn(key: u32, state: &mut [f32]) {
     start_row(key, state);
@@ -238,7 +238,9 @@ impl DeviceTask for Shepherd {
     const OBSERVATION_LEN: usize = 7 + 2 * SHEEP;
     const OBSERVATION_BOUNDS: (f32, f32) = (-1.0, 1.0);
     const MAX_EPISODE_STEPS: u64 = 600;
-    const LANE_STEP_NS: u64 = 10_000;
+    // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
+    // steps), 2026-11-04; not a reference-host record. Sizes splits only.
+    const LANE_STEP_NS: u64 = 6_200;
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(0.0), Some(1.0));
     const FRAME_RATE: u32 = 15;
     const RENDER_SIZE: (usize, usize) = (512, 512);

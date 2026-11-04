@@ -54,21 +54,21 @@ pub const CLOUD: usize = PRESSURE + CELLS;
 /// Width of a fluid-herding state row.
 pub const STATE_DIM: usize = CLOUD + 2 * TRACERS;
 
-const P_JET_SPEED: usize = 0;
-const P_PUSH: usize = 1;
-const P_DAMPING: usize = 2;
-const P_ITERATIONS: usize = 3;
-const P_SUCCESS: usize = 4;
+pub(crate) const P_JET_SPEED: usize = 0;
+pub(crate) const P_PUSH: usize = 1;
+pub(crate) const P_DAMPING: usize = 2;
+pub(crate) const P_ITERATIONS: usize = 3;
+pub(crate) const P_SUCCESS: usize = 4;
 
-const SALT_SPAWN: u32 = 0x666c_7569;
+pub(crate) const SALT_SPAWN: u32 = 0x666c_7569;
 
 /// The grid index of cell `(i, j)` (`j` up).
-const fn at(i: usize, j: usize) -> usize {
+pub(crate) const fn at(i: usize, j: usize) -> usize {
     j * N + i
 }
 
 /// Whether `(i, j)` is a wall cell (the grid's outer ring).
-const fn boundary(i: usize, j: usize) -> bool {
+pub(crate) const fn boundary(i: usize, j: usize) -> bool {
     i == 0 || j == 0 || i == N - 1 || j == N - 1
 }
 
@@ -285,7 +285,9 @@ impl DeviceTask for FluidHerding {
     const OBSERVATION_LEN: usize = 3 * CELLS;
     const OBSERVATION_BOUNDS: (f32, f32) = (0.0, 1.0);
     const MAX_EPISODE_STEPS: u64 = 300;
-    const LANE_STEP_NS: u64 = 60_000;
+    // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
+    // steps), 2026-11-04; not a reference-host record. Sizes splits only.
+    const LANE_STEP_NS: u64 = 94_000;
     const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(-1.0), Some(2.0));
     const FRAME_RATE: u32 = 15;
     const RENDER_SIZE: (usize, usize) = (512, 512);

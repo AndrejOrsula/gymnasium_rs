@@ -65,18 +65,18 @@ pub const CUE: usize = HEADER + 4;
 pub const STATE_DIM: usize = HEADER + 5;
 
 /// Parameter-row slots shared by the three variants.
-const P_STEP_COST: usize = 0;
-const P_FORWARD: usize = 1;
-const P_TURN: usize = 2;
+pub(crate) const P_STEP_COST: usize = 0;
+pub(crate) const P_FORWARD: usize = 1;
+pub(crate) const P_TURN: usize = 2;
 /// Keys: the key reward. Recall: the wrong-goal penalty.
-const P_BONUS: usize = 3;
+pub(crate) const P_BONUS: usize = 3;
 
-const FORWARD: f32 = 0.0;
-const LEFT: f32 = 1.0;
+pub(crate) const FORWARD: f32 = 0.0;
+pub(crate) const LEFT: f32 = 1.0;
 
 /// Hash salts of the maze's draws.
-const SALT_WALLS: u32 = 0x6d61_7a65;
-const SALT_PLACE: u32 = 0x706c_6163;
+pub(crate) const SALT_WALLS: u32 = 0x6d61_7a65;
+pub(crate) const SALT_PLACE: u32 = 0x706c_6163;
 
 /// Which maze row a state belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,7 +155,7 @@ fn specials(variant: Variant, state: &[f32]) -> [((i32, i32), [f32; 3]); 2] {
 }
 
 /// The centre tile of cell `(cx, cy)`.
-const fn tile(cell: (i32, i32)) -> (i32, i32) {
+pub(crate) const fn tile(cell: (i32, i32)) -> (i32, i32) {
     (2 * cell.0 + 1, 2 * cell.1 + 1)
 }
 
@@ -379,7 +379,7 @@ fn text(name: &str, state: &[f32]) -> String {
 macro_rules! maze_row {
     (
         $(#[$meta:meta])* $task:ident, $variant:expr, $id:expr, $name:literal, $params:ident,
-        $env:ident, $config:ident, $state:ident, $reward:expr
+        $env:ident, $config:ident, $state:ident, $reward:expr, $ns:expr
     ) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -397,7 +397,9 @@ macro_rules! maze_row {
             const OBSERVATION_LEN: usize = 3 * VIEW * VIEW;
             const OBSERVATION_BOUNDS: (f32, f32) = (0.0, 1.0);
             const MAX_EPISODE_STEPS: u64 = 500;
-            const LANE_STEP_NS: u64 = 20_000;
+            // Release-build cloud-host scalar timing (one environment, random actions, best of
+            // 3 × 2000 steps), 2026-11-04; not a reference-host record. Sizes splits only.
+            const LANE_STEP_NS: u64 = $ns;
             const REWARD_RANGE: (Option<f64>, Option<f64>) = $reward;
             const FRAME_RATE: u32 = 15;
             const RENDER_SIZE: (usize, usize) = (512, 512);
@@ -472,17 +474,17 @@ task_params! {
 maze_row!(
     /// Marker type of the beacon maze.
     MazeBeacon, Variant::Beacon, MAZE_BEACON_ID, "MazeBeacon", MazeBeaconParams,
-    MazeBeaconEnv, MazeBeaconConfig, MazeBeaconState, (Some(-0.1), Some(1.0))
+    MazeBeaconEnv, MazeBeaconConfig, MazeBeaconState, (Some(-0.1), Some(1.0)), 3_200
 );
 maze_row!(
     /// Marker type of the key-and-exit maze.
     MazeKeys, Variant::Keys, MAZE_KEYS_ID, "MazeKeys", MazeKeysParams,
-    MazeKeysEnv, MazeKeysConfig, MazeKeysState, (Some(-0.1), Some(2.0))
+    MazeKeysEnv, MazeKeysConfig, MazeKeysState, (Some(-0.1), Some(2.0)), 3_200
 );
 maze_row!(
     /// Marker type of the cue-recall maze.
     MazeRecall, Variant::Recall, MAZE_RECALL_ID, "MazeRecall", MazeRecallParams,
-    MazeRecallEnv, MazeRecallConfig, MazeRecallState, (Some(-2.1), Some(1.0))
+    MazeRecallEnv, MazeRecallConfig, MazeRecallState, (Some(-2.1), Some(1.0)), 3_400
 );
 
 #[cfg(test)]

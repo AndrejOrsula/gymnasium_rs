@@ -1,0 +1,214 @@
+//! The resident echo-location row: the kernel transcription of
+//! [`crate::device_tasks::echo_locate`]. One thread runs one lane's four leapfrog substeps.
+
+use cubecl::prelude::*;
+
+use super::{clampf, hash3, start_row, unit};
+use crate::device_tasks::EchoLocate;
+use crate::device_tasks::echo_locate::{
+    COOLDOWN, HISTORY, MIC_OFFSET, N, P_A, P_ABSORB, P_B, P_COOLDOWN, P_FIND_RADIUS, P_PING,
+    P_PROBE_SPEED, P_STEP_COST, P_WAVE_SPEED, PHASE, PROBE_X, PROBE_Y, READINGS, REFLECTOR_RADIUS,
+    REFLECTOR_X, REFLECTOR_Y, SALT_SPAWN, SPONGE, STATE_DIM, SUBSTEPS,
+};
+
+const WIDTH: usize = STATE_DIM;
+const OBS: usize = 3 + 4 * HISTORY;
+const CAP: u32 = 400;
+
+#[cube]
+fn inside(x: f32, y: f32, rx: f32, ry: f32) -> bool {
+    let dx = x - rx;
+    let dy = y - ry;
+    dx * dx + dy * dy <= REFLECTOR_RADIUS * REFLECTOR_RADIUS
+}
+
+/// The host `sample`: bilinear, clamped to the grid, of the pressure copy at `off`.
+#[cube]
+fn sample(row: &mut [f32], off: usize, x: f32, y: f32) -> f32 {
+    let cx = clampf(x, 0.0f32, f32::cast_from(N) - 1.001f32);
+    let cy = clampf(y, 0.0f32, f32::cast_from(N) - 1.001f32);
+    let i0 = u32::cast_from(cx.floor());
+    let j0 = u32::cast_from(cy.floor());
+    let i = usize::cast_from(i0);
+    let j = usize::cast_from(j0);
+    let fx = cx - f32::cast_from(i0);
+    let fy = cy - f32::cast_from(j0);
+    let c00 = row[off + j * N + i];
+    let c10 = row[off + j * N + i + 1];
+    let c01 = row[off + (j + 1) * N + i];
+    let c11 = row[off + (j + 1) * N + i + 1];
+    let a = c00 + (c10 - c00) * fx;
+    let b = c01 + (c11 - c01) * fx;
+    a + (b - a) * fy
+}
+
+#[cube]
+fn spawn(key: u32, state: &mut [f32], base: usize) {
+    start_row(key, state, base, WIDTH);
+    let rx = 7.0f32 + 18.0f32 * unit(hash3(key, SALT_SPAWN, 0u32));
+    let ry = 7.0f32 + 18.0f32 * unit(hash3(key, SALT_SPAWN, 1u32));
+    state[base + REFLECTOR_X] = rx;
+    state[base + REFLECTOR_Y] = ry;
+    let angle = unit(hash3(key, SALT_SPAWN, 2u32)) * 6.283_185_5f32;
+    let far = f32::cast_from(N) - 4.0f32;
+    state[base + PROBE_X] = clampf(rx + 13.0f32 * angle.cos(), 3.0f32, far);
+    state[base + PROBE_Y] = clampf(ry + 13.0f32 * angle.sin(), 3.0f32, far);
+}
+
+#[cube]
+fn advance(
+    params: &[f32],
+    p: usize,
+    state: &[f32],
+    action: &[f32],
+    a: usize,
+    next: &mut [f32],
+    base: usize,
+) -> f32 {
+    let speed = params[p + P_PROBE_SPEED];
+    let edge = f32::cast_from(N) - 3.0f32;
+    let rx = state[base + REFLECTOR_X];
+    let ry = state[base + REFLECTOR_Y];
+    let mut x = clampf(
+        state[base + PROBE_X] + clampf(action[a], -1.0f32, 1.0f32) * speed,
+        2.0f32,
+        edge,
+    );
+    let mut y = clampf(
+        state[base + PROBE_Y] + clampf(action[a + 1], -1.0f32, 1.0f32) * speed,
+        2.0f32,
+        edge,
+    );
+    if inside(x, y, rx, ry) {
+        x = state[base + PROBE_X];
+        y = state[base + PROBE_Y];
+    }
+    next[base + PROBE_X] = x;
+    next[base + PROBE_Y] = y;
+    let mut phase = state[base + PHASE];
+    let mut cooldown = clampf(state[base + COOLDOWN] - 1.0f32, 0.0f32, 1.0e6f32);
+    if action[a + 2] > 0.0f32 {
+        if state[base + COOLDOWN] <= 0.0f32 {
+            let current = select(phase < 0.5f32, P_A, P_B);
+            let amplitude = params[p + P_PING];
+            for j in 0..N {
+                for i in 0..N {
+                    let dx = f32::cast_from(i) - x;
+                    let dy = f32::cast_from(j) - y;
+                    next[base + current + j * N + i] +=
+                        amplitude * (0.0f32 - (dx * dx + dy * dy) * 0.5f32).exp();
+                }
+            }
+            cooldown = f32::cast_from(u32::cast_from(clampf(
+                params[p + P_COOLDOWN],
+                0.0f32,
+                1.0e6f32,
+            )));
+        }
+    }
+    next[base + COOLDOWN] = cooldown;
+    let c2 = params[p + P_WAVE_SPEED] * params[p + P_WAVE_SPEED];
+    let absorb = params[p + P_ABSORB];
+    for _ in 0..SUBSTEPS {
+        let current = select(phase < 0.5f32, P_A, P_B);
+        let older = select(phase < 0.5f32, P_B, P_A);
+        for j in 0..N {
+            for i in 0..N {
+                let c = j * N + i;
+                let target = base + older + c;
+                if inside(f32::cast_from(i), f32::cast_from(j), rx, ry) {
+                    next[target] = 0.0f32;
+                } else {
+                    let row = base + current;
+                    let centre = next[row + c];
+                    let mut left = 0.0f32;
+                    let mut right = 0.0f32;
+                    let mut down = 0.0f32;
+                    let mut up = 0.0f32;
+                    if i > 0 {
+                        left = next[row + c - 1];
+                    }
+                    if i + 1 < N {
+                        right = next[row + c + 1];
+                    }
+                    if j > 0 {
+                        down = next[row + c - N];
+                    }
+                    if j + 1 < N {
+                        up = next[row + c + N];
+                    }
+                    let mut edge_distance = i;
+                    if j < edge_distance {
+                        edge_distance = j;
+                    }
+                    if N - 1 - i < edge_distance {
+                        edge_distance = N - 1 - i;
+                    }
+                    if N - 1 - j < edge_distance {
+                        edge_distance = N - 1 - j;
+                    }
+                    let depth = clampf(
+                        (SPONGE - f32::cast_from(edge_distance)) / SPONGE,
+                        0.0f32,
+                        1.0f32,
+                    );
+                    let sponge = 1.0f32 - absorb * depth;
+                    let lap = left + right + down + up - 4.0f32 * centre;
+                    next[target] = (2.0f32 * centre - next[target] + c2 * lap) * sponge;
+                }
+            }
+        }
+        phase = 1.0f32 - phase;
+    }
+    next[base + PHASE] = phase;
+    let current = select(phase < 0.5f32, P_A, P_B);
+    for m in 0..4usize {
+        let mic = base + READINGS + m * HISTORY;
+        for back in 0..HISTORY - 1 {
+            let k = HISTORY - 1 - back;
+            next[mic + k] = state[mic + k - 1];
+        }
+        // East, north, west, south of the probe.
+        let ox = select(
+            m == 0,
+            MIC_OFFSET,
+            select(m == 2, 0.0f32 - MIC_OFFSET, 0.0f32),
+        );
+        let oy = select(
+            m == 1,
+            MIC_OFFSET,
+            select(m == 3, 0.0f32 - MIC_OFFSET, 0.0f32),
+        );
+        next[mic] = sample(next, base + current, x + ox, y + oy);
+    }
+    next[base + 3] = state[base + 3] + 1.0f32;
+    let dx = x - rx;
+    let dy = y - ry;
+    let radius = params[p + P_FIND_RADIUS];
+    let mut reward = 0.0f32 - params[p + P_STEP_COST];
+    if dx * dx + dy * dy <= radius * radius {
+        next[base] = 1.0f32;
+        reward += 1.0f32;
+    }
+    reward
+}
+
+#[cube]
+fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
+    let span = f32::cast_from(N) - 1.0f32;
+    out[o] = state[base + PROBE_X] / span * 2.0f32 - 1.0f32;
+    out[o + 1] = state[base + PROBE_Y] / span * 2.0f32 - 1.0f32;
+    out[o + 2] = select(state[base + COOLDOWN] <= 0.0f32, 1.0f32, 0.0f32);
+    for k in 0..4 * HISTORY {
+        out[o + 3 + k] = clampf(4.0f32 * state[base + READINGS + k], -1.0f32, 1.0f32);
+    }
+}
+
+super::resident_task!(
+    /// The echo-location row, resident on a CubeCL device (see the
+    /// [module documentation](super)).
+    ResidentEchoLocate, WgpuResidentEchoLocate, CpuResidentEchoLocate, EchoLocate, "EchoLocate",
+    kernels(echo_locate_step, echo_locate_classify, echo_locate_pack),
+    cube(spawn, advance, observe),
+    continuous(3, [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
+);

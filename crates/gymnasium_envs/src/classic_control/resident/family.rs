@@ -34,7 +34,7 @@ use super::{
 
 /// Units per cube for every resident family launch; bounds the CubeCL thread count. CartPole's
 /// host-state physics backends share the value through their own `CARTPOLE_CUBE_BLOCK`.
-pub(in crate::classic_control) const RESIDENT_CUBE_BLOCK: u32 = 64;
+pub(crate) const RESIDENT_CUBE_BLOCK: u32 = 64;
 
 /// Every array a resident family kernel binds holds 4-byte `f32` or `u32` values.
 const _: () = assert!(size_of::<f32>() == size_of::<u32>());
@@ -42,7 +42,7 @@ const _: () = assert!(size_of::<f32>() == size_of::<u32>());
 /// The safe `launch` entry point `#[cube(launch)]` generates for a resident autoreset step kernel
 /// `(in_state, in_action, seed, counters, params, out_state, out_terminated, out_reward)`; see
 /// `StepBuffers` for the buffer protocol and its binding budget.
-pub(in crate::classic_control) type StepKernel = fn(
+pub(crate) type StepKernel = fn(
     &Client,
     CubeCount,
     CubeDim,
@@ -57,17 +57,15 @@ pub(in crate::classic_control) type StepKernel = fn(
 );
 
 /// The `launch` entry point of a `(state, out)` observation pack kernel.
-pub(in crate::classic_control) type PackKernel =
-    fn(&Client, CubeCount, CubeDim, BufferArg, BufferArg);
+pub(crate) type PackKernel = fn(&Client, CubeCount, CubeDim, BufferArg, BufferArg);
 
 /// A `(state, params, out)` output launch over `num_envs` lanes that dimensions its own grid
 /// (a render whose unit shape depends on the provider).
-pub(in crate::classic_control) type ParamOutputLaunch =
-    fn(&Client, usize, BufferArg, BufferArg, BufferArg);
+pub(crate) type ParamOutputLaunch = fn(&Client, usize, BufferArg, BufferArg, BufferArg);
 
 /// The `launch` entry point of a boundary classification kernel that reads the lane parameters:
 /// `(state, done, counters, params, out_terminated, out_truncated, out_obs)`.
-pub(in crate::classic_control) type ParamClassifyKernel = fn(
+pub(crate) type ParamClassifyKernel = fn(
     &Client,
     CubeCount,
     CubeDim,
@@ -82,7 +80,7 @@ pub(in crate::classic_control) type ParamClassifyKernel = fn(
 
 /// The `launch` entry point of a boundary classification kernel without parameters:
 /// `(state, done, counters, out_terminated, out_truncated, out_obs)`.
-pub(in crate::classic_control) type ClassifyKernel = fn(
+pub(crate) type ClassifyKernel = fn(
     &Client,
     CubeCount,
     CubeDim,
@@ -96,7 +94,7 @@ pub(in crate::classic_control) type ClassifyKernel = fn(
 
 /// A fresh `[N, row..]` `f32` output a family derives from its resident state: a state-vector
 /// observation pack or a pixel render.
-pub(in crate::classic_control) struct OutputPass {
+pub(crate) struct OutputPass {
     /// Provider-boundary label of the allocation and launch, part of the published error text.
     pub label: &'static str,
     /// Per-lane output shape: `[OBS_DIM]` for a state-vector observation, `[C, H, W]` for pixels.
@@ -106,7 +104,7 @@ pub(in crate::classic_control) struct OutputPass {
 }
 
 /// How an [`OutputPass`] launches its kernel.
-pub(in crate::classic_control) enum OutputLaunch {
+pub(crate) enum OutputLaunch {
     /// A `(state, out)` pack over `units_per_lane · N` units: 1 when a unit packs one lane's row,
     /// the row width when a unit copies one element.
     Pack {
@@ -118,7 +116,7 @@ pub(in crate::classic_control) enum OutputLaunch {
 }
 
 /// How a family's kernel `done` flag becomes the transition's end flags.
-pub(in crate::classic_control) enum Boundary {
+pub(crate) enum Boundary {
     /// `done` is a terminal state: published as `terminated`, with `truncated` all zero.
     Terminal,
     /// The family never terminates; `done` is its step-cap TimeLimit, published as `truncated`
@@ -136,7 +134,7 @@ pub(in crate::classic_control) enum Boundary {
 }
 
 /// A boundary classification kernel, by whether it reads the lane parameters.
-pub(in crate::classic_control) enum Classifier {
+pub(crate) enum Classifier {
     WithParams(ParamClassifyKernel),
     WithoutParams(ClassifyKernel),
 }
@@ -146,7 +144,7 @@ pub(in crate::classic_control) enum Classifier {
 /// Implemented by the seven resident families next to their kernels, once per CubeCL runtime. The
 /// label constants carry the family's provider-boundary labels verbatim, because they are part of
 /// the published error text.
-pub(in crate::classic_control) trait ResidentFamily {
+pub(crate) trait ResidentFamily {
     /// The CubeCL runtime the family's kernels run on.
     type Runtime: CubeClBackend;
     /// The parameter set the family's kernels read, one row per lane.
@@ -188,7 +186,7 @@ pub(in crate::classic_control) trait ResidentFamily {
 /// The checked continuous action spec of a family whose per-dimension bound slices hold
 /// `act_dim` finite, ordered (`low <= high`) values each; evaluated in a constant, so a
 /// disagreeing layout or an invalid bound fails to compile.
-pub(in crate::classic_control) const fn continuous_action(
+pub(crate) const fn continuous_action(
     act_dim: usize,
     low: &'static [f32],
     high: &'static [f32],
@@ -227,7 +225,7 @@ fn lane_shape(num_envs: usize, row: &[usize]) -> Vec<usize> {
 /// Build a family for `num_envs` lanes with every lane at `params`: the parameter-domain check,
 /// the family's output-extent preflight in order, then the shared state, counters, parameters and
 /// action-validation scratch.
-pub(in crate::classic_control) fn try_new_with_params_on<F: ResidentFamily>(
+pub(crate) fn try_new_with_params_on<F: ResidentFamily>(
     num_envs: usize,
     seed: u64,
     params: &F::Params,
@@ -250,16 +248,13 @@ pub(in crate::classic_control) fn try_new_with_params_on<F: ResidentFamily>(
 }
 
 /// Give every lane the same parameters, taking effect on the next launch.
-pub(in crate::classic_control) fn set_params<F: ResidentFamily>(
-    env: &mut F,
-    params: F::Params,
-) -> GymnasiumResult<()> {
+pub(crate) fn set_params<F: ResidentFamily>(env: &mut F, params: F::Params) -> GymnasiumResult<()> {
     check_resident_params(&params)?;
     env.core_mut().set_all_params(&params.to_f32_values())
 }
 
 /// Give one lane its own parameters, leaving every other lane untouched.
-pub(in crate::classic_control) fn set_lane_params<F: ResidentFamily>(
+pub(crate) fn set_lane_params<F: ResidentFamily>(
     env: &mut F,
     lane: usize,
     params: F::Params,
@@ -271,7 +266,7 @@ pub(in crate::classic_control) fn set_lane_params<F: ResidentFamily>(
 
 /// Change selected lanes with one replacement parameter upload. Unlike the single-row setters,
 /// the batch door gates on provider health before validating any candidate.
-pub(in crate::classic_control) fn set_lanes_params<F: ResidentFamily>(
+pub(crate) fn set_lanes_params<F: ResidentFamily>(
     env: &mut F,
     updates: &[(usize, F::Params)],
 ) -> GymnasiumResult<()> {
@@ -399,9 +394,7 @@ fn classify<R: CubeClBackend>(
 
 /// Reset every lane on-device with one all-lanes-done autoreset launch and no host read. The
 /// launch's transition handles are dropped; a caller reads the fresh state later through a lease.
-pub(in crate::classic_control) fn try_reset_device<F: ResidentFamily>(
-    env: &mut F,
-) -> GymnasiumResult<()> {
+pub(crate) fn try_reset_device<F: ResidentFamily>(env: &mut F) -> GymnasiumResult<()> {
     env.core_mut().reset_flags()?;
     let result = runtime::catch_provider_panic(F::RESET_LABEL, || {
         let client = env.core().client();
@@ -426,7 +419,7 @@ pub(in crate::classic_control) fn try_reset_device<F: ResidentFamily>(
 /// One step driven by a host `[N]` discrete action row, for a family's host-row doors: the row is
 /// validated against `n_actions`, uploaded and stepped inside one provider boundary, with no
 /// observation attached (the caller reads the committed state).
-pub(in crate::classic_control) fn launch_host_step<F: ResidentFamily>(
+pub(crate) fn launch_host_step<F: ResidentFamily>(
     env: &mut F,
     actions: &[u32],
     n_actions: usize,
@@ -445,7 +438,7 @@ pub(in crate::classic_control) fn launch_host_step<F: ResidentFamily>(
 
 /// Allocate and write a fresh `[N, pass.row..]` `f32` output from the current resident state,
 /// independent of it, so reading the output never blocks a later step.
-pub(in crate::classic_control) fn output_handle<F: ResidentFamily>(
+pub(crate) fn output_handle<F: ResidentFamily>(
     env: &F,
     pass: &OutputPass,
 ) -> GymnasiumResult<Handle> {
@@ -478,7 +471,7 @@ pub(in crate::classic_control) fn output_handle<F: ResidentFamily>(
 }
 
 /// The typed `[N, pass.row..]` `f32` lease over a fresh [`output_handle`], gated as a render.
-pub(in crate::classic_control) fn output_lease<F: ResidentFamily>(
+pub(crate) fn output_lease<F: ResidentFamily>(
     env: &F,
     pass: &OutputPass,
 ) -> GymnasiumResult<CubeClBuffer<F::Runtime>> {
@@ -500,7 +493,7 @@ pub(in crate::classic_control) fn output_lease<F: ResidentFamily>(
 }
 
 /// The typed lease over the family's [`ResidentFamily::OBSERVATION`].
-pub(in crate::classic_control) fn observation_lease<F: ResidentFamily>(
+pub(crate) fn observation_lease<F: ResidentFamily>(
     env: &F,
 ) -> GymnasiumResult<CubeClBuffer<F::Runtime>> {
     output_lease(env, &F::OBSERVATION)
@@ -508,7 +501,7 @@ pub(in crate::classic_control) fn observation_lease<F: ResidentFamily>(
 
 /// One checked resident step: gate on provider health, validate the lease's metadata and values
 /// with a synchronous flag readback, then run the unchecked step on the validator's fresh copy.
-pub(in crate::classic_control) fn step_device<F: ResidentFamily>(
+pub(crate) fn step_device<F: ResidentFamily>(
     env: &mut F,
     action: CubeClBuffer<F::Runtime>,
 ) -> GymnasiumResult<DeviceStep<F::Runtime>> {
@@ -537,7 +530,7 @@ pub(in crate::classic_control) fn step_device<F: ResidentFamily>(
 }
 
 /// [`step_device`] with the validation readback awaited instead of blocking.
-pub(in crate::classic_control) async fn step_device_async<F: ResidentFamily>(
+pub(crate) async fn step_device_async<F: ResidentFamily>(
     env: &mut F,
     action: CubeClBuffer<F::Runtime>,
 ) -> GymnasiumResult<DeviceStep<F::Runtime>> {
@@ -575,7 +568,7 @@ pub(in crate::classic_control) async fn step_device_async<F: ResidentFamily>(
 /// (MountainCar, Acrobot), whose public trait has no host-action method: the same shape
 /// refusals and panic-contained upload as `ResidentPixelEnv::step_host_actions`, then the
 /// checked device door, which refuses an out-of-range action before any state change.
-pub(in crate::classic_control) fn step_host_discrete_actions<F: ResidentFamily>(
+pub(crate) fn step_host_discrete_actions<F: ResidentFamily>(
     env: &mut F,
     actions: &[u32],
 ) -> GymnasiumResult<DeviceStep<F::Runtime>> {
@@ -605,7 +598,7 @@ pub(in crate::classic_control) fn step_host_discrete_actions<F: ResidentFamily>(
 /// `action`'s raw handle comes from this environment's device client, has the family's exact
 /// action extent and dtype, holds only in-domain values, aliases no environment-owned buffer,
 /// and stays alive and unmodified until the launch has run.
-pub(in crate::classic_control) unsafe fn step_device_unchecked<F: ResidentFamily>(
+pub(crate) unsafe fn step_device_unchecked<F: ResidentFamily>(
     env: &mut F,
     action: CubeClBuffer<F::Runtime>,
 ) -> GymnasiumResult<DeviceStep<F::Runtime>> {
@@ -628,7 +621,7 @@ pub(in crate::classic_control) unsafe fn step_device_unchecked<F: ResidentFamily
 }
 
 /// Read the packed `[N, width]` resident state back for a host view, gated as a render.
-pub(in crate::classic_control) fn state_values<R: CubeClBackend>(
+pub(crate) fn state_values<R: CubeClBackend>(
     core: &ResidentCore<R>,
     width: usize,
     label: &str,
@@ -647,7 +640,7 @@ pub(in crate::classic_control) fn state_values<R: CubeClBackend>(
 /// a retargeted lane is drawn as the world it simulates.
 ///
 /// The rows are split at the decoder's width, so the decode error is a guard, not a path.
-pub(in crate::classic_control) fn lane_scenes<'a, R, P, S, Row>(
+pub(crate) fn lane_scenes<'a, R, P, S, Row>(
     core: &ResidentCore<R>,
     label: &str,
     width: usize,
