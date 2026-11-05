@@ -446,12 +446,20 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
             )
             .unwrap();
         assert_eq!(scalar.spec().id(), env_id);
-        assert_eq!(scalar.steps().len(), 2);
+        // A sampled action can legally end an episode at once (Block Tower topples or forfeits),
+        // so only an episode that ended may be shorter than the requested two steps.
+        let recorded = scalar.steps().len();
+        let ended = scalar
+            .steps()
+            .last()
+            .is_some_and(|step| step.terminated() || step.truncated());
+        assert!(recorded == 2 || (recorded == 1 && ended), "{env_id}");
         assert_eq!(scalar.trajectory_batch().metadata().env_id(), env_id);
         assert_eq!(scalar.trajectory_batch().len(), 1);
         assert_eq!(
             scalar.trajectory_batch().episodes()[0].transitions().len(),
-            2,
+            recorded,
+            "{env_id}",
         );
 
         let vector = recorder
@@ -467,14 +475,27 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
         assert_eq!(vector.num_envs(), 2);
         assert_eq!(vector.steps().len(), 2);
         assert_eq!(vector.trajectory_batch().metadata().env_id(), env_id);
-        assert_eq!(vector.trajectory_batch().len(), 2);
-        assert!(
-            vector
-                .trajectory_batch()
-                .episodes()
+        // Under next-step autoreset a lane that ended on the first step spends the second one
+        // resetting, which records no transition.
+        let first = &vector.steps()[0];
+        let ended_lanes = first
+            .terminations()
+            .iter()
+            .zip(first.truncations())
+            .filter(|(terminated, truncated)| **terminated || **truncated)
+            .count();
+        let episodes = vector.trajectory_batch().episodes();
+        assert_eq!(
+            episodes
                 .iter()
-                .all(|episode| episode.transitions().len() == 2),
+                .map(|episode| episode.transitions().len())
+                .sum::<usize>(),
+            4 - ended_lanes,
+            "{env_id}",
         );
+        if ended_lanes == 0 {
+            assert_eq!(episodes.len(), 2, "{env_id}");
+        }
     }
 }
 
