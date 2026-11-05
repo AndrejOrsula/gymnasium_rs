@@ -5,11 +5,12 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
-import { ADAPTER_EVIDENCE_EXPRESSION, runFilter, stopOwnedProcess } from "./run_resident_webgpu.mjs";
+import { ADAPTER_EVIDENCE_EXPRESSION, fetchLocal, runFilter, stopOwnedProcess } from "./run_resident_webgpu.mjs";
 
 let syntheticMode = "healthy";
 let syntheticMarker;
@@ -154,11 +155,11 @@ process.on("SIGINT", () => process.exit(0));
   globalThis.WebSocket = FakeWebSocket;
   globalThis.fetch = async (input) => {
     if (String(input).endsWith("/json/list")) {
-      return { ok: true, json: async () => [{
+      return new Response(JSON.stringify([{
         type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:43123/devtools/page/fake",
-      }] };
+      }]));
     }
-    return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) };
+    return new Response("");
   };
   process.env.RUNNER_MARKER = syntheticMarker;
   process.env.RUNNER_EXIT_RECORD = exitRecord;
@@ -360,5 +361,21 @@ test("cleanup stops a surviving child after its group leader exits", {
     }
   } finally {
     await stopOwnedProcess(leader);
+  }
+});
+
+test("a local response whose body stalls fails at the deadline", { concurrency: false, timeout: 15_000 }, async () => {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/plain" });
+    response.write("partial");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    await assert.rejects(fetchLocal(url, Date.now() + 500, "stalled body"), /stalled body/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
   }
 });

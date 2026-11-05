@@ -325,10 +325,14 @@ function localUrl(value, label, protocols = ["http:"]) {
 async function fetchLocal(url, deadline, label) {
   assertTime(deadline, label);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.min(2_000, remainingMs(deadline)));
+  let timer = setTimeout(() => controller.abort(), Math.min(2_000, remainingMs(deadline)));
   try {
     const response = await fetch(url, { signal: controller.signal });
-    return response;
+    clearTimeout(timer);
+    // Headers can arrive while the body stalls, so the deadline covers the body as well.
+    timer = setTimeout(() => controller.abort(), remainingMs(deadline));
+    const body = Buffer.from(await response.arrayBuffer());
+    return { ok: response.ok, status: response.status, body };
   } catch (error) {
     throw new Error(`${label} failed: ${error.message}`, { cause: error });
   } finally {
@@ -458,7 +462,7 @@ async function pageTarget(port, deadline, interrupted) {
     assertTime(deadline, "Chrome page target discovery", interrupted);
     const response = await fetchLocal(`http://127.0.0.1:${port}/json/list`, deadline, "Chrome page target request");
     if (!response.ok) throw new Error(`Chrome page target request returned HTTP ${response.status}`);
-    const targets = await response.json();
+    const targets = JSON.parse(response.body);
     const pageTargetInfo = targets.find((target) => target.type === "page");
     if (pageTargetInfo?.webSocketDebuggerUrl) {
       localUrl(pageTargetInfo.webSocketDebuggerUrl, "Chrome page CDP URL", ["ws:"]);
@@ -689,7 +693,6 @@ async function runFilter(options, filter, index, interrupted) {
     serverUrl = serverLocation.href;
     const response = await fetchLocal(serverUrl, deadline, "wasm test server HTTP request");
     if (!response.ok) throw new Error(`wasm test server returned HTTP ${response.status}`);
-    await response.arrayBuffer();
 
     const chromeEnv = { ...runnerEnv };
     chrome = trackChild(
@@ -945,6 +948,7 @@ if (import.meta.url === invokedScript) {
 
 export {
   Cdp,
+  fetchLocal,
   isExpectedTestResult,
   main,
   parseArguments,
