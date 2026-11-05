@@ -390,7 +390,7 @@ impl Env for CartPoleEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        options.native_scalar_reset().map(|_| ())
+        contract::decode_reset_request::<Self, CartPoleState>(self, options).map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>

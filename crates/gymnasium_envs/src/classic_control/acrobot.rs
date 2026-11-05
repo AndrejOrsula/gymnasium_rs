@@ -301,7 +301,7 @@ impl Env for AcrobotEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        options.native_scalar_reset().map(|_| ())
+        decode_reset_request::<Self, AcrobotState>(self, options).map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>

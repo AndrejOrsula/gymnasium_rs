@@ -5,13 +5,37 @@
 
 use gymnasium_core::{CheckOptions, Env, EnvExt, ResetOptions, SyncVectorEnv, VectorAutoResetMode};
 use gymnasium_envs::{
-    ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv,
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
-    MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog, NativeEnvConfig, PENDULUM_ID,
-    POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
+    ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv, FlappyConfig,
+    FlappyEnv, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig,
+    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog,
+    NativeEnvConfig, PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig,
+    PointMassEnv,
 };
 
 use crate::support;
+
+/// A vector admits every worker through `preflight_reset_with` before the first one resets, so a
+/// state `reset_with` would refuse must fail there or earlier workers reset and the vector poisons.
+#[test]
+fn reset_preflight_refuses_what_reset_refuses() {
+    fn assert_preflight_matches_reset<E: Env>(mut env: E) {
+        let options = || ResetOptions::new().with_initial_state(vec![f64::NAN]);
+        assert!(
+            env.reset_with(options()).is_err(),
+            "reset accepted the state"
+        );
+        assert!(env.preflight_reset_with(&options()).is_err());
+    }
+    assert_preflight_matches_reset(CartPoleEnv::new(CartPoleConfig::default()).unwrap());
+    assert_preflight_matches_reset(MountainCarEnv::new(MountainCarConfig::default()).unwrap());
+    assert_preflight_matches_reset(
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default()).unwrap(),
+    );
+    assert_preflight_matches_reset(AcrobotEnv::new(AcrobotConfig::default()).unwrap());
+    assert_preflight_matches_reset(PendulumEnv::new(PendulumConfig::default()).unwrap());
+    assert_preflight_matches_reset(PointMassEnv::new(PointMassConfig::default()).unwrap());
+    assert_preflight_matches_reset(FlappyEnv::new(FlappyConfig::default()).unwrap());
+}
 
 #[test]
 fn checked_envs_pass_strict_checker() {

@@ -341,7 +341,7 @@ impl Env for FlappyEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        options.native_scalar_reset().map(|_| ())
+        contract::decode_reset_request::<Self, FlappyState>(self, options).map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
