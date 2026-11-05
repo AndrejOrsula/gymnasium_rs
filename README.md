@@ -509,14 +509,14 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 
 ## Batch and resident environments
 
-`NativeEnvCatalog::make_batch` returns optimized host batches for the original
-seven catalog environments and the six new toy/analytical tasks. They step every
-lane in one call and match their catalog vector workers bit for bit. The four
-optional Rapier physics environments support scalar and sync/async vector host
-execution, but have no optimized batch or device-resident implementation. Their
-trace-path math uses `libm`, as Rapier's `enhanced-determinism` does, so their
-traces match bit for bit on x86_64 and aarch64; pinned digests check this on
-both. The original seven environments and the ten device tasks have resident implementations,
+`NativeEnvCatalog::make_batch` returns optimized host batches for the 41
+default-feature catalog environments. They step every lane in one call and match
+their catalog vector workers bit for bit. The 30 optional `rapier` and `rapier3d`
+environments support scalar and sync/async vector host execution, but have no
+optimized batch or device-resident implementation. Their trace-path math uses
+`libm`, as Rapier's `enhanced-determinism` does, so traces are meant to match bit
+for bit on x86_64 and aarch64; pinned digests check this for the original rows,
+and digests of the rows added since have run on x86_64 only. The original seven environments and the ten device tasks have resident implementations,
 which keep state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native
 only). CubeCL CPU fetches an LLVM bundle at build time. This repository retains
 support for Linux x86_64/aarch64, macOS arm64 and Windows x86_64; Intel macOS
