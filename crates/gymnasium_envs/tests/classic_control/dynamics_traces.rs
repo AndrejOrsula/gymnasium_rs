@@ -559,10 +559,10 @@ fn point_mass_trace_matches_reference_equations() {
     // to this repository — there is no Python Gymnasium counterpart, so there is no parity
     // smoke; these traces plus the config/checker/registry suites are its whole pin).
     //
-    // Trace A: mixed in/out-of-bounds thrusts from a pinned state. The dynamics see the
-    // per-dimension CLIPPED thrust (dim 0 into [-1, 1], dim 1 into [-2, 2]) while the
-    // `-0.05*|a|^2` penalty uses the RAW action — so a=(3, 0) moves like (1, 0) but pays the
-    // raw 0.45 penalty. Rewards score the POST-step position and are always <= 0.
+    // Trace A: mixed in/out-of-bounds thrusts from a pinned state. The dynamics and the
+    // `-0.05*|a|^2` penalty both see the per-dimension CLIPPED thrust (dim 0 into [-1, 1],
+    // dim 1 into [-2, 2]), so a=(3, 0) moves like (1, 0) and pays its 0.05 penalty. Rewards
+    // score the POST-step position and are always <= 0.
     let mut env = PointMassEnv::new(
         PointMassConfig::default()
             .with_initial_state(PointMassState::new(2.0, -1.0, 0.0, 0.0))
@@ -596,7 +596,7 @@ fn point_mass_trace_matches_reference_equations() {
             -1.013_678_25,
             0.124_376_25,
             -0.086_565,
-            -2.703_336_194_233_821,
+            -2.303_336_194_233_821,
         ),
         (
             (-1.0, 2.0),

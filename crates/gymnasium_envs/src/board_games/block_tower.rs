@@ -595,7 +595,7 @@ impl BlockTowerState {
         self.extract_checked(slot, units).0
     }
 
-    /// [`Self::extract_with`], and whether the drag saturated an offset at the `i8` limit (so
+    /// `extract_with`, and whether the drag saturated an offset at the `i8` limit (so
     /// the levels above did not move rigidly).
     fn extract_checked(&self, slot: usize, units: i32) -> (Self, bool) {
         let mut saturated = false;

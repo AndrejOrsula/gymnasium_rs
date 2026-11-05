@@ -99,7 +99,7 @@ fn walker_rewards_recompute_from_height_orientation_and_speed() {
         for (step, (reward, obs, speed)) in rewards.iter().enumerate() {
             assert_eq!(obs.len(), 24);
             let height = f64::from(obs[14]);
-            let upright = 0.5 * (1.0 + f64::from(obs[0]));
+            let upright = f64::midpoint(1.0, f64::from(obs[0]));
             let standing = tolerance(height, 1.2, f64::INFINITY, 0.6, "gaussian", 0.1);
             let stand = (3.0 * standing + upright) / 4.0;
             let moving = tolerance(

@@ -38,7 +38,7 @@ fn sample(row: &[f32], off: usize, x: f32, y: f32) -> f32 {
     a + (b - a) * fy
 }
 
-/// [`sample`] of the row being written (CubeCL does not reborrow `&mut` as `&`).
+/// `sample` of the row being written (CubeCL does not reborrow `&mut` as `&`).
 #[cube]
 fn sample_next(row: &mut [f32], off: usize, x: f32, y: f32) -> f32 {
     let cx = clampf(x, 0.5f32, f32::cast_from(N) - 1.5f32);

@@ -38,7 +38,7 @@ pub use pattern_sculpting::*;
 pub use shepherd::*;
 pub use wildfire::*;
 
-/// The murmur3 finalizer: the host [`super::mix`].
+/// The murmur3 finalizer: the host [`crate::device_tasks::mix`].
 #[cube]
 pub(crate) fn mix(counter: u32) -> u32 {
     let mut h = counter;
@@ -50,31 +50,31 @@ pub(crate) fn mix(counter: u32) -> u32 {
     h
 }
 
-/// The host [`super::hash3`].
+/// The host [`crate::device_tasks::hash3`].
 #[cube]
 pub(crate) fn hash3(key: u32, a: u32, b: u32) -> u32 {
     mix(key ^ mix((a * 0x9e37_79b9u32) ^ b))
 }
 
-/// The host [`super::unit`].
+/// The host [`crate::device_tasks::unit`].
 #[cube]
 pub(crate) fn unit(hash: u32) -> f32 {
     f32::cast_from(hash & 0x00ff_ffffu32) / 16_777_216.0f32
 }
 
-/// The host [`super::clamp`]: `high` above it, `value` inside, `low` below or for NaN.
+/// The host [`crate::device_tasks::clamp`]: `high` above it, `value` inside, `low` below or for NaN.
 #[cube]
 pub(crate) fn clampf(value: f32, low: f32, high: f32) -> f32 {
     select(value > high, high, select(value >= low, value, low))
 }
 
-/// The host [`super::key_of`] of the row at `base`.
+/// The host [`crate::device_tasks::key_of`] of the row at `base`.
 #[cube]
 pub(crate) fn key_at(state: &[f32], base: usize) -> u32 {
     u32::cast_from(state[base + 1]) | (u32::cast_from(state[base + 2]) << 16u32)
 }
 
-/// The host [`super::start_row`] for the `dim`-wide row at `base`.
+/// The host [`crate::device_tasks::start_row`] for the `dim`-wide row at `base`.
 #[cube]
 pub(crate) fn start_row(key: u32, state: &mut [f32], base: usize, dim: usize) {
     for k in 0..dim {
