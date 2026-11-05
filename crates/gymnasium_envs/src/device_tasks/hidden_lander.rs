@@ -84,6 +84,10 @@ fn spawn(key: u32, state: &mut [f32]) {
     state[PAD] = 12.0 * unit(hash3(key, SALT_SPAWN, 3)) - 6.0;
 }
 
+#[allow(
+    clippy::manual_midpoint,
+    reason = "`f32::midpoint` may round through `f64`; host and kernel must share f32 arithmetic"
+)]
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
     let (gravity, wind, efficiency) = hidden(key_of(state), params);
     let throttle = (clamp(action[0], -1.0, 1.0) + 1.0) * 0.5;

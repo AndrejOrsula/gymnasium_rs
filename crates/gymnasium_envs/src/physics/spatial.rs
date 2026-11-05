@@ -911,7 +911,7 @@ impl super::locomotion::Mechanism for SpatialModel {
             for geom in &body.geoms {
                 let from = add(mat_vec(rotation, geom.from), *translation);
                 let to = add(mat_vec(rotation, geom.to), *translation);
-                let depth = 0.5 * (from[1] + to[1]);
+                let depth = f64::midpoint(from[1], to[1]);
                 items.push((depth, index, Geom::capsule(from, to, geom.radius)));
             }
         }

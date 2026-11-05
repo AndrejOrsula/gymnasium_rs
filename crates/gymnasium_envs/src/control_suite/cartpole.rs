@@ -698,13 +698,17 @@ fn sparse_reward(state: CartpoleSwingupState) -> f64 {
 /// DeepMind Control's smooth reward (both smooth tasks): uprightness times a centered-cart, small-control
 /// and small-angular-velocity factor, each in `[0, 1]`.
 fn swingup_reward(state: CartpoleSwingupState, control: f64) -> f64 {
-    let upright = 0.5 * (state.theta.cos() + 1.0);
-    let centered =
-        0.5 * (1.0 + tolerance::<StdMath>(state.x, (0.0, 0.0), 2.0, Sigmoid::Gaussian, 0.1));
+    let upright = f64::midpoint(state.theta.cos(), 1.0);
+    let centered = f64::midpoint(
+        1.0,
+        tolerance::<StdMath>(state.x, (0.0, 0.0), 2.0, Sigmoid::Gaussian, 0.1),
+    );
     let small_control =
         (4.0 + tolerance::<StdMath>(control, (0.0, 0.0), 1.0, Sigmoid::Quadratic, 0.0)) / 5.0;
-    let small_velocity = 0.5
-        * (1.0 + tolerance::<StdMath>(state.theta_dot, (0.0, 0.0), 5.0, Sigmoid::Gaussian, 0.1));
+    let small_velocity = f64::midpoint(
+        1.0,
+        tolerance::<StdMath>(state.theta_dot, (0.0, 0.0), 5.0, Sigmoid::Gaussian, 0.1),
+    );
     upright * small_control * small_velocity * centered
 }
 

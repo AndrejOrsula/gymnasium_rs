@@ -84,8 +84,8 @@ impl Capsule {
 
     fn center(&self) -> [f64; 2] {
         [
-            0.5 * (self.from[0] + self.to[0]),
-            0.5 * (self.from[1] + self.to[1]),
+            f64::midpoint(self.from[0], self.to[0]),
+            f64::midpoint(self.from[1], self.to[1]),
         ]
     }
 

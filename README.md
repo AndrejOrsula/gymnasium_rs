@@ -90,8 +90,9 @@ Gymnasium owns the time limit. The package exports `make`, `make_vec`,
 environments), `RustEnv`/`RustVectorEnv` (Gymnasium-compatible wrappers) and the
 low-level `NativeEnv`/`NativeVectorEnv`.
 
-Every native row follows the same episode conventions, and
-`tests/episode_conventions.rs` checks each registration against them:
+Every native row follows the same episode conventions.
+`tests/episode_conventions.rs` checks each registration's reward range, terminal
+absorption and action admission; the family contract suites cover the rest:
 
 - `terminated` marks a task's terminal state; `truncated` comes only from the
   registered time limit (`max_episode_steps`), which rows without one do not
@@ -407,8 +408,7 @@ dictionaries; `render_mode="rgb_array"` returns a `(height, width, 3)` uint8
 array of that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 
 The `rapier` and `rapier3d` features are forwarded by the Rust facade, CLI and
-Python package. For a Rust facade dependency, enable `features = ["envs",
-"rapier"]` (or `"rapier3d"` for Ant, Humanoid and HumanoidStandup); for CLI
+Python package. For a Rust facade dependency, enable `features = ["envs", "rapier"]` (or `"rapier3d"` for Ant, Humanoid and HumanoidStandup); for CLI
 use, for example:
 
 ```bash

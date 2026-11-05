@@ -8,10 +8,14 @@ import pytest
 
 import gymnasium_rs
 
-
 # Step-info keys of the locomotion and Control Suite rows; every value is a float.
 # Gymnasium v4's planar-position keys of Ant, Humanoid and Swimmer.
-_PLANE_INFO_KEYS = {"y_position", "distance_from_origin", "y_velocity", "forward_reward"}
+_PLANE_INFO_KEYS = {
+    "y_position",
+    "distance_from_origin",
+    "y_velocity",
+    "forward_reward",
+}
 _HEALTHY_LOCOMOTION_INFO_KEYS = {
     "x_position",
     "x_velocity",
@@ -20,7 +24,12 @@ _HEALTHY_LOCOMOTION_INFO_KEYS = {
     "reward_survive",
 }
 _LOCOMOTION_INFO_KEYS = {
-    "rs/physics/half_cheetah": {"x_position", "x_velocity", "reward_run", "reward_ctrl"},
+    "rs/physics/half_cheetah": {
+        "x_position",
+        "x_velocity",
+        "reward_run",
+        "reward_ctrl",
+    },
     "rs/physics/hopper": _HEALTHY_LOCOMOTION_INFO_KEYS,
     "rs/physics/walker2d": _HEALTHY_LOCOMOTION_INFO_KEYS,
     "rs/physics/ant": _HEALTHY_LOCOMOTION_INFO_KEYS | _PLANE_INFO_KEYS,
@@ -103,7 +112,13 @@ _DECISION_INFO_KEYS = {
         set(),
     ),
     "rs/arcade/volleyball": (
-        {"lives", "opponent_lives", "serve_delay", "opponent_action", "opponent_observation"},
+        {
+            "lives",
+            "opponent_lives",
+            "serve_delay",
+            "opponent_action",
+            "opponent_observation",
+        },
         set(),
     ),
     "rs/arcade/air_hockey": ({"score", "opponent_score", "touched"}, set()),
@@ -123,7 +138,10 @@ _DECISION_INFO_KEYS = {
 
 def _assert_decision_info(env_id: str, keys: set, *, step: bool) -> None:
     required, optional = _DECISION_INFO_KEYS[env_id]
-    assert required <= keys <= (required | optional if step else required), (env_id, keys)
+    assert required <= keys <= (required | optional if step else required), (
+        env_id,
+        keys,
+    )
 
 
 def test_import_exports_python_wrapper():

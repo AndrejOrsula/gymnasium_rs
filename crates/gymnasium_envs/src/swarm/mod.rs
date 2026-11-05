@@ -564,18 +564,20 @@ impl Motion {
     }
 }
 
-/// A unit direction drawn without trigonometry: a uniform point of `[-1, 1]^2` normalized, or
-/// `+x` for the (measure-zero) origin. Two draws.
+/// A uniform unit direction drawn without trigonometry: a point of `[-1, 1]^2` is redrawn until
+/// it lies in the unit disc (normalizing the square itself would favour diagonals), then
+/// normalized. Two draws per attempt.
 pub(crate) fn unit_direction(rng: &mut StdRng) -> (f32, f32) {
     use rand::RngExt;
 
-    let x = rng.random_range(-1.0..1.0_f64) as f32;
-    let y = rng.random_range(-1.0..1.0_f64) as f32;
-    let norm = (x * x + y * y).sqrt();
-    if norm < 1.0e-6 {
-        (1.0, 0.0)
-    } else {
-        (x / norm, y / norm)
+    loop {
+        let x = rng.random_range(-1.0..1.0_f64) as f32;
+        let y = rng.random_range(-1.0..1.0_f64) as f32;
+        let squared = x * x + y * y;
+        if (1.0e-12..=1.0).contains(&squared) {
+            let norm = squared.sqrt();
+            return (x / norm, y / norm);
+        }
     }
 }
 

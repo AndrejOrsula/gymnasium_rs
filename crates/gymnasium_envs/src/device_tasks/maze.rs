@@ -466,6 +466,12 @@ macro_rules! maze_row {
                 text($name, state)
             }
 
+            fn invalid(state: &[f32]) -> Option<&'static str> {
+                let on_map = |value: f32| (0.0..=TILES as f32).contains(&value);
+                (!on_map(state[X]) || !on_map(state[Y]))
+                    .then_some("the agent's position must lie on the map")
+            }
+
             fn scene_from_observation(_params: &$params, observation: &[f32]) -> Option<Scene> {
                 rgb_scene(observation, VIEW, VIEW)
             }

@@ -69,6 +69,10 @@ fn start_offset(centre: f32, along: f32) -> f32 {
 }
 
 #[cube]
+#[allow(
+    clippy::manual_midpoint,
+    reason = "a Gaussian exponent, not a midpoint; it mirrors the host arithmetic"
+)]
 fn advance(
     params: &[f32],
     p: usize,

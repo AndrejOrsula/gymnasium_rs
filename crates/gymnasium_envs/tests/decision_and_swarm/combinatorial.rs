@@ -3,7 +3,9 @@
 //! knapsack solved exactly by dynamic programming over exactly representable weights.
 
 use gymnasium_core::{Env, ResetOptions};
-use gymnasium_envs::{KNAPSACK_ITEMS, KnapsackConfig, KnapsackEnv, TSP_CITIES, TspConfig, TspEnv};
+use gymnasium_envs::{
+    KNAPSACK_ITEMS, KnapsackConfig, KnapsackEnv, TSP_CITIES, TspConfig, TspEnv, TspState,
+};
 
 use super::{Mix, float_of, mask_of, values};
 
@@ -22,6 +24,15 @@ fn tsp_instance(cities: &[(f32, f32)]) -> ResetOptions {
             .flat_map(|(x, y)| [f64::from(*x), f64::from(*y)])
             .collect::<Vec<f64>>(),
     )
+}
+
+#[test]
+fn a_pinned_state_with_an_out_of_range_current_city_is_rejected() {
+    let mut state = TspState::start([0.0; CITIES], [0.0; CITIES]);
+    state.current = CITIES as u8;
+    let error = TspEnv::new(TspConfig::default().with_initial_state(state))
+        .expect_err("the current city must index a city");
+    assert!(error.to_string().contains("current city"), "{error}");
 }
 
 #[test]

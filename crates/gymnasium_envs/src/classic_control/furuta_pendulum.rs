@@ -794,8 +794,9 @@ impl Model {
 fn swing_up_reward(params: &FurutaPendulumParams, state: FurutaPendulumState, control: f64) -> f32 {
     // Clamped so the reward stays in range from any state, even one past the arm limit.
     let centered = (state.theta / params.arm_angle_limit).clamp(-1.0, 1.0);
-    let reward =
-        0.5 * (1.0 + state.alpha.cos()) - 0.05 * centered * centered - 0.01 * control * control;
+    let reward = f64::midpoint(1.0, state.alpha.cos())
+        - 0.05 * centered * centered
+        - 0.01 * control * control;
     reward as f32
 }
 

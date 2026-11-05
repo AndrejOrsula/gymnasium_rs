@@ -117,9 +117,9 @@ impl Particle {
     fn bounce(&mut self, p: (f64, f64), pv: (f64, f64), pr: f64) {
         let mut abx = self.x - p.0;
         let mut aby = self.y - p.1;
-        let abd = (abx * abx + aby * aby).sqrt();
-        abx /= abd;
-        aby /= abd;
+        let norm = (abx * abx + aby * aby).sqrt();
+        abx /= norm;
+        aby /= norm;
         let nx = abx;
         let ny = aby;
         abx *= NUDGE;
@@ -131,10 +131,10 @@ impl Particle {
         let mut ux = self.vx - pv.0;
         let mut uy = self.vy - pv.1;
         let un = ux * nx + uy * ny;
-        let unx = nx * (un * 2.0);
-        let uny = ny * (un * 2.0);
-        ux -= unx;
-        uy -= uny;
+        let reflect_x = nx * (un * 2.0);
+        let reflect_y = ny * (un * 2.0);
+        ux -= reflect_x;
+        uy -= reflect_y;
         self.vx = ux + pv.0;
         self.vy = uy + pv.1;
     }

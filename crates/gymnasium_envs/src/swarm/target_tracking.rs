@@ -265,7 +265,7 @@ impl SwarmTask for TargetTracking {
     const REWARD_RANGE: (f64, f64) = (-7.53, 1.0);
 
     /// Trackers at rest, uniform in the square (`x` then `y` each); then each target uniform in
-    /// the square with a uniform heading (two draws).
+    /// the square with a uniform heading.
     fn sample(params: &TargetTrackingParams, rng: &mut StdRng) -> TargetTrackingState {
         use rand::RngExt;
 
@@ -367,7 +367,7 @@ impl SwarmTask for TargetTracking {
         let extent = params.arena_size as f32;
         let speed = params.max_speed as f32;
         let target_speed = params.target_speed as f32;
-        for (agent, row) in out.chunks_exact_mut(FEATURES).enumerate() {
+        for (agent, row) in out.as_chunks_mut::<FEATURES>().0.iter_mut().enumerate() {
             row[0] = unit(2.0 * state.x[agent] / extent);
             row[1] = unit(2.0 * state.y[agent] / extent);
             row[2] = unit(state.vx[agent] / speed);
@@ -453,7 +453,7 @@ impl SwarmTask for TargetTracking {
         }];
         let mut trackers = Vec::with_capacity(2 * AGENTS);
         let mut targets = Vec::with_capacity(SENSED * AGENTS);
-        for row in observation.chunks_exact(FEATURES) {
+        for row in observation.as_chunks::<FEATURES>().0 {
             let (x, y) = (SCENE_SCALE * row[0], SCENE_SCALE * row[1]);
             primitives.push(Primitive::Circle {
                 x,

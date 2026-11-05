@@ -54,6 +54,7 @@ fn arcade_rows_are_listed_discoverable_and_runnable() {
 }
 
 #[test]
+#[cfg(feature = "envs")]
 fn device_task_rows_are_listed_discoverable_and_runnable() {
     smoke_new_envs(&[
         "rs/maze/beacon",

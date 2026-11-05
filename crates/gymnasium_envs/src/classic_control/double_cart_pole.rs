@@ -830,7 +830,7 @@ fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
 fn balance_reward(params: &DoubleCartPoleParams, state: DoubleCartPoleState, control: f64) -> f32 {
     // Clamped so the reward stays in range from any state, even one past a threshold.
     let centered_x = (state.x / params.x_threshold).clamp(-1.0, 1.0);
-    let reward = 0.5 * (state.theta_1.cos() + state.theta_2.cos())
+    let reward = f64::midpoint(state.theta_1.cos(), state.theta_2.cos())
         - 0.05 * centered_x * centered_x
         - 0.001 * control * control;
     reward as f32

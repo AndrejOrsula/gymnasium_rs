@@ -133,7 +133,7 @@ fn walker_transition(
         Sigmoid::Gaussian,
         0.1,
     );
-    let upright = 0.5 * (1.0 + libm::cos(sim.pose(0).angle));
+    let upright = f64::midpoint(1.0, libm::cos(sim.pose(0).angle));
     let stand = (3.0 * standing + upright) / 4.0;
     let (_, velocity) = sim.center_of_mass(model);
     // The suite rewards standing alone when the move speed is zero.

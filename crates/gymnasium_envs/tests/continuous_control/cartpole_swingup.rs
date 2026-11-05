@@ -78,10 +78,10 @@ fn suite_reward(obs: &[f32], u: f64) -> f64 {
         (-0.5 * (x / margin * scale).powi(2)).exp()
     };
     let quadratic = |x: f64| if x.abs() < 1.0 { 1.0 - x * x } else { 0.0 };
-    let upright = 0.5 * (f64::from(obs[1]) + 1.0);
-    let centered = 0.5 * (1.0 + gaussian(f64::from(obs[0]), 2.0));
+    let upright = f64::midpoint(f64::from(obs[1]), 1.0);
+    let centered = f64::midpoint(1.0, gaussian(f64::from(obs[0]), 2.0));
     let small_control = (4.0 + quadratic(u)) / 5.0;
-    let small_velocity = 0.5 * (1.0 + gaussian(f64::from(obs[4]), 5.0));
+    let small_velocity = f64::midpoint(1.0, gaussian(f64::from(obs[4]), 5.0));
     upright * small_control * small_velocity * centered
 }
 

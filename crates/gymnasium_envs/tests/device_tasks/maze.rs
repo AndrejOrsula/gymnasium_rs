@@ -13,6 +13,17 @@ use gymnasium_envs::{
 
 use super::values;
 
+#[test]
+fn pinned_positions_off_the_map_are_refused() {
+    for slot in [maze::X, maze::Y] {
+        let mut state = MazeBeaconState::spawned(1);
+        state.values[slot] = f32::MAX;
+        let refused = MazeBeaconEnv::new(MazeBeaconConfig::default().with_initial_state(state))
+            .and_then(|mut env| env.reset().map(|_| ()));
+        assert!(refused.is_err(), "slot {slot}");
+    }
+}
+
 const FORWARD: usize = 0;
 const LEFT: usize = 1;
 const RIGHT: usize = 2;

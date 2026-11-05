@@ -231,7 +231,11 @@ def test_real_native_catalog_registers_all_ids_idempotently() -> None:
     expected_public_ids = (
         _EXPECTED_PUBLIC_IDS
         | (_EXPECTED_RAPIER_PUBLIC_IDS if native_set & _RAPIER_NATIVE_IDS else set())
-        | (_EXPECTED_RAPIER3D_PUBLIC_IDS if native_set & _RAPIER3D_NATIVE_IDS else set())
+        | (
+            _EXPECTED_RAPIER3D_PUBLIC_IDS
+            if native_set & _RAPIER3D_NATIVE_IDS
+            else set()
+        )
     )
     assert len(public_ids) == len(set(public_ids)), "folded public IDs must be unique"
     assert set(public_ids) == expected_public_ids

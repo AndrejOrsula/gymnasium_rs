@@ -107,7 +107,12 @@ _RESET_INFO_KEYS = {
     "rs/combinatorial/tsp": {"action_mask", "tour_length"},
     "rs/combinatorial/knapsack": {"action_mask", "packed_value", "remaining_capacity"},
     "rs/board_games/block_tower": {"action_mask", "height", "min_margin"},
-    "rs/swarm/flocking": {"agent_rewards", "polarization", "collisions", "mean_neighbours"},
+    "rs/swarm/flocking": {
+        "agent_rewards",
+        "polarization",
+        "collisions",
+        "mean_neighbours",
+    },
     "rs/swarm/target_tracking": {
         "agent_rewards",
         "coverage",
@@ -155,8 +160,9 @@ def _assert_vector_reset_info(native_id: str, info: dict, control: dict) -> None
 def _require_case_available(native_id: str) -> None:
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
-    if native_id in _OPTIONAL_RAPIER_IDS | _OPTIONAL_RAPIER3D_IDS and native_id not in set(
-        gymnasium_rs.available_env_ids()
+    if (
+        native_id in _OPTIONAL_RAPIER_IDS | _OPTIONAL_RAPIER3D_IDS
+        and native_id not in set(gymnasium_rs.available_env_ids())
     ):
         pytest.skip("rapier feature is not enabled")
 

@@ -674,8 +674,8 @@ impl LaneDynamics for Quadrotor2DEnv {
         let right = f64::from(action[1].clamp(-1.0, 1.0));
         let max_thrust = params.max_rotor_thrust();
         let thrusts = (
-            0.5 * (1.0 + left) * max_thrust,
-            0.5 * (1.0 + right) * max_thrust,
+            f64::midpoint(1.0, left) * max_thrust,
+            f64::midpoint(1.0, right) * max_thrust,
         );
         let substeps = substeps(params);
         let h = params.dt / substeps as f64;
@@ -765,7 +765,7 @@ const MAX_SUBSTEP_TURN: f64 = 0.05;
 /// effort cost `0.01 * (left^2 + right^2) / 2` on the actions (zero at the zero action, which
 /// hovers only at `thrust_to_weight == 2`). It lies in `[-0.01, 1]`.
 fn hover_reward(state: Quadrotor2DState, left: f64, right: f64) -> f32 {
-    let effort = 0.5 * (left * left + right * right);
+    let effort = f64::midpoint(left * left, right * right);
     ((-state.target_distance()).exp() - 0.01 * effort) as f32
 }
 

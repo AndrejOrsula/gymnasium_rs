@@ -28,6 +28,10 @@ fn spawn(key: u32, state: &mut [f32], base: usize) {
 }
 
 #[cube]
+#[allow(
+    clippy::manual_midpoint,
+    reason = "`f32::midpoint` may round through `f64`; host and kernel must share f32 arithmetic"
+)]
 fn advance(
     params: &[f32],
     p: usize,

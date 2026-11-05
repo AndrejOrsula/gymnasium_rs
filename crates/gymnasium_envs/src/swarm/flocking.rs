@@ -259,7 +259,7 @@ impl SwarmTask for Flocking {
     // largest command (`control_cost` 0.01 × |u|² ≤ 2): -64.02, rounded outward for `f32` sums.
     const REWARD_RANGE: (f64, f64) = (-64.03, 1.0);
 
-    /// Per agent: `x`, `y` uniform in the square, then a uniform heading (two draws) and a speed
+    /// Per agent: `x`, `y` uniform in the square, then a uniform heading and a speed
     /// uniform in `[0, max_speed)`.
     fn sample(params: &FlockingParams, rng: &mut StdRng) -> FlockingState {
         use rand::RngExt;
@@ -330,7 +330,7 @@ impl SwarmTask for Flocking {
         let radius = params.sensing_radius as f32;
         let speed = params.max_speed as f32;
         let grid = state.grid(params);
-        for (agent, row) in out.chunks_exact_mut(FEATURES).enumerate() {
+        for (agent, row) in out.as_chunks_mut::<FEATURES>().0.iter_mut().enumerate() {
             row.fill(0.0);
             row[0] = unit(2.0 * state.x[agent] / extent - 1.0);
             row[1] = unit(2.0 * state.y[agent] / extent - 1.0);
@@ -398,7 +398,7 @@ impl SwarmTask for Flocking {
             color: [18, 24, 38, 255],
         }];
         let mut agents = Vec::with_capacity(2 * AGENTS);
-        for row in observation.chunks_exact(FEATURES) {
+        for row in observation.as_chunks::<FEATURES>().0 {
             let (x, y) = (SCENE_SCALE * row[0], SCENE_SCALE * row[1]);
             for slot in 0..NEIGHBOURS {
                 let cell = &row[4 + 5 * slot..4 + 5 * (slot + 1)];

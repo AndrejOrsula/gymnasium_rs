@@ -140,7 +140,8 @@ impl TspState {
         if self.order[0] != 1 || ranks.iter().zip(1..).any(|(rank, k)| *rank != k) {
             return Err("visit ranks must run 1, 2, ... from city 0");
         }
-        if self.order[usize::from(self.current)] as usize != count {
+        let current_rank = self.order.get(usize::from(self.current)).copied();
+        if current_rank.map(usize::from) != Some(count) {
             return Err("the current city must be the last one visited");
         }
         if fresh && count != 1 {
