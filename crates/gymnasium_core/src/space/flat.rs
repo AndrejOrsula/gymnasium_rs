@@ -586,8 +586,9 @@ fn integer_offset<A: ToPrimitive>(value: A, start: A) -> Option<usize> {
 fn integer_add_index<A: FromPrimitive + ToPrimitive>(start: A, index: usize) -> Option<A> {
     if let Some(start) = start.to_i128()
         && let Ok(index) = i128::try_from(index)
+        && let Some(sum) = start.checked_add(index)
     {
-        return A::from_i128(start.checked_add(index)?);
+        return A::from_i128(sum);
     }
     let start = start.to_u128()?;
     A::from_u128(start.checked_add(index as u128)?)
@@ -669,6 +670,11 @@ mod tests {
 
     fn tensor<T>(shape: &[usize], values: Vec<T>) -> ArrayD<T> {
         ArrayD::from_shape_vec(IxDyn(shape), values).expect("test tensor shape")
+    }
+
+    #[test]
+    fn index_addition_past_i128_continues_in_u128() {
+        assert_eq!(integer_add_index(i128::MAX as u128, 1), Some(1_u128 << 127));
     }
     fn values<T: Copy>(value: &ArrayD<T>) -> Vec<T> {
         value.iter().copied().collect()

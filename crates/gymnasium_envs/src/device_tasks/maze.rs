@@ -271,7 +271,7 @@ pub fn advance(
             }
         }
         Variant::Keys => {
-            if state[FLAG] < 0.5 && at_cell(x, y, a) {
+            if state[FLAG] <= 0.5 && at_cell(x, y, a) {
                 next[FLAG] = 1.0;
                 reward += params[P_BONUS];
             } else if state[FLAG] > 0.5 && at_cell(x, y, b) {

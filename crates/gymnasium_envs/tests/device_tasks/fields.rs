@@ -277,3 +277,16 @@ fn pinned_states_with_off_grid_indices_are_refused() {
         .and_then(|mut env| env.reset().map(|_| ()));
     assert!(refused.is_err());
 }
+
+#[test]
+fn pinned_fuel_outside_the_unit_range_is_refused() {
+    let pinned = |fuel: f32| {
+        let mut state = WildfireState::spawned(0);
+        state.values[wildfire::FUEL] = fuel;
+        WildfireEnv::new(WildfireConfig::default().with_initial_state(state))
+            .and_then(|mut env| env.reset().map(|_| ()))
+    };
+    assert!(pinned(2.0).is_err());
+    assert!(pinned(-0.5).is_err());
+    assert!(pinned(1.0).is_ok());
+}

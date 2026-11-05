@@ -12,7 +12,7 @@
 //! Observation `Box([16, 36])` in `[-1, 1]`, per tracker: its position over `arena_size / 2`, its
 //! velocity over `max_speed`, then the 4 nearest targets and the 4 nearest other trackers,
 //! nearest first, each as `[dx / arena_size, dy / arena_size, dvx / (2 max_speed),
-//! dvy / (2 max_speed)]`. The scalar info adds `coverage`, `collisions` (tracker pairs closer
+//! dvy / (2 max_speed)]`, every feature saturating at the bounds. The scalar info adds `coverage`, `collisions` (tracker pairs closer
 //! than `collision_distance`) and `mean_nearest_distance` (each target's distance to its nearest
 //! tracker, averaged).
 

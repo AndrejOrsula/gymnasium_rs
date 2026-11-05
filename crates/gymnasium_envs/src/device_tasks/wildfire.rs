@@ -298,8 +298,13 @@ impl DeviceTask for Wildfire {
     }
 
     fn invalid(state: &[f32]) -> Option<&'static str> {
-        (!whole_in(state, CREW_X, N - 1) || !whole_in(state, CREW_Y, N - 1))
-            .then_some("the crew must stand on a grid cell")
+        if !whole_in(state, CREW_X, N - 1) || !whole_in(state, CREW_Y, N - 1) {
+            return Some("the crew must stand on a grid cell");
+        }
+        state[FUEL..FUEL + CELLS]
+            .iter()
+            .any(|fuel| !(0.0..=1.0).contains(fuel))
+            .then_some("every cell's fuel must lie in [0, 1]")
     }
 }
 

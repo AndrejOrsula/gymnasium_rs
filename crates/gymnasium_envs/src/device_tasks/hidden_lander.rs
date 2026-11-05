@@ -202,6 +202,12 @@ impl DeviceTask for HiddenLander {
         info.insert("outcome", InfoValue::I64(state[OUTCOME] as i64));
     }
 
+    fn invalid(state: &[f32]) -> Option<&'static str> {
+        // The step wraps the tilt by one turn, on the host and in the kernel alike.
+        (state[ANGLE].abs() + state[SPIN].abs() * DT > PI + TAU)
+            .then_some("one step must be able to wrap the tilt into (-pi, pi]")
+    }
+
     fn text(state: &[f32]) -> String {
         format!(
             "HiddenLander  step {}  at ({:.2}, {:.2}) moving ({:.2}, {:.2})  tilt {:.2}  pad {:.2}  (key {})",

@@ -270,3 +270,21 @@ fn no_special_cell_lies_on_the_way_from_the_start_to_the_other() {
         );
     }
 }
+
+#[test]
+fn a_pinned_half_flag_counts_as_no_key_as_it_does_on_the_device() {
+    let key = 5_u32;
+    let [_, key_cell, _] = maze::layout(key);
+    let (tile_x, tile_y) = cell_tile(key_cell);
+    let mut state = MazeKeysState::spawned(key);
+    state.values[maze::X] = tile_x as f32 + 0.5;
+    state.values[maze::Y] = tile_y as f32 + 0.5;
+    state.values[maze::FLAG] = 0.5;
+    let mut env =
+        MazeKeysEnv::new(MazeKeysConfig::default().with_initial_state(state)).expect("maze");
+    env.reset().expect("reset");
+    env.step(MazeKeysEnv::action(vec![LEFT]).expect("action"))
+        .expect("step");
+    let flag = env.state().expect("state").values[maze::FLAG];
+    assert!(flag > 0.5, "the key was not collected: {flag}");
+}

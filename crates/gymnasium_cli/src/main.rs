@@ -104,7 +104,11 @@ fn report_parse_error(error: clap::Error) -> ExitCode {
     ) {
         // Help and version are Clap-owned, static output. Keep Clap's normal
         // stream, styling, and exit behavior for these documented surfaces.
-        let _ = error.print();
+        if let Err(print_error) = error.print()
+            && print_error.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return ExitCode::FAILURE;
+        }
     } else {
         let rendered = sanitized_parse_error(&error);
         if error.use_stderr() {

@@ -147,3 +147,18 @@ fn a_pd_controller_lands_most_hidden_craft_and_free_fall_never_does() {
         keys.len()
     );
 }
+
+#[test]
+fn pinned_tilts_one_wrap_cannot_normalize_are_refused() {
+    let pinned = |slot: usize, value: f32| {
+        let mut state = HiddenLanderState::spawned(5);
+        state.values[slot] = value;
+        HiddenLanderEnv::new(HiddenLanderConfig::default().with_initial_state(state))
+            .and_then(|mut env| env.reset().map(|_| ()))
+    };
+    let turns = |count: f32| count * std::f32::consts::TAU;
+    assert!(pinned(hidden_lander::ANGLE, turns(2.0)).is_err());
+    assert!(pinned(hidden_lander::ANGLE, -turns(2.0)).is_err());
+    assert!(pinned(hidden_lander::SPIN, 1.0e6).is_err());
+    assert!(pinned(hidden_lander::ANGLE, turns(1.0)).is_ok());
+}

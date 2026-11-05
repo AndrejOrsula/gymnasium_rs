@@ -13,6 +13,23 @@ fn help_lists_smoke_commands() {
     assert!(stdout.contains("watch"), "stdout: {stdout}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn help_that_cannot_be_written_is_a_failure() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let status = crate::gymnasium_command()
+        .arg("--help")
+        .stdout(full)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("gymnasium");
+
+    assert!(!status.success(), "{status}");
+}
+
 #[test]
 fn help_documents_native_action_family_boundaries() {
     let rollout = gymnasium(&["rollout", "--help"]);
