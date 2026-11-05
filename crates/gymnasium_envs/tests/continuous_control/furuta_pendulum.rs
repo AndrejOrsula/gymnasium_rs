@@ -102,9 +102,15 @@ fn unpowered_motion_balances_energy_and_vertical_angular_momentum_against_back_e
     let (energy_0, momentum_0) = invariants(&params, start);
     let mut state = start;
     let mut dissipated = 0.0;
-    for _ in 0..100 {
+    // Sixty decisions keep the arm inside its limit: a terminated episode absorbs and would
+    // stop integrating.
+    for _ in 0..60 {
         let previous = state;
         state = step(&mut env, 0.0);
+        assert!(
+            state.theta.abs() < params.arm_angle_limit,
+            "the arm left its limit"
+        );
         // Trapezoidal estimate of the back-EMF work over one decision interval.
         dissipated +=
             back_emf * 0.5 * (previous.theta_dot.powi(2) + state.theta_dot.powi(2)) * params.dt;

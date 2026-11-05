@@ -415,6 +415,9 @@ pub struct DoubleCartPoleEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<DoubleCartPoleState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl DoubleCartPoleEnv {
@@ -474,6 +477,7 @@ impl DoubleCartPoleEnv {
             None => self.reset_state(),
         };
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: contract::reset_info(&self.cfg.params, tag),
@@ -545,14 +549,26 @@ impl Env for DoubleCartPoleEnv {
                 ],
             )?,
             state: None,
+            ended: false,
         })
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_continuous_action(&action, ENV_NAME)?;
         let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation()?,
             reward: step.reward,
@@ -812,7 +828,7 @@ fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
 /// The reward of the pre-step state and effort: mean pole uprightness, less a centering and an
 /// effort cost. While both poles are within the default threshold it stays above 0.8.
 fn balance_reward(params: &DoubleCartPoleParams, state: DoubleCartPoleState, control: f64) -> f32 {
-    // Clamped so a step taken after termination (the cart past its threshold) stays in range.
+    // Clamped so the reward stays in range from any state, even one past a threshold.
     let centered_x = (state.x / params.x_threshold).clamp(-1.0, 1.0);
     let reward = 0.5 * (state.theta_1.cos() + state.theta_2.cos())
         - 0.05 * centered_x * centered_x

@@ -1178,7 +1178,7 @@ fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
 }
 
 #[test]
-fn finite_out_of_space_actions_clip_dynamics_but_narrow_raw_penalties_to_negative_infinity() {
+fn finite_out_of_space_actions_clip_dynamics_and_only_reference_rows_price_the_raw_action() {
     use gymnasium_core::Space;
     use gymnasium_envs::{
         MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
@@ -1214,8 +1214,9 @@ fn finite_out_of_space_actions_clip_dynamics_but_narrow_raw_penalties_to_negativ
             .contains(&extreme.observation)
     );
 
-    // PointMass follows the same raw-penalty rule for both dimensions. Its per-dimension clip
-    // remains finite and agrees with the corresponding in-space action.
+    // PointMass is a native task with no reference to reproduce: the whole step, its penalty
+    // included, sees the per-dimension clipped action, so an extreme action matches the
+    // corresponding in-space one exactly.
     let initial_point = PointMassState::new(0.0, 0.0, 0.0, 0.0);
     let mut extreme_point =
         PointMassEnv::new(PointMassConfig::default().with_initial_state(initial_point)).unwrap();
@@ -1231,7 +1232,7 @@ fn finite_out_of_space_actions_clip_dynamics_but_narrow_raw_penalties_to_negativ
         .unwrap();
     assert_eq!(extreme_point.state(), clipped_point.state());
     assert_eq!(extreme.observation, clipped.observation);
-    assert!(extreme.reward.is_infinite() && extreme.reward.is_sign_negative());
+    assert_eq!(extreme.reward, clipped.reward);
     assert!(
         extreme_point
             .observation_space()

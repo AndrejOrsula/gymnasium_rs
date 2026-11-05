@@ -265,6 +265,9 @@ pub struct BlackjackEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<BlackjackState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl BlackjackEnv {
@@ -294,6 +297,8 @@ impl BlackjackEnv {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(BLACKJACK_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(BLACKJACK_MAX_EPISODE_STEPS)?
+            // The turn-based presentation pace of the other card and grid rows: 4 decisions/s.
+            .with_decision_interval(std::time::Duration::from_millis(250))?
             .with_reward_range(Some(-1.0), Some(1.5))
             .map(classic_control::finish_spec)
     }
@@ -311,6 +316,7 @@ impl BlackjackEnv {
             None => <Self as LaneDynamics>::sample_state(&self.cfg.params, &mut self.rng),
         };
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: contract::reset_info(&self.cfg.params, tag),
@@ -364,6 +370,7 @@ impl Env for BlackjackEnv {
                 vec![(0.0, 32.0), (1.0, 10.0), (0.0, 1.0)],
             )?,
             state: None,
+            ended: false,
         })
     }
 
@@ -373,6 +380,16 @@ impl Env for BlackjackEnv {
         let state = self
             .state
             .ok_or_else(|| classic_control::step_before_reset("Blackjack"))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = <Self as LaneDynamics>::step_lane(
             &self.cfg.params,
             state,
@@ -381,6 +398,7 @@ impl Env for BlackjackEnv {
             &mut self.rng,
         )?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation()?,
             reward: step.reward,

@@ -90,6 +90,34 @@ Gymnasium owns the time limit. The package exports `make`, `make_vec`,
 environments), `RustEnv`/`RustVectorEnv` (Gymnasium-compatible wrappers) and the
 low-level `NativeEnv`/`NativeVectorEnv`.
 
+Every native row follows the same episode conventions, and
+`tests/episode_conventions.rs` checks each registration against them:
+
+- `terminated` marks a task's terminal state; `truncated` comes only from the
+  registered time limit (`max_episode_steps`), which rows without one do not
+  apply.
+- A native task's terminal state absorbs: until the next reset, a step pays
+  `0`, reports `terminated` again and returns the terminal observation. Rows
+  with a Gymnasium or DeepMind Control reference (CartPole, MountainCar,
+  MountainCarContinuous, Acrobot, Pendulum, the articulated `rs/physics` rows,
+  `rs/control_suite`) reproduce the reference instead; Gymnasium leaves steps
+  after termination undefined, and CartPole, for example, keeps integrating
+  and pays `0`.
+- A step before the first reset, a discrete action outside `[0, n)` and a
+  non-finite continuous action are refused without changing the episode.
+  Finite continuous actions outside the box are clipped to it (see Known
+  limits for which rows price the raw action in their costs).
+- The spec's reward range bounds every in-space step of a live episode at the
+  default parameters (absorbing steps pay `0`; a bound is `None` only where it
+  is unbounded or the reference publishes none, as for the articulated rows).
+  `decision_interval` is the simulated time per decision for physical rows and
+  the presentation pace for turn-based ones; MountainCar and
+  MountainCarContinuous declare none, as their references have no time step.
+- Every row's start can be pinned through its reset fields (a configured
+  initial state, or a one-shot `initial_state` reset option; see Parameters and
+  wrappers). Masked rows publish `action_mask` in the info and the observation
+  tail, and device tasks publish their episode `key`.
+
 The native catalog includes the original CartPole, MountainCar, Acrobot,
 Pendulum, MountainCarContinuous, PointMass and Flappy tasks, plus the following
 native tasks. Shapes below are exact; `Discrete(n)` actions are one-element
@@ -234,8 +262,8 @@ target drawn at reset; action `0` is hover at the default thrust-to-weight ratio
 of 2, and leaving the arena terminates. Rewards use the pre-step state and
 effort (Quadrotor2D's is relative to the zero action); per-step rewards lie in `[-0.01, 1]` (BallBeam, Quadrotor2D),
 `[-0.06, 1]` (FurutaPendulum) and above 0.8 while DoubleCartPole stays inside its
-default thresholds, so surviving is rewarded (a step taken after termination
-stays in these ranges). BallBeam's beam inertia stands for the beam and the
+default thresholds, so surviving is rewarded; a step taken after termination
+absorbs (it pays 0 and holds the terminal state until reset). BallBeam's beam inertia stands for the beam and the
 ball's spin (Hauser's `J + J_b`); FurutaPendulum and Quadrotor2D add RK4
 substeps for parameter sets stiff enough to need them. None of them claims
 trajectory parity with another implementation.
@@ -583,11 +611,16 @@ Rust/dataset/PTY evidence is Linux-only.
   reset velocity bounds stay narrower than configurable max speed.
 - Native scalar and optimized host-batch continuous actions clip finite
   out-of-bounds values; `SyncVectorEnv` and resident admission are strict.
-  Among the original continuous tasks, MountainCarContinuous and PointMass
-  charge costs from raw admitted actions; Pendulum uses its clipped torque.
-  CartPoleSwingUp, Reacher and Pusher use clipped controls for effort costs, and
-  LanderContinuous uses clipped throttle and torque for effort costs; its
-  `fuel_used` info field accumulates main-engine impulse only.
+  One rule decides what the rest of the step sees: a row with a Gymnasium or
+  DeepMind Control reference reproduces it, so MountainCarContinuous and the
+  articulated rows price the raw admitted action in their control costs (as
+  `data.ctrl` and `physics.control()` do) while actuating it clipped; every
+  native task (PointMass, CartPoleSwingUp, Reacher, Pusher, the device tasks,
+  swarm and arcade rows, ...) behaves exactly as if given the action clipped to
+  its space, costs included, so its reward stays inside the published range.
+  Pendulum and LanderContinuous price clipped controls, as their references
+  do; LanderContinuous's `fuel_used` info field accumulates main-engine impulse
+  only.
 - Ragged Text batches and heterogeneous Tuple/Dict tensors are unsupported;
   `record --num-envs` has no upper cap.
 - On Unix the TUI runner restores the terminal before SIGTERM, SIGHUP or an

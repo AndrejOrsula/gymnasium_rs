@@ -310,6 +310,9 @@ pub struct CartPoleSwingUpEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<CartPoleSwingUpState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl CartPoleSwingUpEnv {
@@ -369,6 +372,7 @@ impl CartPoleSwingUpEnv {
             None => self.reset_state(),
         };
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: contract::reset_info(&self.cfg.params, tag),
@@ -438,6 +442,7 @@ impl Env for CartPoleSwingUpEnv {
                 ],
             )?,
             state: None,
+            ended: false,
         })
     }
 
@@ -446,8 +451,19 @@ impl Env for CartPoleSwingUpEnv {
         let state = self
             .state
             .ok_or_else(|| step_before_reset("CartPoleSwingUp"))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation()?,
             reward: step.reward,

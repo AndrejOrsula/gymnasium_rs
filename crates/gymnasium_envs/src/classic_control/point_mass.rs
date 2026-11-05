@@ -161,7 +161,8 @@ impl PointMassEnv {
     fn reward_lower_bound(params: &PointMassParams) -> f64 {
         // Bound each consumed f32 action component independently. Keep step's
         // f64 arithmetic grouping and final reward rounding, including the
-        // position at the arena corner. Out-of-space raw penalties are excluded.
+        // position at the arena corner. The penalty prices the clipped action, so this bounds
+        // every admitted action.
         let (low, high) = params.action_bounds_f32();
         let ax = f64::from(low[0].abs().max(high[0].abs()));
         let ay = f64::from(low[1].abs().max(high[1].abs()));
@@ -444,8 +445,9 @@ impl LaneDynamics for PointMassEnv {
     ) -> GymnasiumResult<LaneStep<PointMassState>> {
         // Like the other continuous envs this CLIPS (does not reject) out-of-bounds thrusts —
         // per dimension, into each dimension's OWN bounds, in f32 (the action dtype) before the
-        // f64 dynamics. The reward penalty below uses the RAW action (the MountainCarContinuous
-        // convention), so the clip and the penalty deliberately see different values.
+        // f64 dynamics. A native task has no reference to reproduce, so the whole step, the
+        // penalty included, sees the clipped action: the row behaves exactly as if it had been
+        // given the action clipped to its space.
         let (action_low, action_high) = params.action_bounds_f32();
         let ax = f64::from(raw[0].clamp(action_low[0], action_high[0]));
         let ay = f64::from(raw[1].clamp(action_low[1], action_high[1]));
@@ -455,14 +457,11 @@ impl LaneDynamics for PointMassEnv {
         let next = PointMassState::new(x, y, vx, vy);
 
         // Dense, always <= 0: `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step position (the reward scores
-        // the state this step produced) and the RAW action, computed in f64 then narrowed to the
-        // f32 reward dtype. The goal is the origin; the env never terminates (the registry's
-        // TimeLimit truncates at 200 steps). A finite raw action large enough that the penalty
-        // exceeds `f32::MAX` (a component above about 8e19 at the default cost) narrows to
-        // `-inf`: the f32 reward dtype cannot represent it.
+        // the state this step produced) and the clipped action, computed in f64 then narrowed to
+        // the f32 reward dtype, so it stays inside the published reward range. The goal is the
+        // origin; the env never terminates (the registry's TimeLimit truncates at 200 steps).
         let distance = (x * x + y * y).sqrt();
-        let action_penalty = params.action_cost
-            * (f64::from(raw[0]) * f64::from(raw[0]) + f64::from(raw[1]) * f64::from(raw[1]));
+        let action_penalty = params.action_cost * (ax * ax + ay * ay);
         let reward = -(distance + action_penalty);
 
         Ok(LaneStep {

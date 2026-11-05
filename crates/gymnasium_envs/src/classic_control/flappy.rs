@@ -185,6 +185,9 @@ pub struct FlappyEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<FlappyState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl FlappyEnv {
@@ -215,6 +218,8 @@ impl FlappyEnv {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(FLAPPY_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(FLAPPY_MAX_EPISODE_STEPS)?
+            // One decision per rendered frame, at the row's 30 frames per second.
+            .with_decision_interval(std::time::Duration::from_secs_f64(1.0 / 30.0))?
             .with_reward_range(Some(STEP_REWARD), Some(STEP_REWARD))
             .map(finish_spec)
     }
@@ -232,6 +237,7 @@ impl FlappyEnv {
             None => sample_initial_state(&self.cfg.params, &mut self.rng),
         };
         self.state = Some(state);
+        self.ended = false;
 
         Ok(ResetReturn {
             observation: state.observation(&self.cfg.params)?,
@@ -294,6 +300,7 @@ impl Env for FlappyEnv {
                 BoxBounds::Identical((0.0, 1.0)),
             )?,
             state: None,
+            ended: false,
         })
     }
 
@@ -304,8 +311,19 @@ impl Env for FlappyEnv {
         let action = extract_discrete_action(&self.action_space, &action, "Flappy")?;
         let state = self.state.ok_or_else(|| step_before_reset("Flappy"))?;
 
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation(&self.cfg.params)?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation(&self.cfg.params)?,
             reward: step.reward,

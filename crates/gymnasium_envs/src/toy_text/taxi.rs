@@ -181,6 +181,9 @@ pub struct TaxiEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<TaxiState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl TaxiEnv {
@@ -211,7 +214,9 @@ impl TaxiEnv {
         EnvSpec::new_rs(TAXI_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(TAXI_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(250))?
-            .with_reward_range(None, None)
+            // Every step pays one of `step_reward` (-1), `illegal_reward` (-10) or
+            // `success_reward` (20) at the defaults.
+            .with_reward_range(Some(-10.0), Some(20.0))
             .map(crate::classic_control::finish_spec)
     }
 
@@ -224,6 +229,7 @@ impl TaxiEnv {
             .or(self.cfg.initial_state)
             .unwrap_or_else(|| sample_state(&mut self.rng));
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: crate::classic_control::contract::reset_info(&self.cfg.params, tag),
@@ -307,6 +313,7 @@ impl Env for TaxiEnv {
                 vec![(0.0, 4.0), (0.0, 4.0), (0.0, 4.0), (0.0, 3.0)],
             )?,
             state: None,
+            ended: false,
         })
     }
 
@@ -316,8 +323,19 @@ impl Env for TaxiEnv {
         let state = self
             .state
             .ok_or_else(|| crate::classic_control::step_before_reset("Taxi"))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let result = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(result.state);
+        self.ended = result.terminated;
         Ok(StepReturn {
             observation: result.state.observation()?,
             reward: result.reward,
@@ -674,6 +692,12 @@ mod tests {
         assert_eq!(state, TaxiState::new(4, 3, 3, 3));
         assert_eq!(reward, 20.0);
         assert!(terminated);
+        // The delivered episode absorbs until reset: no move, no reward.
+        for action in [1, 4, 5] {
+            assert_eq!(step(&mut success_env, action), (state, 0.0, true));
+        }
+        success_env.reset().unwrap();
+        assert_eq!(step(&mut success_env, 5).1, 20.0);
     }
 
     #[test]

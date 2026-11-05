@@ -254,6 +254,10 @@ impl SwarmTask for Flocking {
     // splits only.
     const LANE_STEP_NS: u64 = 50_000;
     const RENDER_SIZE: (usize, usize) = (500, 500);
+    // Best: perfect alignment (`alignment_weight` = 1). Worst: anti-alignment (1, above the 0.5
+    // isolation penalty), all 63 other agents colliding (`collision_penalty` = 1 each) and the
+    // largest command (`control_cost` 0.01 × |u|² ≤ 2): -64.02, rounded outward for `f32` sums.
+    const REWARD_RANGE: (f64, f64) = (-64.03, 1.0);
 
     /// Per agent: `x`, `y` uniform in the square, then a uniform heading (two draws) and a speed
     /// uniform in `[0, max_speed)`.

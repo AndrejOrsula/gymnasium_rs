@@ -237,6 +237,9 @@ pub struct CliffWalkingEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<CliffWalkingState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl CliffWalkingEnv {
@@ -290,6 +293,7 @@ impl CliffWalkingEnv {
             None => self.reset_state(),
         };
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: contract::reset_info(&self.cfg.params, tag),
@@ -353,6 +357,7 @@ impl Env for CliffWalkingEnv {
             action_space: DiscreteSpace::new(ACTION_COUNT)?,
             observation_space: BoxSpace::new(vec![1], BoxBounds::Identical((0.0, 47.0)))?,
             state: None,
+            ended: false,
         })
     }
 
@@ -362,8 +367,19 @@ impl Env for CliffWalkingEnv {
         let state = self
             .state
             .ok_or_else(|| classic_control::step_before_reset("CliffWalking"))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation()?,
             reward: step.reward,
@@ -508,7 +524,11 @@ mod tests {
         }
         assert_eq!(step(&mut env, 2).reward, -1.0);
         assert_eq!(env.state().unwrap().position, CLIFF_WALKING_GOAL);
-        assert!(step(&mut env, 2).terminated);
+        let after = step(&mut env, 2);
+        assert!(after.terminated);
+        // The finished episode absorbs until reset.
+        assert_eq!(after.reward, 0.0);
+        assert_eq!(env.state().unwrap().position, CLIFF_WALKING_GOAL);
     }
 
     #[test]

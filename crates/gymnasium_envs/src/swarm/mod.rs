@@ -60,6 +60,9 @@ use crate::task_params::ResetState;
 pub const AGENT_REWARDS_KEY: &str = "agent_rewards";
 /// Fixed decision interval of every swarm row, in seconds.
 pub const SWARM_DT: f32 = 0.1;
+/// [`SWARM_DT`] in whole milliseconds: the published decision interval, exact where the `f32`
+/// step is not.
+const SWARM_STEP_MS: u64 = 100;
 
 /// One swarm row: its agents' dynamics, reset distribution, observation and rewards.
 pub trait SwarmTask: Debug + Send + Sync + 'static {
@@ -86,6 +89,9 @@ pub trait SwarmTask: Debug + Send + Sync + 'static {
     const LANE_STEP_NS: u64;
     /// Raster size of the `Image` render.
     const RENDER_SIZE: (usize, usize);
+    /// Bounds of the team reward at the schema defaults (every agent penalized by every other
+    /// agent and paying the largest command, against the best shared term).
+    const REWARD_RANGE: (f64, f64);
 
     /// Draw a reset state.
     fn sample(params: &Self::Params, rng: &mut StdRng) -> Self::State;
@@ -235,9 +241,8 @@ impl<T: SwarmTask> SwarmEnv<T> {
         TensorLike::from_shape_vec(T::ACTION_SHAPE, commands)
     }
 
-    /// The registration spec: canonical ID, episode limit and declared metadata. The reward is
-    /// unbounded below (penalties scale with how many agents crowd together) and declared
-    /// unbounded.
+    /// The registration spec: canonical ID, episode limit and declared metadata, with the reward
+    /// bounds [`SwarmTask::REWARD_RANGE`] holds at the schema defaults.
     ///
     /// # Errors
     ///
@@ -245,8 +250,8 @@ impl<T: SwarmTask> SwarmEnv<T> {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(T::ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(T::MAX_EPISODE_STEPS)?
-            .with_decision_interval(Duration::from_secs_f32(SWARM_DT))?
-            .with_reward_range(None, None)
+            .with_decision_interval(Duration::from_millis(SWARM_STEP_MS))?
+            .with_reward_range(Some(T::REWARD_RANGE.0), Some(T::REWARD_RANGE.1))
             .map(classic_control::finish_spec)
     }
 

@@ -402,6 +402,9 @@ pub struct Quadrotor2DEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<Quadrotor2DState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl Quadrotor2DEnv {
@@ -461,6 +464,7 @@ impl Quadrotor2DEnv {
             None => self.reset_state(),
         };
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: contract::reset_info(&self.cfg.params, tag),
@@ -534,14 +538,26 @@ impl Env for Quadrotor2DEnv {
                 ],
             )?,
             state: None,
+            ended: false,
         })
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_vector_action::<2>(&action, ENV_NAME)?;
         let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &action, &mut self.rng)?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation()?,
             reward: step.reward,

@@ -17,8 +17,8 @@
 //! angle `∈ [-π, π)`; `v = 0`).
 //!
 //! Physics mirrors the CPU [`super::point_mass::PointMassEnv`] exactly, but in f32 (WGSL has no
-//! f64): per-dimension clip into each dimension's OWN bounds before the dynamics while the
-//! `-0.05·‖a‖²` reward penalty uses the RAW action; drag-damped integration
+//! f64): per-dimension clip into each dimension's OWN bounds before the dynamics and the
+//! `-0.05·‖a‖²` reward penalty; drag-damped integration
 //! `v' = v + a·dt - 0.1·v·dt` clamped per component to `±5`; position clamped to the `[-3, 3]²`
 //! arena with an inelastic per-component wall stop; reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
 //! position. f32 on every runtime → seed-stable + within-tolerance of an f32 scalar oracle, not bit-exact;
@@ -71,7 +71,7 @@ const _: () = assert!(super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MA
 /// (per-dimension thrust clip — `ax` to `[-1, 1]`, `ay` to `[-2, 2]` — drag-damped velocity
 /// clamped per component to `[-5, 5]`, position clamped to the `[-3, 3]²` arena with an
 /// inelastic per-component wall stop) + the dense reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
-/// position and the RAW action; a lane whose autoreset flag is set (it hit the 200-step cap last
+/// position and the clipped action; a lane whose autoreset flag is set (it hit the 200-step cap last
 /// step) is RESET instead — fresh `‖p‖` in the lane's reset-radius range (by default
 /// `[1.5, 2.5)`), angle `∈ [-π, π)`, `v = 0` drawn
 /// on-device, `reward = 0`, per-lane `episode` (counter slot 0) advanced + `step_count` (slot 1)
@@ -150,8 +150,8 @@ fn point_mass_autoreset_step(
             // ACT_DIM = 2 indexing: lane `idx`'s thrust dims are adjacent.
             let a0 = in_action[idx * 2];
             let a1 = in_action[idx * 2 + 1];
-            // Thrust clipped per dimension into ITS OWN bounds before the dynamics (the reward
-            // penalty below deliberately uses the RAW a0/a1).
+            // Thrust clipped per dimension into ITS OWN bounds; the dynamics and the reward
+            // penalty both see the clipped thrust, as the host does.
             let fx = select(a0 < ax_low, ax_low, select(a0 > ax_high, ax_high, a0));
             let fy = select(a1 < ay_low, ay_low, select(a1 > ay_high, ay_high, a1));
 
@@ -193,8 +193,9 @@ fn point_mass_autoreset_step(
             let vy_high_wall = select(vy_walled > 0.0f32, 0.0f32, vy_walled);
             let nvy = select(ny >= arena, vy_high_wall, vy_walled);
 
-            // Dense, always <= 0: `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step position + RAW action.
-            let reward = 0.0f32 - ((nx * nx + ny * ny).sqrt() + action_cost * (a0 * a0 + a1 * a1));
+            // Dense, always <= 0: `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step position and the clipped
+            // action.
+            let reward = 0.0f32 - ((nx * nx + ny * ny).sqrt() + action_cost * (fx * fx + fy * fy));
 
             let sc = counters[idx * 2 + 1] + 1u32;
             out_state[idx * 4] = nx;

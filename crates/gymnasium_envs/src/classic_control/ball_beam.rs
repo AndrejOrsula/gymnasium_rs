@@ -370,6 +370,9 @@ pub struct BallBeamEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<BallBeamState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl BallBeamEnv {
@@ -429,6 +432,7 @@ impl BallBeamEnv {
             None => self.reset_state(),
         };
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: contract::reset_info(&self.cfg.params, tag),
@@ -495,14 +499,26 @@ impl Env for BallBeamEnv {
                 ],
             )?,
             state: None,
+            ended: false,
         })
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_continuous_action(&action, ENV_NAME)?;
         let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation()?,
             reward: step.reward,
@@ -689,7 +705,7 @@ fn apply_beam_stops(params: &BallBeamParams, values: &mut [f64; 4]) {
 /// The reward of the pre-step state and effort: one less the ball's distance from the target as a
 /// fraction of the beam length, less a small effort cost. It lies in `[-0.01, 1]`.
 fn set_point_reward(params: &BallBeamParams, state: BallBeamState, control: f64) -> f32 {
-    // Clamped so a step taken after termination (the ball off the beam) stays in range.
+    // Clamped so the reward stays in range from any state, even one with the ball off the beam.
     let error = ((state.r - state.target).abs() / params.beam_length).min(1.0);
     (1.0 - error - 0.01 * control * control) as f32
 }

@@ -256,7 +256,10 @@ impl DeviceTask for Wildfire {
     // Release-build cloud-host scalar timing (one environment, random actions, best of 3 × 2000
     // steps), 2026-11-04; not a reference-host record. Sizes splits only.
     const LANE_STEP_NS: u64 = 9_700;
-    const REWARD_RANGE: (Option<f64>, Option<f64>) = (None, Some(0.0));
+    // Each of the 1,024 cells is charged `burn_cost` (0.01) at most once per step, as a new
+    // ignition or as unburnt fuel on the crew's loss, plus `crew_penalty` (1): -11.24, rounded
+    // outward for `f32` sums.
+    const REWARD_RANGE: (Option<f64>, Option<f64>) = (Some(-11.25), Some(0.0));
     const FRAME_RATE: u32 = 10;
     const RENDER_SIZE: (usize, usize) = (512, 512);
 

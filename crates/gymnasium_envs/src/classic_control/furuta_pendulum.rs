@@ -411,6 +411,9 @@ pub struct FurutaPendulumEnv {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<FurutaPendulumState>,
+    /// Set by a terminating step and cleared by reset: the episode has ended and further steps
+    /// absorb (reward 0, state held, `terminated` again).
+    ended: bool,
 }
 
 impl FurutaPendulumEnv {
@@ -470,6 +473,7 @@ impl FurutaPendulumEnv {
             None => self.reset_state(),
         };
         self.state = Some(state);
+        self.ended = false;
         Ok(ResetReturn {
             observation: state.observation()?,
             info: contract::reset_info(&self.cfg.params, tag),
@@ -533,14 +537,26 @@ impl Env for FurutaPendulumEnv {
                 ],
             )?,
             state: None,
+            ended: false,
         })
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let action = extract_continuous_action(&action, ENV_NAME)?;
         let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        // A finished episode absorbs: the terminal state is held and pays nothing.
+        if self.ended {
+            return Ok(StepReturn {
+                observation: state.observation()?,
+                reward: 0.0,
+                terminated: true,
+                truncated: false,
+                info: Info::new(),
+            });
+        }
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
+        self.ended = step.terminated;
         Ok(StepReturn {
             observation: step.state.observation()?,
             reward: step.reward,
@@ -776,7 +792,7 @@ impl Model {
 /// The reward of the pre-step state and effort: pendulum uprightness in `[0, 1]`, less an arm
 /// centering and an effort cost. It lies in `[-0.06, 1]`.
 fn swing_up_reward(params: &FurutaPendulumParams, state: FurutaPendulumState, control: f64) -> f32 {
-    // Clamped so a step taken after termination (the arm past its limit) stays in range.
+    // Clamped so the reward stays in range from any state, even one past the arm limit.
     let centered = (state.theta / params.arm_angle_limit).clamp(-1.0, 1.0);
     let reward =
         0.5 * (1.0 + state.alpha.cos()) - 0.05 * centered * centered - 0.01 * control * control;

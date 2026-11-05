@@ -259,6 +259,10 @@ impl SwarmTask for TargetTracking {
     // splits only.
     const LANE_STEP_NS: u64 = 5_800;
     const RENDER_SIZE: (usize, usize) = (500, 500);
+    // Best: every target covered. Worst: none covered, all 15 other trackers colliding
+    // (`collision_penalty` = 0.5 each) and the largest command (`control_cost` 0.01 × |u|² ≤ 2):
+    // -7.52, rounded outward for `f32` sums.
+    const REWARD_RANGE: (f64, f64) = (-7.53, 1.0);
 
     /// Trackers at rest, uniform in the square (`x` then `y` each); then each target uniform in
     /// the square with a uniform heading (two draws).
