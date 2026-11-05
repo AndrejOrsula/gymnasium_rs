@@ -279,6 +279,21 @@ fn pinned_states_with_off_grid_indices_are_refused() {
 }
 
 #[test]
+fn a_pinned_crew_must_stand_on_the_grid() {
+    let pinned = |x: usize, y: usize| {
+        let mut state = WildfireState::spawned(0);
+        state.values[wildfire::CREW_X] = x as f32;
+        state.values[wildfire::CREW_Y] = y as f32;
+        WildfireEnv::new(WildfireConfig::default().with_initial_state(state))
+            .and_then(|mut env| env.reset().map(|_| ()))
+    };
+    let last = wildfire::N - 1;
+    assert!(pinned(last, last).is_ok());
+    assert!(pinned(last + 1, last).is_err());
+    assert!(pinned(last, last + 1).is_err());
+}
+
+#[test]
 fn pinned_fuel_outside_the_unit_range_is_refused() {
     let pinned = |fuel: f32| {
         let mut state = WildfireState::spawned(0);

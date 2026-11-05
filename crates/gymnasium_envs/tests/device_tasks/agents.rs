@@ -161,4 +161,17 @@ fn pinned_tilts_one_wrap_cannot_normalize_are_refused() {
     assert!(pinned(hidden_lander::ANGLE, -turns(2.0)).is_err());
     assert!(pinned(hidden_lander::SPIN, 1.0e6).is_err());
     assert!(pinned(hidden_lander::ANGLE, turns(1.0)).is_ok());
+
+    // The bound spans tilt plus one step of spin: each term counts, and the limit itself is valid.
+    let both = |angle: f32, spin: f32| {
+        let mut state = HiddenLanderState::spawned(5);
+        state.values[hidden_lander::ANGLE] = angle;
+        state.values[hidden_lander::SPIN] = spin;
+        HiddenLanderEnv::new(HiddenLanderConfig::default().with_initial_state(state))
+            .and_then(|mut env| env.reset().map(|_| ()))
+    };
+    let limit = std::f32::consts::PI + std::f32::consts::TAU;
+    assert!(both(limit, 0.0).is_ok());
+    assert!(both(limit, 1.0).is_err());
+    assert!(both(limit - 1.0, 1.0).is_ok());
 }
