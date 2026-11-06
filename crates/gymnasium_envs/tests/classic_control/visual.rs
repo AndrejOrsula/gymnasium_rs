@@ -32,31 +32,6 @@ fn text_of(output: RenderOutput) -> String {
     }
 }
 
-/// Coordinates of every primitive, in order. Two scenes are the same picture exactly when these
-/// agree, which is what the byte-stability gate means for a scene.
-fn coordinates(scene: &Scene) -> Vec<f32> {
-    let mut values = vec![scene.aspect_ratio];
-    for primitive in &scene.primitives {
-        match primitive {
-            Primitive::Line { x1, y1, x2, y2, .. } => values.extend([*x1, *y1, *x2, *y2]),
-            Primitive::Circle { x, y, radius, .. } => values.extend([*x, *y, *radius]),
-            Primitive::Rect {
-                x,
-                y,
-                width,
-                height,
-                ..
-            } => values.extend([*x, *y, *width, *height]),
-            Primitive::Polygon { points, .. } => {
-                for (x, y) in points {
-                    values.extend([*x, *y]);
-                }
-            }
-        }
-    }
-    values
-}
-
 /// A default environment's own picture equals the stateless door's picture of the same
 /// observation. This is what "one owner" means: the two doors differ only in where the
 /// parameters come from, and at the defaults they come to the same thing.
@@ -74,14 +49,14 @@ fn a_default_environments_own_scene_equals_the_stateless_door() {
     let own = scene_of(env.render().unwrap());
     let stateless = scene_from_obs("rs/classic_control/cart_pole", &observation)
         .expect("the stateless door knows CartPole");
-    assert_eq!(coordinates(&own), coordinates(&stateless));
+    assert_eq!(own, stateless);
 }
 
 /// Changing a dynamic field with a visual meaning changes the environment's own picture, and
 /// leaves the stateless door's picture of the published environment alone.
 #[test]
 fn a_dynamic_field_moves_the_environments_own_picture_and_not_the_published_one() {
-    let scene_for = |length: f64| -> (Vec<f32>, Vec<f32>) {
+    let scene_for = |length: f64| -> (Scene, Scene) {
         let mut params = *CartPoleEnv::new(CartPoleConfig::default())
             .unwrap()
             .params();
@@ -96,11 +71,9 @@ fn a_dynamic_field_moves_the_environments_own_picture_and_not_the_published_one(
         let reset = env.reset_with(ResetOptions::new().with_seed(11)).unwrap();
         let observation = reset.observation.as_slice().unwrap().to_vec();
         (
-            coordinates(&scene_of(env.render().unwrap())),
-            coordinates(
-                &scene_from_obs("rs/classic_control/cart_pole", &observation)
-                    .expect("the stateless door knows CartPole"),
-            ),
+            scene_of(env.render().unwrap()),
+            scene_from_obs("rs/classic_control/cart_pole", &observation)
+                .expect("the stateless door knows CartPole"),
         )
     };
 

@@ -197,6 +197,12 @@ fn the_exit_opens_only_with_the_key() {
                 params.turn_angle as f32,
                 action,
             );
+            let [x, y, _] = state_of(&env);
+            assert_eq!(
+                (x.floor() as i32, y.floor() as i32),
+                cell_tile(exit),
+                "key {key}: the solver never reached the exit"
+            );
             assert!(!done, "key {key}: the locked exit ended the episode");
             assert!(env.state().expect("state").values[maze::FLAG] < 0.5);
         }

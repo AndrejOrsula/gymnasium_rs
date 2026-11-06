@@ -81,7 +81,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 120
     # The image build recompiles the whole workspace in release mode, 40-80
     # minutes on trusted, the one X64 runner every repository shares. Dev

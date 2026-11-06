@@ -55,7 +55,7 @@ jobs:
             github.event_name == 'workflow_dispatch' &&
             github.ref == 'refs/heads/dev') &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 120
     steps:
       # Oniro's detached web crates resolve gymnasium_rs as ../../../gymnasium_rs,
@@ -267,7 +267,7 @@ jobs:
       ${{ github.repository == 'AndrejOrsula/gymnasium_rs' &&
           github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/dev' }}
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 120
     # Holds the PAGES_DEPLOY_KEY secret; restrict it to the dev branch.
     environment:

@@ -42,7 +42,7 @@ jobs:
   # release and dispatch wheel jobs need it, so pushes and pull requests skip
   # it rather than queue a no-op behind trusted, where the secret must stay.
   release_credentials:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 10
     if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
     env:
@@ -319,7 +319,7 @@ jobs:
     needs:
       - pytest
       - release_credentials
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 90
     env:
       RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
@@ -534,7 +534,7 @@ jobs:
       - wheels_windows
       - wheels_macos
       - release_credentials
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 20
     env:
       MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}

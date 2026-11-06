@@ -79,10 +79,11 @@ jobs:
 
   cargo:
     needs: rustfmt
-    # X64 (trusted), not `[self-hosted, Linux]`: the GPU tests need the
-    # provisioned lavapipe ICD and `--all-features` links cubecl-cpu's LLVM,
-    # neither of which the ARM64 image provides.
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    # X64, not `[self-hosted, Linux]`: the GPU tests need the provisioned lavapipe
+    # ICD and `--all-features` links cubecl-cpu's LLVM, neither of which the ARM64
+    # ARM64 image provides. Stable holds CODECOV_TOKEN, so it names `trusted`; the other legs may
+    # take a throwaway VM, which has the trusted runner's labels without `trusted`.
+    runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '["self-hosted","Linux","X64","ubuntu-latest","trusted"]' || '["self-hosted","Linux","X64","ubuntu-latest"]') }}
     timeout-minutes: 120
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     env:
@@ -468,7 +469,7 @@ jobs:
     needs: rustfmt
     # X64 (trusted): the generator checkout uses a long-lived token, and other
     # people administer the ARM64 runners.
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 60
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
@@ -594,7 +595,7 @@ jobs:
   # token-conditioned success skip.
   release_credentials:
     if: ${{ github.event_name == 'release' }}
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 10
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -640,7 +641,7 @@ jobs:
       - release_credentials
       # Publishing requires current generated bindings.
       - provenance
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     # Bounded like the other release jobs (see python.yml).
     timeout-minutes: 30
     env:

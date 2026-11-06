@@ -52,7 +52,7 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
     let cargo = job_block(&workflow, "cargo");
 
     for required in [
-        "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
+        "runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\",\"trusted\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\"]') }}",
         "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
         "      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"22.14.0\"",
         "      - name: stable | Node resident harness regression\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test .github/scripts/test_resident_webgpu.mjs",
@@ -242,8 +242,8 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
 #[test]
 fn rust_ci_cargo_job_links_with_cc_on_x64() {
     // The trusted runner's account Cargo config reaches the checkout through
-    // Cargo's parent-directory walk and links with clang 14, whose binaries
-    // hang in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
+    // Cargo's parent-directory walk and links with clang 14, whose binaries hang
+    // in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
@@ -1576,6 +1576,8 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
                 [
                     "runs-on: [self-hosted, Linux]",
                     "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
+                    "runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]",
+                    "runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\",\"trusted\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\"]') }}",
                     "runs-on: [self-hosted, windows, x64]",
                     "runs-on: ${{ matrix.runner }}",
                 ]
@@ -1584,11 +1586,14 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
             );
         }
     }
-    // Portable jobs take any idle Linux runner (the trusted X64 runner or an
-    // ARM64 container without Docker, sudo or GPU); the rest need the trusted
-    // runner's X64 host.
+    // Portable jobs take any idle Linux runner (the trusted X64 runner, a throwaway
+    // VM or an ARM64 container without Docker, sudo or GPU). `x64` jobs take the
+    // trusted runner or a throwaway VM; `trusted` jobs hold a long-lived secret or
+    // need the trusted runner's host.
     let portable = "    runs-on: [self-hosted, Linux]\n";
     let x64 = "    runs-on: [self-hosted, Linux, X64, ubuntu-latest]\n";
+    let trusted = "    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]\n";
+    let cargo = "    runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\",\"trusted\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\"]') }}\n";
     for (workflow, job, selector) in [
         (&rust, "rustfmt", portable),
         (&rust, "wasm", portable),
@@ -1598,14 +1603,14 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
         (&python, "wheels_sdist", portable),
         (&docker, "release_credentials", portable),
         (&dependabot, "dependabot_automation", portable),
-        (&rust, "cargo", x64),
-        (&rust, "provenance", x64),
-        (&rust, "release_credentials", x64),
-        (&rust, "publish", x64),
-        (&python, "release_credentials", x64),
-        (&python, "wheels_linux", x64),
-        (&python, "pypi_release", x64),
-        (&docker, "docker", x64),
+        (&rust, "cargo", cargo),
+        (&rust, "provenance", trusted),
+        (&rust, "release_credentials", trusted),
+        (&rust, "publish", trusted),
+        (&python, "release_credentials", trusted),
+        (&python, "wheels_linux", trusted),
+        (&python, "pypi_release", trusted),
+        (&docker, "docker", trusted),
         (&pre_commit, "pre-commit", x64),
     ] {
         assert!(
