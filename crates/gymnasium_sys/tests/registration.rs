@@ -9,13 +9,26 @@
 mod provenance;
 
 use gymnasium_sys::registration::VectorizeMode;
+use pyo3::exceptions::PyModuleNotFoundError;
 use pyo3::types::PyAnyMethods;
 use pyo3::{PyResult, Python};
 use std::env;
 use std::path::Path;
 
-fn gymnasium_registration_available(py: Python<'_>) -> bool {
-    py.import("gymnasium.envs.registration").is_ok()
+/// Only an absent `gymnasium` skips the smoke; a broken install must fail it.
+fn gymnasium_registration_available(py: Python<'_>) -> PyResult<bool> {
+    match py.import("gymnasium.envs.registration") {
+        Ok(_) => Ok(true),
+        Err(error) if error.is_instance_of::<PyModuleNotFoundError>(py) => {
+            let missing: String = error.value(py).getattr("name")?.extract()?;
+            if missing == "gymnasium" {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[test]
@@ -23,7 +36,7 @@ fn generated_registration_bindings_run() -> PyResult<()> {
     Python::initialize();
 
     Python::attach(|py| {
-        if !gymnasium_registration_available(py) {
+        if !gymnasium_registration_available(py)? {
             eprintln!(
                 "Skipping generated Gymnasium smoke because Python Gymnasium is not installed"
             );
