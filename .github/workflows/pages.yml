@@ -33,13 +33,15 @@ env:
   PLAYWRIGHT_VERSION: "1.63.0"
   # npm's dist.integrity for playwright-core 1.63.0, which has no dependencies.
   PLAYWRIGHT_INTEGRITY: sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg==
-  # The wasm-bindgen and wasm-opt every Trunk.toml pins, by release tarball
-  # SHA-256 (wasm-bindgen's matches its GitHub release digest; both match the
-  # binaries Trunk itself downloaded earlier).
+  # The wasm-bindgen every Trunk.toml pins and the wasm-opt CI uses, by release
+  # tarball SHA-256 (each matches its GitHub release digest). wasm-opt
+  # version_123 crashed (SIGSEGV) on oniro_web's bundle on the Pages runner only,
+  # twice (run 42437566125), so CI overrides the Trunk.toml pins with
+  # TRUNK_TOOLS_WASM_OPT.
   WASM_BINDGEN_VERSION: "0.2.129"
   WASM_BINDGEN_SHA256: 82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e
-  WASM_OPT_VERSION: version_123
-  WASM_OPT_SHA256: e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
+  WASM_OPT_VERSION: version_133
+  WASM_OPT_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
   # Playwright 1.63.0, Ubuntu Noble, Linux AMD64; browsers and OS libraries included.
   BROWSER_IMAGE: mcr.microsoft.com/playwright@sha256:bc6ab0d6d44ff4826e4cb8c1e6d801e185bfc42bb0753f8e2a30efc70db054c7
 
@@ -159,7 +161,8 @@ jobs:
         with:
           tool: trunk@${{ env.TRUNK_VERSION }}
       # Trunk downloads these by version alone. Verified copies on PATH match
-      # the Trunk.toml pins, so Trunk uses them; TRUNK_OFFLINE makes it refuse
+      # the versions Trunk asks for (TRUNK_TOOLS_WASM_OPT overrides the
+      # Trunk.toml wasm-opt pin), so Trunk uses them; TRUNK_OFFLINE makes it refuse
       # to download any other (build_site.sh fetches crates first, because
       # offline Trunk also runs Cargo offline).
       - &install-wasm-tools
@@ -187,6 +190,7 @@ jobs:
           [ "$opt_version" = "wasm-opt version ${WASM_OPT_VERSION#version_} ($WASM_OPT_VERSION)" ] || { echo "::error::got $opt_version"; exit 1; }
           echo "$tools/bin" >> "$GITHUB_PATH"
           echo "TRUNK_OFFLINE=true" >> "$GITHUB_ENV"
+          echo "TRUNK_TOOLS_WASM_OPT=$WASM_OPT_VERSION" >> "$GITHUB_ENV"
       - &lint-bridge
         name: Check the WASM bridge's formatting and lints
         working-directory: gymnasium_rs/web/site
