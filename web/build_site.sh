@@ -133,6 +133,7 @@ add_remap "${HOME:-}" /home
 add_remap "${RUSTUP_HOME:-${HOME:+$HOME/.rustup}}" /rustup
 add_remap "${CARGO_HOME:-${HOME:+$HOME/.cargo}}" /cargo
 add_remap "$ONIRO_DIR" /oniro
+add_remap "$(dirname "$ONIRO_DIR")/world_model" /world_model
 add_remap "$REPO_DIR" /gymnasium_rs
 add_remap "$TARGET_BASE" /target
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$remap

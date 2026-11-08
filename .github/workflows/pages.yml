@@ -88,6 +88,28 @@ jobs:
           token: ${{ secrets.ONIRO_CHECKOUT_TOKEN || secrets.GH_PAT }}
           path: oniro
           persist-credentials: false
+      # Oniro's trainer resolves world_model as ../../../world_model, so the bundle
+      # needs that sibling at the revision Oniro qualified.
+      - &resolve-world-model
+        name: Resolve Oniro's world_model revision
+        id: world_model_pin
+        run: |
+          set -euo pipefail
+          revision="$(tr -d '[:space:]' < oniro/world_model.revision)"
+          if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oniro/world_model.revision '$revision' is not a 40-hex commit"
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - &checkout-world-model
+        name: Checkout Oniro's world_model
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AndrejOrsula/world_model
+          ref: ${{ steps.world_model_pin.outputs.revision }}
+          token: ${{ secrets.ONIRO_CHECKOUT_TOKEN || secrets.GH_PAT }}
+          path: world_model
+          persist-credentials: false
       # The pin cycle needs only git, so a stale pin fails here in seconds
       # instead of after minutes of bridge lints and tests on the trusted runner.
       - &check-pins
@@ -294,6 +316,8 @@ jobs:
       - *checkout-source
       - *resolve-oniro
       - *checkout-oniro
+      - *resolve-world-model
+      - *checkout-world-model
       - *check-pins
       # Pull-request and push jobs run untrusted-until-merged code (dependency
       # build scripts included) on these same hosts and could leave tools or
