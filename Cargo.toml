@@ -73,7 +73,9 @@ arrow-ipc = { version = "60.0.0" }
 arrow-schema = { version = "60.0.0" }
 burn = { version = "0.22.1", default-features = false, features = ["std"] }
 burn-ndarray = { version = "0.22.1", default-features = false, features = ["std"] }
-cubecl = { version = "0.11.3" }
+# Default features would enable cubecl-runtime's `persistence` in every graph, the browser's
+# included; gymnasium_core re-enables it for native targets.
+cubecl = { version = "0.11.3", default-features = false, features = ["std", "stdlib"] }
 cubecl-common = { version = "0.11.3", default-features = false }
 cubecl-environment = { version = "0.11.3", default-features = false }
 cubecl-runtime = { version = "0.11.3", default-features = false }

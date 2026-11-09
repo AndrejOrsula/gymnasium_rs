@@ -327,17 +327,18 @@ fn pages_refuses_a_stale_oniro_pin_before_compiling() {
             .unwrap_or_else(|_| panic!("{path} should be readable"))
     };
     let workflow = read(".github/workflows/pages.yml");
-    // While the Oniro pin is frozen, a dev push would only fail this check, so
-    // Pages runs on pull requests and dispatch alone.
+    // Dev pushes and pull requests build and check the site over the same paths.
     let triggers = &workflow[workflow
         .find("\non:\n")
         .expect("Pages should declare triggers")
         ..workflow
             .find("\nconcurrency:")
             .expect("Pages should declare concurrency")];
+    let paths = "    paths:\n      - \"web/**\"\n      - \"crates/gymnasium/**\"\n      - \"crates/gymnasium_core/**\"\n      - \"crates/gymnasium_envs/**\"\n      - \"Cargo.toml\"\n      - \".github/workflows/pages.yml\"\n";
     assert!(
-        !triggers.contains("\n  push:") && triggers.contains("\n  pull_request:"),
-        "Pages should not run on pushes while the pin round is held"
+        triggers.contains(&format!("\n  push:\n    branches:\n      - dev\n{paths}"))
+            && triggers.contains(&format!("\n  pull_request:\n{paths}")),
+        "Pages should build dev pushes and pull requests over the same paths"
     );
     assert!(
         workflow.contains(

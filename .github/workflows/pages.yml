@@ -1,6 +1,18 @@
 name: Pages
 
+# Dev pushes build and check the site; only a manual dispatch publishes. A push
+# that moves a pinned tree fails --check-pins until Oniro re-pins.
 on:
+  push:
+    branches:
+      - dev
+    paths:
+      - "web/**"
+      - "crates/gymnasium/**"
+      - "crates/gymnasium_core/**"
+      - "crates/gymnasium_envs/**"
+      - "Cargo.toml"
+      - ".github/workflows/pages.yml"
   pull_request:
     paths:
       - "web/**"

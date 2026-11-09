@@ -493,3 +493,45 @@ fn docker_image_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
         "the image should build every workspace feature except cubecl-cpu, once each"
     );
 }
+
+#[test]
+fn cubecl_default_features_stay_off_so_the_browser_build_skips_persistence() {
+    // cubecl 0.11's default features enable cubecl-runtime's `persistence`, which compiles
+    // the turso SQLite engine into the site WASM (21.6 MB instead of 11.4 MB). Cargo
+    // unifies features, so one declaration with defaults turns it on everywhere.
+    let root = crate::workspace_root();
+    let declarations = |path: &str| -> Vec<String> {
+        std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|_| panic!("{path} should be readable"))
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cubecl = "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let workspace = declarations("Cargo.toml");
+    assert_eq!(
+        workspace.len(),
+        1,
+        "the workspace should declare cubecl once"
+    );
+    assert!(
+        workspace[0].contains("default-features = false"),
+        "the workspace cubecl dependency should turn default features off: {}",
+        workspace[0]
+    );
+    for path in [
+        "crates/gymnasium_core/Cargo.toml",
+        "crates/gymnasium_envs/Cargo.toml",
+        "web/site/Cargo.toml",
+    ] {
+        let found = declarations(path);
+        assert!(!found.is_empty(), "{path} should depend on cubecl");
+        for line in found {
+            assert!(
+                line.contains("workspace = true") || line.contains("default-features = false"),
+                "{path} should inherit the workspace cubecl or turn default features off: {line}"
+            );
+        }
+    }
+}

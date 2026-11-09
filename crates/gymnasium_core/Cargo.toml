@@ -37,6 +37,12 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 # Keep CubeCL serialization explicit in the browser runtime dependency graph.
 cubecl-common = { workspace = true, optional = true, features = ["serde"] }
 
+# The workspace turns cubecl's default features off so the browser build skips cubecl-runtime's
+# `persistence` (the autotune cache, which compiles an SQLite engine into the WASM). Native
+# builds keep that cache, as they did with the defaults.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cubecl-runtime = { workspace = true, optional = true, features = ["persistence"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Globalization",

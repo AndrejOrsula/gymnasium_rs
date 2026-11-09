@@ -31,7 +31,7 @@ sha2 = "0.11.0"
 # the page's WebGPU adapter, and raw wgpu to request that adapter fallibly.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs", "rapier", "cubecl-wgpu"] }
-cubecl = { version = "0.11.3", features = ["wgpu"] }
+cubecl = { version = "0.11.3", default-features = false, features = ["std", "stdlib", "wgpu"] }
 cubecl-runtime = { version = "0.11.3", default-features = false }
 wgpu = "30.0.1"
 
