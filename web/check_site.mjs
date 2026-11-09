@@ -426,9 +426,12 @@ async function expectedLabShareHash(page) {
   });
 }
 // HTTP failures are recorded with their URL by the response listener, so the browser's URL-less
-// "Failed to load resource" console duplicate is skipped; the root /favicon.ico lookup lies
-// outside the Pages project path by design. Nothing else is excused.
-const rootFavicon = (l) => l === `http 404: ${origin}/favicon.ico` || l.startsWith(`requestfailed: ${origin}/favicon.ico `);
+// "Failed to load resource" console duplicate is skipped; the root /favicon.ico lookup and the
+// portfolio's /img/favicon.svg (named by the Oniro page's demo kit, fetched by full Chrome but not
+// the headless shell) lie outside the Pages project path by design. Nothing else is excused.
+const ROOT_FAVICONS = ["/favicon.ico", "/img/favicon.svg"];
+const rootFavicon = (l) => ROOT_FAVICONS.some((path) =>
+  l === `http 404: ${origin}${path}` || l.startsWith(`requestfailed: ${origin}${path} `));
 const faults = (log) =>
   log.filter((l) => /^(pageerror|error|requestfailed|http [45])/.test(l) && !rootFavicon(l) && !/^error: Failed to load resource/.test(l));
 
@@ -667,10 +670,14 @@ try {
   };
   report.browserBackend = backend;
   await writeFile(join(evidence, "browser-backend.json"), JSON.stringify({ browserVersion, systemInfo }, null, 2));
+  // CI's headless shell renders GL on SwiftShader. A host browser under --hardware-webgpu keeps
+  // software Canvas2D but composites on the host GPU, so only its renderer is recorded.
   check(
-    "primary browser uses the recorded software Canvas2D backend",
+    hardwareWebgpu
+      ? "primary browser uses software Canvas2D (host GL renderer recorded)"
+      : "primary browser uses the recorded software Canvas2D backend",
     backend.canvas2d === "disabled_software" && backend.gpuCompositing === "enabled" &&
-      typeof backend.glRenderer === "string" && backend.glRenderer.includes("SwiftShader"),
+      typeof backend.glRenderer === "string" && (hardwareWebgpu || backend.glRenderer.includes("SwiftShader")),
     JSON.stringify(backend),
   );
 
