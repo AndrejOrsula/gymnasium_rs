@@ -24,6 +24,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { openPolicyDetails, runPolicyEditorGate } from "./check_policy_editor.mjs";
 import { runResidentFailureGate } from "./check_resident_failure.mjs";
+import { frameRatioVerdict, needsAnotherRound } from "./frame_ratio.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -94,6 +95,10 @@ const HEURISTIC_ENVS = new Set(NATIVE_ENVS);
 const LAB_MAX_FRAME_MS = 500;
 // Keep the shipped-policy comparison at the pre-expansion 64-lane physics workload.
 const PRETRAINED_MAX_FRAME_RATIO = 1.25;
+// RL samples per shipped policy, each between two Heuristic samples (frame_ratio.mjs).
+const PRETRAINED_TIMING_ROUNDS = 3;
+// A failed ratio after those rounds earns more, up to this many (frame_ratio.mjs).
+const PRETRAINED_TIMING_MAX_ROUNDS = 5;
 // Large software-rendered labs need this operational timeout for startup and capture work;
 // their frames can take several seconds on a loaded shared runner.
 const BIG_LAB_OPERATIONAL_TIMEOUT_MS = 120000;
@@ -3829,23 +3834,38 @@ try {
   );
   for (const env of Object.keys(pretrainedPolicies ?? {}).filter((id) => EXPECTED_ENVS.includes(id))) {
     const cap = NATIVE_RAPIER_ENVS.has(env) ? 64 : MAX_LANES(env);
-    const before = await linkedSwarm(env, "heuristic", 16, cap);
-    const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "rl", 16, cap);
-    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: BIG_LAB_OPERATIONAL_TIMEOUT_MS });
-    const after = await linkedSwarm(env, "heuristic", 16, cap);
-    const controllerFrameMs = (before.frameMs + after.frameMs) / 2;
+    // Alternate H R H R H R H so one sample that meets a shared-host load spike cannot
+    // decide the ratio (frame_ratio.mjs).
+    const heuristicRuns = [await linkedSwarm(env, "heuristic", 16, cap)];
+    const rlRuns = [];
+    const judge = () => frameRatioVerdict(
+      { heuristicMs: heuristicRuns.map((run) => run.frameMs), rlMs: rlRuns.map((run) => run.frameMs) },
+      PRETRAINED_MAX_FRAME_RATIO,
+    );
+    let verdict;
+    while (rlRuns.length < PRETRAINED_TIMING_ROUNDS ||
+      needsAnotherRound(verdict, rlRuns.length, PRETRAINED_TIMING_MAX_ROUNDS)) {
+      rlRuns.push(await linkedSwarm(env, "rl", 16, cap));
+      if (rlRuns.length === 1) {
+        await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: BIG_LAB_OPERATIONAL_TIMEOUT_MS });
+      }
+      heuristicRuns.push(await linkedSwarm(env, "heuristic", 16, cap));
+      verdict = judge();
+    }
+    const shipped = rlRuns[0].state;
+    const ms = (runs) => runs.map((run) => run.frameMs.toFixed(0)).join(", ");
     check(
       `${cap.toLocaleString()} ${env} environments run the shipped RL policy`,
-      shipped.env === env &&
-        shipped.lanes === cap &&
-        shipped.policy === "rl" &&
-        shipped.selected === "rl" &&
-        shipped.steps > 0 &&
-        before.state.policy === "heuristic" &&
-        after.state.policy === "heuristic" &&
-        before.valid && shipped.valid && after.valid &&
-        pretrainedFrameMs <= PRETRAINED_MAX_FRAME_RATIO * controllerFrameMs,
-      `${JSON.stringify({ ...shipped, beforeValid: before.valid, afterValid: after.valid, timeOrigins: [before.timeOrigin, shipped.timeOrigin, after.timeOrigin] })}; ${pretrainedFrameMs.toFixed(0)} ms/frame, Heuristic ${before.frameMs.toFixed(0)} and ${after.frameMs.toFixed(0)}`,
+      rlRuns.every(({ state }) =>
+        state.env === env &&
+        state.lanes === cap &&
+        state.policy === "rl" &&
+        state.selected === "rl" &&
+        state.steps > 0) &&
+        heuristicRuns.every(({ state }) => state.policy === "heuristic") &&
+        [...heuristicRuns, ...rlRuns].every((run) => run.valid) &&
+        verdict.pass,
+      `${JSON.stringify({ ...shipped, valid: [...heuristicRuns, ...rlRuns].map((run) => run.valid), timeOrigins: [...heuristicRuns, ...rlRuns].map((run) => run.timeOrigin) })}; RL median ${verdict.rlMs.toFixed(0)} ms/frame (${ms(rlRuns)}), Heuristic median ${verdict.heuristicMs.toFixed(0)} (${ms(heuristicRuns)}), ratio ${verdict.ratio.toFixed(2)}`,
     );
   }
   // A link from before the rename names the RL policy `pretrained`.
