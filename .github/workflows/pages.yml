@@ -304,12 +304,16 @@ jobs:
       # installer) and Docker (~/.docker) read startup files from the home
       # directory, where an earlier job on this host could have left one. This
       # job, the checkouts included, runs under a home of its own run instead.
+      # The scratch lives under /tmp, not RUNNER_TEMP, so that no directory
+      # above the build belongs to the runner account (see the next steps).
       - name: Use a fresh home for this run
         run: |
           set -eu
-          work="$RUNNER_TEMP/gymnasium-rs-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          work="/tmp/gymnasium-rs-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           rm -rf -- "$work"
-          mkdir -p "$work/home/.config" "$work/home/.cache" "$work/home/.local/share"
+          # mkdir without -p fails if anyone recreated the path in between.
+          (umask 077 && mkdir -- "$work")
+          mkdir -p "$work/home/.config" "$work/home/.cache" "$work/home/.local/share" "$work/src"
           {
             echo "PAGES_WORK=$work"
             echo "HOME=$work/home"
@@ -322,6 +326,20 @@ jobs:
       - *checkout-oniro
       - *resolve-world-model
       - *checkout-world-model
+      # Cargo reads .cargo/config.toml from every directory above its working
+      # directory, and every directory above the workspace is in the runner
+      # account's home, which holds that account's Cargo configuration and the
+      # one rust.yml and python.yml write for their jobs. Move each checkout
+      # into this run's scratch and leave a symlink in its place: every build
+      # step then has only the scratch, /tmp and / above its physical working
+      # directory, which the guard below checks.
+      - name: Move the checkouts into this run's scratch
+        run: |
+          set -eu
+          for repo in gymnasium_rs oniro world_model; do
+            mv -- "$repo" "$PAGES_WORK/src/$repo"
+            ln -s -- "$PAGES_WORK/src/$repo" "$repo"
+          done
       - *check-pins
       # Pull-request and push jobs run untrusted-until-merged code (dependency
       # build scripts included) on these same hosts and could leave tools or
@@ -334,13 +352,28 @@ jobs:
         run: |
           set -eu
           # Cargo reads .cargo/config.toml and rustup reads rust-toolchain.toml
-          # from every directory above the checkouts (the runner user's home
-          # included), where an earlier job on this host could have left one.
-          # Refuse to build under any.
+          # from every directory above the checkouts, where an earlier job on
+          # this host could have left one. Refuse to build under any. Steps run
+          # from the workspace (rustup there, for the toolchain action), so
+          # toolchain files above it count too.
           planted=
-          dir="$GITHUB_WORKSPACE"
+          for repo in gymnasium_rs oniro world_model; do
+            if [ "$(cd "$repo" && pwd -P)" != "$PAGES_WORK/src/$repo" ]; then
+              echo "$repo does not resolve into this run's scratch" >&2
+              exit 1
+            fi
+          done
+          dir="$PAGES_WORK/src"
           while :; do
             for file in .cargo/config .cargo/config.toml rust-toolchain rust-toolchain.toml; do
+              if [ -e "$dir/$file" ]; then planted="$planted $dir/$file"; fi
+            done
+            if [ "$dir" = / ]; then break; fi
+            dir="$(dirname "$dir")"
+          done
+          dir="$GITHUB_WORKSPACE"
+          while :; do
+            for file in rust-toolchain rust-toolchain.toml; do
               if [ -e "$dir/$file" ]; then planted="$planted $dir/$file"; fi
             done
             if [ "$dir" = / ]; then break; fi
@@ -470,3 +503,13 @@ jobs:
           fi
           echo "Published $published ($expected files) from $SOURCE_REVISION"
       - *clean-work
+      # The next job on this runner checks out into the same paths; a dangling
+      # symlink there would make actions/checkout fail.
+      - name: Remove the checkout links
+        if: ${{ always() }}
+        run: |
+          set -eu
+          for repo in gymnasium_rs oniro world_model; do
+            if [ -L "$repo" ]; then rm -- "$repo"; fi
+            if [ -L "$repo" ]; then echo "could not remove the $repo link" >&2; exit 1; fi
+          done
