@@ -7,8 +7,12 @@ import { PolicyEditor } from "./policy-editor.js";
 
 // `map` holds the robustness map's default axes; `labels` name the observation entries in the
 // order the Rust environments write them.
-const FEATURED_ENVIRONMENTS = [
+const CURATED_ENVIRONMENTS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
+];
+const FEATURED_ENVIRONMENTS = [
+  ...CURATED_ENVIRONMENTS,
+  "cartpolebalance", "cartpolebalancesparse", "suiteswingup", "suiteswingupsparse",
 ];
 const RAPIER_ENVIRONMENTS = new Set(["lander", "pusher"]);
 const defaultLabLanes = (id) => RAPIER_ENVIRONMENTS.has(id) ? 64 : 256;
@@ -40,6 +44,10 @@ const ENV_INFO = {
   blackjack: { title: "Blackjack", action: "Discrete(2)", obs: 3, blurb: "Choose whether to stick or hit against the dealer.", labels: ["player sum", "dealer upcard", "usable ace"], keys: { stepMode: true, discrete: { Enter: 0, Space: 1 }, idle: 0, hint: "Enter sticks · Space hits (one action per press)" } },
   gridworld: { title: "GridWorld", action: "Discrete(4)", obs: "5 planes × 5 × 5", labels: Array.from({ length: 125 }, (_, i) => `${["wall", "hazard", "goal", "start", "agent"][Math.floor(i / 25)]} tile ${i % 25 + 1}`), blurb: "Navigate a small grid with walls, hazards, a goal, and a start tile.", map: ["slipperiness", "step_cost"], keys: { stepMode: true, discrete: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 }, idle: 0, hint: "arrows move once per press: ↑ / → / ↓ / ←" } },
   cartpoleswingup: { title: "CartPoleSwingUp", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Swing a pole from hanging to upright with continuous cart force.", labels: ["cart pos", "cart vel", "cos θ", "sin θ", "pole vel"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
+  cartpolebalance: { title: "Balance", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Control Suite cartpole: balance with continuous force and a smooth reward.", labels: ["cart pos", "cos θ", "sin θ", "cart vel", "pole vel"], map: ["gravity", "gear"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
+  cartpolebalancesparse: { title: "Balance Sparse", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Control Suite cartpole: keep the pole upright and the cart centered for the sparse reward.", labels: ["cart pos", "cos θ", "sin θ", "cart vel", "pole vel"], map: ["gravity", "gear"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
+  suiteswingup: { title: "Swingup", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Control Suite cartpole: swing a hanging pole upright with continuous force and a smooth reward.", labels: ["cart pos", "cos θ", "sin θ", "cart vel", "pole vel"], map: ["gravity", "gear"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
+  suiteswingupsparse: { title: "Swingup Sparse", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Control Suite cartpole: swing the pole upright and center the cart for the sparse reward.", labels: ["cart pos", "cos θ", "sin θ", "cart vel", "pole vel"], map: ["gravity", "gear"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
   lander: { title: "Lander", action: "Discrete(4)", obs: 9, blurb: "Land upright between the flags using the side thrusters and main engine.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { discrete: { ArrowLeft: 1, ArrowUp: 2, ArrowRight: 3 }, idle: 0, hint: "← / → side thrusters · ↑ main engine" } },
   landercontinuous: { title: "LanderContinuous", action: "Box([0, 1] × [-1, 1], (2,))", obs: 9, blurb: "Land upright with continuous main throttle and torque.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { axes: [["ArrowDown", "ArrowUp"], ["ArrowLeft", "ArrowRight"]], hint: "↑ / ↓ throttle · ← / → torque" } },
   reacher: { title: "Reacher", action: "Box(-1, 1, (2,))", obs: 14, blurb: "Move a two-joint arm tip to its target.", labels: ["link1 x", "link1 y", "link1 angle", "link1 vx", "link1 vy", "link1 omega", "link2 x", "link2 y", "link2 angle", "link2 vx", "link2 vy", "link2 omega", "target x", "target y"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows control shoulder and elbow" } },
@@ -96,9 +104,10 @@ function readPretrainedInfo(id) {
 }
 
 // Who can act on `id`, in the order the page offers them: its shipped RL policy, its hand-written
-// heuristic, then random actions. Trained rows default to RL; untrained rows keep the heuristic.
+// heuristic, then random actions. The curated nine retain their untrained network choices;
+// newly bridged rows offer RL only when a shipped actor is available.
 function policiesFor(id) {
-  return ["rl", ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "random"];
+  return [...(PRETRAINED.has(id) || CURATED_ENVIRONMENTS.includes(id) ? ["rl"] : []), ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "random"];
 }
 const defaultPolicy = (id) => PRETRAINED.has(id) ? "rl" : wasm.hasHeuristic(id) ? "heuristic" : "random";
 // A choice someone made (a button, a share link) stands while `offered` includes it; otherwise the
@@ -794,6 +803,10 @@ const KEY_ACTION_LABELS = {
   taxi: { ArrowDown: "Drive south (action 0)", ArrowUp: "Drive north (action 1)", ArrowRight: "Drive east (action 2)", ArrowLeft: "Drive west (action 3)", KeyP: "Pick up passenger (action 4)", KeyD: "Drop off passenger (action 5)" },
   blackjack: { Enter: "Stick (action 0)", Space: "Hit (action 1)" },
   gridworld: { ArrowUp: "Move up (action 0)", ArrowRight: "Move right (action 1)", ArrowDown: "Move down (action 2)", ArrowLeft: "Move left (action 3)" },
+  cartpolebalance: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
+  cartpolebalancesparse: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
+  suiteswingup: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
+  suiteswingupsparse: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
   cartpoleswingup: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
   lander: { ArrowLeft: "Fire left torque engine (action 1)", ArrowUp: "Fire main engine (action 2)", ArrowRight: "Fire right torque engine (action 3)" },
   landercontinuous: { ArrowDown: "Set throttle to zero", ArrowUp: "Set throttle to one", ArrowLeft: "Apply negative torque", ArrowRight: "Apply positive torque" },

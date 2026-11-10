@@ -329,9 +329,18 @@ fn act_with_values(
                 toy::act(env, obs, values, action)
             }
         }
-        ("cartpoleswingup" | "lander" | "landercontinuous" | "reacher" | "pusher", _) => {
-            physics::act(env, obs, values, action)
-        }
+        (
+            "cartpoleswingup"
+            | "cartpolebalance"
+            | "cartpolebalancesparse"
+            | "suiteswingup"
+            | "suiteswingupsparse"
+            | "lander"
+            | "landercontinuous"
+            | "reacher"
+            | "pusher",
+            _,
+        ) => physics::act(env, obs, values, action),
         _ => false,
     };
     if success && action.iter().all(|value| value.is_finite()) {

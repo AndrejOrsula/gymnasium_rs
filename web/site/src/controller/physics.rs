@@ -28,7 +28,7 @@ const SWING_UP: &[Parameter] = &[
         name: "angle_gain",
         label: "Angle correction",
         description: "Force response to pole angle near upright.",
-        default: 1.4,
+        default: 2.8,
         min: 0.2,
         max: 4.0,
         step: 0.1,
@@ -37,7 +37,7 @@ const SWING_UP: &[Parameter] = &[
         name: "rate_gain",
         label: "Rate damping",
         description: "Force response to pole angular speed near upright.",
-        default: 0.35,
+        default: 0.7,
         min: 0.05,
         max: 1.5,
         step: 0.05,
@@ -46,7 +46,7 @@ const SWING_UP: &[Parameter] = &[
         name: "center_gain",
         label: "Cart centering",
         description: "Reduce cart drift during the balance phase.",
-        default: 1.0,
+        default: 0.2,
         min: 0.0,
         max: 4.0,
         step: 0.1,
@@ -191,7 +191,11 @@ const PUSHER: &[Parameter] = &[
 /// Ordered coefficient descriptors for a supported physics heuristic.
 pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
-        "cartpoleswingup" => Some(SWING_UP),
+        "cartpoleswingup"
+        | "cartpolebalance"
+        | "cartpolebalancesparse"
+        | "suiteswingup"
+        | "suiteswingupsparse" => Some(SWING_UP),
         "lander" | "landercontinuous" => Some(LANDER),
         "reacher" => Some(REACHER),
         "pusher" => Some(PUSHER),
@@ -208,6 +212,9 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
         return false;
     }
     let success = match env {
+        "cartpolebalance" | "cartpolebalancesparse" | "suiteswingup" | "suiteswingupsparse" => {
+            act_suite_cartpole(obs, values, action)
+        }
         "cartpoleswingup" if obs.len() == 5 && values.len() == SWING_UP.len() => {
             let [x, x_dot, cos, sin, theta_dot] = [obs[0], obs[1], obs[2], obs[3], obs[4]];
             let [pump_gain, capture_cos, angle_gain, rate_gain, center_gain] =
@@ -217,11 +224,13 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
             }
             let theta = sin.atan2(cos);
             let drive = if cos >= capture_cos {
-                angle_gain * theta + rate_gain * theta_dot - center_gain * x - 0.25 * x_dot
+                // First lean toward the origin: upright balance needs positive cart feedback.
+                angle_gain * theta + rate_gain * theta_dot + center_gain * x + 0.25 * x_dot
             } else {
                 let energy = 0.5 * theta_dot * theta_dot + 19.6 * cos;
                 let pump = (19.6 - energy) * theta_dot * -cos;
-                pump_gain * (pump / (0.25 + pump.abs())) - center_gain * x - 0.45 * x_dot
+                // Stronger cart confinement keeps the swing inside the classic row's finite rail.
+                pump_gain * (pump / (0.25 + pump.abs())) - 5.0 * center_gain * x - 0.45 * x_dot
             };
             action.push(drive.clamp(-1.0, 1.0));
             true
@@ -301,6 +310,19 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
     }
 }
 
+/// Adapt the suite's observation order to the shared classic swing-up controller.
+fn act_suite_cartpole(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
+    let &[x, cos, sin, x_dot, theta_dot] = obs else {
+        return false;
+    };
+    act(
+        "cartpoleswingup",
+        &[x, x_dot, cos, sin, theta_dot],
+        values,
+        action,
+    )
+}
+
 fn lander_controls(obs: &[f32], values: &[f32]) -> [f32; 2] {
     let [x, height, vx, vy, sin, cos, omega] =
         [obs[0], obs[1], obs[2], obs[3], obs[4], obs[5], obs[6]];
@@ -360,6 +382,10 @@ mod tests {
     fn schemas_are_bounded_and_have_the_expected_ordered_shapes() {
         for (env, size) in [
             ("cartpoleswingup", 5),
+            ("cartpolebalance", 5),
+            ("cartpolebalancesparse", 5),
+            ("suiteswingup", 5),
+            ("suiteswingupsparse", 5),
             ("lander", 5),
             ("landercontinuous", 5),
             ("reacher", 5),
@@ -490,7 +516,8 @@ mod tests {
             } else if i == 1 {
                 [0.0, 0.0, 0.85, 0.5268, 0.2]
             } else {
-                [0.4, 0.1, 0.9799, 0.2, 1.0]
+                // Keep hold actions below saturation so coefficient effects stay observable.
+                [0.1, 0.1, 0.9799, 0.2, 0.4]
             };
             let old = base[i];
             assert!(act("cartpoleswingup", &swing_obs, &base, &mut action));
@@ -576,6 +603,105 @@ mod tests {
     }
 
     #[test]
+    fn control_suite_cartpole_adapter_preserves_actions_and_refuses_malformed_observations() {
+        let values: Vec<_> = SWING_UP.iter().map(|parameter| parameter.default).collect();
+        for short in [
+            "cartpolebalance",
+            "cartpolebalancesparse",
+            "suiteswingup",
+            "suiteswingupsparse",
+        ] {
+            for classic in [[0.1, -0.2, 1.0, 0.0, -0.4], [-0.1, 0.3, -0.8, -0.6, 0.7]] {
+                let [x, x_dot, cos, sin, theta_dot] = classic;
+                let suite = [x, cos, sin, x_dot, theta_dot];
+                let mut expected = Vec::new();
+                let mut actual = Vec::new();
+                assert!(act("cartpoleswingup", &classic, &values, &mut expected));
+                assert!(act(short, &suite, &values, &mut actual));
+                assert_eq!(actual, expected, "{short}");
+            }
+            for malformed in [&[0.0; 4][..], &[0.0; 5][..], &[f32::NAN; 5][..]] {
+                let mut action = vec![42.0];
+                assert!(!act(short, malformed, &values, &mut action));
+                assert!(action.is_empty(), "{short}");
+            }
+        }
+    }
+
+    fn suite_cartpole_success<V: gymnasium::envs::control_suite::CartpoleTask>(short: &str) {
+        use gymnasium::envs::control_suite::{CartpoleEnv, CartpoleSwingupConfig};
+
+        for seed in [3, 7, 19] {
+            let mut env = CartpoleEnv::<V>::new(CartpoleSwingupConfig::default().with_seed(seed))
+                .expect("seeded suite cartpole");
+            let mut obs = env.reset().unwrap().observation;
+            let mut memory = super::super::Memory::default();
+            let mut scratch = super::super::Scratch::default();
+            let mut action = Vec::new();
+            let mut final_upright_steps = 0;
+            let mut final_reward = 0.0;
+            for step in 0..1000 {
+                assert!(
+                    super::super::act(
+                        short,
+                        obs.as_slice_memory_order().unwrap(),
+                        &mut memory,
+                        &mut scratch,
+                        &mut action,
+                    ),
+                    "{short} seed={seed}: heuristic rejected observation"
+                );
+                assert_eq!(action.len(), 1);
+                assert!((-1.0..=1.0).contains(&action[0]));
+                let next = env
+                    .step(CartpoleEnv::<V>::action(action[0]).unwrap())
+                    .unwrap();
+                assert!(!next.terminated);
+                obs = next.observation;
+                if step >= 800 {
+                    let state = obs.as_slice_memory_order().unwrap();
+                    final_upright_steps += usize::from(state[1] >= 0.995 && state[0].abs() <= 0.25);
+                    final_reward += next.reward;
+                }
+            }
+            assert!(
+                final_upright_steps >= 180,
+                "{short} seed={seed}: only {final_upright_steps}/200 final steps upright and centered"
+            );
+            assert!(
+                final_reward >= 180.0,
+                "{short} seed={seed}: final reward {final_reward}/200"
+            );
+        }
+    }
+
+    #[test]
+    fn control_suite_cartpole_balance_heuristic_succeeds() {
+        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::Balance>(
+            "cartpolebalance",
+        );
+    }
+
+    #[test]
+    fn control_suite_cartpole_balance_sparse_heuristic_succeeds() {
+        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::BalanceSparse>(
+            "cartpolebalancesparse",
+        );
+    }
+
+    #[test]
+    fn control_suite_cartpole_swingup_heuristic_succeeds() {
+        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::Swingup>("suiteswingup");
+    }
+
+    #[test]
+    fn control_suite_cartpole_swingup_sparse_heuristic_succeeds() {
+        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::SwingupSparse>(
+            "suiteswingupsparse",
+        );
+    }
+
+    #[test]
     fn seeded_native_swingup_moves_toward_upright() {
         let mut action = Vec::new();
 
@@ -595,7 +721,9 @@ mod tests {
             .try_into()
             .expect("CartPoleSwingUp reset observation has five values");
         let mut highest_cos = obs[2];
-        for _ in 0..500 {
+        let mut final_upright_steps = 0;
+        let mut final_reward = 0.0;
+        for step in 0..500 {
             assert!(act(
                 "cartpoleswingup",
                 &obs,
@@ -616,6 +744,10 @@ mod tests {
                 .try_into()
                 .expect("CartPoleSwingUp step observation has five values");
             highest_cos = highest_cos.max(obs[2]);
+            if step >= 300 {
+                final_upright_steps += usize::from(obs[2] >= 0.995 && obs[0].abs() <= 0.25);
+                final_reward += next.reward;
+            }
             if next.terminated {
                 break;
             }
@@ -623,6 +755,14 @@ mod tests {
         assert!(
             highest_cos > 0.6,
             "swing-up never approached upright: max cos={highest_cos}"
+        );
+        assert!(
+            final_upright_steps >= 180,
+            "classic swing-up held only {final_upright_steps}/200 final steps"
+        );
+        assert!(
+            final_reward >= 180.0,
+            "classic swing-up final reward {final_reward}/200"
         );
     }
 

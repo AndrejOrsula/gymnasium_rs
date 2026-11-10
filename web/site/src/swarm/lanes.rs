@@ -36,6 +36,16 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("landercontinuous", "rs/physics/lander_continuous"),
     ("reacher", "rs/physics/reacher"),
     ("pusher", "rs/physics/pusher"),
+    ("cartpolebalance", "rs/control_suite/cartpole_balance"),
+    (
+        "cartpolebalancesparse",
+        "rs/control_suite/cartpole_balance_sparse",
+    ),
+    ("suiteswingup", "rs/control_suite/cartpole_swingup"),
+    (
+        "suiteswingupsparse",
+        "rs/control_suite/cartpole_swingup_sparse",
+    ),
 ];
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -369,6 +379,39 @@ fn write_host_lanes(
 mod tests {
     use super::*;
     use crate::Policy;
+
+    #[test]
+    fn control_suite_cartpoles_construct_host_swarms() {
+        for (short, id) in [
+            ("cartpolebalance", "rs/control_suite/cartpole_balance"),
+            (
+                "cartpolebalancesparse",
+                "rs/control_suite/cartpole_balance_sparse",
+            ),
+            ("suiteswingup", "rs/control_suite/cartpole_swingup"),
+            (
+                "suiteswingupsparse",
+                "rs/control_suite/cartpole_swingup_sparse",
+            ),
+        ] {
+            for name in [short, id] {
+                let mut swarm = Swarm::new(name, 2, 7).unwrap();
+                assert_eq!(swarm.env_id(), id);
+                assert!(matches!(swarm.sim, Simulator::Host(_)));
+                assert_eq!(max_lanes(name).unwrap(), MAX_LANES);
+                assert_eq!(swarm.action_bounds(), vec![-1.0, 1.0]);
+                for policy in [Policy::Controller, Policy::Random] {
+                    swarm.step(&policy).unwrap();
+                    for lane in 0..2 {
+                        let obs = swarm.observation(lane).unwrap();
+                        assert_eq!(obs.len(), 5);
+                        assert!(obs.iter().all(|v| v.is_finite()));
+                        assert!(!swarm.scene(lane).unwrap().primitives.is_empty());
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lane_counts_outside_the_budget_are_refused() {

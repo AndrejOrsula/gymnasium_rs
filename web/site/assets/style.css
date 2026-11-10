@@ -255,7 +255,7 @@ h3 { margin: 0; font-size: 18px; }
 }
 .card-body { padding: 16px 18px 18px; }
 .card-body p { margin: 8px 0 12px; color: var(--muted); font-size: 14px; }
-.card .id { display: block; margin-top: 4px; color: var(--cyan); font-size: 12px; }
+.card .id { display: block; margin-top: 4px; color: var(--cyan); font-size: 12px; overflow-wrap: anywhere; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
 .tags span { padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font: 12px var(--mono); }
 .toggle {
