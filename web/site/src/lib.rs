@@ -1,7 +1,7 @@
 //! Browser bridge for the `gymnasium_rs` demo site.
 //!
 //! [`Swarm`] owns a batch of independent environments of one catalog row. By default that is a
-//! host simulator, using the native batch where available and catalog scalar environments for the four
+//! host simulator, using the native batch where available and catalog scalar environments for
 //! Rapier rows without batches. In the browser it can instead be the row's
 //! resident (CubeCL) twin on a WebGPU adapter (module `device`): the GPU the browser prefers, or
 //! its fallback adapter, which runs the same kernels on CPU threads. Each step the swarm chooses

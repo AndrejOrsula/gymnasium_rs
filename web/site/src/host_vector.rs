@@ -240,12 +240,12 @@ impl HostVector {
         self.params.get(lane).map(Vec::as_slice)
     }
 
-    pub(crate) fn scene(&self, short_name: &str, lane: usize) -> GymnasiumResult<Scene> {
+    pub(crate) fn scene(&self, env_id: &str, lane: usize) -> GymnasiumResult<Scene> {
         let observation = self
             .observation(lane)
             .ok_or_else(|| GymnasiumError::ValueError(format!("lane {lane} is out of range")))?;
         gymnasium::envs::scene_from_obs_with_params(
-            short_name,
+            env_id,
             observation,
             self.lane_params(lane).unwrap_or_default(),
         )

@@ -188,6 +188,86 @@ const PUSHER: &[Parameter] = &[
     },
 ];
 
+// The classic elbow sign pump does not reach the suite's overhead target in its 10 s episode.
+const SUITE_ACROBOT: &[Parameter] = &[
+    Parameter {
+        name: "energy_gain",
+        label: "Energy pump",
+        description: "Energy feedback through the actuated elbow.",
+        default: 0.85,
+        min: 0.05,
+        max: 2.0,
+        step: 0.05,
+    },
+    Parameter {
+        name: "elbow_gain",
+        label: "Elbow alignment",
+        description: "Pull the elbow toward a straight arm while pumping.",
+        default: 0.7,
+        min: 0.5,
+        max: 12.0,
+        step: 0.1,
+    },
+    Parameter {
+        name: "elbow_damping",
+        label: "Elbow damping",
+        description: "Brake the elbow's relative angular speed.",
+        default: 0.2,
+        min: 0.1,
+        max: 4.0,
+        step: 0.05,
+    },
+    Parameter {
+        name: "target_energy",
+        label: "Target energy",
+        description: "Energy supplied to reach the upright capture region.",
+        default: 19.25,
+        min: 19.0,
+        max: 30.0,
+        step: 0.05,
+    },
+];
+
+// InvertedPendulum's gear-100 cart needs continuous, relatively small forces.
+const INVERTED_PENDULUM: &[Parameter] = &[
+    Parameter {
+        name: "position_gain",
+        label: "Cart centering",
+        description: "Cart feedback during upright balance.",
+        default: 0.1,
+        min: 0.0,
+        max: 1.0,
+        step: 0.01,
+    },
+    Parameter {
+        name: "velocity_gain",
+        label: "Cart velocity",
+        description: "Cart velocity feedback during balance.",
+        default: 0.2,
+        min: 0.0,
+        max: 2.0,
+        step: 0.01,
+    },
+    Parameter {
+        name: "angle_gain",
+        label: "Pole angle",
+        description: "Force toward the falling pole.",
+        default: 2.8,
+        min: 0.1,
+        max: 10.0,
+        step: 0.1,
+    },
+    Parameter {
+        name: "rate_gain",
+        label: "Pole rate",
+        description: "Force response to pole angular speed.",
+        default: 0.7,
+        min: 0.01,
+        max: 3.0,
+        step: 0.01,
+    },
+];
+
 /// Ordered coefficient descriptors for a supported physics heuristic.
 pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
@@ -197,7 +277,10 @@ pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
         | "suiteswingup"
         | "suiteswingupsparse" => Some(SWING_UP),
         "lander" | "landercontinuous" => Some(LANDER),
-        "reacher" => Some(REACHER),
+        "reacher" | "reachereasy" | "reacherhard" => Some(REACHER),
+        "pendulumswingup" => super::dispatch::schema("pendulum"),
+        "acrobotswingup" | "acrobotswingupsparse" => Some(SUITE_ACROBOT),
+        "invertedpendulum" => Some(INVERTED_PENDULUM),
         "pusher" => Some(PUSHER),
         _ => None,
     }
@@ -215,6 +298,10 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
         "cartpolebalance" | "cartpolebalancesparse" | "suiteswingup" | "suiteswingupsparse" => {
             act_suite_cartpole(obs, values, action)
         }
+        "pendulumswingup" => act_suite_pendulum(obs, values, action),
+        "acrobotswingup" | "acrobotswingupsparse" => act_suite_acrobot(obs, values, action),
+        "reachereasy" | "reacherhard" => act_suite_reacher(obs, values, action),
+        "invertedpendulum" => act_inverted_pendulum(obs, values, action),
         "cartpoleswingup" if obs.len() == 5 && values.len() == SWING_UP.len() => {
             let [x, x_dot, cos, sin, theta_dot] = [obs[0], obs[1], obs[2], obs[3], obs[4]];
             let [pump_gain, capture_cos, angle_gain, rate_gain, center_gain] =
@@ -323,6 +410,102 @@ fn act_suite_cartpole(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> boo
     )
 }
 
+fn act_suite_pendulum(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
+    let &[cos, sin, rate] = obs else {
+        return false;
+    };
+    if values.len() != 4 || !unit_orientation(cos, sin) {
+        return false;
+    }
+    // Match the classic controller's dimensionless energy: g/l is 19.62 here,
+    // versus 15 in the classic row. Its ±2 torque becomes this row's ±1 control.
+    let rate = rate * (15.0_f32 / 19.62).sqrt();
+    action.push(0.5 * super::dispatch::pendulum(cos, sin, rate, values));
+    true
+}
+
+fn act_inverted_pendulum(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
+    let &[x, angle, velocity, rate] = obs else {
+        return false;
+    };
+    if values.len() != INVERTED_PENDULUM.len() {
+        return false;
+    }
+    let drive = values[0] * x + values[1] * velocity + values[2] * angle + values[3] * rate;
+    if !drive.is_finite() {
+        return false;
+    }
+    action.push(drive.clamp(-3.0, 3.0));
+    true
+}
+
+fn act_suite_acrobot(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
+    let &[s1, s2, c1, c2, w1, w2] = obs else {
+        return false;
+    };
+    if values.len() != SUITE_ACROBOT.len() || !unit_orientation(c1, s1) || !unit_orientation(c2, s2)
+    {
+        return false;
+    }
+    let q1 = s1.atan2(c1);
+    let q2 = angle_delta(s2.atan2(c2), q1);
+    let cos = q2.cos();
+    // Energy shaping for the two 1 kg, 1 m suite links: upright potential is 19.62 J.
+    // The capsule inertias are approximately 1/12 kg m². Align and damp the elbow
+    // while pumping energy; a local balance law catches slow passes near upright.
+    let m11 = 5.0 / 3.0 + cos;
+    let m12 = 1.0 / 3.0 + 0.5 * cos;
+    let m22 = 1.0 / 3.0;
+    let energy =
+        0.5 * (m11 * w1 * w1 + 2.0 * m12 * w1 * w2 + m22 * w2 * w2) + 9.81 * (1.5 * c1 + 0.5 * c2);
+    let torque = if c1 > 0.8 && c2 > 0.8 && w1.abs() < 3.0 && w2.abs() < 6.0 {
+        // Local LQR feedback for the default model's upright linearization (gear 2).
+        243.0 * q1 + 62.7 * q2 + 89.1 * w1 + 26.5 * w2
+    } else {
+        values[0] * (values[3] - energy) * w2 - values[1] * q2 - values[2] * w2
+    };
+    if !torque.is_finite() {
+        return false;
+    }
+    action.push(torque.clamp(-1.0, 1.0));
+    true
+}
+
+fn unit_orientation(cos: f32, sin: f32) -> bool {
+    (cos.hypot(sin) - 1.0).abs() <= 2.0e-3
+}
+
+fn act_suite_reacher(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
+    let &[shoulder, wrist, dx, dy, shoulder_rate, wrist_rate] = obs else {
+        return false;
+    };
+    // Both fingertip lever arms are 0.12 m. The existing IK law uses two 0.5 m arms.
+    let lower = shoulder + wrist;
+    let tx = (0.12 * shoulder.cos() + 0.12 * lower.cos() + dx) / 0.24;
+    let ty = (0.12 * shoulder.sin() + 0.12 * lower.sin() + dy) / 0.24;
+    act(
+        "reacher",
+        &[
+            0.0,
+            0.0,
+            shoulder,
+            0.0,
+            0.0,
+            shoulder_rate,
+            0.0,
+            0.0,
+            lower,
+            0.0,
+            0.0,
+            shoulder_rate + wrist_rate,
+            tx,
+            ty,
+        ],
+        values,
+        action,
+    )
+}
+
 fn lander_controls(obs: &[f32], values: &[f32]) -> [f32; 2] {
     let [x, height, vx, vy, sin, cos, omega] =
         [obs[0], obs[1], obs[2], obs[3], obs[4], obs[5], obs[6]];
@@ -377,6 +560,160 @@ mod tests {
         PusherConfig, PusherEnv, PusherState, ReacherConfig, ReacherEnv, ReacherState,
     };
     use gymnasium::{Env, InfoValue};
+
+    // End-of-episode reward measures holding, rather than one lucky target crossing.
+    // The underactuated acrobot instead measures target visits across the whole swing-up.
+    macro_rules! expansion_success {
+        ($env:ty, $config:ty, $short:literal, $dim:literal, $bound:literal, $bar:literal, $whole:literal) => {{
+            let short = $short;
+            let bar = $bar;
+            for seed in [3, 7, 19] {
+                let mut scores = [0.0; 2];
+                for (random, score) in scores.iter_mut().enumerate() {
+                    let mut env = <$env>::new(<$config>::default().with_seed(seed)).unwrap();
+                    let mut obs = env.reset().unwrap().observation;
+                    let mut rng = crate::rng::SplitMix64::for_actions(seed);
+                    let mut memory = super::super::Memory::default();
+                    let mut scratch = super::super::Scratch::default();
+                    let mut action = Vec::new();
+                    for step in 0..1000 {
+                        if random == 1 {
+                            action = (0..$dim)
+                                .map(|_| (2.0 * rng.unit() as f32 - 1.0) * $bound)
+                                .collect();
+                        } else {
+                            assert!(
+                                super::super::act(
+                                    $short,
+                                    obs.as_slice().unwrap(),
+                                    &mut memory,
+                                    &mut scratch,
+                                    &mut action
+                                ),
+                                "{short}: missing heuristic"
+                            );
+                            assert_eq!(action.len(), $dim);
+                            assert!(action.iter().all(|v| v.is_finite() && v.abs() <= $bound));
+                        }
+                        let next = env.step(<$env>::action(&action).unwrap()).unwrap();
+                        obs = next.observation;
+                        if $whole || step >= 800 {
+                            *score += f64::from(next.reward);
+                        }
+                        if next.terminated {
+                            break;
+                        }
+                    }
+                    *score /= if $whole { 1000.0 } else { 200.0 };
+                }
+                println!(
+                    "{short} seed={seed}: heuristic={:.6} random={:.6} bar={bar}",
+                    scores[0], scores[1]
+                );
+                assert!(
+                    scores[0] >= $bar,
+                    "{short} seed={seed}: heuristic {} below {bar}",
+                    scores[0]
+                );
+                assert!(
+                    scores[1] < $bar,
+                    "{short} seed={seed}: random {} passes {bar}",
+                    scores[1]
+                );
+            }
+        }};
+    }
+
+    #[test]
+    fn expansion_pendulum_heuristic_succeeds() {
+        expansion_success!(
+            gymnasium::envs::control_suite::PendulumSwingupEnv,
+            gymnasium::envs::control_suite::PendulumSwingupConfig,
+            "pendulumswingup",
+            1,
+            1.0,
+            0.8,
+            false
+        );
+    }
+
+    #[test]
+    fn expansion_acrobot_heuristic_succeeds() {
+        expansion_success!(
+            gymnasium::envs::control_suite::AcrobotSwingupEnv,
+            gymnasium::envs::control_suite::AcrobotSwingupConfig,
+            "acrobotswingup",
+            1,
+            1.0,
+            0.1,
+            true
+        );
+    }
+
+    #[test]
+    fn expansion_acrobot_sparse_heuristic_succeeds() {
+        expansion_success!(
+            gymnasium::envs::control_suite::AcrobotSwingupSparseEnv,
+            gymnasium::envs::control_suite::AcrobotSwingupSparseConfig,
+            "acrobotswingupsparse",
+            1,
+            1.0,
+            0.01,
+            true
+        );
+    }
+
+    #[test]
+    fn expansion_point_mass_heuristic_succeeds() {
+        expansion_success!(
+            gymnasium::envs::control_suite::PointMassEasyEnv,
+            gymnasium::envs::control_suite::PointMassEasyConfig,
+            "pointmasseasy",
+            2,
+            1.0,
+            0.9,
+            false
+        );
+    }
+
+    #[test]
+    fn expansion_reacher_easy_heuristic_succeeds() {
+        expansion_success!(
+            gymnasium::envs::control_suite::ReacherEasyEnv,
+            gymnasium::envs::control_suite::ReacherEasyConfig,
+            "reachereasy",
+            2,
+            1.0,
+            0.9,
+            false
+        );
+    }
+
+    #[test]
+    fn expansion_reacher_hard_heuristic_succeeds() {
+        expansion_success!(
+            gymnasium::envs::control_suite::ReacherHardEnv,
+            gymnasium::envs::control_suite::ReacherHardConfig,
+            "reacherhard",
+            2,
+            1.0,
+            0.9,
+            false
+        );
+    }
+
+    #[test]
+    fn expansion_inverted_pendulum_heuristic_succeeds() {
+        expansion_success!(
+            gymnasium::envs::physics::InvertedPendulumEnv,
+            gymnasium::envs::physics::InvertedPendulumConfig,
+            "invertedpendulum",
+            1,
+            3.0,
+            0.95,
+            false
+        );
+    }
 
     #[test]
     fn schemas_are_bounded_and_have_the_expected_ordered_shapes() {
@@ -504,6 +841,23 @@ mod tests {
             &mut action,
         ));
         assert_eq!(action, [] as [f32; 0]);
+        for short in ["pendulum", "pendulumswingup"] {
+            let mut memory = super::super::Memory::default();
+            let mut scratch = super::super::Scratch::default();
+            for cos in [-1.0, 1.0] {
+                assert!(
+                    !super::super::act(
+                        short,
+                        &[cos, 0.0, f32::MAX],
+                        &mut memory,
+                        &mut scratch,
+                        &mut action
+                    ),
+                    "{short}: overflowing energy or hold feedback must fail"
+                );
+                assert!(action.is_empty());
+            }
+        }
     }
 
     #[test]

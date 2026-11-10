@@ -376,12 +376,12 @@ impl Swarm {
         }
         match &self.sim {
             Simulator::Host(batch) => batch.lane_scene(lane),
-            Simulator::Scalar(vector) => vector.scene(self.short_name, lane),
+            Simulator::Scalar(vector) => vector.scene(&self.env_id, lane),
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => {
                 let row = self.sim.observation(lane).unwrap_or_default();
                 gymnasium::envs::scene_from_obs_with_params(
-                    self.short_name,
+                    &self.env_id,
                     row,
                     &resident.params[lane],
                 )

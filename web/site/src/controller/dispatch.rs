@@ -49,7 +49,7 @@ pub fn schema(env: &str) -> Option<&'static [Parameter]> {
         "mountaincar" => Some(MOUNTAIN_CAR),
         "acrobot" => Some(ACROBOT),
         "pendulum" => Some(PENDULUM),
-        "pointmass" => Some(POINT_MASS),
+        "pointmass" | "pointmasseasy" => Some(POINT_MASS),
         "flappy" => Some(FLAPPY),
         "mountaincarcontinuous" => Some(MOUNTAIN_CAR_CONTINUOUS),
         _ => toy::schema(env).or_else(|| physics::schema(env)),
@@ -304,7 +304,7 @@ fn act_with_values(
             action.push(pendulum(cos, sin, theta_dot, values));
             true
         }
-        ("pointmass", &[x, y, vx, vy]) => {
+        ("pointmass" | "pointmasseasy", &[x, y, vx, vy]) => {
             match (point_mass(x, vx, values), point_mass(y, vy, values)) {
                 (Some(x), Some(y)) => {
                     action.extend([x, y]);
@@ -335,6 +335,12 @@ fn act_with_values(
             | "cartpolebalancesparse"
             | "suiteswingup"
             | "suiteswingupsparse"
+            | "pendulumswingup"
+            | "acrobotswingup"
+            | "acrobotswingupsparse"
+            | "reachereasy"
+            | "reacherhard"
+            | "invertedpendulum"
             | "lander"
             | "landercontinuous"
             | "reacher"
@@ -378,14 +384,24 @@ fn acrobot(dtheta1: f32, values: &[f32]) -> f32 {
 
 /// Energy-shaping swing-up, then a PD hold near the top (theta = 0 is upright). With the default
 /// gravity 10, length 1 and mass 1 the dynamics are `theta'' = 15 sin(theta) + 3 u`.
-fn pendulum(cos: f32, sin: f32, theta_dot: f32, values: &[f32]) -> f32 {
+pub(super) fn pendulum(cos: f32, sin: f32, theta_dot: f32, values: &[f32]) -> f32 {
     const MAX_TORQUE: f32 = 2.0;
     let theta = sin.atan2(cos);
     if cos > values[0] {
-        return (-(values[1] * theta + values[2] * theta_dot)).clamp(-MAX_TORQUE, MAX_TORQUE);
+        let drive = -(values[1] * theta + values[2] * theta_dot);
+        return if drive.is_finite() {
+            drive.clamp(-MAX_TORQUE, MAX_TORQUE)
+        } else {
+            f32::NAN
+        };
     }
     let energy = 0.5 * theta_dot * theta_dot + 15.0 * cos;
     let pump = (values[3] - energy) * theta_dot;
+    // Dispatch rejects this sentinel and clears the action before any lane steps.
+    // Saturation must not turn an overflowing control calculation into an admitted action.
+    if !energy.is_finite() || !pump.is_finite() {
+        return f32::NAN;
+    }
     if pump >= 0.0 { MAX_TORQUE } else { -MAX_TORQUE }
 }
 

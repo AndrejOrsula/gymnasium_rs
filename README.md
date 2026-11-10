@@ -20,15 +20,14 @@ is **pre-release**.
 
 ### Browser policy controls
 
-The browser demo features 13 environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 21 of the 71 native environments (all but the
-four continuous-control tasks below, DoubleCartPole, BallBeam, FurutaPendulum and
-Quadrotor2D, the 26 Gymnasium MuJoCo-style and Control Suite tasks, the seven
-board-game, block-tower, combinatorial and swarm tasks, the three arcade tasks and the ten
-device tasks). In Lab, the nine curated environments offer
-**RL policy**, **Heuristic**, **Random**, or **You**; the four Control Suite
-cartpole tasks offer **Heuristic**, **Random**, or **You**. Automated cards and
-Robustness omit **You**. The Lab and Robustness policy editors expose
+The browser demo features 20 environments. Its JavaScript/WASM bridge supports
+editable parametric heuristics for 28 of the 71 native environments. In Lab,
+the nine curated environments offer **RL policy**, **Heuristic**, **Random**,
+or **You**; the eleven added Control Suite and InvertedPendulum tasks offer
+**Heuristic**, **Random**, or **You**. Automated cards and Robustness omit
+**You**. The six added non-cartpole Control Suite rows have only one dynamic
+parameter, so their Robustness entries report maps unavailable. The Lab and
+Robustness policy editors expose
 heuristic settings and the RL network graph. Robustness-map physics parameters
 remain separate from policy settings.
 
