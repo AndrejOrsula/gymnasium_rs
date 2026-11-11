@@ -1,0 +1,48 @@
+{
+  "schema": "gymnasium.params/2",
+  "id": "rs/control_suite/finger_spin",
+  "options": [],
+  "variants": [
+    {
+      "options": {},
+      "implementation": "rs/control_suite/finger_spin",
+      "fields": [
+        {
+          "name": "spin_velocity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.0,
+            50.0
+          ],
+          "default": 15.0,
+          "default_range": [
+            10.0,
+            20.0
+          ],
+          "doc": "spinner speed at or beyond which a step is rewarded"
+        },
+        {
+          "name": "spinner_damping",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.03,
+          "default_range": [
+            0.0,
+            0.1
+          ],
+          "doc": "viscous damping of the spinner hinge"
+        }
+      ],
+      "init_fields": []
+    }
+  ]
+}

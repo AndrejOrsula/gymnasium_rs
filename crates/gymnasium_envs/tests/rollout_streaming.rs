@@ -180,6 +180,7 @@ fn streamed_scalar_rollout_matches_materialized_output_and_reports_bounds() {
     let recorder = NativeRolloutRecorder::new(&catalog);
     let cfg = || {
         NativeRolloutConfig::new(CART_POLE_ID, 500)
+            .with_option("action", "discrete")
             .with_seed(11)
             .with_metadata_name("stream_equivalence")
     };
@@ -231,7 +232,7 @@ fn streamed_scalar_final_active_episode_is_not_counted_as_completed_buffering() 
 
     let report = recorder
         .record_rollout_to(
-            NativeRolloutConfig::new(CART_POLE_ID, 1),
+            NativeRolloutConfig::new(CART_POLE_ID, 1).with_option("action", "discrete"),
             NativeRolloutChunking::new(8).expect("construct valid rollout chunking policy"),
             &mut writer,
         )
@@ -260,7 +261,9 @@ fn streamed_scalar_rollout_rejects_an_active_episode_before_truncating() {
 
     let error = recorder
         .record_rollout_to(
-            NativeRolloutConfig::new(CART_POLE_ID, 2).with_seed(4),
+            NativeRolloutConfig::new(CART_POLE_ID, 2)
+                .with_option("action", "discrete")
+                .with_seed(4),
             chunking,
             &mut writer,
         )
@@ -293,6 +296,7 @@ fn streamed_vector_peak_includes_terminal_episode_before_finalization() {
     let catalog = NativeEnvCatalog::new().expect("construct native environment catalog");
     let recorder = NativeRolloutRecorder::new(&catalog);
     let cfg = NativeVectorRolloutConfig::new(CART_POLE_ID, 1, 200)
+        .with_option("action", "discrete")
         .with_seed(9)
         .with_auto_reset_mode(VectorAutoResetMode::Disabled);
     let materialized = recorder
@@ -331,7 +335,11 @@ fn streamed_vector_peak_includes_terminal_episode_before_finalization() {
 fn streamed_vector_rollout_matches_materialized_episodes_for_a_single_chunk() {
     let catalog = NativeEnvCatalog::new().expect("construct native environment catalog");
     let recorder = NativeRolloutRecorder::new(&catalog);
-    let cfg = || NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 30).with_seed(5);
+    let cfg = || {
+        NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 30)
+            .with_option("action", "discrete")
+            .with_seed(5)
+    };
 
     let materialized = recorder
         .record_vector_rollout(cfg())
@@ -363,7 +371,11 @@ fn streamed_vector_rollout_bounds_buffered_episodes_across_chunks() {
     let recorder = NativeRolloutRecorder::new(&catalog);
     let num_envs = 4_usize;
     let chunk = 2_usize;
-    let cfg = || NativeVectorRolloutConfig::new(CART_POLE_ID, num_envs, 300).with_seed(3);
+    let cfg = || {
+        NativeVectorRolloutConfig::new(CART_POLE_ID, num_envs, 300)
+            .with_option("action", "discrete")
+            .with_seed(3)
+    };
 
     let mut writer = RecordingWriter::default();
     let report = recorder
@@ -441,7 +453,9 @@ fn streamed_rollout_reports_writer_failure_with_publication_state() {
 
     let error = recorder
         .record_vector_rollout_to(
-            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 60).with_seed(3),
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 60)
+                .with_option("action", "discrete")
+                .with_seed(3),
             NativeRolloutChunking::new(1).expect("construct valid rollout chunking policy"),
             &mut writer,
         )
@@ -519,6 +533,7 @@ fn chunk_episodes(
 
 fn threaded_stream_config() -> NativeVectorRolloutConfig {
     NativeVectorRolloutConfig::new(CART_POLE_ID, 4, 400)
+        .with_option("action", "discrete")
         .with_seed(29)
         .with_auto_reset_mode(VectorAutoResetMode::SameStep)
 }
@@ -630,6 +645,7 @@ fn streamed_rollout_preflight_errors_report_zero_writes_and_publication_state() 
     let vector_error = recorder
         .record_vector_rollout_to(
             NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1)
+                .with_option("action", "discrete")
                 .with_render_mode(RenderMode::Other("holographic".to_string())),
             NativeRolloutChunking::new(1).expect("construct valid rollout chunking policy"),
             &mut vector_writer,
@@ -679,7 +695,9 @@ fn streamed_rollout_preserves_structured_writer_source_and_disposition() {
 
     let error = recorder
         .record_vector_rollout_to(
-            NativeVectorRolloutConfig::new(CART_POLE_ID, 4, 300).with_seed(3),
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 4, 300)
+                .with_option("action", "discrete")
+                .with_seed(3),
             NativeRolloutChunking::new(2).expect("construct valid rollout chunking policy"),
             &mut writer,
         )
@@ -726,6 +744,7 @@ fn vector_rollout_step_summaries_retain_primary_and_final_transition_payloads() 
     let rollout = recorder
         .record_vector_rollout(
             NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 200)
+                .with_option("action", "discrete")
                 .with_seed(9)
                 .with_auto_reset_mode(VectorAutoResetMode::SameStep),
         )
@@ -774,7 +793,11 @@ fn scalar_rollout_step_summaries_expose_transition_info() {
     let recorder = NativeRolloutRecorder::new(&catalog);
 
     let rollout = recorder
-        .record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 3).with_seed(2))
+        .record_rollout(
+            NativeRolloutConfig::new(CART_POLE_ID, 3)
+                .with_option("action", "discrete")
+                .with_seed(2),
+        )
         .expect("materialize scalar rollout");
 
     for step in rollout.steps() {
@@ -790,6 +813,7 @@ fn observer_free_and_step_observer_vector_streams_publish_identical_batches() {
     let catalog = NativeEnvCatalog::new().expect("construct native environment catalog");
     let recorder = NativeRolloutRecorder::new(&catalog);
     let cfg = NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 30)
+        .with_option("action", "discrete")
         .with_seed(17)
         .with_auto_reset_mode(VectorAutoResetMode::SameStep);
     let chunking =
@@ -836,6 +860,7 @@ fn observer_free_and_full_observer_vector_streams_publish_identical_batches() {
     let catalog = NativeEnvCatalog::new().expect("construct native environment catalog");
     let recorder = NativeRolloutRecorder::new(&catalog);
     let cfg = NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 30)
+        .with_option("action", "discrete")
         .with_seed(17)
         .with_auto_reset_mode(VectorAutoResetMode::SameStep);
     let chunking =
@@ -890,7 +915,9 @@ fn observer_free_and_full_observer_vector_streams_publish_identical_batches() {
 fn observer_free_and_full_scalar_streams_publish_identical_batches() {
     let catalog = NativeEnvCatalog::new().expect("construct native environment catalog");
     let recorder = NativeRolloutRecorder::new(&catalog);
-    let cfg = NativeRolloutConfig::new(CART_POLE_ID, 30).with_seed(19);
+    let cfg = NativeRolloutConfig::new(CART_POLE_ID, 30)
+        .with_option("action", "discrete")
+        .with_seed(19);
     let chunking =
         NativeRolloutChunking::new(1_000).expect("construct valid rollout chunking policy");
 
@@ -941,7 +968,9 @@ fn observer_failure_does_not_publish_a_stream_chunk() {
     let mut writer = RecordingWriter::default();
     let error = recorder
         .record_rollout_to_with_observer(
-            NativeRolloutConfig::new(CART_POLE_ID, 2).with_seed(23),
+            NativeRolloutConfig::new(CART_POLE_ID, 2)
+                .with_option("action", "discrete")
+                .with_seed(23),
             NativeRolloutChunking::new(1_000).expect("construct valid rollout chunking policy"),
             &mut writer,
             |_reset_observation, _render_text| Ok(()),
@@ -961,7 +990,9 @@ fn vector_observer_failure_does_not_publish_a_stream_chunk() {
     let mut writer = RecordingWriter::default();
     let error = recorder
         .record_vector_rollout_to_with_observer(
-            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 2).with_seed(23),
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 2)
+                .with_option("action", "discrete")
+                .with_seed(23),
             NativeRolloutChunking::new(1_000).expect("construct valid rollout chunking policy"),
             &mut writer,
             |_reset_observations, _reset_render_texts| Ok(()),

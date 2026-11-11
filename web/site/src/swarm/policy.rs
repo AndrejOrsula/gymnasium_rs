@@ -612,13 +612,14 @@ mod tests {
 
     #[test]
     fn controllers_beat_random_and_reach_their_goals() {
-        // Minimum mean return of every lane. Episode-limit returns are CartPole and Flappy 500,
-        // MountainCar -200 and Acrobot -500, so beating those bounds means every lane reached the
-        // goal.
+        // Minimum mean return of every lane. CartPole pays at most 1 per step over its
+        // 1,000-step balance and Flappy 1 per step to its 500-step limit; a MountainCar lane that
+        // never escapes pays only its action cost, so a positive return means it reached the flag.
+        // Acrobot's swing-up and PointMass only need to beat random play.
         for (short, minimum) in [
-            ("cartpole", 475.0),
-            ("mountaincar", -200.0),
-            ("acrobot", -500.0),
+            ("cartpole", 950.0),
+            ("mountaincar", 0.0),
+            ("acrobot", f32::NEG_INFINITY),
             ("pendulum", -400.0),
             ("flappy", 400.0),
             ("pointmass", f32::NEG_INFINITY),

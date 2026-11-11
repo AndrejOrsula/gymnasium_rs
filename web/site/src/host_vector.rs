@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 
 use gymnasium::envs::{
-    AnyNativeContinuousEnv, AnyNativeEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor,
-    Observation,
+    AnyNativeContinuousEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, Observation,
 };
 use gymnasium::{
     Env, GymnasiumError, GymnasiumResult, IS_SUCCESS_KEY, Info, InfoValue, ParamSchema,
@@ -13,11 +12,6 @@ use gymnasium::{
 
 use crate::params;
 
-enum LaneEnv {
-    Discrete(AnyNativeEnv),
-    Continuous(AnyNativeContinuousEnv),
-}
-
 pub(crate) struct StepSignals {
     pub rewards: Vec<f32>,
     pub terminated: Vec<bool>,
@@ -25,12 +19,12 @@ pub(crate) struct StepSignals {
     pub success: Vec<Option<bool>>,
 }
 
-/// Per-lane catalog scalar environments. Catalog wrappers own registered time limits; this
-/// adapter supplies `SameStep` autoreset and retains flat observations for the bridge.
+/// Per-lane catalog scalar environments of a box-action row. Catalog wrappers own registered time
+/// limits; this adapter supplies `SameStep` autoreset and retains flat observations for the
+/// bridge.
 pub(crate) struct HostVector {
     env_id: String,
-    discrete: bool,
-    lanes: Vec<LaneEnv>,
+    lanes: Vec<AnyNativeContinuousEnv>,
     width: usize,
     schema: ParamSchema,
     params: Vec<Vec<f64>>,
@@ -59,8 +53,13 @@ impl HostVector {
             )));
         }
         let catalog = NativeEnvCatalog::new()?;
+        if descriptor.action_schema().discrete_domain().is_some() {
+            return Err(GymnasiumError::ValueError(format!(
+                "{}: host scalar lanes need a box action space",
+                descriptor.id()
+            )));
+        }
         let schema = descriptor.params_schema();
-        let discrete = descriptor.action_schema().discrete_domain().is_some();
         let mut lanes = Vec::with_capacity(seeds.len());
         let mut params = Vec::with_capacity(seeds.len());
         let mut observations = Vec::new();
@@ -69,15 +68,8 @@ impl HostVector {
             let config = NativeEnvConfig::new(descriptor.id())
                 .with_optional_seed(seed)
                 .with_params_map(map.clone());
-            let (lane, row) = if discrete {
-                let mut env = catalog.make_discrete(config)?;
-                let row = env.reset()?.observation.to_vec()?;
-                (LaneEnv::Discrete(env), row)
-            } else {
-                let mut env = catalog.make_continuous(config)?;
-                let row = env.reset()?.observation.to_vec()?;
-                (LaneEnv::Continuous(env), row)
-            };
+            let mut lane = catalog.make_continuous(config)?;
+            let row = lane.reset()?.observation.to_vec()?;
             if width.is_some_and(|expected| expected != row.len()) {
                 return Err(GymnasiumError::ValueError(format!(
                     "{} produced inconsistent observation widths",
@@ -91,7 +83,6 @@ impl HostVector {
         }
         Ok(Self {
             env_id: descriptor.id().to_owned(),
-            discrete,
             lanes,
             width: width.unwrap_or_default(),
             schema,
@@ -106,43 +97,21 @@ impl HostVector {
         self.observations.get(start..start + self.width)
     }
 
-    pub(crate) fn step_discrete(&mut self, actions: &[usize]) -> GymnasiumResult<StepSignals> {
-        if !self.discrete || actions.len() != self.lanes.len() {
-            return Err(wrong_family());
-        }
-        let mut signals = StepSignals::with_capacity(self.lanes.len());
-        for (index, (lane, action)) in self.lanes.iter_mut().zip(actions).enumerate() {
-            let LaneEnv::Discrete(env) = lane else {
-                return Err(wrong_family());
-            };
-            let observation = absorb_step(env, env.discrete_action(*action)?, &mut signals)?;
-            let start = index * self.width;
-            self.observations[start..start + self.width].copy_from_slice(&observation);
-        }
-        Ok(signals)
-    }
-
     pub(crate) fn step_continuous(
         &mut self,
         actions: &[f32],
         action_width: usize,
     ) -> GymnasiumResult<StepSignals> {
-        if self.discrete
-            || action_width == 0
-            || actions.len() != self.lanes.len().saturating_mul(action_width)
-        {
+        if action_width == 0 || actions.len() != self.lanes.len().saturating_mul(action_width) {
             return Err(wrong_family());
         }
         let mut signals = StepSignals::with_capacity(self.lanes.len());
-        for (index, (lane, action)) in self
+        for (index, (env, action)) in self
             .lanes
             .iter_mut()
             .zip(actions.chunks_exact(action_width))
             .enumerate()
         {
-            let LaneEnv::Continuous(env) = lane else {
-                return Err(wrong_family());
-            };
             let action = env.continuous_action_values(action.to_vec())?;
             let observation = absorb_step(env, action, &mut signals)?;
             let start = index * self.width;
@@ -170,10 +139,7 @@ impl HostVector {
             if !reset {
                 continue;
             }
-            let observation = match lane {
-                LaneEnv::Discrete(env) => reset_env(env, seed)?,
-                LaneEnv::Continuous(env) => reset_env(env, seed)?,
-            };
+            let observation = reset_env(lane, seed)?;
             let start = index * self.width;
             self.observations[start..start + self.width].copy_from_slice(&observation);
         }
@@ -240,12 +206,14 @@ impl HostVector {
         self.params.get(lane).map(Vec::as_slice)
     }
 
-    pub(crate) fn scene(&self, env_id: &str, lane: usize) -> GymnasiumResult<Scene> {
+    /// Draw `lane` by its implementation's scene key, which a catalog row with options does not
+    /// share.
+    pub(crate) fn scene(&self, lane: usize) -> GymnasiumResult<Scene> {
         let observation = self
             .observation(lane)
             .ok_or_else(|| GymnasiumError::ValueError(format!("lane {lane} is out of range")))?;
         gymnasium::envs::scene_from_obs_with_params(
-            env_id,
+            &self.env_id,
             observation,
             self.lane_params(lane).unwrap_or_default(),
         )
@@ -256,10 +224,9 @@ impl HostVector {
 
     #[must_use]
     pub(crate) fn render_fps(&self) -> Option<u32> {
-        self.lanes.first().and_then(|lane| match lane {
-            LaneEnv::Discrete(env) => env.render_fps(),
-            LaneEnv::Continuous(env) => env.render_fps(),
-        })
+        self.lanes
+            .first()
+            .and_then(AnyNativeContinuousEnv::render_fps)
     }
 }
 
@@ -315,11 +282,8 @@ fn reset_env<E: Env<TensorLike = Observation>>(
     reset.observation.to_vec()
 }
 
-fn lane_params(lane: &LaneEnv, schema: &ParamSchema) -> GymnasiumResult<Vec<f64>> {
-    let map = match lane {
-        LaneEnv::Discrete(env) => env.params_map(),
-        LaneEnv::Continuous(env) => env.params_map(),
-    };
+fn lane_params(lane: &AnyNativeContinuousEnv, schema: &ParamSchema) -> GymnasiumResult<Vec<f64>> {
+    let map = lane.params_map();
     schema
         .fields()
         .iter()
@@ -337,11 +301,11 @@ fn lane_params(lane: &LaneEnv, schema: &ParamSchema) -> GymnasiumResult<Vec<f64>
         .collect()
 }
 
-fn set_lane_params(lane: &mut LaneEnv, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
-    match lane {
-        LaneEnv::Discrete(env) => env.set_params_map(map),
-        LaneEnv::Continuous(env) => env.set_params_map(map),
-    }
+fn set_lane_params(
+    lane: &mut AnyNativeContinuousEnv,
+    map: &BTreeMap<String, InfoValue>,
+) -> GymnasiumResult<()> {
+    lane.set_params_map(map)
 }
 
 fn values_map<'a>(

@@ -37,7 +37,8 @@ fn dataset_inspect_reports_arrow_ipc_summary() {
     assert!(stdout.contains("format: arrow_ipc"), "stdout: {stdout}");
     assert!(stdout.contains("schema: experimental"), "stdout: {stdout}");
     assert!(
-        stdout.contains("env_id: rs/classic_control/cart_pole"),
+        // A recording names the implementation the row's default resolves to.
+        stdout.contains("env_id: rs/control_suite/cartpole_balance"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("batches: 1"), "stdout: {stdout}");

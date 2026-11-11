@@ -312,7 +312,7 @@ mod tests {
             ("flappy", vec![2.0]),
             ("flappy", vec![f32::NAN]),
             ("flappy", vec![0.5]),
-            ("cartpole", vec![-1.0]),
+            ("cartpole", vec![2.0]),
             ("pendulum", vec![5.0]),
             ("pendulum", vec![f32::INFINITY]),
             ("pointmass", vec![0.0]),

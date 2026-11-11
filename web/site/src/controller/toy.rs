@@ -5,37 +5,6 @@
 
 use super::Parameter;
 
-const FROZEN_LAKE: &[Parameter] = &[
-    Parameter {
-        name: "slip_estimate",
-        label: "Slip estimate",
-        description: "Expected probability that a move slips to either perpendicular direction.",
-        default: 2.0 / 3.0,
-        min: 0.0,
-        max: 1.0,
-        step: 0.01,
-    },
-    Parameter {
-        name: "planning_discount",
-        label: "Planning discount",
-        description: "Discount future goal probability; lower values favor shorter, more direct routes.",
-        default: 0.99,
-        min: 0.8,
-        max: 1.0,
-        step: 0.01,
-    },
-];
-
-const CLIFF_WALKING: &[Parameter] = &[Parameter {
-    name: "eastward_bias",
-    label: "Eastward urgency",
-    description: "Bias each decision toward or away from an immediate right move when route costs are close.",
-    default: 0.0,
-    min: -2.0,
-    max: 2.0,
-    step: 0.1,
-}];
-
 const TAXI: &[Parameter] = &[Parameter {
     name: "vertical_cost",
     label: "Vertical route cost",
@@ -97,16 +66,11 @@ const GRID_WORLD: &[Parameter] = &[
     },
 ];
 
-const LAKE_CELLS: [u8; 16] = *b"SFFFFHFHFFFHHFFG";
 const GRID_CELLS: [u8; 25] = *b"S...#.#..H...#.#..H.....G";
 const TAXI_LOCATIONS: [(usize, usize); 4] = [(0, 0), (0, 4), (4, 0), (4, 3)];
-const CLIFF_START: usize = 36;
-const CLIFF_GOAL: usize = 47;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToyEnv {
-    FrozenLake,
-    CliffWalking,
     Taxi,
     Blackjack,
     GridWorld,
@@ -117,16 +81,12 @@ enum ToyEnv {
 pub(super) struct Prepared {
     env: ToyEnv,
     values: [f32; 3],
-    frozen_lake: [u8; 16],
-    cliff_walking: [u8; 48],
     taxi: [[u8; 25]; 4],
     grid_world: [u8; 25],
 }
 
 pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
-        "frozenlake" => Some(FROZEN_LAKE),
-        "cliffwalking" => Some(CLIFF_WALKING),
         "taxi" => Some(TAXI),
         "blackjack" => Some(BLACKJACK),
         "gridworld" => Some(GRID_WORLD),
@@ -145,8 +105,6 @@ pub(super) fn prepare(env: &str, values: &[f32]) -> Option<Prepared> {
         return None;
     }
     let kind = match env {
-        "frozenlake" => ToyEnv::FrozenLake,
-        "cliffwalking" => ToyEnv::CliffWalking,
         "taxi" => ToyEnv::Taxi,
         "blackjack" => ToyEnv::Blackjack,
         "gridworld" => ToyEnv::GridWorld,
@@ -155,19 +113,11 @@ pub(super) fn prepare(env: &str, values: &[f32]) -> Option<Prepared> {
     let mut prepared = Prepared {
         env: kind,
         values: [0.0; 3],
-        frozen_lake: [0; 16],
-        cliff_walking: [0; 48],
         taxi: [[0; 25]; 4],
         grid_world: [0; 25],
     };
     prepared.values[..values.len()].copy_from_slice(values);
     match kind {
-        ToyEnv::FrozenLake => {
-            prepared.frozen_lake = lake_policy(values[0], values[1]);
-        }
-        ToyEnv::CliffWalking => {
-            prepared.cliff_walking = cliff_policy(values[0]);
-        }
         ToyEnv::Taxi => {
             for (target, &(row, col)) in TAXI_LOCATIONS.iter().enumerate() {
                 prepared.taxi[target] = taxi_route(row * 5 + col, values[0]);
@@ -208,19 +158,6 @@ pub(super) fn act_prepared(
     }
 
     let selected = match kind {
-        ToyEnv::FrozenLake => {
-            let Some(position) = decode_one_hot(obs, &LAKE_CELLS) else {
-                return false;
-            };
-            usize::from(prepared.frozen_lake[position])
-        }
-        ToyEnv::CliffWalking => {
-            let [position] = obs else { return false };
-            if !integral_in(*position, 0.0, 47.0) || (37..=46).contains(&(*position as usize)) {
-                return false;
-            }
-            usize::from(prepared.cliff_walking[*position as usize])
-        }
         ToyEnv::Taxi => {
             let [row, col, passenger, destination] = obs else {
                 return false;
@@ -279,8 +216,6 @@ pub(super) fn act_prepared(
 
 fn env_kind(env: &str) -> Option<ToyEnv> {
     match env {
-        "frozenlake" => Some(ToyEnv::FrozenLake),
-        "cliffwalking" => Some(ToyEnv::CliffWalking),
         "taxi" => Some(ToyEnv::Taxi),
         "blackjack" => Some(ToyEnv::Blackjack),
         "gridworld" => Some(ToyEnv::GridWorld),
@@ -308,99 +243,6 @@ fn decode_boolean(value: f32) -> Option<bool> {
     } else {
         None
     }
-}
-
-fn decode_one_hot(obs: &[f32], cells: &[u8]) -> Option<usize> {
-    if obs.len() != cells.len() {
-        return None;
-    }
-    let mut position = None;
-    for (index, &value) in obs.iter().enumerate() {
-        if encoded_one(value) {
-            if position.replace(index).is_some() {
-                return None;
-            }
-        } else if !encoded_zero(value) {
-            return None;
-        }
-    }
-    position
-}
-
-fn lake_policy(slip: f32, discount: f32) -> [u8; 16] {
-    let mut value = [0.0_f32; 16];
-    value[15] = 1.0;
-    // Maximize discounted probability of reaching the goal; holes are terminal zero-value states.
-    for _ in 0..512 {
-        let previous = value;
-        for state in 0..16 {
-            if matches!(LAKE_CELLS[state], b'H' | b'G') {
-                value[state] = f32::from(LAKE_CELLS[state] == b'G');
-                continue;
-            }
-            value[state] = (0..4)
-                .map(|intended| {
-                    let left = perpendicular(intended, false);
-                    let right = perpendicular(intended, true);
-                    let expected_goal_value = |direction| {
-                        let next = lake_move(state, direction);
-                        if LAKE_CELLS[next] == b'H' {
-                            0.0
-                        } else {
-                            discount * previous[next]
-                        }
-                    };
-                    (1.0 - slip) * expected_goal_value(intended)
-                        + 0.5 * slip * (expected_goal_value(left) + expected_goal_value(right))
-                })
-                .fold(f32::NEG_INFINITY, f32::max);
-        }
-    }
-    std::array::from_fn(|position| {
-        if position == 15 || LAKE_CELLS[position] == b'H' {
-            return 0;
-        }
-        (0..4)
-            .max_by(|&a, &b| {
-                lake_action_value(position, a, slip, discount, &value)
-                    .total_cmp(&lake_action_value(position, b, slip, discount, &value))
-                    .then_with(|| b.cmp(&a))
-            })
-            .unwrap_or(0) as u8
-    })
-}
-
-fn lake_action_value(
-    position: usize,
-    action: usize,
-    slip: f32,
-    discount: f32,
-    value: &[f32; 16],
-) -> f32 {
-    let left = perpendicular(action, false);
-    let right = perpendicular(action, true);
-    let next_value = |direction| {
-        let next = lake_move(position, direction);
-        if LAKE_CELLS[next] == b'H' {
-            0.0
-        } else {
-            discount * value[next]
-        }
-    };
-    (1.0 - slip) * next_value(action) + 0.5 * slip * (next_value(left) + next_value(right))
-}
-
-fn lake_move(position: usize, action: usize) -> usize {
-    let row = position / 4;
-    let col = position % 4;
-    let (row, col) = match action {
-        0 => (row, col.saturating_sub(1)),
-        1 => ((row + 1).min(3), col),
-        2 => (row, (col + 1).min(3)),
-        3 => (row.saturating_sub(1), col),
-        _ => (row, col),
-    };
-    row * 4 + col
 }
 
 fn grid_policy(slip: f32, hazard_cost: f32) -> [u8; 25] {
@@ -534,60 +376,6 @@ fn decode_grid(obs: &[f32]) -> Option<usize> {
     agent
 }
 
-fn cliff_policy(eastward_bias: f32) -> [u8; 48] {
-    let mut value = [1000.0_f32; 48];
-    value[CLIFF_GOAL] = 0.0;
-    for _ in 0..160 {
-        let previous = value;
-        for (state, current_value) in value.iter_mut().enumerate() {
-            if state == CLIFF_GOAL || (37..=46).contains(&state) {
-                *current_value = 0.0;
-                continue;
-            }
-            *current_value = (0..4)
-                .map(|move_action| {
-                    let next = cliff_move(state, move_action);
-                    1.0 + if (37..=46).contains(&next) {
-                        100.0 + previous[CLIFF_START]
-                    } else {
-                        previous[next]
-                    }
-                })
-                .fold(f32::INFINITY, f32::min);
-        }
-    }
-    std::array::from_fn(|position| {
-        (0..4)
-            .min_by(|&a, &b| {
-                cliff_q(position, a, &value, eastward_bias)
-                    .total_cmp(&cliff_q(position, b, &value, eastward_bias))
-                    .then_with(|| a.cmp(&b))
-            })
-            .unwrap_or(0) as u8
-    })
-}
-
-fn cliff_q(position: usize, move_action: usize, value: &[f32; 48], eastward_bias: f32) -> f32 {
-    let next = cliff_move(position, move_action);
-    1.0 + if (37..=46).contains(&next) {
-        100.0 + value[CLIFF_START]
-    } else {
-        value[next]
-    } - if move_action == 1 { eastward_bias } else { 0.0 }
-}
-
-fn cliff_move(position: usize, action: usize) -> usize {
-    let row = position / 12;
-    let col = position % 12;
-    match action {
-        0 => row.saturating_sub(1) * 12 + col,
-        1 => row * 12 + (col + 1).min(11),
-        2 => (row + 1).min(3) * 12 + col,
-        3 => row * 12 + col.saturating_sub(1),
-        _ => position,
-    }
-}
-
 fn taxi_route(target: usize, vertical_cost: f32) -> [u8; 25] {
     let mut distance = [f32::INFINITY; 25];
     let mut used = [false; 25];
@@ -662,16 +450,7 @@ fn blackjack_action(sum: u8, upcard: u8, usable_ace: bool, values: &[f32]) -> us
 mod tests {
     use super::*;
     use gymnasium::Env;
-    use gymnasium::envs::{
-        FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, GridWorldConfig, GridWorldEnv,
-        GridWorldParams,
-    };
-
-    fn one_hot(position: usize) -> [f32; 16] {
-        let mut obs = [0.0; 16];
-        obs[position] = 1.0;
-        obs
-    }
+    use gymnasium::envs::{GridWorldConfig, GridWorldEnv, GridWorldParams};
 
     fn grid_observation(position: usize) -> [f32; 125] {
         let mut obs = [0.0; 125];
@@ -697,17 +476,6 @@ mod tests {
 
     #[test]
     fn grid_routes_avoid_known_hazards_and_walls() {
-        let lake_values = [0.0, 0.99];
-        for (start, &tile) in LAKE_CELLS.iter().enumerate() {
-            if matches!(tile, b'H' | b'G') {
-                continue;
-            }
-            let action = choose("frozenlake", &one_hot(start), &lake_values)
-                .expect("valid FrozenLake observation has an action");
-            let next = lake_move(start, action);
-            assert_ne!(LAKE_CELLS[next], b'H', "FrozenLake {start} -> {next}");
-        }
-
         let grid_values = [0.0, 8.0];
         for (start, &tile) in GRID_CELLS.iter().enumerate() {
             if matches!(tile, b'#' | b'H' | b'G') {
@@ -719,52 +487,6 @@ mod tests {
             assert_ne!(GRID_CELLS[next], b'#', "GridWorld {start} -> {next}");
             assert_ne!(GRID_CELLS[next], b'H', "GridWorld {start} -> {next}");
         }
-    }
-
-    #[test]
-    fn frozen_lake_default_slip_has_seeded_goal_reaches() {
-        let mut reached_goal = 0;
-        let prepared = prepare("frozenlake", &[2.0 / 3.0, 0.99])
-            .expect("default FrozenLake settings prepare a plan");
-        for seed in 0..1024 {
-            let mut lake = FrozenLakeEnv::new(FrozenLakeConfig {
-                seed: Some(seed),
-                params: FrozenLakeParams::default(),
-                ..Default::default()
-            })
-            .expect("seeded FrozenLake construction succeeds");
-            let mut observation = lake
-                .reset()
-                .expect("seeded FrozenLake reset succeeds")
-                .observation;
-            for _ in 0..100 {
-                let action = choose_prepared(
-                    "frozenlake",
-                    observation
-                        .as_slice()
-                        .expect("FrozenLake observation is contiguous"),
-                    &prepared,
-                )
-                .expect("valid native FrozenLake observation");
-                let step = lake
-                    .step(
-                        FrozenLakeEnv::action(action)
-                            .expect("chosen FrozenLake action is in range"),
-                    )
-                    .expect("seeded FrozenLake step succeeds");
-                observation = step.observation;
-                if step.terminated {
-                    if encoded_one(step.reward) {
-                        reached_goal += 1;
-                    }
-                    break;
-                }
-            }
-        }
-        assert!(
-            reached_goal >= 512,
-            "only {reached_goal}/1024 seeded default-slip runs reached the goal"
-        );
     }
 
     #[test]
@@ -935,34 +657,6 @@ mod tests {
             choose("blackjack", &[19.0, 10.0, 1.0], &[17.0, 6.0, 20.0]),
             "soft stand total should change a soft 19 decision"
         );
-        assert_ne!(
-            choose("cliffwalking", &[8.0], &[0.0]),
-            choose("cliffwalking", &[8.0], &[-0.8])
-        );
-        let lake_no_slip = prepare("frozenlake", &[0.0, 0.99])
-            .expect("no-slip FrozenLake settings prepare a plan");
-        let lake_default_slip = prepare("frozenlake", &[2.0 / 3.0, 0.99])
-            .expect("default-slip FrozenLake settings prepare a plan");
-        assert!(
-            (0..16)
-                .filter(|&cell| !matches!(LAKE_CELLS[cell], b'H' | b'G'))
-                .any(
-                    |cell| choose_prepared("frozenlake", &one_hot(cell), &lake_no_slip)
-                        != choose_prepared("frozenlake", &one_hot(cell), &lake_default_slip)
-                )
-        );
-        let lake_low_discount = prepare("frozenlake", &[2.0 / 3.0, 0.8])
-            .expect("low-discount FrozenLake settings prepare a plan");
-        let lake_full_discount = prepare("frozenlake", &[2.0 / 3.0, 1.0])
-            .expect("full-discount FrozenLake settings prepare a plan");
-        assert!(
-            (0..16)
-                .filter(|&cell| !matches!(LAKE_CELLS[cell], b'H' | b'G'))
-                .any(
-                    |cell| choose_prepared("frozenlake", &one_hot(cell), &lake_low_discount)
-                        != choose_prepared("frozenlake", &one_hot(cell), &lake_full_discount)
-                )
-        );
         let grid_no_slip =
             prepare("gridworld", &[0.0, 8.0]).expect("no-slip GridWorld settings prepare a plan");
         let grid_full_slip =
@@ -992,20 +686,16 @@ mod tests {
                     &grid_high_hazard_cost
                 ))
         );
-        assert!(choose("frozenlake", &[1.0; 16], &[2.0 / 3.0, 0.99]).is_none());
         assert!(choose("gridworld", &[0.0; 125], &[0.0, 8.0]).is_none());
         assert!(choose("taxi", &[5.0, 0.0, 1.0, 1.0], &[1.0]).is_none());
         assert!(choose("blackjack", &[33.0, 10.0, 0.0], &[17.0, 6.0, 19.0]).is_none());
-        assert!(choose("cliffwalking", &[37.0], &[0.0]).is_none());
         assert!(choose("taxi", &state, &[f32::NAN]).is_none());
         assert!(choose("unknown", &[], &[]).is_none());
     }
 
     #[test]
     fn prepared_tables_match_fresh_policy_actions() {
-        let cases: [(&str, &[f32], &[f32]); 5] = [
-            ("frozenlake", &one_hot(8), &[2.0 / 3.0, 0.99]),
-            ("cliffwalking", &[24.0], &[0.0]),
+        let cases: [(&str, &[f32], &[f32]); 3] = [
             ("taxi", &[2.0, 2.0, 4.0, 3.0], &[1.0]),
             ("blackjack", &[18.0, 9.0, 1.0], &[17.0, 6.0, 19.0]),
             ("gridworld", &grid_observation(7), &[0.2, 8.0]),

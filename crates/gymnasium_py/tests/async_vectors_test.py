@@ -55,7 +55,10 @@ def test_sync_async_parity_and_split_calls(mode, continuous):
 
 def test_split_phase_error_types_and_close_pending():
     env = gymnasium_rs.make_vec(
-        "rs/classic_control/cart_pole", num_envs=8, vectorization_mode="async"
+        "rs/classic_control/cart_pole",
+        num_envs=8,
+        vectorization_mode="async",
+        action="discrete",
     )
     try:
         for method in [env.step_wait, env.reset_wait]:
@@ -87,11 +90,14 @@ def test_split_phase_error_types_and_close_pending():
 
 
 def test_gymnasium_vectorize_mode_and_positional_reset_async():
-    sync = gymnasium_rs.make_vec("rs/classic_control/cart_pole", num_envs=4)
+    sync = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole", num_envs=4, action="discrete"
+    )
     env = gymnasium_rs.make_vec(
         "rs/classic_control/cart_pole",
         num_envs=4,
         vectorization_mode=gym.VectorizeMode.ASYNC,
+        action="discrete",
     )
     try:
         env.reset_async(5, None)
@@ -107,9 +113,14 @@ def test_sync_split_methods_and_unknown_mode_are_explicit_errors():
     for mode in ["other", gym.VectorizeMode.VECTOR_ENTRY_POINT]:
         with pytest.raises(ValueError, match="vectorization_mode"):
             gymnasium_rs.make_vec(
-                "rs/classic_control/cart_pole", num_envs=1, vectorization_mode=mode
+                "rs/classic_control/cart_pole",
+                num_envs=1,
+                vectorization_mode=mode,
+                action="discrete",
             )
-    env = gymnasium_rs.make_vec("rs/classic_control/cart_pole", num_envs=1)
+    env = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole", num_envs=1, action="discrete"
+    )
     try:
         for method, args in [
             (env.step_async, ([0],)),
@@ -129,6 +140,7 @@ def test_timeout_retains_the_same_pending_result():
         num_envs=1,
         auto_reset_mode="same_step",
         vectorization_mode="async",
+        action="discrete",
     )
     # A cheap initial command can finish during Python's GIL reacquisition.
     # Same-step termination dispatches fresh reset work inside native step_wait,

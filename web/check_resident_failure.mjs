@@ -93,7 +93,7 @@ export async function runResidentFailureGate({ browser, baseUrl, check, unavaila
         data.adapterCreations.push(creation);
         activeCreation = creation;
         try {
-          const swarm = await wasm.Swarm.create("cartpole", 4, 42, "cubecl-gpu");
+          const swarm = await wasm.Swarm.create("pendulum", 4, 42, "cubecl-gpu");
           swarms.push(swarm);
           return swarm;
         } catch (error) {
@@ -201,8 +201,8 @@ export async function runResidentFailureGate({ browser, baseUrl, check, unavaila
           "editable policy write": () => failed.setEditableWeights(new Float32Array(failed.editableWeights())),
           "editable policy reset": () => failed.resetEditablePolicy(),
           "randomize": () => failed.randomize(0.5, 43),
-          // Four lanes, two columns; both axes are searchable CartPole Dynamic f64 parameters.
-          "sweep": () => failed.sweep("gravity", 5, 15, "mass_cart", 0.5, 2, 2),
+          // Four lanes, two columns; both axes are searchable Pendulum Dynamic f64 parameters.
+          "sweep": () => failed.sweep("gravity", 5, 15, "mass", 0.5, 2, 2),
           "clear returns": () => failed.clearPolicyReturns(),
         };
         for (const [name, operation] of Object.entries(blockedOperations)) data.blocked[name] = await attempt(operation);
@@ -401,7 +401,7 @@ export async function runResidentFailureGate({ browser, baseUrl, check, unavaila
           activeCreation = creation;
           try {
             const swarm = await timeout(
-              window.wasmBindings.Swarm.create("cartpole", 4, 42, "cubecl-gpu"),
+              window.wasmBindings.Swarm.create("pendulum", 4, 42, "cubecl-gpu"),
               90_000,
               "device-loss resident creation",
             );
@@ -494,7 +494,7 @@ export async function runResidentFailureGate({ browser, baseUrl, check, unavaila
             "editable policy write": () => swarm.setEditableWeights(new Float32Array(swarm.editableWeights())),
             "editable policy reset": () => swarm.resetEditablePolicy(),
             "randomize": () => swarm.randomize(0.5, 43),
-            "sweep": () => swarm.sweep("gravity", 5, 15, "mass_cart", 0.5, 2, 2),
+            "sweep": () => swarm.sweep("gravity", 5, 15, "mass", 0.5, 2, 2),
             "clear returns": () => swarm.clearPolicyReturns(),
             "refresh": () => swarm.refresh(),
             "sync step": () => swarm.step("manual", new Float32Array([1]), 1),
@@ -505,7 +505,7 @@ export async function runResidentFailureGate({ browser, baseUrl, check, unavaila
           data.lastGoodPreserved = equal(Array.from(swarm.observation(0)), lastGood.observation) &&
             equal(Array.from(swarm.lastTransition(0)), lastGood.transition) && swarm.totalSteps() === lastGood.totalSteps;
           const replacement = await timeout(
-            window.wasmBindings.Swarm.create("cartpole", 4, 42, "cubecl-gpu"),
+            window.wasmBindings.Swarm.create("pendulum", 4, 42, "cubecl-gpu"),
             90_000,
             "replacement resident creation",
           );

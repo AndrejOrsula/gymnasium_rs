@@ -135,7 +135,11 @@ fn lander_trace_digest_is_pinned() {
     let digest = digest_rollouts(
         |seed| {
             catalog
-                .make_discrete(NativeEnvConfig::new("rs/physics/lander").with_seed(seed))
+                .make_discrete(
+                    NativeEnvConfig::new("rs/physics/lander")
+                        .with_option("action", "discrete")
+                        .with_seed(seed),
+                )
                 .expect("environment construction succeeds")
         },
         |env, mix| {

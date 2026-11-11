@@ -10,6 +10,8 @@ fn recording_paths_require_dataset_feature() {
     let record = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--record",
         "rollout-\u{1b}.jsonl",
     ]);
@@ -31,6 +33,8 @@ fn recording_paths_require_dataset_feature() {
     let arrow = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--arrow",
         "rollout-\u{85}.arrow",
     ]);
@@ -57,6 +61,8 @@ fn record_writes_jsonl_dataset() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "2",
@@ -91,6 +97,8 @@ fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "1",
@@ -117,6 +125,8 @@ fn record_output_escapes_path_controls() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "0",
@@ -144,6 +154,8 @@ fn record_vector_output_reports_worker_step_semantics() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         path.to_str().expect("temporary dataset path must be UTF-8"),
         "--num-envs",
         "2",
@@ -185,6 +197,8 @@ fn record_uses_bounded_streaming_and_does_not_publish_on_active_limit() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "2",
@@ -221,6 +235,8 @@ fn record_undeclared_render_mode_fails_before_writer_or_stdout() {
     let output = gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "1",
@@ -356,6 +372,8 @@ fn record_publishes_its_dataset_when_the_stdout_reader_is_gone() {
     let output = gymnasium_into_closed_pipe(&[
         "record",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         path.to_str().expect("temporary dataset path must be UTF-8"),
         "--steps",
         "2",

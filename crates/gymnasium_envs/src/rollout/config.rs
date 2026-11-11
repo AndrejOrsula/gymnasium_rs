@@ -16,6 +16,7 @@ pub struct NativeRolloutConfig {
     metadata_name: String,
     tags: Vec<(String, String)>,
     params: BTreeMap<String, InfoValue>,
+    options: BTreeMap<String, String>,
 }
 
 impl NativeRolloutConfig {
@@ -32,6 +33,7 @@ impl NativeRolloutConfig {
                 ("env_source".to_string(), "rust".to_string()),
             ],
             params: BTreeMap::new(),
+            options: BTreeMap::new(),
         }
     }
 
@@ -66,6 +68,7 @@ pub struct NativeVectorRolloutConfig {
     metadata_name: String,
     tags: Vec<(String, String)>,
     params: BTreeMap<String, InfoValue>,
+    options: BTreeMap<String, String>,
 }
 
 impl NativeVectorRolloutConfig {
@@ -85,6 +88,7 @@ impl NativeVectorRolloutConfig {
                 ("rollout_kind".to_string(), "vector".to_string()),
             ],
             params: BTreeMap::new(),
+            options: BTreeMap::new(),
         }
     }
 
@@ -137,6 +141,8 @@ macro_rules! rollout_config_common {
                 pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
                     &self.params
                 }
+
+                crate::catalog::options::row_option_builders!();
 
                 #[must_use]
                 pub const fn with_seed(mut self, seed: u64) -> Self {

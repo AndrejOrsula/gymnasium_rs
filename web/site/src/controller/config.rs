@@ -174,15 +174,15 @@ mod tests {
         let mut config = Config::new("cartpole").unwrap();
         let original = config.values().to_vec();
         for invalid in [
-            vec![0.1],
-            vec![0.1, 0.3, 10.0, 1.5, 0.0],
-            vec![0.1, f32::NAN, 10.0, 1.5],
-            vec![0.1, 2.01, 10.0, 1.5],
+            vec![1.0],
+            vec![1.0, 0.82, 2.8, 0.7, 0.2, 0.0],
+            vec![1.0, f32::NAN, 2.8, 0.7, 0.2],
+            vec![2.01, 0.82, 2.8, 0.7, 0.2],
         ] {
             assert!(config.replace(&invalid).is_err());
             assert_eq!(config.values(), original);
         }
-        config.replace(&[0.1, 0.333, 9.5, 1.65]).unwrap();
+        config.replace(&[1.1, 0.8, 2.5, 0.65, 0.3]).unwrap();
         config.reset();
         assert_eq!(config.values(), original);
 
@@ -198,8 +198,8 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&config.info_json()).unwrap();
         assert_eq!(json["version"], 1);
         assert_eq!(json["env"], "cartpole");
-        assert_eq!(json["parameters"].as_array().unwrap().len(), 4);
-        assert_eq!(json["parameters"][0]["name"], "position_gain");
+        assert_eq!(json["parameters"].as_array().unwrap().len(), 5);
+        assert_eq!(json["parameters"][0]["name"], "pump_gain");
         assert!(json["parameters"][0]["description"].as_str().is_some());
     }
 
@@ -212,17 +212,10 @@ mod tests {
             "pendulum",
             "pointmass",
             "flappy",
-            "mountaincarcontinuous",
-            "frozenlake",
-            "cliffwalking",
             "taxi",
             "blackjack",
             "gridworld",
-            "cartpolebalance",
-            "suiteswingup",
-            "acrobotswingup",
             "lander",
-            "landercontinuous",
             "reacher",
             "pusher",
         ];

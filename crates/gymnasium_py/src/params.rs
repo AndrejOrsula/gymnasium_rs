@@ -64,6 +64,34 @@ pub(crate) fn params_from_py_bounded(
     Ok(map)
 }
 
+/// Convert a Python mapping of row options (`name -> value`, both strings) into the catalog's
+/// option map, under the same element and string-byte budgets as a parameter map.
+///
+/// Legality is the catalog's decision: an unknown option, value, or combination is refused at
+/// construction with a `ValueError` that names the legal values.
+pub(crate) fn options_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<BTreeMap<String, String>> {
+    let budget = &mut PythonConversionBudget::default();
+    let dict = mapping.cast::<PyDict>().map_err(|_| {
+        PyTypeError::new_err("environment options must be a dict of name -> string")
+    })?;
+    budget.charge_elements(dict.len().saturating_mul(2), "option map")?;
+    let mut map = BTreeMap::new();
+    for (key, value) in dict {
+        if !key.is_instance_of::<PyString>() {
+            return Err(PyTypeError::new_err("option names must be strings"));
+        }
+        let name = parameter_name_from_py(&key, budget)?;
+        if !value.is_instance_of::<PyString>() {
+            return Err(PyTypeError::new_err(format!(
+                "option '{name}' must be a string"
+            )));
+        }
+        let value = parameter_name_from_py(&value, budget)?;
+        map.insert(name, value);
+    }
+    Ok(map)
+}
+
 /// Convert one direct parameter key after bounded UTF-8 admission.
 ///
 /// `to_str()` can ask CPython to cache a UTF-8 representation, while copying

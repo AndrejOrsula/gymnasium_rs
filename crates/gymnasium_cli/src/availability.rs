@@ -6,7 +6,8 @@
 
 use gymnasium::RenderMode;
 
-use crate::{CliError, CliResult, ViewRequest, WatchRequest, params};
+use crate::args::{OptionArgs, ParamArgs};
+use crate::{CliError, CliResult, ViewRequest, WatchRequest};
 
 #[cfg(not(feature = "envs"))]
 pub(crate) fn native_envs_unavailable() -> CliError {
@@ -59,12 +60,12 @@ pub(crate) fn list_envs(_aliases: bool, _schemas: bool) -> CliResult<()> {
 }
 
 #[cfg(feature = "envs")]
-pub(crate) fn print_params(env_id: &str, all: bool) -> CliResult<()> {
-    crate::native_env::print_params(env_id, all)
+pub(crate) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> CliResult<()> {
+    crate::native_env::print_params(env_id, all, options)
 }
 
 #[cfg(not(feature = "envs"))]
-pub(crate) fn print_params(_env_id: &str, _all: bool) -> CliResult<()> {
+pub(crate) fn print_params(_env_id: &str, _all: bool, _options: &OptionArgs) -> CliResult<()> {
     Err(native_envs_unavailable())
 }
 
@@ -73,9 +74,9 @@ pub(crate) fn check_native_env(
     env_id: &str,
     seed: u64,
     strict: bool,
-    overrides: &[params::ParamAssignment],
+    args: &ParamArgs,
 ) -> CliResult<()> {
-    crate::native_env::check_env(env_id, seed, strict, overrides)
+    crate::native_env::check_env(env_id, seed, strict, args)
 }
 
 #[cfg(not(feature = "envs"))]
@@ -83,7 +84,7 @@ pub(crate) fn check_native_env(
     _env_id: &str,
     _seed: u64,
     _strict: bool,
-    _overrides: &[params::ParamAssignment],
+    _args: &ParamArgs,
 ) -> CliResult<()> {
     Err(native_envs_unavailable())
 }
@@ -104,9 +105,9 @@ pub(crate) fn rollout_native(
     steps: u64,
     seed: u64,
     render_mode: RenderMode,
-    overrides: &[params::ParamAssignment],
+    args: &ParamArgs,
 ) -> CliResult<()> {
-    crate::native_env::rollout(env_id, steps, seed, render_mode, overrides)
+    crate::native_env::rollout(env_id, steps, seed, render_mode, args)
 }
 
 #[cfg(not(feature = "envs"))]
@@ -115,7 +116,7 @@ pub(crate) fn rollout_native(
     _steps: u64,
     _seed: u64,
     _render_mode: RenderMode,
-    _overrides: &[params::ParamAssignment],
+    _args: &ParamArgs,
 ) -> CliResult<()> {
     Err(native_envs_unavailable())
 }

@@ -13,6 +13,7 @@ pub struct NativeTextPreviewConfig {
     seed: u64,
     focus: Option<usize>,
     params: BTreeMap<String, InfoValue>,
+    options: BTreeMap<String, String>,
 }
 
 impl NativeTextPreviewConfig {
@@ -24,6 +25,7 @@ impl NativeTextPreviewConfig {
             seed: 0,
             focus: None,
             params: BTreeMap::new(),
+            options: BTreeMap::new(),
         }
     }
 
@@ -39,6 +41,8 @@ impl NativeTextPreviewConfig {
     pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
         &self.params
     }
+
+    crate::catalog::options::row_option_builders!();
 
     #[must_use]
     pub const fn with_count(mut self, count: usize) -> Self {
@@ -171,7 +175,8 @@ impl NativeTextPreview {
                 NativeEnvConfig::new(cfg.env_id())
                     .with_seed(env_seed)
                     .with_render_mode(RenderMode::Text)
-                    .with_params_map(cfg.params().clone()),
+                    .with_params_map(cfg.params().clone())
+                    .with_options(cfg.options().clone()),
             )?;
             spec.get_or_insert_with(|| env.spec().clone());
             let frame = cleanup::run_with_cleanup(

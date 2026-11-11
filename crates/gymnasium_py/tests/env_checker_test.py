@@ -68,7 +68,9 @@ def _checker_warnings(env):
 def test_cart_pole_passes_the_gymnasium_env_checker():
     _require_envs()
 
-    native = _checker_warnings(gymnasium_rs.make("rs/classic_control/cart_pole"))
+    native = _checker_warnings(
+        gymnasium_rs.make("rs/classic_control/cart_pole", action="discrete")
+    )
     # Gymnasium's own CartPole warns about its infinite velocity bounds; the
     # native port may warn about exactly that and nothing else.
     reference = _checker_warnings(gym.make("CartPole-v1").unwrapped)
@@ -111,7 +113,7 @@ def test_registered_make_route_passes_the_gymnasium_env_checker():
 def test_scalar_reset_and_step_return_fresh_observation_and_info_objects():
     _require_envs()
 
-    env = gymnasium_rs.make("rs/classic_control/cart_pole")
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", action="discrete")
     try:
         results = [("reset 0", env.reset(seed=11)), ("reset 1", env.reset(seed=11))]
         np.testing.assert_array_equal(results[0][1][0], results[1][1][0])
@@ -137,6 +139,7 @@ def test_vector_reset_and_step_return_fresh_observation_and_info_objects(
         num_envs=3,
         seed=7,
         auto_reset_mode=auto_reset_mode,
+        action="discrete",
     )
     try:
         seeds = [11, 13, 17]

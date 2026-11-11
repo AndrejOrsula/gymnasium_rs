@@ -61,13 +61,21 @@ fn values(observation: &Observation) -> Vec<f32> {
 #[test]
 fn random_play_stays_inside_every_published_reward_range() {
     let catalog = NativeEnvCatalog::new().expect("catalog");
-    for descriptor in catalog.host_descriptors().expect("descriptors") {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let id = descriptor.id().to_string();
         let Some(range) = descriptor.spec().reward_range() else {
             continue;
         };
         let mut env = catalog
-            .make_family(NativeEnvConfig::new(id.clone()).with_seed(5))
+            .make_family(
+                NativeEnvConfig::new(id.clone())
+                    .with_options(variant.options().clone())
+                    .with_seed(5),
+            )
             .expect("make");
         env.reset().expect("reset");
         let mut rng = StdRng::seed_from_u64(9);
@@ -97,7 +105,11 @@ fn random_play_stays_inside_every_published_reward_range() {
 fn native_terminal_states_absorb() {
     let catalog = NativeEnvCatalog::new().expect("catalog");
     let mut checked = BTreeSet::new();
-    for descriptor in catalog.host_descriptors().expect("descriptors") {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let id = descriptor.id().to_string();
         if is_reference(&id) {
             continue;
@@ -105,6 +117,7 @@ fn native_terminal_states_absorb() {
         let mut env = catalog
             .make_family(
                 NativeEnvConfig::new(id.clone())
+                    .with_options(variant.options().clone())
                     .with_seed(3)
                     .without_time_limit(),
             )
@@ -148,11 +161,19 @@ fn native_terminal_states_absorb() {
 #[test]
 fn every_row_admits_actions_the_same_way() {
     let catalog = NativeEnvCatalog::new().expect("catalog");
-    for descriptor in catalog.host_descriptors().expect("descriptors") {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let id = descriptor.id().to_string();
         let make = || {
             catalog
-                .make_family(NativeEnvConfig::new(id.clone()).with_seed(1))
+                .make_family(
+                    NativeEnvConfig::new(id.clone())
+                        .with_options(variant.options().clone())
+                        .with_seed(1),
+                )
                 .expect("make")
         };
         // A step before the first reset is refused.

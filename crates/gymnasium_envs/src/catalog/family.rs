@@ -694,7 +694,7 @@ impl NativeEnvCatalog {
     /// an alias. Otherwise propagates errors from [`Self::make_discrete`] or
     /// [`Self::make_continuous`], whichever the row's action family selects.
     pub fn make_family(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeFamilyEnv> {
-        match self.host_action_kind(cfg.env_id())? {
+        match self.host_action_kind(cfg.env_id(), cfg.options())? {
             NativeActionKind::Discrete => self.make_discrete(cfg).map(AnyNativeFamilyEnv::Discrete),
             NativeActionKind::Continuous => self
                 .make_continuous(cfg)
@@ -716,7 +716,7 @@ impl NativeEnvCatalog {
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeFamilyVectorEnv> {
         self.admit_vectorization(&cfg)?;
-        match self.host_action_kind(cfg.env_id())? {
+        match self.host_action_kind(cfg.env_id(), cfg.options())? {
             NativeActionKind::Discrete => self
                 .make_discrete_vector(cfg)
                 .map(AnyNativeFamilyVectorEnv::Discrete),
@@ -728,9 +728,13 @@ impl NativeEnvCatalog {
 
     /// The family preflight both `make_family*` doors share: refuse a resident-only row with its
     /// truthful reason, then resolve which typed door the row's action family needs.
-    fn host_action_kind(&self, env_id: &str) -> GymnasiumResult<NativeActionKind> {
+    fn host_action_kind(
+        &self,
+        env_id: &str,
+        options: &BTreeMap<String, String>,
+    ) -> GymnasiumResult<NativeActionKind> {
         self.reject_resident_only(env_id)?;
-        Ok(self.descriptor(env_id)?.action_kind())
+        Ok(self.descriptor_with_options(env_id, options)?.action_kind())
     }
 }
 
@@ -741,12 +745,21 @@ mod tests {
     use super::*;
 
     /// A host action through the family door replays the typed family's own
-    /// encode-and-step path, for every host row and both reset doors.
+    /// encode-and-step path, for every host row's every variant and both reset doors.
     #[test]
     fn step_action_and_reset_with_replay_the_typed_families() {
         let catalog = NativeEnvCatalog::new().unwrap();
-        for id in catalog.ids() {
-            let cfg = || NativeEnvConfig::new(id).with_seed(3);
+        let variants = catalog
+            .ids()
+            .into_iter()
+            .flat_map(|id| catalog.variants(id).unwrap());
+        for variant in variants {
+            let id = variant.implementation_id();
+            let cfg = || {
+                NativeEnvConfig::new(variant.row_id())
+                    .with_options(variant.options().clone())
+                    .with_seed(3)
+            };
             let mut family = catalog.make_family(cfg()).unwrap();
             let options = || ResetOptions::new().with_seed(11);
             let reset = family.reset_with(options()).unwrap().observation;
@@ -790,7 +803,11 @@ mod tests {
     fn step_action_refuses_the_other_family_without_stepping() {
         let catalog = NativeEnvCatalog::new().unwrap();
         let mut env = catalog
-            .make_family(NativeEnvConfig::new("rs/classic_control/cart_pole").with_seed(3))
+            .make_family(
+                NativeEnvConfig::new("rs/classic_control/cart_pole")
+                    .with_option("action", "discrete")
+                    .with_seed(3),
+            )
             .unwrap();
         env.reset().unwrap();
         let Err(error) = env.step_action(NativeFamilyAction::Continuous(vec![0.0])) else {
@@ -805,7 +822,11 @@ mod tests {
         );
 
         let mut typed = catalog
-            .make_discrete(NativeEnvConfig::new("rs/classic_control/cart_pole").with_seed(3))
+            .make_discrete(
+                NativeEnvConfig::new("rs/classic_control/cart_pole")
+                    .with_option("action", "discrete")
+                    .with_seed(3),
+            )
             .unwrap();
         typed.reset().unwrap();
         let expected = typed.step(typed.discrete_action(0).unwrap()).unwrap();

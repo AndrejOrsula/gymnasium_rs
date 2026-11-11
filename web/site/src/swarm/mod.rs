@@ -34,9 +34,7 @@ pub use swarm::Swarm;
 mod tests {
     use super::*;
     use crate::pack_scene;
-    use gymnasium::envs::{
-        ContinuousAction, DiscreteAction, NativeEnvCatalog, NativeVectorEnvConfig,
-    };
+    use gymnasium::envs::{ContinuousAction, NativeEnvCatalog, NativeVectorEnvConfig};
     use gymnasium::{TensorLike, VectorAutoResetMode, VectorEnv};
 
     #[test]
@@ -134,10 +132,10 @@ mod tests {
     }
 
     #[test]
-    fn rapier_discrete_scalar_fallback_retains_terminal_signal_and_same_step_reset() {
+    fn rapier_scalar_fallback_retains_terminal_signal_and_same_step_reset() {
         let catalog = NativeEnvCatalog::new().unwrap();
         let mut direct = catalog
-            .make_discrete_vector(
+            .make_continuous_vector(
                 NativeVectorEnvConfig::new("rs/physics/lander", 1)
                     .with_worker_seeds(vec![Some(31)])
                     .with_auto_reset_mode(VectorAutoResetMode::SameStep),
@@ -147,9 +145,9 @@ mod tests {
         let mut swarm = Swarm::new("lander", 1, 31).unwrap();
         let mut saw_terminal_reset = false;
         for _ in 0..100 {
-            let input = DiscreteAction::from_shape_vec(&[1, 1][..], vec![0]).unwrap();
+            let input = ContinuousAction::from_shape_vec(&[1, 2][..], vec![0.0, 0.0]).unwrap();
             let output = direct.step(input).unwrap();
-            swarm.step(&Policy::Manual(vec![0.0])).unwrap();
+            swarm.step(&Policy::Manual(vec![0.0, 0.0])).unwrap();
             let transition = swarm.last_transition(0).unwrap();
             assert_eq!(transition.reward, output.rewards[0]);
             assert_eq!(transition.terminated, output.terminations[0]);

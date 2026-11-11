@@ -177,11 +177,17 @@ impl NativeEnvKind {
 /// Scalar and vector construction of one row's host environment into its family's inner enums.
 ///
 /// Both factories are the generic host factories below instantiated for the row's environment
-/// type, so the only per-row construction fact is the type itself.
+/// type, so the only per-row construction fact is the type itself. They take the implementation
+/// ID the catalog resolved, never the config's requested ID, which may name a row or alias.
 pub(super) struct HostAdapter<S, V> {
-    make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<S>,
-    make_vector: fn(&Registry, &NativeVectorEnvConfig, Vec<Option<u64>>) -> GymnasiumResult<V>,
+    make: fn(&Registry, &str, &NativeEnvConfig) -> GymnasiumResult<S>,
+    make_vector: HostVectorFactory<V>,
 }
+
+/// Vector construction of one row's host environment from the resolved implementation ID, the
+/// config, and the lane seeds.
+type HostVectorFactory<V> =
+    fn(&Registry, &str, &NativeVectorEnvConfig, Vec<Option<u64>>) -> GymnasiumResult<V>;
 
 /// Host batch construction of one row: the config, its lane seeds, and the registered episode
 /// limit.
@@ -215,17 +221,23 @@ impl<S, V> HostAdapter<S, V> {
         }
     }
 
-    pub(super) fn make(&self, registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<S> {
-        (self.make)(registry, cfg)
+    pub(super) fn make(
+        &self,
+        registry: &Registry,
+        implementation_id: &str,
+        cfg: &NativeEnvConfig,
+    ) -> GymnasiumResult<S> {
+        (self.make)(registry, implementation_id, cfg)
     }
 
     pub(super) fn make_vector(
         &self,
         registry: &Registry,
+        implementation_id: &str,
         cfg: &NativeVectorEnvConfig,
         seeds: Vec<Option<u64>>,
     ) -> GymnasiumResult<V> {
-        (self.make_vector)(registry, cfg, seeds)
+        (self.make_vector)(registry, implementation_id, cfg, seeds)
     }
 }
 
@@ -1193,6 +1205,7 @@ where
 /// Build the registered scalar env, with its `TimeLimit` unless the config opts out.
 fn make_wrapped<E>(
     registry: &Registry,
+    implementation_id: &str,
     cfg: &NativeEnvConfig,
     env_cfg: E::Config,
 ) -> GymnasiumResult<WrappedEnv<E>>
@@ -1200,30 +1213,35 @@ where
     E: Env + 'static,
 {
     if cfg.applies_time_limit() {
-        registry.make::<E>(cfg.env_id(), env_cfg)
+        registry.make::<E>(implementation_id, env_cfg)
     } else {
         registry
-            .make_raw::<E>(cfg.env_id(), env_cfg)
+            .make_raw::<E>(implementation_id, env_cfg)
             .map(WrappedEnv::new)
     }
 }
 
 /// Build one scalar env of roster type `E` from a catalog config and wrap it in
 /// its family's inner variant. Every row's scalar factory is this function.
-fn make_host<E>(registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<E::Scalar>
+fn make_host<E>(
+    registry: &Registry,
+    implementation_id: &str,
+    cfg: &NativeEnvConfig,
+) -> GymnasiumResult<E::Scalar>
 where
     E: HostRow + 'static,
     E::Config: ClassicConfig,
 {
     let mut env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
     apply_param_overrides(&mut env_cfg, cfg.params())?;
-    make_wrapped::<E>(registry, cfg, env_cfg).map(E::wrap)
+    make_wrapped::<E>(registry, implementation_id, cfg, env_cfg).map(E::wrap)
 }
 
 /// Vector counterpart of [`make_host`]: build one env of type `E` per seed and
 /// wrap them in a `SyncVectorEnv` held by the family's vector variant.
 fn make_host_vector<E>(
     registry: &Registry,
+    implementation_id: &str,
     cfg: &NativeVectorEnvConfig,
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<E::Vector>
@@ -1238,21 +1256,20 @@ where
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
 {
-    let env_id = cfg.env_id();
     let render_mode = cfg.render_mode();
     let overrides = cfg.params();
     let env_fns = seeds.into_iter().map(move |seed| {
         move || {
             let mut env_cfg = E::Config::from_seed_render(seed, render_mode.clone());
             apply_param_overrides(&mut env_cfg, overrides)?;
-            registry.make::<E>(env_id, env_cfg)
+            registry.make::<E>(implementation_id, env_cfg)
         }
     });
     let envs = SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode())?;
     super::erased::CatalogVector::new(
         envs,
         cfg.vectorization_mode(),
-        registry.spec(cfg.env_id())?.clone(),
+        registry.spec(implementation_id)?.clone(),
     )
     .map(E::wrap_vector)
 }

@@ -12,24 +12,27 @@ use gymnasium_core::{
 };
 use gymnasium_envs::{
     ContinuousAction, DiscreteAction, NativeActionKind, NativeBoxBounds, NativeCapability,
-    NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeSpaceSchema,
+    NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvVariant, NativeSpaceSchema,
     NativeVectorEnvConfig, Observation,
 };
 
 const WORKERS: usize = 2;
 
+/// The options selecting a merged row's Gymnasium-exact discrete form.
+fn discrete() -> BTreeMap<String, String> {
+    BTreeMap::from([("action".to_owned(), "discrete".to_owned())])
+}
+
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 37] = [
+const EXPECTED_CATALOG_IDS: [&str; 29] = [
     "rs/fields/cell_garden",
     "rs/fields/echo_locate",
     "rs/fields/fluid_herding",
     "rs/fields/pattern_sculpting",
     "rs/fields/wildfire",
-    "rs/maze/beacon",
-    "rs/maze/keys",
-    "rs/maze/recall",
+    "rs/maze/maze",
     "rs/meta/hidden_lander",
     "rs/swarm/shepherd",
     "rs/arcade/air_hockey",
@@ -38,25 +41,19 @@ const EXPECTED_CATALOG_IDS: [&str; 37] = [
     "rs/board_games/block_tower",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
-    "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
     "rs/classic_control/flappy",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/mountain_car",
-    "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
     "rs/combinatorial/knapsack",
     "rs/combinatorial/tsp",
-    "rs/control_suite/cartpole_balance",
-    "rs/control_suite/cartpole_swingup",
     "rs/swarm/flocking",
     "rs/swarm/target_tracking",
     "rs/toy_text/blackjack",
-    "rs/toy_text/cliff_walking",
-    "rs/toy_text/frozen_lake",
     "rs/toy_text/grid_world",
     "rs/toy_text/taxi",
 ];
@@ -65,13 +62,12 @@ const EXPECTED_CATALOG_IDS: [&str; 37] = [
 const EXPECTED_RAPIER3D_CATALOG_IDS: [&str; 2] = ["rs/physics/ant", "rs/physics/humanoid"];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_CATALOG_IDS: [&str; 10] = [
-    "rs/control_suite/acrobot_swingup",
+const EXPECTED_RAPIER_CATALOG_IDS: [&str; 9] = [
+    "rs/classic_control/acrobot",
     "rs/control_suite/finger_spin",
     "rs/physics/half_cheetah",
     "rs/physics/hopper",
     "rs/physics/lander",
-    "rs/physics/lander_continuous",
     "rs/physics/pusher",
     "rs/physics/reacher",
     "rs/physics/swimmer",
@@ -81,15 +77,13 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 10] = [
 // Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
 // analytic chain solver) own a simulation per environment and support scalar/vector
 // construction only.
-const EXPECTED_BATCH_IDS: [&str; 37] = [
+const EXPECTED_BATCH_IDS: [&str; 29] = [
     "rs/fields/cell_garden",
     "rs/fields/echo_locate",
     "rs/fields/fluid_herding",
     "rs/fields/pattern_sculpting",
     "rs/fields/wildfire",
-    "rs/maze/beacon",
-    "rs/maze/keys",
-    "rs/maze/recall",
+    "rs/maze/maze",
     "rs/meta/hidden_lander",
     "rs/swarm/shepherd",
     "rs/arcade/air_hockey",
@@ -98,25 +92,19 @@ const EXPECTED_BATCH_IDS: [&str; 37] = [
     "rs/board_games/block_tower",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
-    "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
     "rs/classic_control/flappy",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/mountain_car",
-    "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
     "rs/classic_control/quadrotor_2d",
     "rs/combinatorial/knapsack",
     "rs/combinatorial/tsp",
-    "rs/control_suite/cartpole_balance",
-    "rs/control_suite/cartpole_swingup",
     "rs/swarm/flocking",
     "rs/swarm/target_tracking",
     "rs/toy_text/blackjack",
-    "rs/toy_text/cliff_walking",
-    "rs/toy_text/frozen_lake",
     "rs/toy_text/grid_world",
     "rs/toy_text/taxi",
 ];
@@ -249,8 +237,51 @@ fn assert_render_output(
     }
 }
 
+/// The scalar config that builds `variant`: its row and its complete option combination.
+fn scalar_config(variant: &NativeEnvVariant) -> NativeEnvConfig {
+    NativeEnvConfig::new(variant.row_id()).with_options(variant.options().clone())
+}
+
+/// The vector config that builds `variant` with [`WORKERS`] lanes.
+fn vector_config(variant: &NativeEnvVariant) -> NativeVectorEnvConfig {
+    NativeVectorEnvConfig::new(variant.row_id(), WORKERS).with_options(variant.options().clone())
+}
+
+/// Every implementation the catalog builds on the host: each public row's every variant with
+/// that variant's descriptor.
+fn host_variants(catalog: &NativeEnvCatalog) -> Vec<(NativeEnvVariant, NativeEnvDescriptor<'_>)> {
+    catalog
+        .host_variants()
+        .into_iter()
+        .map(|variant| {
+            let descriptor = catalog
+                .descriptor_with_options(variant.row_id(), variant.options())
+                .unwrap();
+            (variant, descriptor)
+        })
+        .collect()
+}
+
+/// The descriptor of one implementation, found through the row variant that builds it, so an
+/// implementation whose ID is also a row ID (a merged row's discrete form) is still addressed.
+fn implementation_descriptor<'catalog>(
+    catalog: &'catalog NativeEnvCatalog,
+    implementation: &str,
+) -> NativeEnvDescriptor<'catalog> {
+    let variant = catalog
+        .variants(implementation)
+        .unwrap()
+        .into_iter()
+        .find(|variant| variant.implementation_id() == implementation)
+        .unwrap_or_else(|| panic!("no row variant builds {implementation}"));
+    catalog
+        .descriptor_with_options(variant.row_id(), variant.options())
+        .unwrap()
+}
+
 fn assert_scalar_render_conformance(
     catalog: &NativeEnvCatalog,
+    variant: &NativeEnvVariant,
     descriptor: &NativeEnvDescriptor<'_>,
 ) {
     let id = descriptor.id();
@@ -259,7 +290,7 @@ fn assert_scalar_render_conformance(
             descriptor.capabilities().render_mode(mode).is_supported(),
             "{id} declares unsupported scalar render mode {mode}"
         );
-        let cfg = NativeEnvConfig::new(id)
+        let cfg = scalar_config(variant)
             .with_seed(23)
             .with_render_mode(mode.clone());
         let output = match descriptor.action_kind() {
@@ -294,11 +325,12 @@ fn assert_scalar_render_conformance(
 
 fn assert_vector_render_conformance(
     catalog: &NativeEnvCatalog,
+    variant: &NativeEnvVariant,
     descriptor: &NativeEnvDescriptor<'_>,
 ) {
     let id = descriptor.id();
     for mode in descriptor.capabilities().render_modes() {
-        let cfg = NativeVectorEnvConfig::new(id, WORKERS)
+        let cfg = vector_config(variant)
             .with_seed(29)
             .with_render_mode(mode.clone());
         let outputs = match descriptor.action_kind() {
@@ -355,12 +387,16 @@ fn expected_render_background(id: &str) -> Option<[u8; 3]> {
     }
 }
 
-fn assert_scalar_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvDescriptor<'_>) {
+fn assert_scalar_conformance(
+    catalog: &NativeEnvCatalog,
+    variant: &NativeEnvVariant,
+    descriptor: &NativeEnvDescriptor<'_>,
+) {
     let id = descriptor.id();
     match descriptor.action_schema() {
         NativeSpaceSchema::Discrete { start, n, .. } => {
             let mut env = catalog
-                .make(NativeEnvConfig::new(id).with_seed(17))
+                .make(scalar_config(variant).with_seed(17))
                 .unwrap_or_else(|error| panic!("{id} scalar construction failed: {error}"));
             let action_space: &DiscreteSpace = env.action_space();
             assert_eq!(
@@ -412,7 +448,7 @@ fn assert_scalar_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
         }
         NativeSpaceSchema::Box { .. } => {
             let mut env = catalog
-                .make_continuous(NativeEnvConfig::new(id).with_seed(17))
+                .make_continuous(scalar_config(variant).with_seed(17))
                 .unwrap_or_else(|error| panic!("{id} scalar construction failed: {error}"));
             assert_box_schema(
                 descriptor.action_schema(),
@@ -455,12 +491,16 @@ fn assert_scalar_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
     }
 }
 
-fn assert_vector_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvDescriptor<'_>) {
+fn assert_vector_conformance(
+    catalog: &NativeEnvCatalog,
+    variant: &NativeEnvVariant,
+    descriptor: &NativeEnvDescriptor<'_>,
+) {
     let id = descriptor.id();
     match descriptor.action_kind() {
         NativeActionKind::Discrete => {
             let mut env = catalog
-                .make_vector(NativeVectorEnvConfig::new(id, WORKERS).with_seed(19))
+                .make_vector(vector_config(variant).with_seed(19))
                 .unwrap();
             let domain = descriptor
                 .action_schema()
@@ -537,7 +577,7 @@ fn assert_vector_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
         }
         NativeActionKind::Continuous => {
             let mut env = catalog
-                .make_continuous_vector(NativeVectorEnvConfig::new(id, WORKERS).with_seed(19))
+                .make_continuous_vector(vector_config(variant).with_seed(19))
                 .unwrap();
             assert_eq!(
                 env.action_space().shape(),
@@ -622,17 +662,18 @@ fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
     expected_ids.sort_unstable();
     assert_eq!(actual_ids, expected_ids);
     assert_eq!(descriptors.len(), expected_ids.len());
-    for descriptor in descriptors {
+    // Conformance covers every implementation, so each row's every variant, not only defaults.
+    for (variant, descriptor) in host_variants(&catalog) {
         let schema_kind = match descriptor.action_schema() {
             NativeSpaceSchema::Discrete { .. } => NativeActionKind::Discrete,
             NativeSpaceSchema::Box { .. } => NativeActionKind::Continuous,
             _ => panic!("{} uses an unknown action schema", descriptor.id()),
         };
         assert_eq!(schema_kind, descriptor.action_kind());
-        assert_scalar_conformance(&catalog, &descriptor);
-        assert_vector_conformance(&catalog, &descriptor);
-        assert_scalar_render_conformance(&catalog, &descriptor);
-        assert_vector_render_conformance(&catalog, &descriptor);
+        assert_scalar_conformance(&catalog, &variant, &descriptor);
+        assert_vector_conformance(&catalog, &variant, &descriptor);
+        assert_scalar_render_conformance(&catalog, &variant, &descriptor);
+        assert_vector_render_conformance(&catalog, &variant, &descriptor);
     }
 }
 
@@ -963,7 +1004,9 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
                 (0.0, 1.0),
             ],
         };
-        let lander = catalog.descriptor("rs/physics/lander").unwrap();
+        let lander = catalog
+            .descriptor_with_options("rs/physics/lander", &discrete())
+            .unwrap();
         assert_discrete_schema(lander.action_schema(), 4, "Lander action");
         assert_box_schema_bounds(
             lander.observation_schema(),
@@ -1063,18 +1106,20 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
     // registration default used for discovery and render preflight.
     let mut cart_pole = catalog
         .make_discrete(
-            NativeEnvConfig::new("rs/classic_control/cart_pole").with_params_map(BTreeMap::from([
-                ("tau".to_string(), InfoValue::F64(0.04)),
-                ("x_threshold".to_string(), InfoValue::F64(3.0)),
-                ("theta_threshold_radians".to_string(), InfoValue::F64(0.5)),
-                ("reset_low".to_string(), InfoValue::F64(-0.08)),
-                ("reset_high".to_string(), InfoValue::F64(0.08)),
-            ])),
+            NativeEnvConfig::new("rs/classic_control/cart_pole")
+                .with_option("action", "discrete")
+                .with_params_map(BTreeMap::from([
+                    ("tau".to_string(), InfoValue::F64(0.04)),
+                    ("x_threshold".to_string(), InfoValue::F64(3.0)),
+                    ("theta_threshold_radians".to_string(), InfoValue::F64(0.5)),
+                    ("reset_low".to_string(), InfoValue::F64(-0.08)),
+                    ("reset_high".to_string(), InfoValue::F64(0.08)),
+                ])),
         )
         .unwrap();
     assert_eq!(cart_pole.render_fps(), Some(25));
     let expected_cart_pole_spec = catalog
-        .descriptor("rs/classic_control/cart_pole")
+        .descriptor_with_options("rs/classic_control/cart_pole", &discrete())
         .unwrap()
         .spec()
         .clone()
@@ -1100,15 +1145,15 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
 
     let mut mountain_car = catalog
         .make_discrete(
-            NativeEnvConfig::new("rs/classic_control/mountain_car").with_params_map(
-                BTreeMap::from([
+            NativeEnvConfig::new("rs/classic_control/mountain_car")
+                .with_option("action", "discrete")
+                .with_params_map(BTreeMap::from([
                     ("min_position".to_string(), InfoValue::F64(-2.0)),
                     ("max_position".to_string(), InfoValue::F64(1.0)),
                     ("max_speed".to_string(), InfoValue::F64(0.1)),
                     ("reset_low".to_string(), InfoValue::F64(-0.8)),
                     ("reset_high".to_string(), InfoValue::F64(-0.6)),
-                ]),
-            ),
+                ])),
         )
         .unwrap();
     assert_eq!(mountain_car.render_fps(), Some(30));
@@ -1116,7 +1161,7 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
     assert_eq!(
         mountain_car.spec(),
         catalog
-            .descriptor("rs/classic_control/mountain_car")
+            .descriptor_with_options("rs/classic_control/mountain_car", &discrete())
             .unwrap()
             .spec()
     );
@@ -1136,23 +1181,25 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
 
     let mut acrobot = catalog
         .make_discrete(
-            NativeEnvConfig::new("rs/classic_control/acrobot").with_params_map(BTreeMap::from([
-                ("dt".to_string(), InfoValue::F64(0.1)),
-                (
-                    "max_vel_1".to_string(),
-                    InfoValue::F64(2.0 * std::f64::consts::PI),
-                ),
-                (
-                    "max_vel_2".to_string(),
-                    InfoValue::F64(4.0 * std::f64::consts::PI),
-                ),
-                ("reset_bound".to_string(), InfoValue::F64(0.2)),
-            ])),
+            NativeEnvConfig::new("rs/classic_control/acrobot")
+                .with_option("action", "discrete")
+                .with_params_map(BTreeMap::from([
+                    ("dt".to_string(), InfoValue::F64(0.1)),
+                    (
+                        "max_vel_1".to_string(),
+                        InfoValue::F64(2.0 * std::f64::consts::PI),
+                    ),
+                    (
+                        "max_vel_2".to_string(),
+                        InfoValue::F64(4.0 * std::f64::consts::PI),
+                    ),
+                    ("reset_bound".to_string(), InfoValue::F64(0.2)),
+                ])),
         )
         .unwrap();
     assert_eq!(acrobot.render_fps(), Some(10));
     let expected_acrobot_spec = catalog
-        .descriptor("rs/classic_control/acrobot")
+        .descriptor_with_options("rs/classic_control/acrobot", &discrete())
         .unwrap()
         .spec()
         .clone()
@@ -1331,6 +1378,7 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
     let mut cart_pole_vector = catalog
         .make_discrete_vector(
             NativeVectorEnvConfig::new("rs/classic_control/cart_pole", 2)
+                .with_option("action", "discrete")
                 .with_params_map(BTreeMap::from([("tau".to_string(), InfoValue::F64(0.04))])),
         )
         .unwrap();
@@ -1365,7 +1413,11 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
 #[test]
 fn every_catalog_descriptor_advertises_generic_host_capabilities() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.host_descriptors().unwrap() {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let capabilities = descriptor.capabilities();
         assert_eq!(
             capabilities.render_modes(),
@@ -1466,11 +1518,13 @@ fn catalog_batch_factories_match_the_pinned_host_batch_roster() {
     let catalog = NativeEnvCatalog::new().unwrap();
     for id in catalog.ids() {
         let constructed = catalog.make_batch(NativeVectorEnvConfig::new(id, WORKERS));
+        // A row's default combination answers; the batch reports that implementation's ID.
+        let implementation = catalog.spec(id).unwrap().id();
         if EXPECTED_BATCH_IDS.contains(&id) {
             let batch = constructed.unwrap_or_else(|error| {
                 panic!("{id} must provide its pinned host batch factory: {error}")
             });
-            assert_eq!(batch.env_id(), id);
+            assert_eq!(batch.env_id(), implementation);
             assert_eq!(batch.num_envs(), WORKERS);
         } else {
             assert!(
@@ -1479,7 +1533,7 @@ fn catalog_batch_factories_match_the_pinned_host_batch_roster() {
                     Err(gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability {
                         ref environment_id,
                         capability: "host batch construction",
-                    }) if environment_id == id
+                    }) if environment_id == implementation
                 ),
                 "{id} must explicitly refuse host batch construction"
             );
@@ -1506,33 +1560,76 @@ fn catalog_batch_factories_match_the_pinned_host_batch_roster() {
 /// than two environments, so it contributes one descriptor.
 #[test]
 fn resident_environments_are_discoverable_twins_of_host_rows() {
+    // A resident twin: its row, the options that select its host implementation, and that ID.
+    type Twin = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+    );
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    // The seven shipped resident environments, each the twin of a host row.
-    let twins = [
-        "rs/classic_control/cart_pole",
-        "rs/classic_control/mountain_car",
-        "rs/classic_control/acrobot",
-        "rs/classic_control/pendulum",
-        "rs/classic_control/mountain_car_continuous",
-        "rs/classic_control/point_mass",
-        "rs/classic_control/flappy",
+    // The seven shipped resident environments, each the twin of one host implementation, named
+    // by its row and the options that select it.
+    let twins: [Twin; 7] = [
+        (
+            "rs/classic_control/cart_pole",
+            &[("action", "discrete")],
+            "rs/classic_control/cart_pole",
+        ),
+        (
+            "rs/classic_control/mountain_car",
+            &[("action", "discrete")],
+            "rs/classic_control/mountain_car",
+        ),
+        (
+            "rs/classic_control/acrobot",
+            &[("action", "discrete")],
+            "rs/classic_control/acrobot",
+        ),
+        (
+            "rs/classic_control/pendulum",
+            &[],
+            "rs/classic_control/pendulum",
+        ),
+        (
+            "rs/classic_control/mountain_car",
+            &[],
+            "rs/classic_control/mountain_car_continuous",
+        ),
+        (
+            "rs/classic_control/point_mass",
+            &[],
+            "rs/classic_control/point_mass",
+        ),
+        (
+            "rs/classic_control/flappy",
+            &[],
+            "rs/classic_control/flappy",
+        ),
     ];
 
-    for id in twins {
+    for (row, options, implementation) in twins {
+        let options: BTreeMap<String, String> = options
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
         let descriptor = catalog
-            .descriptor(id)
-            .unwrap_or_else(|error| panic!("{id} must be discoverable: {error}"));
-        assert_eq!(descriptor.id(), id);
+            .descriptor_with_options(row, &options)
+            .unwrap_or_else(|error| panic!("{row} {options:?} must be discoverable: {error}"));
+        assert_eq!(descriptor.id(), implementation);
         assert!(
             descriptor.capabilities().resident_execution().is_declared(),
-            "{id} must declare resident execution"
+            "{implementation} must declare resident execution"
+        );
+        #[cfg(feature = "rapier")]
+        assert!(
+            catalog.ids().contains(&row),
+            "{row} must be host-constructible"
         );
         assert!(
-            catalog.ids().contains(&id),
-            "{id} must be host-constructible"
+            catalog.spec_with_options(row, &options).is_ok(),
+            "{implementation} must have a registry spec"
         );
-        assert!(catalog.spec(id).is_ok(), "{id} must have a registry spec");
     }
 
     // Flappy was the one resident-only row until it gained a host twin.
@@ -2150,9 +2247,7 @@ fn every_catalog_row_publishes_its_pinned_parameter_schema() {
         .chain(EXPECTED_RAPIER3D_PARAM_SCHEMAS)
         .collect::<Vec<_>>();
     for &(id, expected) in &expected_schemas {
-        let descriptor = catalog
-            .descriptor(id)
-            .unwrap_or_else(|error| panic!("{id} resolves to a descriptor: {error}"));
+        let descriptor = implementation_descriptor(&catalog, id);
         let schema = descriptor.params_schema();
         let actual: Vec<PinnedField> = schema
             .fields()
@@ -2168,11 +2263,15 @@ fn every_catalog_row_publishes_its_pinned_parameter_schema() {
             .unwrap_or_else(|error| panic!("{id} publishes a malformed schema: {error}"));
     }
 
+    // Every registered implementation is pinned, including one whose row is not listed
+    // in this build (acrobot's discrete form without `rapier`).
     let known: Vec<&str> = expected_schemas.iter().map(|(id, _)| *id).collect();
-    for id in catalog.all_ids() {
+    let implementations = catalog.registry().ids();
+    for id in &implementations {
         assert!(
-            known.contains(&id),
-            "{id} is a catalog row with no pinned parameter schema"
+            known.contains(id),
+            "{id} is a catalog implementation with no pinned parameter schema"
         );
     }
+    assert_eq!(implementations.len(), known.len());
 }

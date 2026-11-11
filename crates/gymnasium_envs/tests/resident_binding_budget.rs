@@ -126,6 +126,50 @@ fn storage_bindings(log: &str) -> BTreeMap<String, usize> {
     counts
 }
 
+/// Whether `counts` holds a specialization of `kernel`. CubeCL 0.11 names each one
+/// `<kernel>_<8 hex digits>`; `counts` keeps the full names, so every specialization still
+/// receives its own binding-budget check.
+fn compiled(counts: &BTreeMap<String, usize>, kernel: &str) -> bool {
+    counts.keys().any(|name| {
+        name.strip_prefix(kernel)
+            .and_then(|suffix| suffix.strip_prefix('_'))
+            .is_some_and(|suffix| {
+                suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    })
+}
+
+/// Storage bindings from the compilation log once CubeCL's logger has written it.
+///
+/// CubeCL sends compilation records over a channel to a detached logging task
+/// (`cubecl-runtime` `logging/server.rs`), so the newest records can still be in flight when the
+/// last kernel has run. Wait, up to a deadline, until every logged block is complete and every
+/// expected kernel is present; past the deadline return what was logged, which the caller's
+/// assertions then report.
+fn settled_storage_bindings(log_path: &std::path::Path) -> BTreeMap<String, usize> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let log = std::fs::read_to_string(log_path).unwrap_or_default();
+        let complete = log.matches("[START_KERNEL_COMPILATION]").count()
+            == log.matches("[END_KERNEL_COMPILATION]").count();
+        if complete {
+            let counts = storage_bindings(&log);
+            if EXPECTED_KERNELS
+                .iter()
+                .all(|kernel| compiled(&counts, kernel))
+                || std::time::Instant::now() >= deadline
+            {
+                return counts;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline + std::time::Duration::from_secs(5),
+            "the CubeCL compilation log never settled into complete records"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn every_resident_pipeline_fits_the_default_webgpu_storage_buffer_budget() {
     let log_path = std::env::temp_dir().join(format!(
@@ -147,21 +191,12 @@ fn every_resident_pipeline_fits_the_default_webgpu_storage_buffer_budget() {
     drive_discrete::<WgpuResidentMountainCar>();
     drive_discrete::<WgpuResidentAcrobot>();
 
-    let log = std::fs::read_to_string(&log_path).expect("CubeCL compilation log");
+    let counts = settled_storage_bindings(&log_path);
     std::fs::remove_file(&log_path).expect("remove the compilation log");
-    let counts = storage_bindings(&log);
     println!("resident storage bindings: {counts:?}");
-    // CubeCL 0.11 names each specialization `<kernel>_<8 hex digits>`. Keep the full names
-    // in `counts`: every specialization still receives its own binding-budget check below.
     for kernel in EXPECTED_KERNELS {
         assert!(
-            counts.keys().any(|name| {
-                name.strip_prefix(*kernel)
-                    .and_then(|suffix| suffix.strip_prefix('_'))
-                    .is_some_and(|suffix| {
-                        suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-            }),
+            compiled(&counts, kernel),
             "{kernel} was never compiled; compiled kernels: {counts:?}"
         );
     }

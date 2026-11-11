@@ -22,12 +22,11 @@ mod tests {
     #[test]
     fn default_configured_laws_match_legacy_actions() {
         let cases: &[(&str, &[f32])] = &[
-            ("cartpole", &[0.2, 0.1, 0.05, 0.1]),
-            ("mountaincar", &[-0.5, 0.001]),
-            ("acrobot", &[0.0, 1.0, 0.0, 1.0, -0.1, 0.0]),
+            ("cartpole", &[0.2, 1.0, 0.0, 0.1, 0.1]),
+            ("mountaincar", &[-0.5, 0.03]),
+            ("acrobot", &[1.0, 1.0, 0.0, 0.0, -0.1, 0.0]),
             ("pendulum", &[0.8, 0.6, -0.3]),
             ("pointmass", &[0.2, -0.1, 0.3, -0.4]),
-            ("mountaincarcontinuous", &[-0.5, 0.03]),
         ];
         for &(env, obs) in cases {
             let mut legacy = Vec::new();
@@ -122,9 +121,7 @@ mod tests {
     #[test]
     fn each_legacy_law_exposes_an_action_affecting_setting() {
         let cases: &[(&str, &[f32], usize, f32)] = &[
-            ("cartpole", &[0.1, -0.5, 0.01, 0.0], 2, 20.0),
-            ("mountaincar", &[-0.5, 0.001], 0, 0.002),
-            ("acrobot", &[0.0, 0.0, 0.0, 0.0, 0.1, 0.0], 0, 0.2),
+            ("mountaincar", &[-0.5, 0.001], 1, 0.002),
             ("pendulum", &[1.0, 0.1, 0.0], 1, 1.0),
             ("pointmass", &[0.1, 0.0, 0.0, 0.0], 0, 1.0),
         ];

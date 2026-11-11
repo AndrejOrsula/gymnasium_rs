@@ -267,7 +267,7 @@ fn policy_settings_are_per_swarm_resettable_and_survive_environment_reset() {
 
 #[test]
 fn editable_defaults_match_all_shipped_actor_actions_through_swarm_api() {
-    for env in ["cartpole", "acrobot", "pendulum", "pointmass"] {
+    for env in ["pendulum", "pointmass"] {
         let mut trained = Swarm::new(env, 1, 91)
             .expect("supported actor environment should construct trained swarm");
         let mut editable = Swarm::new(env, 1, 91)
@@ -309,62 +309,15 @@ fn flappy_editable_descriptor_names_raw_and_model_inputs() {
 }
 
 #[test]
-fn frozenlake_seeded_goal_rate_is_measured_against_matched_random() {
-    use serde_json::json;
-
-    const SEEDS: u64 = 128;
-    const HORIZON: usize = 100;
-    let mut successes = [0_u64; 2];
-    for seed in 0..SEEDS {
-        for (index, policy) in [Policy::Controller, Policy::Random].into_iter().enumerate() {
-            let mut swarm = Swarm::new("frozenlake", 1, seed)
-                .expect("FrozenLake swarm should construct for each seed");
-            for _ in 0..HORIZON {
-                swarm
-                    .step(&policy)
-                    .expect("FrozenLake policy step should succeed");
-                let transition = swarm
-                    .last_transition(0)
-                    .expect("FrozenLake step should record a transition");
-                if transition.terminated || transition.truncated {
-                    successes[index] += u64::from(transition.reward > 0.0);
-                    break;
-                }
-            }
-        }
-    }
-    println!(
-        "FROZENLAKE_MATCHED_SEEDS_JSON={}",
-        json!({
-            "seeds": SEEDS,
-            "horizon": HORIZON,
-            "heuristic_goals": successes[0],
-            "random_goals": successes[1],
-        })
-    );
-    assert!(
-        successes[0] * 2 >= SEEDS,
-        "FrozenLake heuristic goal rate below 50%: {successes:?} / {SEEDS}"
-    );
-    assert!(
-        successes[0] > successes[1],
-        "FrozenLake heuristic did not beat matched random: {successes:?} / {SEEDS}"
-    );
-}
-
-#[test]
 fn seeded_heuristic_rollouts_report_task_progress() {
     // Fixed one-lane seeds make this a repeatable host-simulation quality probe. Metrics are
     // task-facing: route rewards/terminations, peak progress, or distance to the observed goal.
     let cases = [
-        ("frozenlake", 0x1001_u64),
-        ("cliffwalking", 0x1002),
-        ("taxi", 0x1003),
+        ("taxi", 0x1003_u64),
         ("blackjack", 0x1004),
         ("gridworld", 0x1005),
-        ("mountaincarcontinuous", 0x1006),
-        ("lander", 0x1008),
-        ("landercontinuous", 0x1009),
+        ("mountaincar", 0x1006),
+        ("lander", 0x1009),
         ("reacher", 0x1010),
         ("pusher", 0x1011),
     ];
@@ -403,10 +356,7 @@ fn collect_rollout_metrics(env: &str, seed: u64, policy_name: &str, policy: &Pol
     let mut reacher_best_distance = f32::INFINITY;
     let mut pusher_start_distance = None;
     let mut pusher_best_distance = f32::INFINITY;
-    let horizon = if matches!(
-        env,
-        "taxi" | "blackjack" | "cliffwalking" | "frozenlake" | "gridworld"
-    ) {
+    let horizon = if matches!(env, "taxi" | "blackjack" | "gridworld") {
         512
     } else {
         1000
@@ -478,8 +428,8 @@ fn update_rollout_metrics(
     pusher_best_distance: &mut f32,
 ) {
     match env {
-        "mountaincarcontinuous" => *peak_position = peak_position.max(obs[0]),
-        "lander" | "landercontinuous" => *min_height = min_height.min(obs[1]),
+        "mountaincar" => *peak_position = peak_position.max(obs[0]),
+        "lander" => *min_height = min_height.min(obs[1]),
         "reacher" => {
             let distance = (obs[6] - obs[12]).hypot(obs[7] - obs[13]);
             reacher_start_distance
@@ -503,17 +453,12 @@ fn assert_task_outcome(env: &str, metrics: &Value) {
             .unwrap_or_else(|| panic!("rollout metric {key:?} should be numeric")) as f32
     };
     match env {
-        "cliffwalking" => assert!(
-            number("minimum_reward") > -100.0,
-            "default CliffWalking route stepped into the cliff: {}",
-            number("minimum_reward")
-        ),
         "taxi" => assert!(
             number("peak_reward") >= 20.0,
             "Taxi heuristic did not complete a legal delivery: peak reward {}",
             number("peak_reward")
         ),
-        "mountaincarcontinuous" => assert!(
+        "mountaincar" => assert!(
             number("peak_position") > number("initial_position") + 0.1,
             "continuous MountainCar made no uphill progress: {} -> {}",
             number("initial_position"),

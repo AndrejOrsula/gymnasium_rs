@@ -235,8 +235,8 @@ fn run_terminal_app<A: gymnasium_tui::runner::TerminalApp>(
 )]
 struct ViewRequest<'request> {
     env_id: &'request str,
-    /// Construction-time parameter overrides applied to every rendered tile.
-    params: &'request [params::ParamAssignment],
+    /// Construction-time parameter overrides and row options applied to every rendered tile.
+    params: &'request ParamArgs,
     /// Whether to view the device-resident twin instead of the host environment.
     resident: bool,
     interactive: bool,
@@ -276,9 +276,13 @@ fn run(args: Args) -> CliResult<()> {
             env_id,
             seed,
             strict,
-            param: ParamArgs { param },
+            param,
         } => check_env(&env_id, seed, strict, &param),
-        Command::Params { env_id, all } => print_params(&env_id, all),
+        Command::Params {
+            env_id,
+            all,
+            option,
+        } => print_params(&env_id, all, &option),
         Command::Rollout {
             env_id,
             steps,
@@ -289,7 +293,7 @@ fn run(args: Args) -> CliResult<()> {
             chunk_episodes,
             max_active_episode_transitions,
             max_active_episode_bytes,
-            param: ParamArgs { param },
+            param,
         } => {
             let recording_requested = record.is_some() || arrow.is_some();
             let recording_option_given = chunk_episodes.is_some()
@@ -333,7 +337,7 @@ fn run(args: Args) -> CliResult<()> {
             chunk_episodes,
             max_active_episode_transitions,
             max_active_episode_bytes,
-            param: ParamArgs { param },
+            param,
         } => recording::record_rollout(recording::RecordRolloutRequest {
             env_id: &env_id,
             steps,
@@ -377,7 +381,7 @@ fn run(args: Args) -> CliResult<()> {
             render,
             picture: PictureArgs { pixels, color },
             runtime,
-            param: ParamArgs { param },
+            param,
             resident,
         } => view(ViewRequest {
             env_id: &env_id,
@@ -399,31 +403,30 @@ fn run(args: Args) -> CliResult<()> {
     }
 }
 
-fn check_env(
-    env_id: &str,
-    seed: u64,
-    strict: bool,
-    overrides: &[params::ParamAssignment],
-) -> CliResult<()> {
+fn check_env(env_id: &str, seed: u64, strict: bool, args: &ParamArgs) -> CliResult<()> {
     if routes_to_native(env_id)? {
-        return check_native_env(env_id, seed, strict, overrides);
+        return check_native_env(env_id, seed, strict, args);
     }
 
-    reject_python_params(env_id, overrides)?;
+    reject_python_params(env_id, args)?;
     check_python_env(env_id, seed, strict)
 }
 
-/// Refuse `--param` for a Python-hosted environment.
+/// Refuse `--param` and `--option` for a Python-hosted environment.
 ///
-/// The parameter contract is the native schema's; a Python environment has no
-/// published schema here, so silently ignoring the flag would be the worst
-/// outcome: the run would look configured and would not be.
-fn reject_python_params(env_id: &str, overrides: &[params::ParamAssignment]) -> CliResult<()> {
-    if overrides.is_empty() {
+/// The parameter and option contracts are the native catalog's; a Python
+/// environment publishes neither here, so silently ignoring a flag would be the
+/// worst outcome: the run would look configured and would not be.
+fn reject_python_params(env_id: &str, args: &ParamArgs) -> CliResult<()> {
+    let flag = if !args.param.is_empty() {
+        "--param"
+    } else if !args.option.option.is_empty() {
+        "--option"
+    } else {
         return Ok(());
-    }
+    };
     Err(CliError::unsupported(format!(
-        "--param is only supported for Rust-native environments; '{env_id}' is Python-hosted"
+        "{flag} is only supported for Rust-native environments; '{env_id}' is Python-hosted"
     )))
 }
 
@@ -432,13 +435,13 @@ fn rollout(
     steps: u64,
     seed: u64,
     render_mode: RenderMode,
-    overrides: &[params::ParamAssignment],
+    args: &ParamArgs,
 ) -> CliResult<()> {
     if routes_to_native(env_id)? {
-        return rollout_native(env_id, steps, seed, render_mode, overrides);
+        return rollout_native(env_id, steps, seed, render_mode, args);
     }
 
-    reject_python_params(env_id, overrides)?;
+    reject_python_params(env_id, args)?;
     rollout_python(env_id, steps, seed, render_mode)
 }
 

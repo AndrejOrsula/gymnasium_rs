@@ -121,7 +121,13 @@ _REGISTRY_MISSING = object()
 
 
 class RustEnv(gym.Env):
-    """Thin Gymnasium Env wrapper around a Rust-native environment."""
+    """Thin Gymnasium Env wrapper around a Rust-native environment.
+
+    A keyword argument named by one of the row's declared options (``action``,
+    ``task``, ``map``) selects that option's value; every other keyword
+    argument is a parameter. ``env_id`` of the result names the resolved
+    implementation.
+    """
 
     def __init__(
         self,
@@ -134,12 +140,14 @@ class RustEnv(gym.Env):
         **param_kwargs,
     ) -> None:
         _require_envs()
+        options, param_kwargs = _split_options(env_id, param_kwargs)
         params = _merge_params(params, param_kwargs)
         self._inner = NativeEnv(
             env_id,
             seed=seed,
             render_mode=render_mode,
             params=params,
+            options=options,
             time_limit=_time_limit,
         )
         self.metadata = self._inner.metadata
@@ -205,7 +213,11 @@ class RustEnv(gym.Env):
 
 
 class RustVectorEnv(gym.vector.VectorEnv):
-    """Thin Gymnasium VectorEnv wrapper around Rust-native vector environments."""
+    """Thin Gymnasium VectorEnv wrapper around Rust-native vector environments.
+
+    Row options are keyword arguments, as for :class:`RustEnv`; every lane
+    runs the selected combination.
+    """
 
     def __init__(
         self,
@@ -222,6 +234,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
         **param_kwargs,
     ) -> None:
         _require_envs()
+        options, param_kwargs = _split_options(env_id, param_kwargs)
         params = _merge_params(params, param_kwargs)
         super().__init__()
         self._inner = NativeVectorEnv(
@@ -231,6 +244,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
             render_mode=render_mode,
             auto_reset_mode=_auto_reset_mode_to_rust(auto_reset_mode),
             params=params,
+            options=options,
             vectorization_mode=_vectorization_mode_to_rust(vectorization_mode),
         )
         self.num_envs = self._inner.num_envs
@@ -329,6 +343,31 @@ class RustVectorEnv(gym.vector.VectorEnv):
 
     def __repr__(self) -> str:
         return f"RustVectorEnv(id={self._inner.env_id!r}, num_envs={self.num_envs})"
+
+
+def _split_options(env_id: str, kwargs: dict) -> tuple[dict | None, dict]:
+    """Separate the row's declared option keyword arguments from parameter ones.
+
+    Option names (``action``, ``task``, ``map``) are disjoint from every
+    parameter name, so a keyword argument is an option exactly when the row
+    declares an option of that name. The catalog validates the values and the
+    combination at construction.
+    """
+
+    if not kwargs:
+        return None, kwargs
+    names = _sys._option_names(env_id)
+    if not names:
+        return None, kwargs
+    options = {}
+    remaining = {}
+    for key, value in dict.items(kwargs):
+        # Exact ``str`` only: a subclass's ``__eq__``/``__hash__`` never runs here.
+        if type(key) is str and key in names:
+            options[key] = value
+        else:
+            remaining[key] = value
+    return (options or None), remaining
 
 
 def _merge_params(params: dict | None, param_kwargs: dict) -> dict:
@@ -437,6 +476,9 @@ def make(
     The direct-construction defaults preserve the unwrapped ``RustEnv``. Set
     ``order_enforce=True`` to reject stepping or rendering before reset, and
     ``disable_env_checker=False`` to check the first reset, step and render.
+    Keyword arguments named by the row's options select a combination, e.g.
+    ``make("rs/classic_control/cart_pole", action="discrete")``; the rest are
+    parameters.
     """
     env = RustEnv(
         env_id,
@@ -522,10 +564,42 @@ def _entry_point_for(native_id: str):
     # The registered spec carries the native limit, so ``gym.make`` applies the
     # only ``TimeLimit`` and its ``max_episode_steps`` override (including -1)
     # behaves as it does for Gymnasium's own environments.
+    #
+    # The registration is the row's default combination. ``gym.make`` applies
+    # that spec's limit and threshold whatever options it forwards, so a
+    # combination whose own limit or threshold differs is refused here rather
+    # than silently run under the default's; ``gymnasium_rs.make`` builds it
+    # with its own.
     def _entry_point(**kwargs):
+        options, _ = _split_options(native_id, kwargs)
+        if options is not None:
+            _refuse_unregistered_limits(native_id, options)
         return RustEnv(native_id, _time_limit=False, **kwargs)
 
     return _entry_point
+
+
+def _refuse_unregistered_limits(native_id: str, options: dict) -> None:
+    selected = (
+        _sys._max_episode_steps(native_id, options),
+        _sys._reward_threshold(native_id, options),
+    )
+    registered = (
+        _sys._max_episode_steps(native_id),
+        _sys._reward_threshold(native_id),
+    )
+    if selected != registered:
+        chosen = ", ".join(
+            f"{name}={value!r}" for name, value in sorted(options.items())
+        )
+        raise ValueError(
+            f"options {chosen} of {native_id!r} select a combination with "
+            f"max_episode_steps={selected[0]!r} and reward_threshold={selected[1]!r}, "
+            f"but the Gymnasium registration {_native_id_to_public_id(native_id)!r} "
+            f"applies the default combination's max_episode_steps={registered[0]!r} "
+            f"and reward_threshold={registered[1]!r}; use "
+            f"gymnasium_rs.make({native_id!r}, {chosen}) instead"
+        )
 
 
 def _registered_max_episode_steps(native_id: str) -> int | None:

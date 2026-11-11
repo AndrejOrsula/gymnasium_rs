@@ -34,6 +34,8 @@ pub(super) struct Resident {
     /// next step and ignore their action there.
     pub(super) ended: Vec<bool>,
     pub(super) render_fps: Option<u32>,
+    /// The implementation's descriptor ID, which keys its scene.
+    pub(super) scene_id: String,
 }
 
 enum ResidentBatchState {
@@ -185,9 +187,11 @@ impl Swarm {
             stale: false,
             ended: vec![false; lanes],
             render_fps: descriptor.capabilities().render_fps(),
+            scene_id: descriptor.id().to_owned(),
         };
         let swarm = Self::assemble(
             short_name,
+            id,
             &descriptor,
             Simulator::Resident(Box::new(resident)),
             lanes,
@@ -236,7 +240,7 @@ impl Swarm {
     /// as the host batch clips it.
     fn resident_actions(&mut self, policy: &Policy) -> GymnasiumResult<()> {
         if let Policy::Manual(action) = policy {
-            self.domain.check_manual(&self.env_id, action)?;
+            self.domain.check_manual(self.env_id, action)?;
         }
         self.check_pretrained(policy)?;
         self.fill_actions(policy)?;

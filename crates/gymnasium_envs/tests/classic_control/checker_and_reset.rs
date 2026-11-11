@@ -177,7 +177,11 @@ fn erased_discrete_reset_with_matches_concrete_variants() {
         };
 
         let mut erased = catalog
-            .make_discrete(NativeEnvConfig::new(env_id).with_seed(7))
+            .make_discrete(
+                NativeEnvConfig::new(env_id)
+                    .with_option("action", "discrete")
+                    .with_seed(7),
+            )
             .unwrap();
         support::assert_reset_info_rejected(erased.reset_with(support::reset_info_options()));
         let actual = erased.reset_with(options.clone()).unwrap().observation;

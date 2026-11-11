@@ -22,18 +22,19 @@ fn catalog() -> NativeEnvCatalog {
 #[test]
 fn every_catalog_id_publishes_a_well_formed_schema_through_its_erased_handle() {
     let catalog = catalog();
-    for descriptor in catalog
-        .host_descriptors()
-        .expect("every host id resolves to a descriptor")
-    {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let id = descriptor.id();
         let schema = match descriptor.action_kind() {
             NativeActionKind::Discrete => catalog
-                .make_discrete(NativeEnvConfig::new(id))
+                .make_discrete(NativeEnvConfig::new(id).with_options(variant.options().clone()))
                 .expect("discrete environment")
                 .params_schema(),
             NativeActionKind::Continuous => catalog
-                .make_continuous(NativeEnvConfig::new(id))
+                .make_continuous(NativeEnvConfig::new(id).with_options(variant.options().clone()))
                 .expect("continuous environment")
                 .params_schema(),
             other => panic!("{id} reports an action family this test does not know: {other:?}"),
@@ -54,7 +55,11 @@ fn an_erased_write_is_visible_through_the_erased_read() {
     let catalog = catalog();
 
     let mut discrete = catalog
-        .make_discrete(NativeEnvConfig::new("rs/classic_control/cartpole").with_seed(3))
+        .make_discrete(
+            NativeEnvConfig::new("rs/classic_control/cartpole")
+                .with_option("action", "discrete")
+                .with_seed(3),
+        )
         .expect("CartPole");
     assert_eq!(
         discrete.params_map().get("gravity"),
@@ -148,7 +153,11 @@ fn the_erased_door_keeps_every_refusal_the_typed_door_makes() {
 fn an_erased_per_lane_write_changes_only_that_lane() {
     let catalog = catalog();
     let mut env = catalog
-        .make_vector(NativeVectorEnvConfig::new("rs/classic_control/cartpole", 3).with_seed(7))
+        .make_vector(
+            NativeVectorEnvConfig::new("rs/classic_control/cartpole", 3)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )
         .expect("CartPole vector");
 
     env.set_worker_params_map(
@@ -250,6 +259,7 @@ fn a_construction_override_writes_a_static_field_that_no_later_door_accepts() {
     let mut env = catalog
         .make_discrete(
             NativeEnvConfig::new("rs/classic_control/cartpole")
+                .with_option("action", "discrete")
                 .with_seed(7)
                 .with_param("theta_threshold_radians", 0.3_f64),
         )
@@ -277,6 +287,7 @@ fn a_construction_override_applies_to_every_vector_lane() {
     let env = catalog
         .make_discrete_vector(
             NativeVectorEnvConfig::new("rs/classic_control/cartpole", 3)
+                .with_option("action", "discrete")
                 .with_seed(11)
                 .with_param("gravity", 3.5_f64),
         )
@@ -296,9 +307,11 @@ fn a_construction_override_applies_to_every_vector_lane() {
 #[test]
 fn a_rejected_construction_override_constructs_nothing() {
     let catalog = catalog();
-    let Err(unknown) = catalog
-        .make_discrete(NativeEnvConfig::new("rs/classic_control/cartpole").with_param("nope", 1.0))
-    else {
+    let Err(unknown) = catalog.make_discrete(
+        NativeEnvConfig::new("rs/classic_control/cartpole")
+            .with_option("action", "discrete")
+            .with_param("nope", 1.0),
+    ) else {
         panic!("an unknown name is rejected");
     };
     assert!(
@@ -338,7 +351,8 @@ fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
     // doors: the two boundaries are named, not merged. The refusal names the row this door
     // builds, because the door chooses the parameter type and a different row would have its
     // override map resolved against the wrong schema.
-    let host = NativeResidentEnvConfig::new("rs/classic_control/cart_pole", 2, 5);
+    let host = NativeResidentEnvConfig::new("rs/classic_control/cart_pole", 2, 5)
+        .with_option("action", "discrete");
     let Err(error) = catalog.make_resident_flappy(&host, WgpuDevice::default()) else {
         panic!("a host row is not the resident Flappy row");
     };
@@ -398,7 +412,11 @@ fn disposition_of(error: &GymnasiumError) -> MutationDisposition {
 fn an_erased_handle_reports_its_lifecycle_before_refusing_a_request() {
     let catalog = catalog();
     let mut discrete = catalog
-        .make_discrete(NativeEnvConfig::new("rs/classic_control/cartpole").with_seed(3))
+        .make_discrete(
+            NativeEnvConfig::new("rs/classic_control/cartpole")
+                .with_option("action", "discrete")
+                .with_seed(3),
+        )
         .expect("CartPole");
     discrete.reset().expect("reset");
     let refused = discrete
@@ -461,7 +479,11 @@ fn a_poisoned_erased_handle_reports_its_state_before_refusing_an_action() {
 
     let catalog = catalog();
     let mut discrete = catalog
-        .make_discrete(NativeEnvConfig::new("rs/classic_control/cartpole").with_seed(3))
+        .make_discrete(
+            NativeEnvConfig::new("rs/classic_control/cartpole")
+                .with_option("action", "discrete")
+                .with_seed(3),
+        )
         .expect("CartPole");
     // The largest f32-representable pole velocity overflows the next state, a provider failure.
     discrete

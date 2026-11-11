@@ -109,6 +109,27 @@ _DECISION_INFO_KEYS = {
 }
 
 
+# Every non-default combination of an option row; each listed row's default is its plain ID.
+_NON_DEFAULT_COMBINATIONS = [
+    ("rs/classic_control/cart_pole", {"task": "swingup"}),
+    ("rs/classic_control/cart_pole", {"action": "discrete"}),
+    ("rs/classic_control/acrobot", {"action": "discrete"}),
+    ("rs/classic_control/mountain_car", {"action": "discrete"}),
+    ("rs/physics/lander", {"action": "discrete"}),
+    ("rs/maze/maze", {"task": "keys"}),
+    ("rs/maze/maze", {"task": "recall"}),
+    ("rs/toy_text/grid_world", {"map": "frozen_lake"}),
+    ("rs/toy_text/grid_world", {"map": "cliff_walking"}),
+]
+
+
+def _catalog_combinations() -> list[tuple[str, dict]]:
+    available = gymnasium_rs.available_env_ids()
+    return [(row_id, {}) for row_id in available] + [
+        case for case in _NON_DEFAULT_COMBINATIONS if case[0] in available
+    ]
+
+
 def _assert_decision_info(env_id: str, keys: set, *, step: bool) -> None:
     required, optional = _DECISION_INFO_KEYS[env_id]
     assert required <= keys <= (required | optional if step else required), (
@@ -227,7 +248,9 @@ def test_rust_cart_pole_env_matches_gymnasium_scalar_contract():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=7, render_mode="ansi")
+    env = gymnasium_rs.make(
+        "rs/classic_control/cart_pole", seed=7, render_mode="ansi", action="discrete"
+    )
     assert isinstance(env, gym.Env)
     assert env.render_mode == "ansi"
     assert "ansi" in env.metadata["render_modes"]
@@ -258,7 +281,9 @@ def test_rust_scene_render_mode_uses_typed_python_schema():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=7, render_mode="scene")
+    env = gymnasium_rs.make(
+        "rs/classic_control/cart_pole", seed=7, render_mode="scene", action="discrete"
+    )
     try:
         assert env.render_mode == "scene"
         assert "scene" in env.metadata["render_modes"]
@@ -280,6 +305,7 @@ def test_rust_scene_render_mode_uses_typed_python_schema():
         num_envs=2,
         seed=7,
         render_mode="scene",
+        action="discrete",
     )
     try:
         envs.reset()
@@ -296,7 +322,10 @@ def test_rust_rgb_render_mode_returns_uint8_image():
         pytest.skip("envs feature is not enabled")
 
     env = gymnasium_rs.make(
-        "rs/classic_control/cart_pole", seed=7, render_mode="rgb_array"
+        "rs/classic_control/cart_pole",
+        seed=7,
+        render_mode="rgb_array",
+        action="discrete",
     )
     try:
         assert env.render_mode == "rgb_array"
@@ -467,9 +496,11 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
     }
     pusher_id = "rs/physics/pusher"
 
-    for env_id in gymnasium_rs.available_env_ids():
+    # Info expectations are keyed by the implementation each combination resolves to.
+    for row_id, options in _catalog_combinations():
+        env = gymnasium_rs.make(row_id, seed=101, **options)
+        env_id = env.unwrapped._inner.env_id
         is_lander = env_id in lander_ids
-        env = gymnasium_rs.make(env_id, seed=101)
         try:
             assert isinstance(env.action_space, (gym.spaces.Box, gym.spaces.Discrete))
             assert isinstance(env.observation_space, gym.spaces.Box)
@@ -543,8 +574,9 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
         finally:
             env.close()
 
-        envs = gymnasium_rs.make_vec(env_id, num_envs=2, seed=[107, 109])
+        envs = gymnasium_rs.make_vec(row_id, num_envs=2, seed=[107, 109], **options)
         try:
+            assert envs._inner.env_id == env_id
             assert isinstance(
                 envs.single_action_space, (gym.spaces.Box, gym.spaces.Discrete)
             )
@@ -696,7 +728,7 @@ def test_gym_make_constructs_a_registered_native_env_and_round_trips_a_step():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    public_id = "rs/ClassicControlCartPole-v0"
+    public_id = "rs/ToyTextTaxi-v0"
     spec = gym.spec(public_id)
     assert spec.order_enforce is True
     assert spec.disable_env_checker is False
@@ -717,7 +749,7 @@ def test_gym_make_constructs_a_registered_native_env_and_round_trips_a_step():
         ):
             env.step(0)
 
-        assert env.action_space.n == 2
+        assert env.action_space.n == 6
         assert env.observation_space.shape == (4,)
 
         observation, info = env.reset(seed=11)
@@ -829,6 +861,7 @@ def test_make_opt_in_wrappers_run_cleanly_around_a_native_env():
         seed=7,
         order_enforce=True,
         disable_env_checker=False,
+        action="discrete",
     )
     try:
         assert isinstance(env, gym.wrappers.OrderEnforcing)
@@ -916,6 +949,7 @@ def test_rust_cart_pole_vector_env_matches_gymnasium_vector_contract():
         num_envs=3,
         seed=7,
         render_mode="ansi",
+        action="discrete",
     )
     assert isinstance(envs, gym.vector.VectorEnv)
     assert envs.num_envs == 3
@@ -960,8 +994,9 @@ def test_rust_continuous_vector_env_exposes_batched_box_contract():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
+    # The `mountain_car` row's default combination is the continuous one.
     envs = gymnasium_rs.make_vec(
-        "rs/classic_control/mountain_car_continuous",
+        "rs/classic_control/mountain_car",
         num_envs=2,
         seed=7,
     )
@@ -997,11 +1032,14 @@ def test_vector_partial_reset_forwards_per_worker_seeds_without_reconstruction()
         "rs/classic_control/cart_pole",
         num_envs=2,
         seed=[3, 5],
+        action="discrete",
     )
     envs.reset()
     before = envs.step(np.array([0, 1], dtype=np.int64))[0]
 
-    reference = gymnasium_rs.make("rs/classic_control/cart_pole", seed=101)
+    reference = gymnasium_rs.make(
+        "rs/classic_control/cart_pole", seed=101, action="discrete"
+    )
     expected, _ = reference.reset(seed=101)
     try:
         observations, infos = envs.reset(
@@ -1038,9 +1076,11 @@ def test_reset_option_maps_are_bounded_before_copy_or_native_reset(monkeypatch):
         pytest.skip("envs feature is not enabled")
 
     envs = gymnasium_rs.make_vec(
-        "rs/classic_control/cart_pole", num_envs=2, seed=[3, 5]
+        "rs/classic_control/cart_pole", num_envs=2, seed=[3, 5], action="discrete"
     )
-    scalar = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3)
+    scalar = gymnasium_rs.make(
+        "rs/classic_control/cart_pole", seed=3, action="discrete"
+    )
     envs.reset()
     scalar.reset()
     element_limit = gymnasium_rs.PYTHON_CONVERSION_MAX_ELEMENTS
@@ -1113,6 +1153,7 @@ def test_rust_vector_next_step_terminal_info_matches_latest_gymnasium_contract()
         num_envs=2,
         seed=11,
         auto_reset_mode=gym.vector.AutoresetMode.NEXT_STEP,
+        action="discrete",
     )
     envs.reset()
 
@@ -1149,6 +1190,7 @@ def test_rust_vector_same_step_terminal_info_matches_latest_gymnasium_contract()
         num_envs=2,
         seed=11,
         auto_reset_mode=gym.vector.AutoresetMode.SAME_STEP,
+        action="discrete",
     )
     envs.reset()
 
@@ -1192,12 +1234,14 @@ def test_same_step_simultaneous_terminal_observations_keep_worker_shape(num_envs
         num_envs=num_envs,
         seed=[11] * num_envs,
         auto_reset_mode=gym.vector.AutoresetMode.SAME_STEP,
+        action="discrete",
     )
     reference = gymnasium_rs.make_vec(
         "rs/classic_control/cart_pole",
         num_envs=num_envs,
         seed=[11] * num_envs,
         auto_reset_mode=gym.vector.AutoresetMode.DISABLED,
+        action="discrete",
     )
     try:
         envs.reset()
@@ -1237,7 +1281,9 @@ def test_vector_invalid_action_shape_becomes_python_value_error():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    envs = gymnasium_rs.make_vec("rs/classic_control/cart_pole", num_envs=2, seed=3)
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole", num_envs=2, seed=3, action="discrete"
+    )
     envs.reset()
     with pytest.raises(ValueError, match="exactly 2"):
         envs.step(np.array([0, 1, 0], dtype=np.int64))
@@ -1248,7 +1294,7 @@ def test_invalid_action_becomes_python_value_error():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3)
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3, action="discrete")
     env.reset()
     with pytest.raises(ValueError, match="action rejected"):
         env.step(99)
@@ -1259,7 +1305,7 @@ def test_rejected_actions_leave_the_episode_usable():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3)
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3, action="discrete")
     env.reset(seed=3)
     with pytest.raises(ValueError, match="unchanged"):
         env.step(2)
@@ -1283,7 +1329,7 @@ def test_seeded_reset_seeds_the_python_np_random():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gymnasium_rs.make("rs/classic_control/cart_pole")
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", action="discrete")
     env.reset(seed=3)
     assert env.np_random_seed == 3
     first = env.np_random.integers(1 << 30)
@@ -1296,7 +1342,7 @@ def test_recursive_action_cycle_is_rejected_without_process_failure():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3)
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3, action="discrete")
     try:
         env.reset()
         action = []
@@ -1327,11 +1373,16 @@ def test_human_rendering_follows_the_gymnasium_checker_contract(capsys):
             env.close()
     messages = [str(warning.message) for warning in caught]
     assert not [m for m in messages if "render" in m.lower()], messages
-    assert env.unwrapped.metadata["render_fps"] == 50
-    assert "CartPole" in capsys.readouterr().out
+    # The registration is the row's default combination, the Control Suite balance task.
+    assert env.unwrapped.metadata["render_fps"] == 100
+    assert "CartpoleBalance" in capsys.readouterr().out
 
     envs = gymnasium_rs.make_vec(
-        "rs/classic_control/cart_pole", num_envs=2, seed=7, render_mode="human"
+        "rs/classic_control/cart_pole",
+        num_envs=2,
+        seed=7,
+        render_mode="human",
+        action="discrete",
     )
     try:
         envs.reset()
@@ -1348,12 +1399,19 @@ def test_registered_specs_carry_gymnasium_reward_thresholds():
 
     # Gymnasium registers these thresholds for the same tasks; environments
     # without one (Pendulum, PointMass, Flappy) keep ``None`` like Pendulum-v1.
+    # A registration is its row's default combination (continuous Mountain Car);
+    # the Gymnasium discrete forms are `action="discrete"` combinations.
     expected = {
-        "rs/ClassicControlCartPole-v0": 475.0,
-        "rs/ClassicControlMountainCar-v0": -110.0,
-        "rs/ClassicControlMountainCarContinuous-v0": 90.0,
-        "rs/ClassicControlAcrobot-v0": -100.0,
+        "rs/ClassicControlMountainCar-v0": 90.0,
         "rs/ClassicControlPendulum-v0": None,
     }
     for public_id, threshold in expected.items():
         assert gym.spec(public_id).reward_threshold == threshold, public_id
+    discrete = {"action": "discrete"}
+    expected_combinations = {
+        "rs/classic_control/cart_pole": 475.0,
+        "rs/classic_control/mountain_car": -110.0,
+        "rs/classic_control/acrobot": -100.0,
+    }
+    for row_id, threshold in expected_combinations.items():
+        assert gymnasium_rs._sys._reward_threshold(row_id, discrete) == threshold

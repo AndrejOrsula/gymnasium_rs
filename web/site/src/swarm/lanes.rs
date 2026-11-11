@@ -14,7 +14,9 @@ use crate::rng::SplitMix64;
 pub const MAX_LANES: usize = 16_384;
 const RAPIER_MAX_LANES: usize = 1_024;
 
-/// Short catalog names the page uses, with their canonical IDs.
+/// Short catalog names the page uses, with their public catalog row IDs. Each row runs its
+/// default option combination: the continuous form of `cartpole` (balance), `acrobot` (the
+/// Control Suite swing-up), `mountaincar` and `lander`, and the default `gridworld` map.
 pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("cartpole", "rs/classic_control/cart_pole"),
     ("mountaincar", "rs/classic_control/mountain_car"),
@@ -22,22 +24,12 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("pendulum", "rs/classic_control/pendulum"),
     ("flappy", "rs/classic_control/flappy"),
     ("pointmass", "rs/classic_control/point_mass"),
-    (
-        "mountaincarcontinuous",
-        "rs/classic_control/mountain_car_continuous",
-    ),
-    ("frozenlake", "rs/toy_text/frozen_lake"),
-    ("cliffwalking", "rs/toy_text/cliff_walking"),
     ("taxi", "rs/toy_text/taxi"),
     ("blackjack", "rs/toy_text/blackjack"),
     ("gridworld", "rs/toy_text/grid_world"),
     ("lander", "rs/physics/lander"),
-    ("landercontinuous", "rs/physics/lander_continuous"),
     ("reacher", "rs/physics/reacher"),
     ("pusher", "rs/physics/pusher"),
-    ("cartpolebalance", "rs/control_suite/cartpole_balance"),
-    ("suiteswingup", "rs/control_suite/cartpole_swingup"),
-    ("acrobotswingup", "rs/control_suite/acrobot_swingup"),
 ];
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -322,11 +314,10 @@ pub fn max_lanes(env: &str) -> GymnasiumResult<usize> {
 pub(super) fn uses_scalar_vector(id: &str) -> bool {
     matches!(
         id,
-        "rs/physics/lander"
-            | "rs/physics/lander_continuous"
+        "rs/classic_control/acrobot"
+            | "rs/physics/lander"
             | "rs/physics/reacher"
             | "rs/physics/pusher"
-            | "rs/control_suite/acrobot_swingup"
     )
 }
 
@@ -374,34 +365,29 @@ mod tests {
     use crate::Policy;
 
     #[test]
-    fn control_suite_cartpoles_construct_host_swarms() {
-        for (short, id) in [
-            ("cartpolebalance", "rs/control_suite/cartpole_balance"),
-            ("suiteswingup", "rs/control_suite/cartpole_swingup"),
-        ] {
-            for name in [short, id] {
-                let mut swarm = Swarm::new(name, 2, 7).unwrap();
-                assert_eq!(swarm.env_id(), id);
-                assert!(matches!(swarm.sim, Simulator::Host(_)));
-                assert_eq!(max_lanes(name).unwrap(), MAX_LANES);
-                assert_eq!(swarm.action_bounds(), vec![-1.0, 1.0]);
-                for policy in [Policy::Controller, Policy::Random] {
-                    swarm.step(&policy).unwrap();
-                    for lane in 0..2 {
-                        let obs = swarm.observation(lane).unwrap();
-                        assert_eq!(obs.len(), 5);
-                        assert!(obs.iter().all(|v| v.is_finite()));
-                        assert!(!swarm.scene(lane).unwrap().primitives.is_empty());
-                    }
+    fn continuous_cartpole_constructs_a_host_swarm() {
+        let (short, id) = ("cartpole", "rs/classic_control/cart_pole");
+        for name in [short, id] {
+            let mut swarm = Swarm::new(name, 2, 7).unwrap();
+            assert_eq!(swarm.env_id(), id);
+            assert!(matches!(swarm.sim, Simulator::Host(_)));
+            assert_eq!(max_lanes(name).unwrap(), MAX_LANES);
+            assert_eq!(swarm.action_bounds(), vec![-1.0, 1.0]);
+            for policy in [Policy::Controller, Policy::Random] {
+                swarm.step(&policy).unwrap();
+                for lane in 0..2 {
+                    let obs = swarm.observation(lane).unwrap();
+                    assert_eq!(obs.len(), 5);
+                    assert!(obs.iter().all(|v| v.is_finite()));
+                    assert!(!swarm.scene(lane).unwrap().primitives.is_empty());
                 }
             }
         }
     }
 
     #[test]
-    fn expansion_rapier_rows_construct_scalar_swarms() {
-        let (short, id, width, bound) =
-            ("acrobotswingup", "rs/control_suite/acrobot_swingup", 6, 1.0);
+    fn continuous_acrobot_constructs_a_scalar_swarm() {
+        let (short, id, width, bound) = ("acrobot", "rs/classic_control/acrobot", 6, 1.0);
         for name in [short, id] {
             let mut swarm = Swarm::new(name, 2, 7).unwrap();
             assert_eq!(swarm.env_id(), id);
@@ -430,7 +416,7 @@ mod tests {
     fn lane_counts_outside_the_budget_are_refused() {
         assert!(Swarm::new("cartpole", 0, 0).is_err());
         assert!(Swarm::new("cartpole", MAX_LANES + 1, 0).is_err());
-        for env in ["lander", "landercontinuous", "reacher", "pusher"] {
+        for env in ["lander", "acrobot", "reacher", "pusher"] {
             assert!(Swarm::new(env, RAPIER_MAX_LANES + 1, 0).is_err(), "{env}");
             assert_eq!(max_lanes(env).unwrap(), RAPIER_MAX_LANES, "{env}");
         }
@@ -465,7 +451,7 @@ mod tests {
 
     #[test]
     fn rapier_fallback_reseeds_after_parameter_writes_and_refused_writes_are_atomic() {
-        for short in ["lander", "landercontinuous", "reacher", "pusher"] {
+        for short in ["lander", "acrobot", "reacher", "pusher"] {
             let mut swarm = Swarm::new(short, 2, 19).unwrap();
             let field = swarm.schema().searchable_fields().next().unwrap();
             let value = f64::midpoint(field.default_range.0, field.default_range.1);
@@ -507,7 +493,7 @@ mod tests {
 
     #[test]
     fn rapier_fresh_rebuild_preserves_sequential_and_randomized_parameters() {
-        for short in ["lander", "landercontinuous", "reacher", "pusher"] {
+        for short in ["lander", "reacher", "pusher"] {
             let mut swarm = Swarm::new(short, 3, 53).unwrap();
             let fields: Vec<_> = swarm.schema().searchable_fields().collect();
             assert!(fields.len() >= 2, "{short}");
@@ -566,23 +552,23 @@ mod tests {
     #[test]
     fn parameter_writes_reach_every_lane_and_randomize_stays_in_range() {
         let mut swarm = Swarm::new("cartpole", 4, 3).unwrap();
-        swarm.set_param("length", 0.9).unwrap();
+        swarm.set_param("pole_length", 0.9).unwrap();
         for lane in 0..4 {
-            assert_eq!(swarm.param(lane, "length"), Some(0.9));
+            assert_eq!(swarm.param(lane, "pole_length"), Some(0.9));
         }
         swarm.randomize(1.0, 0).unwrap();
         let field = swarm
             .schema()
             .fields()
             .iter()
-            .find(|field| field.name == "length")
+            .find(|field| field.name == "pole_length")
             .unwrap();
         for lane in 0..4 {
-            let value = swarm.param(lane, "length").unwrap();
+            let value = swarm.param(lane, "pole_length").unwrap();
             assert!((field.default_range.0..=field.default_range.1).contains(&value));
         }
         swarm.randomize(0.0, 5).unwrap();
-        assert_eq!(swarm.param(0, "length"), Some(field.default));
+        assert_eq!(swarm.param(0, "pole_length"), Some(field.default));
         assert!(swarm.set_param("no_such_param", 1.0).is_err());
     }
 
@@ -590,7 +576,7 @@ mod tests {
     fn randomize_rolls_are_reproducible_and_distinct() {
         let lengths = |swarm: &Swarm| -> Vec<f64> {
             (0..4)
-                .map(|lane| swarm.param(lane, "length").unwrap())
+                .map(|lane| swarm.param(lane, "pole_length").unwrap())
                 .collect()
         };
         let mut a = Swarm::new("cartpole", 4, 11).unwrap();
@@ -614,7 +600,7 @@ mod tests {
         let mut swarm = Swarm::new("mountaincar", 16, 5).unwrap();
         swarm.randomize(1.0, 2).unwrap();
         let x = SweepAxis {
-            name: "force",
+            name: "power",
             low: 0.0005,
             high: 0.005,
         };
@@ -624,8 +610,8 @@ mod tests {
             high: 0.005,
         };
         assert_eq!(swarm.sweep(&x, &y, 4).unwrap(), 4);
-        // `force` is log-scale: cell centres are geometric; `gravity` is linear.
-        let force = |lane| swarm.param(lane, "force").unwrap();
+        // `power` is log-scale: cell centres are geometric; `gravity` is linear.
+        let force = |lane| swarm.param(lane, "power").unwrap();
         let gravity = |lane| swarm.param(lane, "gravity").unwrap();
         let ratio = (0.005_f64 / 0.0005).powf(1.0 / 4.0);
         assert!((force(0) - 0.0005 * ratio.sqrt()).abs() < 1e-12);
@@ -651,7 +637,8 @@ mod tests {
         }
         assert!(swarm.lane_episodes().all(|episodes| episodes >= 1));
         let means: Vec<f32> = swarm.lane_mean_returns().map(Option::unwrap).collect();
-        assert!(means.iter().all(|mean| (-200.0..0.0).contains(mean)));
+        // A lane that never escapes pays only its action cost; an escape adds 100.
+        assert!(means.iter().all(|mean| (-100.0..100.0).contains(mean)));
         // Strong engine, weak gravity escapes faster than weak engine, strong gravity.
         assert!(means[3] > means[12], "{means:?}");
         swarm.reset().unwrap();
@@ -684,11 +671,10 @@ mod tests {
         );
         assert!(oblong.sweep(&mass, &gravity, 0).is_err(), "no columns");
         assert_eq!(oblong.sweep(&mass, &gravity, 3).unwrap(), 2);
-        let mut cartpole = Swarm::new("cartpole", 4, 0).unwrap();
-        let length = axis("length", 0.25, 1.0);
+        let mut blackjack = Swarm::new("blackjack", 4, 0).unwrap();
         assert!(
-            cartpole
-                .sweep(&length, &axis("sutton_barto_reward", 0.0, 1.0), 2)
+            blackjack
+                .sweep(&axis("natural", 0.0, 1.0), &axis("sab", 0.0, 1.0), 2)
                 .is_err(),
             "bool fields are not sweepable"
         );
@@ -800,16 +786,14 @@ mod tests {
 
     #[test]
     fn parameter_values_are_refused_rather_than_converted() {
-        let mut swarm = Swarm::new("cartpole", 2, 0).unwrap();
+        let mut swarm = Swarm::new("blackjack", 2, 0).unwrap();
         for bad in [f64::NAN, 0.5, 2.0, f64::INFINITY] {
-            assert!(
-                swarm.set_param("sutton_barto_reward", bad).is_err(),
-                "{bad}"
-            );
+            assert!(swarm.set_param("natural", bad).is_err(), "{bad}");
         }
-        assert!(swarm.set_param("length", f64::NAN).is_err());
-        swarm.set_param("sutton_barto_reward", 1.0).unwrap();
-        assert_eq!(swarm.param(1, "sutton_barto_reward"), Some(1.0));
+        swarm.set_param("natural", 1.0).unwrap();
+        assert_eq!(swarm.param(1, "natural"), Some(1.0));
+        let mut cartpole = Swarm::new("cartpole", 2, 0).unwrap();
+        assert!(cartpole.set_param("pole_length", f64::NAN).is_err());
     }
 
     #[test]

@@ -41,7 +41,7 @@ impl LiveViewApp {
         if vector {
             VectorLiveApp::new_with_presentation(
                 catalog,
-                state.env_id.clone(),
+                support::ViewEnv::new(state.env_id.clone(), state.options.clone()),
                 state.count,
                 state.seed,
                 state.params.clone(),
@@ -53,7 +53,7 @@ impl LiveViewApp {
         } else {
             ScalarLiveApp::new_with_presentation(
                 catalog.clone(),
-                state.env_id.clone(),
+                support::ViewEnv::new(state.env_id.clone(), state.options.clone()),
                 state.count,
                 state.seed,
                 state.params.clone(),
@@ -187,6 +187,7 @@ fn render_configured_headless_view(
         let seed = support::tile_seed(state.seed, index)?;
         let env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(&state.env_id)
+                .with_options(state.options.clone())
                 .with_seed(seed)
                 .with_render_mode(presentation.render.clone())
                 .with_params_map(state.params.clone()),

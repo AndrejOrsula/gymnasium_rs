@@ -45,73 +45,14 @@ pub fn covers(env: &str) -> bool {
 /// Ordered heuristic settings for an environment.
 pub fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
-        "cartpole" => Some(CARTPOLE),
-        "mountaincar" => Some(MOUNTAIN_CAR),
-        "acrobot" => Some(ACROBOT),
+        "mountaincar" => Some(MOUNTAIN_CAR_CONTINUOUS),
         "pendulum" => Some(PENDULUM),
         "pointmass" => Some(POINT_MASS),
         "flappy" => Some(FLAPPY),
-        "mountaincarcontinuous" => Some(MOUNTAIN_CAR_CONTINUOUS),
         _ => toy::schema(env).or_else(|| physics::schema(env)),
     }
 }
 
-const CARTPOLE: &[Parameter] = &[
-    Parameter {
-        name: "position_gain",
-        label: "Position gain",
-        description: "Cart centering strength.",
-        default: 0.05,
-        min: 0.0,
-        max: 0.5,
-        step: 0.01,
-    },
-    Parameter {
-        name: "velocity_gain",
-        label: "Velocity gain",
-        description: "Cart braking strength.",
-        default: 0.3,
-        min: 0.0,
-        max: 2.0,
-        step: 0.05,
-    },
-    Parameter {
-        name: "angle_gain",
-        label: "Angle gain",
-        description: "Pole balance strength.",
-        default: 10.0,
-        min: 1.0,
-        max: 20.0,
-        step: 0.5,
-    },
-    Parameter {
-        name: "angular_velocity_gain",
-        label: "Angular velocity gain",
-        description: "Pole rotation damping.",
-        default: 1.5,
-        min: 0.0,
-        max: 5.0,
-        step: 0.1,
-    },
-];
-const MOUNTAIN_CAR: &[Parameter] = &[Parameter {
-    name: "velocity_threshold",
-    label: "Velocity threshold",
-    description: "Switch drive direction around this velocity.",
-    default: 0.0,
-    min: -0.01,
-    max: 0.01,
-    step: 0.001,
-}];
-const ACROBOT: &[Parameter] = &[Parameter {
-    name: "shoulder_velocity_threshold",
-    label: "Velocity threshold",
-    description: "Switch the elbow pump around this shoulder speed.",
-    default: 0.0,
-    min: -0.2,
-    max: 0.2,
-    step: 0.01,
-}];
 const PENDULUM: &[Parameter] = &[
     Parameter {
         name: "capture_cosine",
@@ -284,20 +225,8 @@ fn act_with_values(
         return false;
     }
     let success = match (env, obs) {
-        ("cartpole", &[x, x_dot, theta, theta_dot]) => {
-            action.push(cart_pole(x, x_dot, theta, theta_dot, values));
-            true
-        }
-        ("mountaincar", &[_, velocity]) => {
-            action.push(if velocity >= values[0] { 2.0 } else { 0.0 });
-            true
-        }
-        ("mountaincarcontinuous", &[position, velocity]) => {
+        ("mountaincar", &[position, velocity]) => {
             action.push(mountain_car_continuous(position, velocity, values));
-            true
-        }
-        ("acrobot", &[_, _, _, _, dtheta1, _]) => {
-            action.push(acrobot(dtheta1, values));
             true
         }
         ("pendulum", &[cos, sin, theta_dot]) => {
@@ -322,18 +251,16 @@ fn act_with_values(
             ));
             true
         }
-        ("frozenlake" | "cliffwalking" | "taxi" | "blackjack" | "gridworld", _) => {
+        ("taxi" | "blackjack" | "gridworld", _) => {
             if let Some(plan) = toy_plan {
                 toy::act_prepared(env, obs, plan, action)
             } else {
                 toy::act(env, obs, values, action)
             }
         }
-        (
-            "cartpolebalance" | "suiteswingup" | "acrobotswingup" | "lander" | "landercontinuous"
-            | "reacher" | "pusher",
-            _,
-        ) => physics::act(env, obs, values, action),
+        ("cartpole" | "acrobot" | "lander" | "reacher" | "pusher", _) => {
+            physics::act(env, obs, values, action)
+        }
         _ => false,
     };
     if success && action.iter().all(|value| value.is_finite()) {
@@ -356,17 +283,6 @@ pub fn follow(env: &str, obs: &[f32], action: &[f32], memory: &mut Memory) {
             &[FLAPPY_MARGIN, FLAPPY_SEARCH_BUDGET as f32],
         );
     }
-}
-
-/// Push towards the side the pole is falling, with weak cart-centering terms.
-fn cart_pole(x: f32, x_dot: f32, theta: f32, theta_dot: f32, values: &[f32]) -> f32 {
-    let drive = values[0] * x + values[1] * x_dot + values[2] * theta + values[3] * theta_dot;
-    if drive > 0.0 { 1.0 } else { 0.0 }
-}
-
-/// Pump energy by torquing the elbow against the shoulder's swing (action 0 is -1, 2 is +1).
-fn acrobot(dtheta1: f32, values: &[f32]) -> f32 {
-    if dtheta1 > values[0] { 0.0 } else { 2.0 }
 }
 
 /// Energy-shaping swing-up, then a PD hold near the top (theta = 0 is upright). With the default

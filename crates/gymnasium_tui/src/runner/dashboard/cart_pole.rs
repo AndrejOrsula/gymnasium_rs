@@ -22,7 +22,10 @@ impl CartPoleProducerEnvironment {
         NativeEnvCatalog::new()
             .and_then(|catalog| {
                 catalog.make(
+                    // The dashboard steps Gymnasium's discrete CartPole; the
+                    // row's default is the continuous Control Suite form.
                     NativeEnvConfig::new(CART_POLE_ID)
+                        .with_option("action", "discrete")
                         .with_seed(ENV_SEED)
                         .with_render_mode(RenderMode::Scene),
                 )

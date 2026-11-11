@@ -22,6 +22,26 @@ use crate::{CliError, CliResult, cleanup};
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 =
     NonZeroU32::new(20).expect("fallback FPS must be nonzero");
 
+/// The environment a live view builds: an implementation ID and the full row options that select
+/// it at every construction door.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ViewEnv {
+    pub(super) id: String,
+    pub(super) options: std::collections::BTreeMap<String, String>,
+}
+
+impl ViewEnv {
+    pub(super) fn new(
+        id: impl Into<String>,
+        options: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            options,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Presentation {
     pub(super) render: gymnasium::RenderMode,
@@ -193,23 +213,28 @@ mod tests {
             ("rs/classic_control/acrobot", Duration::from_millis(200)),
         ];
 
+        // The Gymnasium forms these rates belong to are each row's action=discrete combination.
+        let discrete =
+            std::collections::BTreeMap::from([("action".to_owned(), "discrete".to_owned())]);
         for (env_id, expected) in cases {
-            let mut scalar = ScalarLiveApp::new(
+            let mut scalar = ScalarLiveApp::new_with_presentation(
                 catalog.clone(),
-                env_id,
+                ViewEnv::new(env_id, discrete.clone()),
                 1,
                 13,
                 std::collections::BTreeMap::new(),
                 fallback,
+                Presentation::default(),
             )
             .unwrap();
-            let mut vector = VectorLiveApp::new(
+            let mut vector = VectorLiveApp::new_with_presentation(
                 &catalog,
-                env_id,
+                ViewEnv::new(env_id, discrete.clone()),
                 2,
                 13,
                 std::collections::BTreeMap::new(),
                 fallback,
+                Presentation::default(),
             )
             .unwrap();
             assert_eq!(scalar.step_interval(), expected, "scalar {env_id}");

@@ -8,72 +8,66 @@ import pytest
 
 import gymnasium_rs
 
-# (native ID, observation shape, action kind, action shape/count, episode horizon)
+# (row ID, row options, observation shape, action kind, action shape/count, episode horizon)
 _NATIVE_CASES = [
-    ("rs/toy_text/frozen_lake", (16,), "discrete", 4, 100),
-    ("rs/toy_text/cliff_walking", (1,), "discrete", 4, 200),
-    ("rs/toy_text/taxi", (4,), "discrete", 6, 200),
-    ("rs/toy_text/blackjack", (3,), "discrete", 2, 100),
-    ("rs/toy_text/grid_world", (5, 5, 5), "discrete", 4, 100),
-    ("rs/classic_control/ball_beam", (5,), "box", (1,), 500),
-    ("rs/classic_control/furuta_pendulum", (6,), "box", (1,), 500),
-    ("rs/classic_control/quadrotor_2d", (9,), "box", (2,), 500),
-    ("rs/control_suite/cartpole_swingup", (5,), "box", (1,), 1000),
-    ("rs/control_suite/cartpole_balance", (5,), "box", (1,), 1000),
-    ("rs/board_games/four_in_a_row", (91,), "discrete", 7, 50),
-    ("rs/board_games/reversi", (193,), "discrete", 65, 100),
-    ("rs/combinatorial/tsp", (100,), "discrete", 20, 20),
-    ("rs/combinatorial/knapsack", (122,), "discrete", 30, 30),
-    ("rs/board_games/block_tower", (505,), "discrete", 108, 54),
-    ("rs/swarm/flocking", (64, 34), "box", (64, 2), 500),
-    ("rs/swarm/target_tracking", (16, 36), "box", (16, 2), 500),
-    ("rs/arcade/volleyball", (12,), "discrete", 6, 3000),
-    ("rs/arcade/air_hockey", (15,), "box", (2,), 3600),
-    ("rs/arcade/paddle_ball", (11,), "discrete", 3, 10000),
-    ("rs/maze/beacon", (3, 32, 32), "discrete", 3, 500),
-    ("rs/maze/keys", (3, 32, 32), "discrete", 3, 500),
-    ("rs/maze/recall", (3, 32, 32), "discrete", 3, 500),
-    ("rs/fields/fluid_herding", (3, 32, 32), "box", (4,), 300),
-    ("rs/fields/wildfire", (3, 32, 32), "discrete", 5, 400),
-    ("rs/fields/pattern_sculpting", (3, 32, 32), "box", (3,), 400),
-    ("rs/fields/cell_garden", (3, 32, 32), "discrete", 6, 600),
-    ("rs/fields/echo_locate", (35,), "box", (3,), 400),
-    ("rs/swarm/shepherd", (103,), "box", (2,), 600),
-    ("rs/meta/hidden_lander", (7,), "box", (2,), 500),
-    ("rs/physics/lander", (9,), "discrete", 4, 600),
-    ("rs/physics/lander_continuous", (9,), "box", (2,), 600),
-    ("rs/physics/reacher", (14,), "box", (2,), 200),
-    ("rs/physics/pusher", (10,), "box", (2,), 300),
-    ("rs/physics/half_cheetah", (17,), "box", (6,), 1000),
-    ("rs/physics/hopper", (11,), "box", (3,), 1000),
-    ("rs/physics/walker2d", (17,), "box", (6,), 1000),
-    ("rs/control_suite/finger_spin", (9,), "box", (2,), 1000),
-    ("rs/physics/swimmer", (8,), "box", (2,), 1000),
-    ("rs/control_suite/acrobot_swingup", (6,), "box", (1,), 1000),
-    ("rs/physics/ant", (27,), "box", (8,), 1000),
-    ("rs/physics/humanoid", (45,), "box", (17,), 1000),
+    ("rs/toy_text/grid_world", {"map": "frozen_lake"}, (16,), "discrete", 4, 100),
+    ("rs/toy_text/grid_world", {"map": "cliff_walking"}, (1,), "discrete", 4, 200),
+    ("rs/toy_text/taxi", {}, (4,), "discrete", 6, 200),
+    ("rs/toy_text/blackjack", {}, (3,), "discrete", 2, 100),
+    ("rs/toy_text/grid_world", {}, (5, 5, 5), "discrete", 4, 100),
+    ("rs/classic_control/ball_beam", {}, (5,), "box", (1,), 500),
+    ("rs/classic_control/furuta_pendulum", {}, (6,), "box", (1,), 500),
+    ("rs/classic_control/quadrotor_2d", {}, (9,), "box", (2,), 500),
+    ("rs/classic_control/cart_pole", {"task": "swingup"}, (5,), "box", (1,), 1000),
+    ("rs/classic_control/cart_pole", {}, (5,), "box", (1,), 1000),
+    ("rs/board_games/four_in_a_row", {}, (91,), "discrete", 7, 50),
+    ("rs/board_games/reversi", {}, (193,), "discrete", 65, 100),
+    ("rs/combinatorial/tsp", {}, (100,), "discrete", 20, 20),
+    ("rs/combinatorial/knapsack", {}, (122,), "discrete", 30, 30),
+    ("rs/board_games/block_tower", {}, (505,), "discrete", 108, 54),
+    ("rs/swarm/flocking", {}, (64, 34), "box", (64, 2), 500),
+    ("rs/swarm/target_tracking", {}, (16, 36), "box", (16, 2), 500),
+    ("rs/arcade/volleyball", {}, (12,), "discrete", 6, 3000),
+    ("rs/arcade/air_hockey", {}, (15,), "box", (2,), 3600),
+    ("rs/arcade/paddle_ball", {}, (11,), "discrete", 3, 10000),
+    ("rs/maze/maze", {}, (3, 32, 32), "discrete", 3, 500),
+    ("rs/maze/maze", {"task": "keys"}, (3, 32, 32), "discrete", 3, 500),
+    ("rs/maze/maze", {"task": "recall"}, (3, 32, 32), "discrete", 3, 500),
+    ("rs/fields/fluid_herding", {}, (3, 32, 32), "box", (4,), 300),
+    ("rs/fields/wildfire", {}, (3, 32, 32), "discrete", 5, 400),
+    ("rs/fields/pattern_sculpting", {}, (3, 32, 32), "box", (3,), 400),
+    ("rs/fields/cell_garden", {}, (3, 32, 32), "discrete", 6, 600),
+    ("rs/fields/echo_locate", {}, (35,), "box", (3,), 400),
+    ("rs/swarm/shepherd", {}, (103,), "box", (2,), 600),
+    ("rs/meta/hidden_lander", {}, (7,), "box", (2,), 500),
+    ("rs/physics/lander", {"action": "discrete"}, (9,), "discrete", 4, 600),
+    ("rs/physics/lander", {}, (9,), "box", (2,), 600),
+    ("rs/physics/reacher", {}, (14,), "box", (2,), 200),
+    ("rs/physics/pusher", {}, (10,), "box", (2,), 300),
+    ("rs/physics/half_cheetah", {}, (17,), "box", (6,), 1000),
+    ("rs/physics/hopper", {}, (11,), "box", (3,), 1000),
+    ("rs/physics/walker2d", {}, (17,), "box", (6,), 1000),
+    ("rs/control_suite/finger_spin", {}, (9,), "box", (2,), 1000),
+    ("rs/physics/swimmer", {}, (8,), "box", (2,), 1000),
+    ("rs/classic_control/acrobot", {}, (6,), "box", (1,), 1000),
+    ("rs/physics/ant", {}, (27,), "box", (8,), 1000),
+    ("rs/physics/humanoid", {}, (45,), "box", (17,), 1000),
 ]
 _OPTIONAL_RAPIER3D_IDS = {
     "rs/physics/ant",
     "rs/physics/humanoid",
 }
-# The analytic single-pole cartpoles build without Rapier; every other Control Suite row needs it.
-_DEFAULT_CONTROL_SUITE_IDS = {
-    "rs/control_suite/cartpole_swingup",
-    "rs/control_suite/cartpole_balance",
-}
+# Every physics and Control Suite row needs Rapier, as does the `acrobot` row, whose default
+# combination is the Rapier swing-up.
 _OPTIONAL_RAPIER_IDS = {
     case[0]
     for case in _NATIVE_CASES
-    if case[0].startswith("rs/physics/")
-    or (
-        case[0].startswith("rs/control_suite/")
-        and case[0] not in _DEFAULT_CONTROL_SUITE_IDS
-    )
+    if case[0].startswith(("rs/physics/", "rs/control_suite/"))
+    or case[0] == "rs/classic_control/acrobot"
 } - _OPTIONAL_RAPIER3D_IDS
 
 
-# Rows whose reset and step info is not empty: the masked rows publish their action mask, the
+# Implementations whose reset and step info is not empty: the masked rows publish their action mask, the
 # swarm rows their per-agent rewards, both their task metrics, the arcade rows their score, and
 # the device-task rows their episode key and task metrics.
 _RESET_INFO_KEYS = {
@@ -116,15 +110,17 @@ _RESET_INFO_KEYS = {
 }
 
 
-def _assert_reset_info(native_id: str, info: dict, control: dict) -> None:
-    expected = _RESET_INFO_KEYS.get(native_id, set())
+def _assert_reset_info(implementation_id: str, info: dict, control: dict) -> None:
+    expected = _RESET_INFO_KEYS.get(implementation_id, set())
     assert set(info) == set(control) == expected
     for key in expected:
         np.testing.assert_array_equal(np.asarray(info[key]), np.asarray(control[key]))
 
 
-def _assert_vector_reset_info(native_id: str, info: dict, control: dict) -> None:
-    expected = _RESET_INFO_KEYS.get(native_id, set())
+def _assert_vector_reset_info(
+    implementation_id: str, info: dict, control: dict
+) -> None:
+    expected = _RESET_INFO_KEYS.get(implementation_id, set())
     assert set(info) == set(control) == expected | {f"_{key}" for key in expected}
     for key in expected:
         assert info[f"_{key}"].all()
@@ -154,10 +150,13 @@ def _assert_step_matches(first: tuple, second: tuple) -> None:
     assert first[1:4] == second[1:4]
 
 
+def _case_id(native_id: str, options: dict) -> str:
+    chosen = ",".join(f"{name}={value}" for name, value in sorted(options.items()))
+    return native_id.removeprefix("rs/") + (f"[{chosen}]" if chosen else "")
+
+
 def _cases_with_ids():
-    return [
-        pytest.param(*case, id=case[0].removeprefix("rs/")) for case in _NATIVE_CASES
-    ]
+    return [pytest.param(*case, id=_case_id(*case[:2])) for case in _NATIVE_CASES]
 
 
 def test_optional_rapier_catalog_is_all_or_none() -> None:
@@ -173,11 +172,12 @@ def test_optional_rapier_catalog_is_all_or_none() -> None:
 
 
 @pytest.mark.parametrize(
-    "native_id, observation_shape, action_kind, action_spec, horizon",
+    "native_id, options, observation_shape, action_kind, action_spec, horizon",
     _cases_with_ids(),
 )
 def test_expanded_native_scalar_and_vector_adapters(
     native_id: str,
+    options: dict,
     observation_shape: tuple[int, ...],
     action_kind: str,
     action_spec: int | tuple[int, ...],
@@ -186,14 +186,21 @@ def test_expanded_native_scalar_and_vector_adapters(
     _require_case_available(native_id)
     public_id = gymnasium_rs._native_id_to_public_id(native_id)
 
-    scalar = gymnasium_rs.make(native_id, seed=731)
-    scalar_control = gymnasium_rs.make(native_id, seed=731)
-    vector = gymnasium_rs.make_vec(native_id, num_envs=2, seed=[731, 947])
-    vector_control = gymnasium_rs.make_vec(native_id, num_envs=2, seed=[731, 947])
+    scalar = gymnasium_rs.make(native_id, seed=731, **options)
+    scalar_control = gymnasium_rs.make(native_id, seed=731, **options)
+    vector = gymnasium_rs.make_vec(native_id, num_envs=2, seed=[731, 947], **options)
+    vector_control = gymnasium_rs.make_vec(
+        native_id, num_envs=2, seed=[731, 947], **options
+    )
+    implementation_id = scalar.unwrapped._inner.env_id
     try:
+        assert vector._inner.env_id == implementation_id
         assert scalar.observation_space.shape == observation_shape
         assert scalar.observation_space.dtype == np.float32
-        assert gym.spec(public_id).max_episode_steps == horizon
+        assert gymnasium_rs._sys._max_episode_steps(native_id, options) == horizon
+        if not options:
+            # The Gymnasium registration is the row's default combination.
+            assert gym.spec(public_id).max_episode_steps == horizon
 
         if action_kind == "discrete":
             assert isinstance(scalar.action_space, gym.spaces.Discrete)
@@ -207,7 +214,7 @@ def test_expanded_native_scalar_and_vector_adapters(
         control_observation, control_info = scalar_control.reset(seed=183)
         _assert_observation(observation, observation_shape)
         np.testing.assert_array_equal(observation, control_observation)
-        _assert_reset_info(native_id, info, control_info)
+        _assert_reset_info(implementation_id, info, control_info)
 
         action = scalar.action_space.sample()
         assert scalar.action_space.contains(action)
@@ -227,7 +234,7 @@ def test_expanded_native_scalar_and_vector_adapters(
         assert vector.observation_space.dtype == np.float32
         _assert_observation(vector_observation, (2, *observation_shape))
         np.testing.assert_array_equal(vector_observation, vector_control_observation)
-        _assert_vector_reset_info(native_id, vector_info, vector_control_info)
+        _assert_vector_reset_info(implementation_id, vector_info, vector_control_info)
 
         vector_action = vector.action_space.sample()
         assert vector.action_space.contains(vector_action)
@@ -246,18 +253,19 @@ def test_expanded_native_scalar_and_vector_adapters(
 
 
 @pytest.mark.parametrize(
-    "native_id, _observation_shape, action_kind, action_spec, _horizon",
+    "native_id, options, _observation_shape, action_kind, action_spec, _horizon",
     _cases_with_ids(),
 )
 def test_expanded_native_adapters_reject_invalid_actions(
     native_id: str,
+    options: dict,
     _observation_shape: tuple[int, ...],
     action_kind: str,
     action_spec: int | tuple[int, ...],
     _horizon: int,
 ) -> None:
     _require_case_available(native_id)
-    env = gymnasium_rs.make(native_id, seed=59)
+    env = gymnasium_rs.make(native_id, seed=59, **options)
     try:
         env.reset(seed=59)
         if action_kind == "discrete":

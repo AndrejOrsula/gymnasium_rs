@@ -1,0 +1,12 @@
+$ gymnasium params rs/maze/maze
+# option task=beacon|keys|recall default=beacon
+# variant task=beacon -> rs/maze/beacon
+step_cost=uniform(0.005, 0.02)
+forward_speed=uniform(0.25, 0.35)
+turn_angle=uniform(0.2, 0.35)
+$ gymnasium params rs/maze/maze --all
+# option task=beacon|keys|recall default=beacon
+# variant task=beacon -> rs/maze/beacon
+step_cost=uniform(0.005, 0.02)
+forward_speed=uniform(0.25, 0.35)
+turn_angle=uniform(0.2, 0.35)

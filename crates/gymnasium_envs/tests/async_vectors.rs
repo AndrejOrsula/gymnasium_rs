@@ -33,11 +33,21 @@ fn snapshot<V: VectorEnv<BatchedTensorLike = ArrayD<f32>, RewardType = f32>>(
         )
     )
 }
-fn compare(id: &str, lanes: usize, mode: VectorAutoResetMode) {
+/// Row options selecting one combination; empty for a row's default.
+type Options = &'static [(&'static str, &'static str)];
+const DISCRETE: Options = &[("action", "discrete")];
+
+fn compare(id: &str, options: Options, lanes: usize, mode: VectorAutoResetMode) {
     use rand::SeedableRng;
 
     let catalog = NativeEnvCatalog::new().expect("construct native env catalog");
     let cfg = NativeVectorEnvConfig::new(id, lanes)
+        .with_options(
+            options
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        )
         .with_seed(21)
         .with_auto_reset_mode(mode);
     let mut sync = catalog
@@ -107,52 +117,53 @@ fn compare(id: &str, lanes: usize, mode: VectorAutoResetMode) {
 }
 #[test]
 fn host_rows_match_at_1_8_64_lanes() {
-    for id in [
-        "rs/classic_control/cart_pole",
-        "rs/classic_control/mountain_car",
-        "rs/classic_control/acrobot",
-        "rs/classic_control/flappy",
-        "rs/classic_control/pendulum",
-        "rs/classic_control/mountain_car_continuous",
-        "rs/classic_control/point_mass",
-        "rs/classic_control/ball_beam",
-        "rs/classic_control/furuta_pendulum",
-        "rs/classic_control/quadrotor_2d",
-        "rs/control_suite/cartpole_swingup",
-        "rs/control_suite/cartpole_balance",
-        "rs/toy_text/frozen_lake",
-        "rs/toy_text/cliff_walking",
-        "rs/toy_text/taxi",
-        "rs/toy_text/blackjack",
-        "rs/toy_text/grid_world",
-        "rs/board_games/four_in_a_row",
-        "rs/board_games/reversi",
-        "rs/combinatorial/tsp",
-        "rs/combinatorial/knapsack",
-        "rs/board_games/block_tower",
-        "rs/arcade/volleyball",
-        "rs/arcade/air_hockey",
-        "rs/arcade/paddle_ball",
-        "rs/maze/beacon",
-        "rs/maze/keys",
-        "rs/maze/recall",
-        "rs/fields/fluid_herding",
-        "rs/fields/wildfire",
-        "rs/fields/pattern_sculpting",
-        "rs/fields/cell_garden",
-        "rs/fields/echo_locate",
-        "rs/swarm/shepherd",
-        "rs/meta/hidden_lander",
-        "rs/swarm/flocking",
-        "rs/swarm/target_tracking",
-    ] {
+    let rows: &[(&str, Options)] = &[
+        ("rs/classic_control/cart_pole", DISCRETE),
+        ("rs/classic_control/cart_pole", &[]),
+        ("rs/classic_control/cart_pole", &[("task", "swingup")]),
+        ("rs/classic_control/mountain_car", DISCRETE),
+        ("rs/classic_control/mountain_car", &[]),
+        ("rs/classic_control/acrobot", DISCRETE),
+        ("rs/classic_control/flappy", &[]),
+        ("rs/classic_control/pendulum", &[]),
+        ("rs/classic_control/point_mass", &[]),
+        ("rs/classic_control/ball_beam", &[]),
+        ("rs/classic_control/furuta_pendulum", &[]),
+        ("rs/classic_control/quadrotor_2d", &[]),
+        ("rs/toy_text/grid_world", &[]),
+        ("rs/toy_text/grid_world", &[("map", "frozen_lake")]),
+        ("rs/toy_text/grid_world", &[("map", "cliff_walking")]),
+        ("rs/toy_text/taxi", &[]),
+        ("rs/toy_text/blackjack", &[]),
+        ("rs/board_games/four_in_a_row", &[]),
+        ("rs/board_games/reversi", &[]),
+        ("rs/combinatorial/tsp", &[]),
+        ("rs/combinatorial/knapsack", &[]),
+        ("rs/board_games/block_tower", &[]),
+        ("rs/arcade/volleyball", &[]),
+        ("rs/arcade/air_hockey", &[]),
+        ("rs/arcade/paddle_ball", &[]),
+        ("rs/maze/maze", &[]),
+        ("rs/maze/maze", &[("task", "keys")]),
+        ("rs/maze/maze", &[("task", "recall")]),
+        ("rs/fields/fluid_herding", &[]),
+        ("rs/fields/wildfire", &[]),
+        ("rs/fields/pattern_sculpting", &[]),
+        ("rs/fields/cell_garden", &[]),
+        ("rs/fields/echo_locate", &[]),
+        ("rs/swarm/shepherd", &[]),
+        ("rs/meta/hidden_lander", &[]),
+        ("rs/swarm/flocking", &[]),
+        ("rs/swarm/target_tracking", &[]),
+    ];
+    for &(id, options) in rows {
         for mode in [
             VectorAutoResetMode::NextStep,
             VectorAutoResetMode::SameStep,
             VectorAutoResetMode::Disabled,
         ] {
             for lanes in [1, 8, 64] {
-                compare(id, lanes, mode);
+                compare(id, options, lanes, mode);
             }
         }
     }
@@ -161,6 +172,7 @@ fn host_rows_match_at_1_8_64_lanes() {
 fn classic_control_matches_at_1024_lanes() {
     compare(
         "rs/classic_control/pendulum",
+        &[],
         1024,
         VectorAutoResetMode::SameStep,
     );
@@ -168,19 +180,20 @@ fn classic_control_matches_at_1024_lanes() {
 #[cfg(feature = "rapier")]
 #[test]
 fn lander_reacher_and_pusher_rows_match_at_1_8_64_lanes() {
-    for id in [
-        "rs/physics/lander",
-        "rs/physics/lander_continuous",
-        "rs/physics/reacher",
-        "rs/physics/pusher",
-    ] {
+    let rows: &[(&str, Options)] = &[
+        ("rs/physics/lander", DISCRETE),
+        ("rs/physics/lander", &[]),
+        ("rs/physics/reacher", &[]),
+        ("rs/physics/pusher", &[]),
+    ];
+    for &(id, options) in rows {
         for mode in [
             VectorAutoResetMode::NextStep,
             VectorAutoResetMode::SameStep,
             VectorAutoResetMode::Disabled,
         ] {
             for lanes in [1, 8, 64] {
-                compare(id, lanes, mode);
+                compare(id, options, lanes, mode);
             }
         }
     }
@@ -194,7 +207,7 @@ fn locomotion_and_control_suite_rows_match_at_1_and_8_lanes() {
         "rs/physics/walker2d",
         "rs/control_suite/finger_spin",
         "rs/physics/swimmer",
-        "rs/control_suite/acrobot_swingup",
+        "rs/classic_control/acrobot",
         #[cfg(feature = "rapier3d")]
         "rs/physics/ant",
         #[cfg(feature = "rapier3d")]
@@ -202,7 +215,7 @@ fn locomotion_and_control_suite_rows_match_at_1_and_8_lanes() {
     ] {
         for mode in [VectorAutoResetMode::NextStep, VectorAutoResetMode::SameStep] {
             for lanes in [1, 8] {
-                compare(id, lanes, mode);
+                compare(id, &[], lanes, mode);
             }
         }
     }
@@ -213,7 +226,8 @@ fn sync_split_phase_refusal_and_async_parameter_updates() {
     use std::collections::BTreeMap;
 
     let catalog = NativeEnvCatalog::new().expect("construct native env catalog");
-    let cfg = NativeVectorEnvConfig::new("rs/classic_control/cart_pole", 2);
+    let cfg = NativeVectorEnvConfig::new("rs/classic_control/cart_pole", 2)
+        .with_option("action", "discrete");
     let AnyNativeFamilyVectorEnv::Discrete(mut sync) = catalog
         .make_family_vector(cfg.clone())
         .expect("construct sync vector env")

@@ -917,7 +917,6 @@ mod tests {
     fn new_task_mean_bar(short_name: &str) -> Option<f64> {
         match short_name {
             "taxi" => Some(0.0),
-            "lander" => Some(90.0),
             "pusher" => Some(-469.3),
             "flappy" => Some(450.0),
             _ => None,
@@ -1034,7 +1033,7 @@ mod tests {
     fn task_completion(short_name: &str, transition: &crate::Transition) -> Option<bool> {
         match short_name {
             "taxi" => Some(transition.terminated),
-            "lander" | "pusher" => Some(transition.success == Some(true)),
+            "pusher" => Some(transition.success == Some(true)),
             "flappy" => Some(transition.truncated && transition.episode_step == 500),
             _ => None,
         }
@@ -1042,7 +1041,7 @@ mod tests {
 
     fn required_completions(short_name: &str, episodes: usize) -> Option<usize> {
         let rate = match short_name {
-            "taxi" | "lander" => 0.95,
+            "taxi" => 0.95,
             "pusher" | "flappy" => 0.90,
             _ => return None,
         };
@@ -1063,11 +1062,6 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            task_completion("lander", &transition(true, false, 55, None)),
-            Some(false),
-            "a crashed Lander has no success info and must fail completion"
-        );
-        assert_eq!(
             task_completion("pusher", &transition(true, false, 22, Some(false))),
             Some(false)
         );
@@ -1080,11 +1074,9 @@ mod tests {
             Some(false)
         );
         assert_eq!(required_completions("taxi", 10), Some(10));
-        assert_eq!(required_completions("lander", 5), Some(5));
         assert_eq!(required_completions("pusher", 10), Some(9));
         assert_eq!(required_completions("flappy", 5), Some(5));
         assert_eq!(new_task_mean_bar("taxi"), Some(0.0));
-        assert_eq!(new_task_mean_bar("lander"), Some(90.0));
         assert_eq!(new_task_mean_bar("pusher"), Some(-469.3));
         assert_eq!(new_task_mean_bar("flappy"), Some(450.0));
         assert_eq!(
@@ -1094,7 +1086,7 @@ mod tests {
     }
 
     /// The selection rule for pretrained policies, replayed with one greedy episode per seed
-    /// for legacy actors, and set means plus completion rates for the four new tasks.
+    /// for legacy actors, and set means plus completion rates for the newer tasks.
     #[test]
     fn shipped_policies_fit_budgets_and_solve_their_held_out_seeds() {
         let mut total_bytes = 0_usize;

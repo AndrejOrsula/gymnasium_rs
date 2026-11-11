@@ -64,7 +64,7 @@ impl VectorLiveApp {
     ) -> CliResult<Self> {
         Self::new_with_presentation(
             catalog,
-            env_id,
+            support::ViewEnv::new(env_id, std::collections::BTreeMap::new()),
             count,
             base_seed,
             params,
@@ -75,7 +75,7 @@ impl VectorLiveApp {
 
     pub(super) fn new_with_presentation(
         catalog: &gymnasium::envs::NativeEnvCatalog,
-        env_id: impl Into<String>,
+        env: support::ViewEnv,
         count: usize,
         base_seed: u64,
         params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
@@ -89,12 +89,16 @@ impl VectorLiveApp {
                 "vector live view requires at least one worker",
             ));
         }
-        let env_id = env_id.into();
+        let support::ViewEnv {
+            id: env_id,
+            options,
+        } = env;
         let seeds = (0..count)
             .map(|index| support::tile_seed(base_seed, index))
             .collect::<CliResult<Vec<_>>>()?;
         let mut env = catalog.make_family_vector(
             gymnasium::envs::NativeVectorEnvConfig::new(&env_id, count)
+                .with_options(options)
                 .with_seed(base_seed)
                 .with_render_mode(presentation.render.clone())
                 .with_auto_reset_mode(VectorAutoResetMode::NextStep)

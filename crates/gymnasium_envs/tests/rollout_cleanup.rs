@@ -8,6 +8,7 @@ fn text_preview_closes_each_constructed_environment_on_success() {
     let preview = NativeTextPreview::render(
         &catalog,
         NativeTextPreviewConfig::new(CART_POLE_ID)
+            .with_option("action", "discrete")
             .with_count(2)
             .with_seed(7),
     )
@@ -25,12 +26,20 @@ fn scalar_and_vector_rollouts_complete_through_the_cleanup_owner() {
     let recorder = NativeRolloutRecorder::new(&catalog);
 
     let scalar = recorder
-        .record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 1).with_seed(7))
+        .record_rollout(
+            NativeRolloutConfig::new(CART_POLE_ID, 1)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )
         .expect("scalar rollout should complete");
     assert_eq!(scalar.steps().len(), 1);
 
     let vector = recorder
-        .record_vector_rollout(NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1).with_seed(7))
+        .record_vector_rollout(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )
         .expect("vector rollout should complete");
     assert_eq!(vector.num_envs(), 2);
     assert_eq!(vector.steps().len(), 1);

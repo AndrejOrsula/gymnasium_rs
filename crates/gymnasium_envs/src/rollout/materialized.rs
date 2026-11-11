@@ -158,7 +158,9 @@ impl NativeRolloutRecorder<'_> {
             telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
-        let descriptor = self.catalog.descriptor(cfg.env_id())?;
+        let descriptor = self
+            .catalog
+            .descriptor_with_options(cfg.env_id(), cfg.options())?;
         span.record("environment_id", descriptor.spec().id());
         let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(self.catalog, cfg.env_config())?;
@@ -288,7 +290,9 @@ impl NativeRolloutRecorder<'_> {
         let _entered = span.enter();
         self.catalog
             .validate_host_vector_size(cfg.env_id(), cfg.num_envs())?;
-        let descriptor = self.catalog.descriptor(cfg.env_id())?;
+        let descriptor = self
+            .catalog
+            .descriptor_with_options(cfg.env_id(), cfg.options())?;
         span.record("environment_id", descriptor.spec().id());
         let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(self.catalog, cfg.vector_env_config())?;

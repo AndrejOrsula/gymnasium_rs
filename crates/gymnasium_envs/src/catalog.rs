@@ -24,6 +24,10 @@
 //! - `adapters` — the single `REGISTRATIONS` table: spec registration, action
 //!   family, and the per-environment scalar/vector factories, one private
 //!   `CatalogRow` impl (schemas, capabilities, parameters) per environment.
+//! - `options` — the public rows: each row's closed set of named options, the one resolution
+//!   from a row and its option values to the implementation that builds it
+//!   ([`NativeEnvVariant`]), and the retired IDs kept as deprecated aliases of a combination.
+//!   Every descriptor lookup and construction door resolves through it once.
 //! - `descriptors` — typed discovery over that table ([`NativeActionKind`],
 //!   [`NativeEnvDescriptor`], ID/alias/namespace queries) plus the
 //!   registration-closure rule checked at [`NativeEnvCatalog::new`].
@@ -57,6 +61,7 @@ mod descriptors;
 mod erased;
 mod family;
 mod handle;
+pub(crate) mod options;
 
 pub use adapters::NativeEnvKind;
 pub use construction::{
@@ -74,6 +79,7 @@ pub use family::{
     AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, NativeFamilyAction, NativeFamilyVectorReset,
     NativeFamilyVectorStep,
 };
+pub use options::{NativeEnvOption, NativeEnvVariant};
 
 use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, Registry};
 

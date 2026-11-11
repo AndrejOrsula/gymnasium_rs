@@ -1,6 +1,0 @@
-$ gymnasium params rs/toy_text/cliff_walking
-step_reward=uniform(-10, 0)
-cliff_reward=uniform(-1000, 0)
-$ gymnasium params rs/toy_text/cliff_walking --all
-step_reward=uniform(-10, 0)
-cliff_reward=uniform(-1000, 0)

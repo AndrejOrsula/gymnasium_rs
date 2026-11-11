@@ -207,53 +207,53 @@ mod tests {
     #[test]
     fn last_transition_reports_each_lanes_step_through_its_reset() {
         let mut swarm =
-            Swarm::new("cartpole", 2, 4).expect("CartPole swarm construction should succeed");
+            Swarm::new("flappy", 2, 4).expect("Flappy swarm construction should succeed");
         assert!(swarm.last_transition(0).is_none());
         swarm
             .step(&Policy::Manual(vec![1.0]))
-            .expect("valid CartPole manual step should succeed");
+            .expect("valid Flappy manual step should succeed");
         let first = swarm
             .last_transition(0)
-            .expect("first CartPole step should record a transition")
+            .expect("first Flappy step should record a transition")
             .clone();
         assert_eq!(first.action, vec![1.0]);
         assert_eq!(first.reward.to_bits(), 1.0_f32.to_bits());
         assert_eq!(first.episode_step, 1);
         assert!(!first.terminated && !first.truncated);
-        // Pushing one way until the pole falls ends the episode; the transition still says so
+        // Flapping until the bird hits the ceiling ends the episode; the transition still says so
         // after the lane has reset.
         let mut steps = 1;
         while !swarm
             .last_transition(0)
-            .expect("stepped CartPole lane should have a transition")
+            .expect("stepped Flappy lane should have a transition")
             .terminated
         {
             swarm
                 .step(&Policy::Manual(vec![1.0]))
-                .expect("valid CartPole manual step should succeed");
+                .expect("valid Flappy manual step should succeed");
             steps += 1;
-            assert!(steps < 500, "the pole never fell");
+            assert!(steps < 500, "the bird never crashed");
         }
         let fell = swarm
             .last_transition(0)
-            .expect("terminating CartPole step should record a transition");
+            .expect("terminating Flappy step should record a transition");
         assert_eq!(fell.episode_step, steps);
         assert!(
-            swarm.fresh(0).expect("CartPole lane should exist"),
+            swarm.fresh(0).expect("Flappy lane should exist"),
             "the lane reset after terminating"
         );
         swarm
             .step(&Policy::Manual(vec![0.0]))
-            .expect("valid CartPole manual step after reset should succeed");
+            .expect("valid Flappy manual step after reset should succeed");
         assert_eq!(
             swarm
                 .last_transition(0)
-                .expect("post-reset CartPole step should record a transition")
+                .expect("post-reset Flappy step should record a transition")
                 .episode_step,
             1
         );
         assert!(swarm.last_transition(2).is_none());
-        swarm.reset().expect("CartPole swarm reset should succeed");
+        swarm.reset().expect("Flappy swarm reset should succeed");
         assert!(swarm.last_transition(0).is_none());
     }
 
@@ -365,6 +365,7 @@ mod tests {
                 .expect("MountainCar random step should succeed");
         }
         let lifetime_steps = swarm.total_steps();
+        let limit = swarm.host_batch().max_episode_steps().unwrap();
         swarm
             .clear_policy_returns()
             .expect("policy-return clear should succeed");
@@ -376,11 +377,11 @@ mod tests {
                 .step(&Policy::Random)
                 .expect("MountainCar random step should succeed until completion");
         }
-        assert_eq!(swarm.total_steps(), lifetime_steps + 175);
+        assert_eq!(swarm.total_steps(), lifetime_steps + limit - 25);
         assert_eq!(swarm.recent_returns().len(), 0);
         assert_eq!(swarm.lane_episodes().next(), Some(0));
 
-        for _ in 0..200 {
+        for _ in 0..limit {
             swarm
                 .step(&Policy::Random)
                 .expect("MountainCar random step should succeed");
@@ -398,7 +399,8 @@ mod tests {
             .clear_policy_returns()
             .expect("fresh swarm policy-return clear should succeed");
         assert!((0..2).all(|lane| !fresh.lanes[lane].straddles_write));
-        for _ in 0..200 {
+        let limit = fresh.host_batch().max_episode_steps().unwrap();
+        for _ in 0..limit {
             fresh
                 .step(&Policy::Random)
                 .expect("fresh MountainCar random step should succeed");
@@ -410,7 +412,7 @@ mod tests {
         // A lane that has just ended has already begun a fresh episode for bookkeeping.
         let mut ended = Swarm::new("mountaincar", 1, 43)
             .expect("ended MountainCar swarm construction should succeed");
-        for _ in 0..200 {
+        for _ in 0..limit {
             ended
                 .step(&Policy::Random)
                 .expect("ended MountainCar random step should succeed");
@@ -427,7 +429,7 @@ mod tests {
         assert_eq!(ended.lane_episodes().next(), Some(0));
         assert_eq!(ended.recent_returns().len(), 0);
         assert!(!ended.lanes[0].straddles_write);
-        for _ in 0..200 {
+        for _ in 0..limit {
             ended
                 .step(&Policy::Random)
                 .expect("reset MountainCar random step should succeed");

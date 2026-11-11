@@ -7,7 +7,14 @@ use ::gymnasium::envs::NativeEnvCatalog;
 #[test]
 #[cfg(feature = "envs")]
 fn check_runs_against_native_cart_pole() {
-    let output = gymnasium(&["check", "rs/classic_control/cart_pole", "--seed", "1"]);
+    let output = gymnasium(&[
+        "check",
+        "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
+        "--seed",
+        "1",
+    ]);
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
@@ -18,6 +25,8 @@ fn check_runs_against_native_cart_pole() {
     let strict = gymnasium(&[
         "check",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--seed",
         "1",
         "--strict",
@@ -36,7 +45,7 @@ fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
         "stdout: {listed}"
     );
     assert!(
-        listed.contains("rs/classic_control/mountain_car_continuous"),
+        listed.contains("rs/classic_control/mountain_car"),
         "stdout: {listed}"
     );
     assert!(
@@ -67,7 +76,7 @@ fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
         let rollout = stdout(&rollout);
         let expected_shape = match env_id {
             "rs/classic_control/pendulum" => "[3]".to_owned(),
-            "rs/classic_control/mountain_car_continuous" => "[2]".to_owned(),
+            "rs/classic_control/mountain_car" => "[2]".to_owned(),
             "rs/classic_control/point_mass" => "[4]".to_owned(),
             // Keep the original classic-control contracts above explicit. New
             // continuous catalog rows use their published descriptor shape.

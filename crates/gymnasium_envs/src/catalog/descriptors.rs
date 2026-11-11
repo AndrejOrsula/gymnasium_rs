@@ -5,6 +5,8 @@
 //! one-to-one match. Construction-side policy lives in the sibling
 //! `construction` owner.
 
+use std::collections::BTreeMap;
+
 use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema, Registry, RenderMode};
 
 use super::adapters;
@@ -411,17 +413,6 @@ impl NativeEnvCatalog {
         self.registry.contains(env_id) || env_id.starts_with(Self::ID_NAMESPACE)
     }
 
-    /// Canonical IDs this catalog can construct on the host.
-    ///
-    /// Resident-only rows are excluded on purpose: every existing consumer of this list treats an
-    /// ID as constructible, and quietly widening it would turn a discovery change into a runtime
-    /// failure at each of those call sites. Read [`Self::resident_only_ids`] or
-    /// [`Self::all_ids`] to see them.
-    #[must_use]
-    pub fn ids(&self) -> Vec<&str> {
-        self.registry.ids()
-    }
-
     /// Canonical IDs of rows that ship no host implementation.
     ///
     /// These are discoverable and carry truthful capabilities, but the erased `make_*` doors
@@ -457,32 +448,55 @@ impl NativeEnvCatalog {
         ids
     }
 
+    /// Public rows whose default combination takes discrete actions.
     #[must_use]
     pub fn discrete_ids(&self) -> Vec<&str> {
-        let mut ids = self.ids();
-        ids.retain(|id| adapters::action_kind_for_id(id) == Some(NativeActionKind::Discrete));
-        ids
+        self.ids_of_kind(NativeActionKind::Discrete)
     }
 
+    /// Public rows whose default combination takes continuous actions.
     #[must_use]
     pub fn continuous_ids(&self) -> Vec<&str> {
+        self.ids_of_kind(NativeActionKind::Continuous)
+    }
+
+    fn ids_of_kind(&self, kind: NativeActionKind) -> Vec<&str> {
         let mut ids = self.ids();
-        ids.retain(|id| adapters::action_kind_for_id(id) == Some(NativeActionKind::Continuous));
+        ids.retain(|id| {
+            self.descriptor(id)
+                .is_ok_and(|descriptor| descriptor.action_kind() == kind)
+        });
         ids
     }
 
-    /// Whether this host row has the optimized `LaneDynamics` batch adapter.
+    /// Whether this host row's default combination has the optimized `LaneDynamics` batch
+    /// adapter.
     ///
     /// Scalar and sync-vector construction remain available when this is false.
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
-    /// registered in [`Self::registry`] (resident-only rows are not registered), or
-    /// [`GymnasiumError::RegistrationError`] if the registered row has no catalog adapter, which
-    /// the registration-closure check at [`Self::new`] rules out.
+    /// As [`Self::supports_batch_with_options`] with no options.
     pub fn supports_batch(&self, id_or_alias: &str) -> GymnasiumResult<bool> {
-        let spec = self.spec(id_or_alias)?;
+        self.supports_batch_with_options(id_or_alias, &BTreeMap::new())
+    }
+
+    /// Whether the combination `options` selects has the optimized `LaneDynamics` batch
+    /// adapter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
+    /// registered in [`Self::registry`] (resident-only rows are not registered) or `options`
+    /// names no legal combination, or [`GymnasiumError::RegistrationError`] if the registered
+    /// implementation has no catalog adapter, which the registration-closure check at
+    /// [`Self::new`] rules out.
+    pub fn supports_batch_with_options(
+        &self,
+        id_or_alias: &str,
+        options: &BTreeMap<String, String>,
+    ) -> GymnasiumResult<bool> {
+        let spec = self.spec_with_options(id_or_alias, options)?;
         let registration = adapters::registration_for_id(spec.id()).ok_or_else(|| {
             GymnasiumError::RegistrationError(format!(
                 "Native environment '{}' has no typed catalog adapter",
@@ -497,37 +511,71 @@ impl NativeEnvCatalog {
         self.registry.aliases()
     }
 
-    /// The registered spec of a host row, by canonical ID or alias.
+    /// The registered spec of a host row's default combination, by row ID, alias or retired ID.
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
-    /// registered in [`Self::registry`] (resident-only rows are not registered).
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` does not resolve (see
+    /// [`Self::resolve`]; resident-only rows are not registered).
     pub fn spec(&self, id_or_alias: &str) -> GymnasiumResult<&EnvSpec> {
-        self.registry.spec(id_or_alias)
+        self.spec_with_options(id_or_alias, &BTreeMap::new())
     }
 
-    /// Typed discovery metadata of one row, host or resident-only.
-    ///
-    /// A resident-only row is matched by its canonical ID only; host rows also resolve aliases.
+    /// The registered spec of the implementation a row and its options resolve to.
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a resident-only ID nor
-    /// a registered host ID or alias, or [`GymnasiumError::RegistrationError`] if a registered
-    /// row has no catalog adapter, which the registration-closure check at [`Self::new`] rules
-    /// out.
+    /// Returns the [`Self::resolve`] errors.
+    pub fn spec_with_options(
+        &self,
+        id_or_alias: &str,
+        options: &BTreeMap<String, String>,
+    ) -> GymnasiumResult<&EnvSpec> {
+        let variant = self.resolve(id_or_alias, options)?;
+        self.registry.spec(variant.implementation_id())
+    }
+
+    /// Typed discovery metadata of one row, host or resident-only; for a host row with options,
+    /// its default combination's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::descriptor_with_options`] with no options.
+    pub fn descriptor(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
+        self.descriptor_with_options(id_or_alias, &BTreeMap::new())
+    }
+
+    /// Typed discovery metadata of the implementation a row and its options resolve to.
+    ///
+    /// Each combination publishes its implementation's own fixed descriptor; [`Self::descriptor`]
+    /// is the default combination's. A resident-only row is matched by its canonical ID only and
+    /// declares no options; host rows also resolve aliases and retired IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Self::resolve`] errors (a resident-only row given any option included), or
+    /// [`GymnasiumError::RegistrationError`] if a registered row has no catalog adapter, which
+    /// the registration-closure check at [`Self::new`] rules out.
     ///
     /// # Panics
     ///
     /// Panics if a resident-only spec has no resident registration entry. Both are built from
     /// the same table at [`Self::new`], so this does not happen.
-    pub fn descriptor(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
+    pub fn descriptor_with_options(
+        &self,
+        id_or_alias: &str,
+        options: &BTreeMap<String, String>,
+    ) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
         if let Some(spec) = self
             .resident_specs
             .iter()
             .find(|spec| spec.id() == id_or_alias)
         {
+            if let Some(name) = options.keys().next() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Environment '{id_or_alias}' declares no options; got option '{name}'"
+                )));
+            }
             let registration = adapters::resident_registration_for_id(spec.id())
                 .expect("resident spec ids come from the resident registration table");
             return Ok(NativeEnvDescriptor {
@@ -538,7 +586,7 @@ impl NativeEnvCatalog {
                 params_schema: (registration.params_schema)(),
             });
         }
-        let spec = self.spec(id_or_alias)?;
+        let spec = self.spec_with_options(id_or_alias, options)?;
         let Some(registration) = adapters::registration_for_id(spec.id()) else {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Native environment '{}' is registered but has no typed catalog adapter",
@@ -585,29 +633,36 @@ impl NativeEnvCatalog {
             .collect()
     }
 
-    /// The canonical ID that a host ID or alias resolves to.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
-    /// registered in [`Self::registry`] (resident-only rows are not registered).
-    pub fn canonical_id(&self, id_or_alias: &str) -> GymnasiumResult<String> {
-        Ok(self.spec(id_or_alias)?.id().to_string())
-    }
-
-    /// Return the legacy discrete catalog kind.
+    /// Return the legacy discrete catalog kind of a row's default combination.
     ///
     /// Continuous descriptors intentionally have no `NativeEnvKind`; use
-    /// [`Self::descriptor`] to inspect their action family.
+    /// [`Self::descriptor`] to inspect their action family. A row whose default
+    /// is continuous (for example `rs/classic_control/cart_pole`) has a kind only
+    /// through [`Self::kind_with_options`] with `action=discrete`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::kind_with_options`] with no options.
+    pub fn kind(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvKind> {
+        self.kind_with_options(id_or_alias, &BTreeMap::new())
+    }
+
+    /// Return the legacy discrete catalog kind of the combination `options`
+    /// selects.
     ///
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a host ID nor an alias
-    /// registered in [`Self::registry`] (resident-only rows are not registered), or
-    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the row has no legacy discrete
-    /// kind (every continuous-action row).
-    pub fn kind(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvKind> {
-        let spec = self.spec(id_or_alias)?;
+    /// registered in [`Self::registry`] (resident-only rows are not registered) or `options`
+    /// names no legal combination, or
+    /// [`GymnasiumError::UnsupportedEnvironmentCapability`] if the combination has no legacy
+    /// discrete kind (every continuous-action implementation).
+    pub fn kind_with_options(
+        &self,
+        id_or_alias: &str,
+        options: &BTreeMap<String, String>,
+    ) -> GymnasiumResult<NativeEnvKind> {
+        let spec = self.spec_with_options(id_or_alias, options)?;
         NativeEnvKind::all()
             .find(|kind| kind.id() == spec.id())
             .ok_or_else(|| super::unsupported_capability(spec.id(), "discrete-action catalog kind"))

@@ -6,14 +6,20 @@ use crate::{gymnasium, stderr, stdout};
 #[test]
 #[cfg(feature = "envs")]
 fn toy_text_rows_are_listed_discoverable_and_runnable() {
-    let ids = [
-        "rs/toy_text/frozen_lake",
-        "rs/toy_text/cliff_walking",
-        "rs/toy_text/taxi",
-        "rs/toy_text/blackjack",
-        "rs/toy_text/grid_world",
-    ];
-    smoke_new_envs(&ids);
+    smoke_new_envs(&["rs/toy_text/taxi", "rs/toy_text/blackjack"]);
+    smoke_variants(&[
+        ("rs/toy_text/grid_world", &[], "rs/toy_text/grid_world"),
+        (
+            "rs/toy_text/grid_world",
+            &["map=frozen_lake"],
+            "rs/toy_text/frozen_lake",
+        ),
+        (
+            "rs/toy_text/grid_world",
+            &["map=cliff_walking"],
+            "rs/toy_text/cliff_walking",
+        ),
+    ]);
 }
 
 #[test]
@@ -54,10 +60,12 @@ fn arcade_rows_are_listed_discoverable_and_runnable() {
 #[test]
 #[cfg(feature = "envs")]
 fn device_task_rows_are_listed_discoverable_and_runnable() {
+    smoke_variants(&[
+        ("rs/maze/maze", &[], "rs/maze/beacon"),
+        ("rs/maze/maze", &["task=keys"], "rs/maze/keys"),
+        ("rs/maze/maze", &["task=recall"], "rs/maze/recall"),
+    ]);
     smoke_new_envs(&[
-        "rs/maze/beacon",
-        "rs/maze/keys",
-        "rs/maze/recall",
         "rs/fields/fluid_herding",
         "rs/fields/wildfire",
         "rs/fields/pattern_sculpting",
@@ -71,21 +79,31 @@ fn device_task_rows_are_listed_discoverable_and_runnable() {
 #[test]
 #[cfg(feature = "rapier")]
 fn rapier_envs_are_listed_discoverable_and_runnable() {
-    let ids = [
-        "rs/physics/lander",
-        "rs/physics/lander_continuous",
-        "rs/physics/reacher",
-        "rs/physics/pusher",
-    ];
-    smoke_new_envs(&ids);
+    smoke_variants(&[
+        ("rs/physics/lander", &[], "rs/physics/lander_continuous"),
+        (
+            "rs/physics/lander",
+            &["action=discrete"],
+            "rs/physics/lander",
+        ),
+    ]);
+    smoke_new_envs(&["rs/physics/reacher", "rs/physics/pusher"]);
 }
 
 #[test]
 #[cfg(feature = "envs")]
 fn control_suite_cartpole_is_listed_discoverable_and_runnable() {
-    smoke_new_envs(&[
-        "rs/control_suite/cartpole_swingup",
-        "rs/control_suite/cartpole_balance",
+    smoke_variants(&[
+        (
+            "rs/classic_control/cart_pole",
+            &[],
+            "rs/control_suite/cartpole_balance",
+        ),
+        (
+            "rs/classic_control/cart_pole",
+            &["task=swingup"],
+            "rs/control_suite/cartpole_swingup",
+        ),
     ]);
 }
 
@@ -104,8 +122,12 @@ fn locomotion_and_control_suite_rows_are_listed_discoverable_and_runnable() {
 #[test]
 #[cfg(feature = "rapier")]
 fn analytic_chain_and_more_control_suite_rows_are_listed_discoverable_and_runnable() {
-    let ids = ["rs/physics/swimmer", "rs/control_suite/acrobot_swingup"];
-    smoke_new_envs(&ids);
+    smoke_new_envs(&["rs/physics/swimmer"]);
+    smoke_variants(&[(
+        "rs/classic_control/acrobot",
+        &[],
+        "rs/control_suite/acrobot_swingup",
+    )]);
 }
 
 #[test]
@@ -114,35 +136,52 @@ fn spatial_locomotion_rows_are_listed_discoverable_and_runnable() {
     smoke_new_envs(&["rs/physics/ant", "rs/physics/humanoid"]);
 }
 
-#[cfg(any(feature = "envs", feature = "rapier"))]
+/// Rows without options, each its own implementation.
+#[cfg(feature = "envs")]
 fn smoke_new_envs(ids: &[&str]) {
+    let variants: Vec<(&str, &[&str], &str)> = ids.iter().map(|id| (*id, &[][..], *id)).collect();
+    smoke_variants(&variants);
+}
+
+/// Each `(row, options, implementation)`: the row is listed, and `params` and `rollout` with
+/// those `--option` values select that implementation.
+#[cfg(feature = "envs")]
+fn smoke_variants(variants: &[(&str, &[&str], &str)]) {
     let listed = gymnasium(&["list"]);
     assert!(listed.status.success(), "stderr: {}", stderr(&listed));
     let listed = stdout(&listed);
 
-    for id in ids {
+    for &(id, options, implementation) in variants {
         assert!(
-            listed.lines().any(|line| line == *id),
+            listed.lines().any(|line| line == id),
             "{id} missing from list: {listed}"
         );
+        let option_args: Vec<&str> = options
+            .iter()
+            .flat_map(|option| ["--option", *option])
+            .collect();
 
-        let params = gymnasium(&["params", id, "--all"]);
+        let mut params_args = vec!["params", id, "--all"];
+        params_args.extend(&option_args);
+        let params = gymnasium(&params_args);
         assert!(
             params.status.success(),
-            "{id} params stderr: {}",
+            "{id} {options:?} params stderr: {}",
             stderr(&params)
         );
 
-        let rollout = gymnasium(&["rollout", id, "--steps", "1", "--seed", "17"]);
+        let mut rollout_args = vec!["rollout", id, "--steps", "1", "--seed", "17"];
+        rollout_args.extend(&option_args);
+        let rollout = gymnasium(&rollout_args);
         assert!(
             rollout.status.success(),
-            "{id} rollout stderr: {}",
+            "{id} {options:?} rollout stderr: {}",
             stderr(&rollout)
         );
         let rollout = stdout(&rollout);
         assert!(
-            rollout.contains(&format!("env_id: {id}")),
-            "{id}: {rollout}"
+            rollout.contains(&format!("env_id: {implementation}")),
+            "{id} {options:?}: {rollout}"
         );
         assert!(rollout.contains("step=1"), "{id}: {rollout}");
     }

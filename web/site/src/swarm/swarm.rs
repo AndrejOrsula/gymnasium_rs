@@ -25,7 +25,7 @@ use super::stats::{self, Signals, Tally};
 pub(super) enum Simulator {
     /// The host batch: the native environments, stepped on the CPU in this WASM module.
     Host(Box<AnyNativeBatchEnv>),
-    /// Catalog scalar fallback for the four Rapier rows without batch factories.
+    /// Catalog scalar fallback for the four Rapier rows without batch factories, all box-action.
     Scalar(HostVector),
     /// The resident (CubeCL) twins on a WebGPU adapter, with a host copy of what the page reads.
     #[cfg(target_arch = "wasm32")]
@@ -48,7 +48,9 @@ impl Simulator {
 /// A batch of independent environments of one catalog row.
 pub struct Swarm {
     pub(super) short_name: &'static str,
-    pub(super) env_id: String,
+    /// The public catalog row ID from [`super::ENVIRONMENTS`]; the simulator builds and draws the
+    /// row's default implementation, whose descriptor ID may differ.
+    pub(super) env_id: &'static str,
     pub(super) domain: ActionDomain,
     pub(super) schema: ParamSchema,
     /// Every lane's environment, stepped together; lane `i` of the simulator is `lanes[i]`.
@@ -118,11 +120,12 @@ impl Swarm {
             batch.reset()?;
             Simulator::Host(Box::new(batch))
         };
-        Self::assemble(short_name, &descriptor, sim, lanes, seed)
+        Self::assemble(short_name, id, &descriptor, sim, lanes, seed)
     }
 
     pub(super) fn assemble(
         short_name: &'static str,
+        env_id: &'static str,
         descriptor: &NativeEnvDescriptor<'_>,
         sim: Simulator,
         lanes: usize,
@@ -151,7 +154,7 @@ impl Swarm {
         let action_dim = domain.width();
         Ok(Self {
             short_name,
-            env_id: descriptor.id().to_owned(),
+            env_id,
             domain,
             schema: descriptor.params_schema(),
             sim,
@@ -182,7 +185,7 @@ impl Swarm {
 
     #[must_use]
     pub fn env_id(&self) -> &str {
-        &self.env_id
+        self.env_id
     }
 
     #[must_use]
@@ -260,7 +263,7 @@ impl Swarm {
             return Err(resident::asynchronous());
         }
         if let Policy::Manual(action) = policy {
-            self.domain.check_manual(&self.env_id, action)?;
+            self.domain.check_manual(self.env_id, action)?;
         }
         self.check_pretrained(policy)?;
         self.fill_actions(policy)?;
@@ -278,13 +281,9 @@ impl Swarm {
         let batch = match &mut self.sim {
             Simulator::Host(batch) => batch,
             Simulator::Scalar(vector) => {
-                let signals = match self.domain {
-                    ActionDomain::Discrete { .. } => vector.step_discrete(&self.indices)?,
-                    ActionDomain::Box { ref low, .. } => {
-                        vector.step_continuous(&self.actions, low.len())?
-                    }
-                };
+                // Scalar lanes hold box-action rows only (`HostVector::new` refuses others).
                 let width = self.domain.width();
+                let signals = vector.step_continuous(&self.actions, width)?;
                 stats::record(
                     &mut self.lanes,
                     &mut self.tally,
@@ -376,12 +375,12 @@ impl Swarm {
         }
         match &self.sim {
             Simulator::Host(batch) => batch.lane_scene(lane),
-            Simulator::Scalar(vector) => vector.scene(&self.env_id, lane),
+            Simulator::Scalar(vector) => vector.scene(lane),
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => {
                 let row = self.sim.observation(lane).unwrap_or_default();
                 gymnasium::envs::scene_from_obs_with_params(
-                    &self.env_id,
+                    &resident.scene_id,
                     row,
                     &resident.params[lane],
                 )

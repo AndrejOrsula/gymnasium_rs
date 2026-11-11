@@ -41,88 +41,58 @@ const BASE = "/gymnasium_rs/";
 const CURATED_ENVS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
 ];
-const CONTROL_SUITE_IDS = {
-  cartpolebalance: "rs/control_suite/cartpole_balance",
-  suiteswingup: "rs/control_suite/cartpole_swingup",
-};
-const EXPANSION_RAPIER_IDS = {
-  acrobotswingup: "rs/control_suite/acrobot_swingup",
-};
-const EXPECTED_ENVS = [...CURATED_ENVS, ...Object.keys(CONTROL_SUITE_IDS), ...Object.keys(EXPANSION_RAPIER_IDS)];
+// Each merged family keeps one public row, in its continuous form.
+const EXPECTED_ENVS = CURATED_ENVS;
 const PUBLIC_ENV_IDS = {
   cartpole: "rs/classic_control/cart_pole", mountaincar: "rs/classic_control/mountain_car",
   acrobot: "rs/classic_control/acrobot", pendulum: "rs/classic_control/pendulum",
   flappy: "rs/classic_control/flappy", pointmass: "rs/classic_control/point_mass",
   taxi: "rs/toy_text/taxi", lander: "rs/physics/lander", pusher: "rs/physics/pusher",
-  ...CONTROL_SUITE_IDS,
-  ...EXPANSION_RAPIER_IDS,
 };
 const NATIVE_ENVS = [
-  "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "mountaincarcontinuous",
-  "frozenlake", "cliffwalking", "taxi", "blackjack", "gridworld",
-  "lander", "landercontinuous", "reacher", "pusher",
-  ...Object.keys(CONTROL_SUITE_IDS),
-  ...Object.keys(EXPANSION_RAPIER_IDS),
+  "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass",
+  "taxi", "blackjack", "gridworld", "lander", "reacher", "pusher",
 ];
-const NATIVE_RAPIER_ENVS = new Set(["lander", "landercontinuous", "reacher", "pusher", ...Object.keys(EXPANSION_RAPIER_IDS)]);
-const FEATURED_RAPIER_ENVS = new Set(["lander", "pusher", ...Object.keys(EXPANSION_RAPIER_IDS)]);
+const NATIVE_RAPIER_ENVS = new Set(["acrobot", "lander", "reacher", "pusher"]);
+const FEATURED_RAPIER_ENVS = new Set(["acrobot", "lander", "pusher"]);
 const MAX_LANES = (env) => (NATIVE_RAPIER_ENVS.has(env) ? 1024 : 16384);
 const OBS_LENGTHS = {
-  cartpole: 4, mountaincar: 2, acrobot: 6, pendulum: 3, flappy: 256, pointmass: 4,
-  mountaincarcontinuous: 2, frozenlake: 16, cliffwalking: 1, taxi: 4, blackjack: 3,
-  cartpolebalance: 5, suiteswingup: 5, acrobotswingup: 6,
-  gridworld: 125, lander: 9, landercontinuous: 9, reacher: 14, pusher: 10,
+  cartpole: 5, mountaincar: 2, acrobot: 6, pendulum: 3, flappy: 256, pointmass: 4,
+  taxi: 4, blackjack: 3, gridworld: 125, lander: 9, reacher: 14, pusher: 10,
 };
 const DISCRETE_ACTIONS = {
-  cartpole: 2, mountaincar: 3, acrobot: 3, flappy: 2, frozenlake: 4,
-  cliffwalking: 4, taxi: 6, blackjack: 2, gridworld: 4, lander: 4,
+  flappy: 2, taxi: 6, blackjack: 2, gridworld: 4,
 };
 const CONTINUOUS_ACTION_WIDTHS = {
-  mountaincarcontinuous: 1, pendulum: 1, pointmass: 2,
-  landercontinuous: 2, reacher: 2, pusher: 2,
-  acrobotswingup: 1,
-  cartpolebalance: 1, suiteswingup: 1,
+  cartpole: 1, mountaincar: 1, acrobot: 1, pendulum: 1, pointmass: 2,
+  lander: 2, reacher: 2, pusher: 2,
 };
 const actionWidth = (env) => (DISCRETE_ACTIONS[env] ? 1 : CONTINUOUS_ACTION_WIDTHS[env]);
 const TOY_ACTION_KEYS = {
-  frozenlake: { ArrowLeft: 0, ArrowDown: 1, ArrowRight: 2, ArrowUp: 3 },
-  cliffwalking: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 },
   taxi: { ArrowDown: 0, ArrowUp: 1, ArrowRight: 2, ArrowLeft: 3, KeyP: 4, KeyD: 5 },
   blackjack: { Enter: 0, Space: 1 },
   gridworld: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 },
 };
 const MANUAL_DISCRETE_KEYS = {
-  cartpole: [["ArrowLeft", 0], ["ArrowRight", 1]],
-  mountaincar: [["ArrowLeft", 0], ["ArrowRight", 2], [null, 1]],
-  acrobot: [["ArrowLeft", 0], ["ArrowRight", 2], [null, 1]],
   flappy: [["ArrowUp", 1], [null, 0]],
-  lander: [["ArrowLeft", 1], ["ArrowUp", 2], ["ArrowRight", 3], [null, 0]],
 };
 const MANUAL_CONTINUOUS_POSITIVE = {
+  cartpole: ["ArrowRight"], mountaincar: ["ArrowRight"], acrobot: ["ArrowRight"],
   pendulum: ["ArrowLeft"], pointmass: ["ArrowRight", "ArrowUp"],
-  pusher: ["ArrowRight", "ArrowUp"],
-  acrobotswingup: ["ArrowRight"],
-  cartpolebalance: ["ArrowRight"],
-  suiteswingup: ["ArrowRight"],
+  lander: ["ArrowUp", "ArrowRight"], pusher: ["ArrowRight", "ArrowUp"],
 };
 const HERO_TITLES = {
   cartpole: "CartPole", mountaincar: "MountainCar", acrobot: "Acrobot", pendulum: "Pendulum", flappy: "Flappy",
-  pointmass: "PointMass", mountaincarcontinuous: "MountainCarContinuous", frozenlake: "FrozenLake", cliffwalking: "CliffWalking",
-  taxi: "Taxi", blackjack: "Blackjack", gridworld: "GridWorld", lander: "Lander",
-  cartpolebalance: "Balance",
-  suiteswingup: "Swingup",
-  acrobotswingup: "Acrobot Swingup",
-  landercontinuous: "LanderContinuous", reacher: "Reacher", pusher: "Pusher",
+  pointmass: "PointMass", taxi: "Taxi", blackjack: "Blackjack", gridworld: "GridWorld", lander: "Lander",
+  reacher: "Reacher", pusher: "Pusher",
 };
 const HERO_HOVER_FIELDS = {
-  cartpolebalance: ["gravity", "gear"],
-  suiteswingup: ["gravity", "gear"],
-  cartpole: ["gravity", "force_mag"], mountaincar: ["force", "gravity"], acrobot: ["link_length_1", "link_mass_2"],
+  cartpole: ["gravity", "gear"], mountaincar: ["power", "gravity"],
   pendulum: ["mass", "length"], flappy: ["gravity", "gap_half_height"], pointmass: ["drag", "reset_radius_high"],
-  cliffwalking: ["step_reward", "cliff_reward"], taxi: ["step_reward", "illegal_reward"], gridworld: ["slipperiness", "step_cost"],
+  taxi: ["step_reward", "illegal_reward"], gridworld: ["slipperiness", "step_cost"],
 };
-const MAP_UNAVAILABLE = new Set(["frozenlake", "blackjack", "acrobotswingup"]);
-const RL_ENVS = new Set(["cartpole", "acrobot", "pendulum", "pointmass", "lander", "pusher", "taxi"]);
+const MAP_UNAVAILABLE = new Set(["blackjack", "acrobot"]);
+const RL_ENVS = new Set(["pendulum", "pointmass", "pusher", "taxi"]);
 const HEURISTIC_ENVS = new Set(NATIVE_ENVS);
 // The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
 // rendering (a smoke bound, not a benchmark).
@@ -549,7 +519,7 @@ async function checkCubeclSimulators(page, log) {
   try {
     const wpage = await webgpu.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const wlog = watch(wpage, "lab-webgpu");
-    await wpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=heuristic&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
+    await wpage.goto(origin + BASE + "#lab?env=pendulum&lanes=64&policy=heuristic&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
     await wpage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     await wpage.waitForFunction(() => window.__lab.resident || (window.__lab.adapters && window.__lab.swarm), null, { timeout: 30000 }).catch(() => {});
     const linked = await wpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, adapters: window.__lab.adapters, status: document.getElementById("lab-status").textContent }));
@@ -647,7 +617,8 @@ async function checkSimulators(page, log, label) {
   const sweep = ["cubecl-gpu", "cubecl-cpu"].find((sim) => !reasons[sim]);
   if (!sweep) return;
   await page.click(`#lab-sim button[data-value="${sweep}"]`);
-  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
+  // Only these rows have resident twins; CartPole and Acrobot run Control Suite forms without one.
+  for (const env of ["mountaincar", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page
       .waitForFunction((env) => window.__lab.env === env && (window.__lab.resident || window.__lab.error !== null || window.__lab.sim === "rust"), env, { timeout: 30000 })
@@ -733,14 +704,14 @@ try {
     JSON.stringify(await page.evaluate(() => Object.fromEntries(["lab-policy-details", "map-policy-details"].map((id) => [id, document.getElementById(id)?.open ?? null])))));
   const mapDefault = await page.evaluate(() => [window.__map.env, window.__map.x]);
   const bridgeIds = await page.evaluate(() => [...window.wasmBindings.environmentIds()]);
-  check("the browser bridge retains the explicit 19-environment native set", bridgeIds.length === NATIVE_ENVS.length && NATIVE_ENVS.every((id) => bridgeIds.includes(id)), JSON.stringify(bridgeIds));
+  check("the browser bridge retains the explicit 12-environment native set", bridgeIds.length === NATIVE_ENVS.length && NATIVE_ENVS.every((id) => bridgeIds.includes(id)), JSON.stringify(bridgeIds));
   const publicIds = await page.evaluate((canonicalIds) => ({
     lab: [...document.querySelectorAll("#lab-env option")].map((option) => option.value),
     map: [...document.querySelectorAll("#map-env option")].map((option) => option.value),
     cards: [...document.querySelectorAll(".card .id")].map((el) => Object.keys(canonicalIds).find((id) => canonicalIds[id] === el.textContent)),
   }), PUBLIC_ENV_IDS);
   const publicOrder = Object.values(publicIds).every((ids) => JSON.stringify(ids) === JSON.stringify(EXPECTED_ENVS));
-  check("lab, map, and cards expose the curated nine, two suite cartpoles, then one Rapier addition in order", publicOrder, JSON.stringify(publicIds));
+  check("lab, map, and cards expose the curated nine, one row per merged family, in order", publicOrder, JSON.stringify(publicIds));
   const catalogHeading = await page.locator("#arcade h2").textContent();
   check("the environment catalog uses its requested heading", catalogHeading?.trim() === "Environment Catalog", catalogHeading?.trim() ?? "missing heading");
   const cardPolicies = await page.evaluate((curatedCount) => [...document.querySelectorAll(".card .toggle")].map((button, cardIndex) => {
@@ -752,14 +723,14 @@ try {
     }
     return { start, end: button.dataset.policy, cycle, label: button.textContent.trim() };
   }), CURATED_ENVS.length);
-  check("curated cards cycle RL policy, Heuristic, Random; added cards cycle Heuristic, Random", cardPolicies.length === 12 && cardPolicies.every(({ start, end, cycle, label }, index) => {
+  check("curated cards cycle RL policy, Heuristic, Random; added cards cycle Heuristic, Random", cardPolicies.length === EXPECTED_ENVS.length && cardPolicies.every(({ start, end, cycle, label }, index) => {
     const expected = index < CURATED_ENVS.length ? ["rl", "heuristic", "random"] : ["heuristic", "random"];
     const startIndex = expected.indexOf(start);
     return startIndex >= 0 && start === end && cycle.length === expected.length &&
       cycle.every((policy, turn) => policy === expected[(startIndex + turn + 1) % expected.length]) &&
       ({ rl: "RL policy", heuristic: "Heuristic", random: "Random" })[end] === label;
   }), JSON.stringify(cardPolicies));
-  check("excluded native environments stay out of every public environment list", Object.values(publicIds).every((ids) => ids.every((id) => !["mountaincarcontinuous", "frozenlake", "cliffwalking", "blackjack", "gridworld", "landercontinuous", "reacher"].includes(id))), JSON.stringify(publicIds));
+  check("excluded native environments stay out of every public environment list", Object.values(publicIds).every((ids) => ids.every((id) => !["blackjack", "gridworld", "reacher", "mountaincarcontinuous", "landercontinuous", "cartpolebalance", "suiteswingup", "acrobotswingup", "frozenlake", "cliffwalking"].includes(id))), JSON.stringify(publicIds));
   const headerNavigation = await page.evaluate(() => {
     const headerElements = [...document.querySelectorAll("header.nav a, header.nav button, header.nav [role=link]")];
     const sectionLinks = [...document.querySelectorAll("header.nav nav a")].map((link) => link.getAttribute("href"));
@@ -812,9 +783,9 @@ try {
     return summary;
   }), {
     ids: [...NATIVE_RAPIER_ENVS], obsLengths: OBS_LENGTHS, discreteActions: DISCRETE_ACTIONS,
-    actionWidths: { ...CONTINUOUS_ACTION_WIDTHS, lander: 1 },
+    actionWidths: CONTINUOUS_ACTION_WIDTHS,
   });
-  check("all five Rapier bridge constructors, 1,024-lane steps, finite observations, scenes, and cleanup work", rapierCapacity.length === 5 && rapierCapacity.every((row) =>
+  check("all four Rapier bridge constructors, 1,024-lane steps, finite observations, scenes, and cleanup work", rapierCapacity.length === 4 && rapierCapacity.every((row) =>
     row.cap === 1024 && row.lanes === 1024 && row.steps === 1024 && row.initialValid && row.observationsValid && row.transitionsValid && row.scenesValid && row.freed), JSON.stringify(rapierCapacity));
   const bridgeWidths = Object.fromEntries(NATIVE_ENVS.map((id) => [id, actionWidth(id)]));
   const nativeSmoke = await page.evaluate(({ ids, discreteActions, actionWidths }) => ids.map((id) => {
@@ -868,7 +839,7 @@ try {
     row.transitionLength === 4 + bridgeWidths[row.id] && row.transitionFinite && Number.isFinite(row.reward) &&
     row.flags?.length === 2 && row.flags.every((flag) => flag === 0 || flag === 1) && Number.isFinite(row.episodeStep) && row.episodeStep >= 1 &&
     row.actionWidth === bridgeWidths[row.id] && row.validAction && row.boundsValid && row.scenesValid && row.freed);
-  check("all 19 native WASM bridges construct, step Random once, return finite state and scenes, and free", nativeSmokeValid, JSON.stringify(nativeSmoke));
+  check("all 12 native WASM bridges construct, step Random once, return finite state and scenes, and free", nativeSmokeValid, JSON.stringify(nativeSmoke));
   const nativeSuccessProbe = await page.evaluate(() => {
     const swarm = new window.wasmBindings.Swarm("pusher", 1, 812);
     swarm.step("manual", new Float32Array([0, 0]), 1);
@@ -1042,7 +1013,7 @@ try {
   const policySmokeValid = policySmoke.length === NATIVE_ENVS.length && policySmoke.every((row) =>
     row.heuristicSchema && row.heuristicAccepted && row.heuristicAtomic && row.integerRejected && row.heuristicStepped && row.heuristicReset &&
     row.editableSchema && row.editableAccepted && row.editableAtomic && row.editableStepped && row.editableReset && row.rlParity);
-  check("all 19 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
+  check("all 12 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
@@ -1114,7 +1085,6 @@ try {
   );
   const newTaskRules = {
     taxi: { mean: 0, completion: 0.95 },
-    lander: { mean: 90, completion: 0.95 },
     pusher: { mean: -469.3, completion: 0.90 },
     flappy: { mean: 450, completion: 0.90 },
   };
@@ -1203,7 +1173,7 @@ try {
     `${pretrainedTotalBytes} bytes across ${pretrainedCosts.length} policies`,
   );
   const labEnv = await page.evaluate(() => window.__lab.env);
-  // Trained actors default to RL; the untrained MountainCar and Flappy rows default to Heuristic.
+  // Trained actors default to RL; untrained rows (CartPole, MountainCar, Acrobot, Flappy, Lander) default to Heuristic.
   const shippedFor = (env) => env in (pretrainedPolicies ?? {});
   const labWho = await page.evaluate(() => ({
     policy: window.__lab.policy,
@@ -1351,7 +1321,7 @@ try {
   }
   const reproducedLayout = hoverCells.map((cell) => cell.envIndex).join("");
   check(
-    "the fixed hero wall reproduces its 12-environment seed and grid",
+    "the fixed hero wall reproduces its 9-environment seed and grid",
     hoverSetup.seed === 0 && reproducedLayout === hoverSetup.layout && hoverSetup.ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((id) => hoverSetup.ids.includes(id)),
     JSON.stringify({ seed: hoverSetup.seed, grid: hoverSetup.grid, ids: hoverSetup.ids, reproduced: reproducedLayout === hoverSetup.layout }),
   );
@@ -1391,7 +1361,7 @@ try {
       `${JSON.stringify({ cell: target ? [target.r, target.c, target.lane] : null, hint, expectedFields: fields, outline })}`,
     );
   }
-  check("all 12 hero hover readouts have no errors", faults(hlog).length === 0, faults(hlog).join(" | "));
+  check("all 9 hero hover readouts have no errors", faults(hlog).length === 0, faults(hlog).join(" | "));
   await hoverPage.close();
   // Each visit draws its own wall; a still capture draws the same one every time.
   const walls = [];
@@ -1432,13 +1402,13 @@ try {
     return `${EXPECTED_ENVS[i]} ${min}..${max}px (${visible}/${samples.length} above 500; ${samples.join(",")})`;
   });
   check(
-    "all 12 catalog cards paint above 500 pixels within 24 visible frames",
+    "all 9 catalog cards paint above 500 pixels within 24 visible frames",
     cardPixels.length === EXPECTED_ENVS.length && cardPixels.every((samples) => samples.length === CARD_PAINT_SAMPLES) && cardPixelPeaks.every((n) => n > 500),
     cardPixelEvidence.join("; "),
   );
   await reveal(page, "#arcade");
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
-  check("cards show the exact 12 canonical environment ids in order", ids.length === 12 && EXPECTED_ENVS.every((env, index) => ids[index] === PUBLIC_ENV_IDS[env]), ids.join(" "));
+  check("cards show the exact 9 canonical environment ids in order", ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((env, index) => ids[index] === PUBLIC_ENV_IDS[env]), ids.join(" "));
   const cardLayout = async (width) => {
     await page.setViewportSize({ width, height: 900 });
     // A hovered card lifts visually; clear hover before counting grid rows from card rectangles.
@@ -1461,11 +1431,11 @@ try {
     });
   };
   const desktopCards = await cardLayout(1440);
-  check("12 cards form four rows and three columns on desktop", desktopCards.count === 12 && desktopCards.rows === 4 && desktopCards.columns === 3 && desktopCards.overflow <= 1, JSON.stringify(desktopCards));
+  check("9 cards form three rows and three columns on desktop", desktopCards.count === 9 && desktopCards.rows === 3 && desktopCards.columns === 3 && desktopCards.overflow <= 1, JSON.stringify(desktopCards));
   const tabletCards = await cardLayout(900);
-  check("12 cards form six rows and two columns without tablet overflow", tabletCards.count === 12 && tabletCards.columns === 2 && tabletCards.rows === 6 && tabletCards.overflow <= 1, JSON.stringify(tabletCards));
+  check("9 cards form five rows and two columns without tablet overflow", tabletCards.count === 9 && tabletCards.columns === 2 && tabletCards.rows === 5 && tabletCards.overflow <= 1, JSON.stringify(tabletCards));
   const phoneCards = await cardLayout(390);
-  check("12 cards form one column without phone overflow", phoneCards.count === 12 && phoneCards.columns === 1 && phoneCards.rows === 12 && phoneCards.overflow <= 1, JSON.stringify(phoneCards));
+  check("9 cards form one column without phone overflow", phoneCards.count === 9 && phoneCards.columns === 1 && phoneCards.rows === 9 && phoneCards.overflow <= 1, JSON.stringify(phoneCards));
   await page.setViewportSize({ width: 1440, height: 900 });
   // Each card opens on its environment's default and names it; cards follow the lab's order.
   const envOrder = await page.$$eval("#lab-env option", (options) => options.map((o) => o.value));
@@ -1610,8 +1580,8 @@ try {
   check("Pendulum accepts exact 0.99 at the advertised maximum through immediate edit, export, import, and rebuild", Math.fround(pendulumCapture.max) === Math.fround(0.99) && pendulumMaxExport.heuristic[0] === Math.fround(0.99) && pendulumRestoredValue.env === "pendulum" && pendulumRestoredValue.value === Math.fround(0.99), JSON.stringify({ schemaMax: pendulumCapture.max, exported: pendulumMaxExport.heuristic[0], ...pendulumRestoredValue }));
   const policyPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const policyLog = watch(policyPage, "policy-editor");
-  await policyPage.goto(origin + BASE + "#lab?env=cartpole&lanes=1&policy=heuristic", { waitUntil: "load" });
-  await policyPage.waitForFunction(() => window.__demoReady && window.__lab.env === "cartpole" && window.__lab.swarm, null, { timeout: 30000 });
+  await policyPage.goto(origin + BASE + "#lab?env=pointmass&lanes=1&policy=heuristic", { waitUntil: "load" });
+  await policyPage.waitForFunction(() => window.__demoReady && window.__lab.env === "pointmass" && window.__lab.swarm, null, { timeout: 30000 });
   if (!(await policyPage.evaluate(() => window.__lab.held))) await policyPage.click("#lab-pause");
   await policyPage.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
   const policyStart = await policyPage.evaluate(() => ({
@@ -1662,7 +1632,7 @@ try {
   const policyLinkPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const policyLinkLog = watch(policyLinkPage, "policy-editor-link");
   await policyLinkPage.goto(origin + BASE + policyLink, { waitUntil: "load" });
-  await policyLinkPage.waitForFunction((value) => window.__demoReady && window.__lab.env === "cartpole" && window.__lab.swarm?.heuristicValues()[0] === value, policyChanged, { timeout: 30000 });
+  await policyLinkPage.waitForFunction((value) => window.__demoReady && window.__lab.env === "pointmass" && window.__lab.swarm?.heuristicValues()[0] === value, policyChanged, { timeout: 30000 });
   check("a custom policy link round-trips the applied settings", await policyLinkPage.evaluate((value) =>
     window.__lab.policy === "heuristic" && window.__lab.swarm.heuristicValues()[0] === value && window.__lab.state().pc?.startsWith("pc1."), policyChanged),
   JSON.stringify({ hash: policyLink, value: policyChanged }));
@@ -1670,7 +1640,7 @@ try {
 
   const validPolicyJson = {
     version: 1,
-    env: "cartpole",
+    env: "pointmass",
     heuristic: [policyChanged, ...policyStart.heuristic.slice(1)],
     network: { model: policyStart.networkInfo.model, weights: policyStart.network },
   };
@@ -1680,7 +1650,7 @@ try {
   const download = await downloadReady;
   const exportedPath = await download.path();
   const exported = JSON.parse(await readFile(exportedPath, "utf8"));
-  const exportRoundTrip = exported.version === 1 && exported.env === "cartpole" && exported.network.model === policyStart.networkInfo.model &&
+  const exportRoundTrip = exported.version === 1 && exported.env === "pointmass" && exported.network.model === policyStart.networkInfo.model &&
     JSON.stringify(exported.heuristic) === JSON.stringify(validPolicyJson.heuristic) && JSON.stringify(exported.network.weights) === JSON.stringify(validPolicyJson.network.weights);
   const importInput = policyPage.locator("#lab-policy-editor .policy-editor__file");
   await policyPage.locator("#lab-policy-editor .policy-editor__restore").click();
@@ -1760,7 +1730,7 @@ try {
   const networkJsonExpected = Array.from(new Float32Array(networkJsonWeights));
   const networkJsonPayload = {
     version: 1,
-    env: "cartpole",
+    env: "pointmass",
     heuristic: networkJsonStart.heuristic,
     network: { model: networkJsonStart.info.model, weights: networkJsonWeights },
   };
@@ -1779,8 +1749,8 @@ try {
   const networkExportExact = networkExportJson.network.model === networkJsonStart.info.model &&
     JSON.stringify(networkExportJson.network.weights) === JSON.stringify(networkJsonExpected);
   await policyPage.selectOption("#lab-env", "pendulum");
-  await policyPage.selectOption("#lab-env", "cartpole");
-  await policyPage.waitForFunction((expected) => window.__lab.env === "cartpole" && window.__lab.policy === "rl" &&
+  await policyPage.selectOption("#lab-env", "pointmass");
+  await policyPage.waitForFunction((expected) => window.__lab.env === "pointmass" && window.__lab.policy === "rl" &&
     window.__lab.swarm.editableWeights().length === expected.length && window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: 10000 });
   const editedNetworkLink = await policyPage.evaluate(() => {
     const values = Object.entries(window.__lab.state()).map(([key, value]) => [key, String(value)]);
@@ -1789,7 +1759,7 @@ try {
   const editedNetworkLinkPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const editedNetworkLinkLog = watch(editedNetworkLinkPage, "edited-network-link");
   await editedNetworkLinkPage.goto(origin + BASE + editedNetworkLink, { waitUntil: "load" });
-  await editedNetworkLinkPage.waitForFunction((expected) => window.__demoReady && window.__lab.env === "cartpole" &&
+  await editedNetworkLinkPage.waitForFunction((expected) => window.__demoReady && window.__lab.env === "pointmass" &&
     window.__lab.policy === "rl" && window.__lab.swarm?.editableWeights().length === expected.length &&
     window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: 30000 });
   const editedNetworkLinkState = await editedNetworkLinkPage.evaluate(() => ({
@@ -1808,7 +1778,7 @@ try {
   delete networkOnlyPayload.h;
   const networkOnlyState = { ...fullSameEnvState, pc: encodePolicyPayload(networkOnlyPayload) };
   await policyPage.evaluate((state) => window.__lab.apply(state), networkOnlyState);
-  await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "cartpole" && !window.__lab.busy &&
+  await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "pointmass" && !window.__lab.busy &&
     window.__lab.swarm?.heuristicValues().length === heuristic.length && window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
     window.__lab.swarm.editableWeights().length === weights.length && window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
   { heuristic: policyStart.heuristic, weights: networkJsonExpected }, { timeout: 10000 });
@@ -1820,7 +1790,7 @@ try {
   delete heuristicOnlyPayload.n;
   const heuristicOnlyState = { ...fullSameEnvState, pc: encodePolicyPayload(heuristicOnlyPayload) };
   await policyPage.evaluate((state) => window.__lab.apply(state), heuristicOnlyState);
-  await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "cartpole" && !window.__lab.busy &&
+  await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "pointmass" && !window.__lab.busy &&
     window.__lab.swarm?.heuristicValues().length === heuristic.length && window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
     window.__lab.swarm.editableWeights().length === weights.length && window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
   { heuristic: networkJsonStart.heuristic, weights: policyStart.network }, { timeout: 10000 });
@@ -2501,7 +2471,7 @@ try {
     );
     await page.locator(".lab").screenshot({ path: join(evidence, `11-scene-${env}-ascent.png`), animations: "disabled" });
   };
-  await ascentScene("lander", Float32Array.of(2));
+  await ascentScene("lander", Float32Array.of(1, 0));
 
   // Toy text controls are actions, not held directions: each visible button or key press takes
   // exactly one step, including Taxi's pickup/drop-off and Blackjack's stick/hit, while idle stays still.
@@ -2610,28 +2580,6 @@ try {
     await page.waitForTimeout(100);
     const queueIdleSteps = await page.evaluate(() => window.__lab.swarm.totalSteps());
     check(`${env} paused Step once requires and consumes the selected action`, emptyQueueDisabled && emptyQueueSteps === beforeQueue && queuedButtonEnabled && queuedState.transition[4] === chosen.action && queueIdleSteps === beforeQueue + 1 && await page.locator("#lab-once").isDisabled(), JSON.stringify({ chosen, emptyQueueDisabled, emptyQueueSteps, queuedButtonEnabled, transition: queuedState.transition, steps: queueIdleSteps }));
-    if (env === "frozenlake") {
-      await page.evaluate(() => {
-        window.__toyKeyDefaults = [];
-        window.addEventListener("keydown", (event) => {
-          if (event.code === "ArrowDown") window.__toyKeyDefaults.push({ repeat: event.repeat, defaultPrevented: event.defaultPrevented });
-        });
-      });
-      await page.locator("#lab-canvas").click();
-      const beforeRepeat = await page.evaluate(() => ({ scrollY: window.scrollY, steps: window.__lab.swarm.totalSteps(), queue: [...window.__lab.manualQueue] }));
-      await page.keyboard.down("ArrowDown");
-      const firstDown = await page.evaluate(() => ({ scrollY: window.scrollY, queue: [...window.__lab.manualQueue], events: [...window.__toyKeyDefaults] }));
-      await page.keyboard.down("ArrowDown");
-      const repeatDown = await page.evaluate(() => ({ scrollY: window.scrollY, queue: [...window.__lab.manualQueue], events: [...window.__toyKeyDefaults] }));
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-      const afterRepeatFrames = await page.evaluate(() => ({ scrollY: window.scrollY, queue: [...window.__lab.manualQueue], events: [...window.__toyKeyDefaults] }));
-      await page.keyboard.up("ArrowDown");
-      const keyOwned = firstDown.events.at(-1)?.defaultPrevented === true && repeatDown.events.at(-1)?.repeat === true && repeatDown.events.at(-1)?.defaultPrevented === true && afterRepeatFrames.scrollY === beforeRepeat.scrollY && firstDown.queue.length === 1 && repeatDown.queue.length === 1;
-      await page.click("#lab-once");
-      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1 && window.__lab.manualQueue.length === 0, beforeRepeat.steps, { timeout: 10000 });
-      const repeatState = await labSnapshot(page);
-      check("held FrozenLake ArrowDown prevents repeat scrolling and takes one action", keyOwned && repeatState.steps === beforeRepeat.steps + 1 && repeatState.transition[4] === 1 && repeatState.error === null, JSON.stringify({ beforeRepeat, firstDown, repeatDown, afterRepeatFrames, transition: repeatState.transition, steps: repeatState.steps }));
-    }
     if (env === "blackjack") {
       await page.evaluate(() => {
         window.__activationProbe = { events: [], clicks: 0 };
@@ -2853,6 +2801,9 @@ try {
   const turboRate = /· ([\d.]+)[kMB]? steps\/s/.exec(turbo);
   check("max speed reports a live step rate", Boolean(turboRate) && Number(turboRate[1]) > 0, turbo);
   await page.locator("#lab-speed").fill("1");
+  // Acrobot is a Rapier row (1,024-lane cap); the 16,384-copy grid needs a native host row.
+  await page.selectOption("#lab-env", "cartpole");
+  await waitState(page, () => window.__lab.env === "cartpole", null, 30000);
   await page.click("#lab-view >> text=Grid");
   await setLanes(page, 16384);
   await waitState(page, gridMatches, 16384, BIG_LAB_OPERATIONAL_TIMEOUT_MS);
@@ -3116,7 +3067,7 @@ try {
   await waitState(page, () => window.__map.view === "flat" && window.__map.hover >= 0 &&
     /mean return -?[\d.]+ over \d+ episodes?$/.test(document.getElementById("map-readout").textContent), null, 10000);
   const readout = await page.textContent("#map-readout");
-  check("hovering a cell reports its parameters and return", /force = .* gravity = .* mean return -?[\d.]+ over \d+ episodes?$/.test(readout), readout);
+  check("hovering a cell reports its parameters and return", /power = .* gravity = .* mean return -?[\d.]+ over \d+ episodes?$/.test(readout), readout);
   // The legend spans the scored cells' actual worst and best mean returns.
   const legend = await page.evaluate(() => {
     const means = window.__map.swarm.laneMeanReturns().filter((v) => Number.isFinite(v));
@@ -3138,12 +3089,12 @@ try {
   await page.selectOption("#map-y", "goal_position");
   await page.waitForFunction(() => /y=goal_position/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
   const mapLink = await page.evaluate(() => location.href);
-  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=default&policy=heuristic&view=flat&cells=64$/.test(mapLink), mapLink);
+  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=power&y=goal_position&range=default&policy=heuristic&view=flat&cells=64$/.test(mapLink), mapLink);
   // "Watch in the lab" puts every lab copy on the shown cell's physics.
   const shown = await page.evaluate(() => (window.__map.pinned = 3 * window.__map.cells + 27));
   // Pinning is a plain assignment; one drawn frame lets the map show the pinned cell.
   await drawn(page);
-  const cell = await page.evaluate((lane) => ({ force: window.__map.swarm.laneParam(lane, "force"), goal: window.__map.swarm.laneParam(lane, "goal_position") }), shown);
+  const cell = await page.evaluate((lane) => ({ power: window.__map.swarm.laneParam(lane, "power"), goal: window.__map.swarm.laneParam(lane, "goal_position") }), shown);
   await page.click("#map-watch");
   await waitState(page, () => window.__lab.env === "mountaincar" && window.__lab.swarm != null && window.__lab.appliedSpread === 0 &&
     /^#lab\?/.test(location.hash), null, 15000);
@@ -3156,7 +3107,7 @@ try {
       policy: window.__lab.policy,
       spread: window.__lab.appliedSpread,
       overrides: window.__lab.overrides,
-      uniform: same("force") && same("goal_position") && same("gravity"),
+      uniform: same("power") && same("goal_position") && same("gravity"),
       error: window.__lab.error,
       notice: window.__lab.notice,
       link: location.hash,
@@ -3164,7 +3115,7 @@ try {
   });
   check(
     "Watch in the lab puts every environment on the shown cell's physics",
-    watched.env === "mountaincar" && watched.policy === "heuristic" && watched.spread === 0 && watched.overrides.force === cell.force && watched.overrides.goal_position === cell.goal &&
+    watched.env === "mountaincar" && watched.policy === "heuristic" && watched.spread === 0 && watched.overrides.power === cell.power && watched.overrides.goal_position === cell.goal &&
       watched.uniform && watched.error === null && watched.notice === null && /^#lab\?env=mountaincar&/.test(watched.link),
     JSON.stringify({ cell, watched }),
   );
@@ -3350,7 +3301,7 @@ try {
     pos: [document.getElementById("map-x-lo").value, document.getElementById("map-x-hi").value],
     choices: [...document.querySelectorAll("#map-range button")].map((b) => b.textContent),
   }));
-  // MountainCar's force is log-scale, so two spans past either end is a factor of (high / low)^2.
+  // MountainCar's power is log-scale, so two spans past either end is a factor of (high / low)^2.
   const [lo, hi] = defaultSpan.xb;
   check(
     "the map's ranges are sliders reaching two spans past the default, with no Wide range",
@@ -3613,10 +3564,10 @@ try {
   // ------------------------------------------------------------ share links restore state
   const restored = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const rlog = watch(restored, "share-links");
-  await restored.goto(origin + BASE + "?visit=1#lab?env=acrobot&lanes=256&policy=random&view=ghost&speed=4&spread=50&roll=3&p.gravity=12", { waitUntil: "load" });
+  await restored.goto(origin + BASE + "?visit=1#lab?env=cartpole&lanes=256&policy=random&view=ghost&speed=4&spread=50&roll=3&p.gravity=12", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   // The linked lab is built and its parameter rows are drawn.
-  await waitState(restored, () => window.__lab.env === "acrobot" && window.__lab.swarm?.lanes() === 256 &&
+  await waitState(restored, () => window.__lab.env === "cartpole" && window.__lab.swarm?.lanes() === 256 &&
     document.querySelectorAll("#lab-params .param output").length > 0, null, 15000);
   const labState = await restored.evaluate(() => ({
     id: document.getElementById("lab-id").textContent,
@@ -3629,15 +3580,15 @@ try {
   }));
   check(
     "a lab link restores its setup",
-    labState.env === "acrobot" && /256 environments/.test(labState.id) && labState.speed === "4× real time" && labState.spread === "50%" &&
+    labState.env === "cartpole" && /256 environments/.test(labState.id) && labState.speed === "4× real time" && labState.spread === "50%" &&
       labState.view === "Overlay" && labState.policy === "Random" && labState.gravity === "12",
     JSON.stringify(labState),
   );
   // The same (spread, roll) pair must reproduce the same lanes.
-  const lanesA = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "link_length_1")));
-  await restored.goto(origin + BASE + "?visit=2#lab?env=acrobot&lanes=256&spread=50&roll=3", { waitUntil: "load" });
+  const lanesA = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "pole_length")));
+  await restored.goto(origin + BASE + "?visit=2#lab?env=cartpole&lanes=256&spread=50&roll=3", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  const lanesB = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "link_length_1")));
+  const lanesB = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "pole_length")));
   check("a lab link reproduces its randomized lanes", JSON.stringify(lanesA) === JSON.stringify(lanesB) && new Set(lanesA).size === 3, `${lanesA} / ${lanesB}`);
   await restored.goto(origin + BASE + "?visit=3#map?env=pendulum&x=length&y=gravity&range=default&policy=random&view=flat", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
@@ -3703,7 +3654,7 @@ try {
   }
   // Older per-axis links still resolve to a square grid; invalid counts use the environment's default.
   for (const [visit, query, grid] of [["9", "cols=16&rows=64", "32,1024,"], ["10", "cells=1", "64,4096,"], ["11", "cells=129", "64,4096,"], ["12", "cells=2.5", "64,4096,"]]) {
-    await restored.goto(origin + BASE + `?visit=${visit}#map?env=acrobot&${query}`, { waitUntil: "load" });
+    await restored.goto(origin + BASE + `?visit=${visit}#map?env=cartpole&${query}`, { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     const badGrid = await restored.evaluate(() => [window.__map.cells, window.__map.swarm.lanes(), window.__map.error]);
     check(`a map link with ${query} opens at ${grid.split(",")[0]} × ${grid.split(",")[0]}`, badGrid.join() === grid, badGrid.join());
@@ -4020,8 +3971,8 @@ try {
   );
   check(
     "a written field reads as uniform while the others still vary",
-    !/varies/.test(rows.gravity ?? "varies") && /environment 1, varies$/.test(rows.force_mag ?? ""),
-    JSON.stringify({ gravity: rows.gravity, force_mag: rows.force_mag }),
+    !/varies/.test(rows.gravity ?? "varies") && /environment 1, varies$/.test(rows.gear ?? ""),
+    JSON.stringify({ gravity: rows.gravity, gear: rows.gear }),
   );
   await restored.goto(origin + BASE + "?visit=5#map?env=__proto__&x=constructor&y=__proto__&range=custom&xlo=-7&xhi=9&ylo=-4&yhi=8", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) && window.__map.swarm &&
@@ -4044,7 +3995,7 @@ try {
   const prototypeMapState = mapBad.state;
   check(
     "prototype-shaped map link names recover to a real CartPole map with safe default axes",
-    prototypeMapState.env === "cartpole" && prototypeMapState.x === "gravity" && prototypeMapState.y === "force_mag" && prototypeMapState.x !== prototypeMapState.y &&
+    prototypeMapState.env === "cartpole" && prototypeMapState.x === "gravity" && prototypeMapState.y === "gear" && prototypeMapState.x !== prototypeMapState.y &&
       prototypeMapState.range === "default" && !["xlo", "xhi", "ylo", "yhi"].some((key) => Object.hasOwn(prototypeMapState, key)) &&
       mapBad.lanes === prototypeMapState.cells ** 2 && mapBad.envId === "rs/classic_control/cart_pole" && mapBad.error === null &&
       Number.isFinite(mapBad.xValue) && Number.isFinite(mapBad.yValue) && mapBad.plainState && mapBad.noPrototypeKeys &&
@@ -4064,6 +4015,17 @@ try {
   await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "lander" && Boolean(window.__lab.recoveryNotice), null, { timeout: 30000 });
   const legacyLander = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice }));
   check("legacy LanderContinuous lab links migrate to Lander and discard stale parameters", legacyLander.env === "lander" && Object.keys(legacyLander.overrides).length === 0 && /LanderContinuous.*Lander/.test(legacyLander.notice ?? ""), JSON.stringify(legacyLander));
+  // Retired rows of the merged families open their continuous row under its public name.
+  for (const [legacy, env, from, to, param] of [["cartpolebalance", "cartpole", "Balance", "CartPole", "gear"], ["acrobotswingup", "acrobot", "Acrobot Swingup", "Acrobot", "reward_margin"]]) {
+    await restored.goto(origin + BASE + `#lab?env=${legacy}&lanes=16&p.${param}=0.6`, { waitUntil: "load" });
+    await restored.waitForFunction((id) => window.__demoReady === true && window.__lab.env === id && Boolean(window.__lab.recoveryNotice) && window.__lab.swarm, env, { timeout: 30000 });
+    const merged = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice, envId: window.__lab.swarm.envId() }));
+    check(
+      `legacy ${from} lab links open ${to} and discard stale parameters`,
+      merged.env === env && merged.envId === PUBLIC_ENV_IDS[env] && Object.keys(merged.overrides).length === 0 && merged.notice?.startsWith(`Legacy ${from} link opened as ${to};`),
+      JSON.stringify(merged),
+    );
+  }
   await restored.goto(origin + BASE + "#lab?env=blackjack&lanes=16&p.step_reward=-2", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "cartpole" && Boolean(window.__lab.recoveryNotice) && /Environment recovered:/.test(document.getElementById("lab-status").textContent), null, { timeout: 30000 });
   const omittedLab = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice }));
@@ -4090,7 +4052,7 @@ try {
     notice: window.__map.recoveryNotice,
     status: document.getElementById("map-status").textContent,
   }));
-  check("omitted map links recover to CartPole and discard old axes and custom bounds", legacyMap.state.env === "cartpole" && legacyMap.state.range === "default" && legacyMap.state.x !== "ice" && legacyMap.state.y !== "slipperiness" && !["xlo", "xhi", "ylo", "yhi"].some((key) => key in legacyMap.state) && /FrozenLake.*CartPole/.test(legacyMap.notice ?? "") && legacyMap.status.includes("CartPole"), JSON.stringify(legacyMap));
+  check("omitted map links recover to CartPole and discard old axes and custom bounds", legacyMap.state.env === "cartpole" && legacyMap.state.range === "default" && legacyMap.state.x !== "ice" && legacyMap.state.y !== "slipperiness" && !["xlo", "xhi", "ylo", "yhi"].some((key) => key in legacyMap.state) && /frozenlake.*CartPole/.test(legacyMap.notice ?? "") && legacyMap.status.includes("CartPole"), JSON.stringify(legacyMap));
   await restored.goto(origin + BASE + "#map?env=reacher&x=goal_radius&y=max_torque&range=custom&xlo=0.1&xhi=0.5&ylo=0.5&yhi=5&cells=8", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) &&
     document.getElementById("map-status").textContent.includes("Environment recovered:") && document.getElementById("map-status").textContent.includes("CartPole"), null, { timeout: 30000 });
@@ -4101,7 +4063,7 @@ try {
   }));
   check(
     "legacy Reacher map links recover to CartPole and discard Reacher axes and bounds with a spoken notice",
-    legacyReacherMap.state.env === "cartpole" && legacyReacherMap.state.x === "gravity" && legacyReacherMap.state.y === "force_mag" &&
+    legacyReacherMap.state.env === "cartpole" && legacyReacherMap.state.x === "gravity" && legacyReacherMap.state.y === "gear" &&
       legacyReacherMap.state.range === "default" && !["xlo", "xhi", "ylo", "yhi"].some((key) => key in legacyReacherMap.state) &&
       /Reacher.*CartPole/.test(legacyReacherMap.notice ?? "") && legacyReacherMap.status.includes("CartPole"),
     JSON.stringify(legacyReacherMap),

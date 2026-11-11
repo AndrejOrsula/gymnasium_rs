@@ -1,23 +1,8 @@
 $ gymnasium params rs/classic_control/acrobot
-link_length_1=loguniform(0.5, 2)
-link_mass_1=loguniform(0.5, 2)
-link_mass_2=loguniform(0.5, 2)
-link_com_pos_1=uniform(0.25, 1)
-link_com_pos_2=uniform(0.25, 1)
-link_moi=loguniform(0.5, 2)
-gravity=uniform(5, 15)
-reset_bound=uniform(0.01, 0.5)
-torque_magnitude=uniform(0.5, 2)
+# option action=continuous|discrete default=continuous
+# variant action=continuous -> rs/control_suite/acrobot_swingup
+reward_margin=uniform(0.5, 2)
 $ gymnasium params rs/classic_control/acrobot --all
-link_length_1=loguniform(0.5, 2)
-link_mass_1=loguniform(0.5, 2)
-link_mass_2=loguniform(0.5, 2)
-link_com_pos_1=uniform(0.25, 1)
-link_com_pos_2=uniform(0.25, 1)
-link_moi=loguniform(0.5, 2)
-gravity=uniform(5, 15)
-reset_bound=uniform(0.01, 0.5)
-dt=0.2
-max_vel_1=12.566370614359172
-max_vel_2=28.274333882308138
-torque_magnitude=uniform(0.5, 2)
+# option action=continuous|discrete default=continuous
+# variant action=continuous -> rs/control_suite/acrobot_swingup
+reward_margin=uniform(0.5, 2)

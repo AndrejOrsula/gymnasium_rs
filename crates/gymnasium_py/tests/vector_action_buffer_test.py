@@ -60,9 +60,14 @@ def _assert_same_outcome(left, right):
         _assert_same_value(left[1], right[1])
 
 
+# The discrete-action rows these tests drive; `cart_pole` defaults to its continuous form.
+_ROW_OPTIONS = {"rs/classic_control/cart_pole": {"action": "discrete"}}
+
+
 def _paired_envs(env_id, num_envs, seed):
-    first = gymnasium_rs.NativeVectorEnv(env_id, num_envs, seed=seed)
-    second = gymnasium_rs.NativeVectorEnv(env_id, num_envs, seed=seed)
+    options = _ROW_OPTIONS.get(env_id)
+    first = gymnasium_rs.NativeVectorEnv(env_id, num_envs, seed=seed, options=options)
+    second = gymnasium_rs.NativeVectorEnv(env_id, num_envs, seed=seed, options=options)
     _assert_same_value(first.reset(), second.reset())
     return first, second
 
@@ -110,7 +115,8 @@ def test_int64_discrete_batches_match_the_list_path(num_envs):
         ("rs/classic_control/pendulum", 3, ()),
         ("rs/classic_control/pendulum", 1, (1,)),
         ("rs/classic_control/pendulum", 1, ()),
-        ("rs/classic_control/mountain_car_continuous", 2, (1,)),
+        # The `mountain_car` row's default combination is the continuous one.
+        ("rs/classic_control/mountain_car", 2, (1,)),
     ],
 )
 def test_float32_continuous_batches_match_the_list_path(env_id, num_envs, worker_shape):
@@ -243,7 +249,9 @@ def test_direct_reads_do_not_retain_or_mutate_the_action_buffer():
 
 def test_vector_observations_are_writeable_independent_c_order_float32():
     _require_envs()
-    envs = gymnasium_rs.NativeVectorEnv("rs/classic_control/cart_pole", 3, seed=5)
+    envs = gymnasium_rs.NativeVectorEnv(
+        "rs/classic_control/cart_pole", 3, seed=5, options={"action": "discrete"}
+    )
     try:
         first, _ = envs.reset(seed=[1, 2, 3])
         second, _ = envs.reset(seed=[1, 2, 3])

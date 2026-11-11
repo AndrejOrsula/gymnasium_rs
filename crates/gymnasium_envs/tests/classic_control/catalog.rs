@@ -55,7 +55,13 @@ fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
 #[test]
 fn mountaincarcontinuous_catalog_descriptor_and_typed_factories_are_truthful() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    assert!(catalog.ids().contains(&MOUNTAIN_CAR_CONTINUOUS_ID));
+    // The retired id is a deprecated alias of the mountain_car row's default.
+    assert!(!catalog.ids().contains(&MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert!(catalog.ids().contains(&MOUNTAIN_CAR_ID));
+    assert_eq!(
+        catalog.spec(MOUNTAIN_CAR_ID).unwrap().id(),
+        MOUNTAIN_CAR_CONTINUOUS_ID
+    );
     assert!(NativeEnvKind::all().all(|kind| kind.id() != MOUNTAIN_CAR_CONTINUOUS_ID));
     assert_eq!(
         catalog
@@ -164,22 +170,44 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
         .chain([NativeEnvKind::Lander])
         .collect::<Vec<_>>();
     assert_eq!(native_kinds, expected_native_kinds,);
+    // Every kind names one implementation; the four that share their row's id
+    // (cart_pole, mountain_car, acrobot, lander) are that row's action=discrete.
     for kind in native_kinds {
-        assert_eq!(catalog.kind(kind.id()).unwrap(), kind);
+        let variant = catalog
+            .variants(kind.id())
+            .unwrap()
+            .into_iter()
+            .find(|variant| variant.implementation_id() == kind.id())
+            .unwrap_or_else(|| panic!("{} is reachable through a combination", kind.id()));
+        assert_eq!(
+            catalog
+                .kind_with_options(variant.row_id(), variant.options())
+                .unwrap(),
+            kind
+        );
     }
+    let discrete = BTreeMap::from([("action".to_owned(), "discrete".to_owned())]);
 
+    // The legacy alias means what the row id means: the continuous default.
+    assert!(catalog.kind("rs/classic_control/cartpole").is_err());
     assert_eq!(
-        catalog.kind("rs/classic_control/cartpole").unwrap(),
+        catalog
+            .kind_with_options("rs/classic_control/cartpole", &discrete)
+            .unwrap(),
         NativeEnvKind::CartPole,
     );
     assert_eq!(
-        catalog.spec("rs/classic_control/cartpole").unwrap().id(),
+        catalog
+            .spec_with_options("rs/classic_control/cartpole", &discrete)
+            .unwrap()
+            .id(),
         CART_POLE_ID,
     );
 
     let mut env = catalog
         .make(
             NativeEnvConfig::new("rs/classic_control/cartpole")
+                .with_option("action", "discrete")
                 .with_seed(7)
                 .with_render_mode(RenderMode::Text),
         )
@@ -208,13 +236,24 @@ fn classic_control_register_all_uses_the_catalog_registration_owner() {
     classic_control::register_all(&mut registry).unwrap();
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    // The compatibility registration door must be exactly the catalog table,
-    // including aliases and every spec field. This catches a future parallel
-    // hand-maintained registration list before it can drift from discovery.
-    assert_eq!(registry.ids(), catalog.ids());
+    // The compatibility registration door must be exactly the catalog's
+    // implementation registry, including aliases and every spec field. This
+    // catches a future parallel hand-maintained registration list before it can
+    // drift from discovery. The public rows each resolve to one registered
+    // implementation.
+    assert_eq!(registry.ids(), catalog.registry().ids());
+    for id in catalog.ids() {
+        assert!(
+            registry.spec(catalog.spec(id).unwrap().id()).is_ok(),
+            "{id}"
+        );
+    }
     assert_eq!(registry.aliases(), catalog.aliases());
     for id in registry.ids() {
-        assert_eq!(registry.spec(id).unwrap(), catalog.spec(id).unwrap());
+        assert_eq!(
+            registry.spec(id).unwrap(),
+            catalog.registry().spec(id).unwrap()
+        );
     }
 }
 
@@ -245,27 +284,27 @@ fn native_catalog_descriptors_cover_every_registered_action_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let descriptors = catalog.host_descriptors().unwrap();
     assert_eq!(catalog.ids().len(), descriptors.len());
-    let discrete_ids = descriptors
-        .iter()
-        .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Discrete)
-        .map(|descriptor| descriptor.id())
-        .collect::<Vec<_>>();
-    let continuous_ids = descriptors
-        .iter()
-        .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Continuous)
-        .map(|descriptor| descriptor.id())
-        .collect::<Vec<_>>();
+    // Descriptors carry the implementation id of each row's default; the
+    // kind lists name the public rows in the same order.
+    let row_ids = catalog.ids();
+    let rows_of_kind = |kind| {
+        row_ids
+            .iter()
+            .zip(&descriptors)
+            .filter(|(_, descriptor)| descriptor.action_kind() == kind)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    };
+    let discrete_ids = rows_of_kind(NativeActionKind::Discrete);
+    let continuous_ids = rows_of_kind(NativeActionKind::Continuous);
     assert_eq!(
         catalog.ids().len(),
         discrete_ids.len() + continuous_ids.len()
     );
     assert_eq!(catalog.discrete_ids(), discrete_ids);
     assert_eq!(catalog.continuous_ids(), continuous_ids);
-    for descriptor in descriptors {
-        assert_eq!(
-            catalog.spec(descriptor.id()).unwrap().id(),
-            descriptor.spec().id()
-        );
+    for (id, descriptor) in row_ids.iter().zip(&descriptors) {
+        assert_eq!(catalog.spec(id).unwrap().id(), descriptor.spec().id());
     }
 }
 
@@ -275,6 +314,7 @@ fn native_catalog_builds_vector_envs_and_text_frames_without_callers_matching_en
     let mut env = catalog
         .make_vector(
             NativeVectorEnvConfig::new("rs/classic_control/mountaincar", 3)
+                .with_option("action", "discrete")
                 .with_seed(11)
                 .with_render_mode(RenderMode::Text),
         )
@@ -295,6 +335,7 @@ fn native_catalog_builds_vector_envs_and_text_frames_without_callers_matching_en
     assert_eq!(step.observations.shape(), &[3, 2]);
     assert_eq!(step.rewards, vec![-1.0; 3]);
 
+    // The id-only convenience renders the row's default combination.
     let frames = catalog
         .text_frames("rs/classic_control/mountaincar", 3, 17)
         .unwrap();
@@ -302,7 +343,7 @@ fn native_catalog_builds_vector_envs_and_text_frames_without_callers_matching_en
     assert!(
         frames
             .iter()
-            .all(|frame: &String| frame.contains("MountainCar position=")),
+            .all(|frame: &String| frame.contains("MountainCarContinuous position=")),
         "{frames:?}"
     );
 }
@@ -314,6 +355,7 @@ fn native_text_preview_builds_titled_focused_frames_without_cli_assembly() {
     let preview = NativeTextPreview::render(
         &catalog,
         NativeTextPreviewConfig::new("rs/classic_control/mountaincar")
+            .with_option("action", "discrete")
             .with_count(3)
             .with_seed(17)
             .with_focus(Some(1)),
@@ -365,6 +407,7 @@ fn native_text_preview_rejects_focus_outside_grid() {
     let err = NativeTextPreview::render(
         &catalog,
         NativeTextPreviewConfig::new("rs/classic_control/cart_pole")
+            .with_option("action", "discrete")
             .with_count(2)
             .with_focus(Some(2)),
     )
@@ -378,15 +421,27 @@ fn native_text_preview_rejects_focus_outside_grid() {
 #[test]
 fn native_text_preview_covers_every_catalog_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.host_descriptors().unwrap() {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let id = descriptor.id();
         assert!(
             descriptor.capabilities().preview_scalar().is_supported(),
             "{id} preview disposition"
         );
-        let frames = catalog
-            .text_frames(id, 2, 5)
-            .unwrap_or_else(|error| panic!("{id} text preview failed: {error}"));
+        let frames = NativeTextPreview::render(
+            &catalog,
+            NativeTextPreviewConfig::new(id)
+                .with_options(variant.options().clone())
+                .with_count(2)
+                .with_seed(5),
+        )
+        .map_or_else(
+            |error| panic!("{id} text preview failed: {error}"),
+            NativeTextPreview::into_text_frames,
+        );
         assert_eq!(frames.len(), 2, "{id}");
         assert!(
             frames.iter().all(|frame| !frame.trim().is_empty()),
@@ -401,11 +456,16 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
     use rand::SeedableRng;
 
     let catalog = NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.host_descriptors().unwrap() {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let id = descriptor.id();
         let mut env = catalog
             .make_family(
                 NativeEnvConfig::new(id)
+                    .with_options(variant.options().clone())
                     .with_seed(3)
                     .with_render_mode(RenderMode::Scene),
             )
@@ -446,7 +506,11 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
         let typed_observation = match descriptor.action_kind() {
             NativeActionKind::Discrete => {
                 let mut typed = catalog
-                    .make_discrete(NativeEnvConfig::new(id).with_seed(3))
+                    .make_discrete(
+                        NativeEnvConfig::new(id)
+                            .with_options(variant.options().clone())
+                            .with_seed(3),
+                    )
                     .unwrap();
                 typed.reset().unwrap();
                 let action =
@@ -455,7 +519,11 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
             }
             NativeActionKind::Continuous => {
                 let mut typed = catalog
-                    .make_continuous(NativeEnvConfig::new(id).with_seed(3))
+                    .make_continuous(
+                        NativeEnvConfig::new(id)
+                            .with_options(variant.options().clone())
+                            .with_seed(3),
+                    )
                     .unwrap();
                 typed.reset().unwrap();
                 let action =
@@ -473,6 +541,7 @@ fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
         let mut vector = catalog
             .make_family_vector(
                 NativeVectorEnvConfig::new(id, 2)
+                    .with_options(variant.options().clone())
                     .with_seed(3)
                     .with_render_mode(RenderMode::Scene),
             )

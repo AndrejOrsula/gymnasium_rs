@@ -4,7 +4,7 @@
 //!
 //! The crate root owns only the `#[pymodule]` registration surface
 //! (`gymnasium_rs`: the `NativeEnv`/`NativeVectorEnv` classes, `available_env_ids`,
-//! `has_envs`, `HAS_ENVS`, the private `_max_episode_steps`/`_reward_threshold`
+//! `has_envs`, `HAS_ENVS`, the private `_max_episode_steps`/`_reward_threshold`/`_option_names`
 //! registration helpers and the `PYTHON_CONVERSION_*` limits); every other
 //! extension invariant has ONE private owner:
 //!
@@ -80,10 +80,11 @@ fn available_env_ids() -> PyResult<Vec<String>> {
     Ok(Vec::new())
 }
 
-/// The registered `max_episode_steps` of a native environment, which the Gymnasium registration
-/// publishes as its spec's limit.
+/// The names of the options a native row (or a retired ID's row) declares, in declaration
+/// order; empty for a row without options. The Python wrappers route a keyword argument with one
+/// of these names to `options` rather than `params`.
 #[pyfunction]
-#[pyo3(name = "_max_episode_steps")]
+#[pyo3(name = "_option_names")]
 #[cfg_attr(
     not(feature = "envs"),
     allow(
@@ -91,25 +92,71 @@ fn available_env_ids() -> PyResult<Vec<String>> {
         reason = "the native catalog lookup is fallible when `envs` is enabled"
     )
 )]
-fn max_episode_steps(env_id: &str) -> PyResult<Option<u64>> {
+fn option_names(env_id: &str) -> PyResult<Vec<String>> {
     #[cfg(feature = "envs")]
     {
         let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
-        let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?;
-        Ok(spec.max_episode_steps())
+        let options = catalog.options(env_id).map_err(gymnasium_error_to_py)?;
+        Ok(options
+            .iter()
+            .map(|option| option.name().to_owned())
+            .collect())
     }
 
     #[cfg(not(feature = "envs"))]
     {
         let _ = env_id;
+        Ok(Vec::new())
+    }
+}
+
+/// Read one field of the registered spec of `env_id` under the Python `options` mapping (the
+/// row's defaults when `None`).
+#[cfg(feature = "envs")]
+fn native_spec_field<T>(
+    env_id: &str,
+    options: Option<&Bound<'_, PyAny>>,
+    field: impl FnOnce(&gymnasium::EnvSpec) -> T,
+) -> PyResult<T> {
+    let options = match options {
+        Some(options) => params::options_from_py(options)?,
+        None => std::collections::BTreeMap::new(),
+    };
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+    let spec = catalog
+        .spec_with_options(env_id, &options)
+        .map_err(gymnasium_error_to_py)?;
+    Ok(field(spec))
+}
+
+/// The registered `max_episode_steps` of a native environment, which the Gymnasium registration
+/// publishes as its spec's limit; `options` selects a combination of the row's options.
+#[pyfunction]
+#[pyo3(name = "_max_episode_steps", signature = (env_id, options=None))]
+#[cfg_attr(
+    not(feature = "envs"),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "the native catalog lookup is fallible when `envs` is enabled"
+    )
+)]
+fn max_episode_steps(env_id: &str, options: Option<&Bound<'_, PyAny>>) -> PyResult<Option<u64>> {
+    #[cfg(feature = "envs")]
+    {
+        native_spec_field(env_id, options, gymnasium::EnvSpec::max_episode_steps)
+    }
+
+    #[cfg(not(feature = "envs"))]
+    {
+        let _ = (env_id, options);
         Ok(None)
     }
 }
 
 /// The registered `reward_threshold` of a native environment, which the Gymnasium registration
-/// publishes as its spec's threshold.
+/// publishes as its spec's threshold; `options` selects a combination of the row's options.
 #[pyfunction]
-#[pyo3(name = "_reward_threshold")]
+#[pyo3(name = "_reward_threshold", signature = (env_id, options=None))]
 #[cfg_attr(
     not(feature = "envs"),
     allow(
@@ -117,17 +164,15 @@ fn max_episode_steps(env_id: &str) -> PyResult<Option<u64>> {
         reason = "the native catalog lookup is fallible when `envs` is enabled"
     )
 )]
-fn reward_threshold(env_id: &str) -> PyResult<Option<f64>> {
+fn reward_threshold(env_id: &str, options: Option<&Bound<'_, PyAny>>) -> PyResult<Option<f64>> {
     #[cfg(feature = "envs")]
     {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
-        let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?;
-        Ok(spec.reward_threshold())
+        native_spec_field(env_id, options, gymnasium::EnvSpec::reward_threshold)
     }
 
     #[cfg(not(feature = "envs"))]
     {
-        let _ = env_id;
+        let _ = (env_id, options);
         Ok(None)
     }
 }
@@ -144,6 +189,7 @@ fn gymnasium_rs(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(available_env_ids, module)?)?;
     module.add_function(wrap_pyfunction!(has_envs, module)?)?;
     module.add_function(wrap_pyfunction!(max_episode_steps, module)?)?;
+    module.add_function(wrap_pyfunction!(option_names, module)?)?;
     module.add_function(wrap_pyfunction!(reward_threshold, module)?)?;
     module.add("HAS_ENVS", cfg!(feature = "envs"))?;
     module.add(
@@ -183,6 +229,7 @@ mod tests {
         Python::attach(|py| {
             let Err(error) = make_native_env(
                 "rs/classic_control/cart_pole",
+                &std::collections::BTreeMap::new(),
                 None,
                 RenderMode::Other("holographic".to_owned()),
                 std::collections::BTreeMap::new(),
@@ -203,6 +250,7 @@ mod tests {
 
             let Err(error) = make_native_vector_env(
                 "rs/classic_control/pendulum",
+                std::collections::BTreeMap::new(),
                 2,
                 None,
                 RenderMode::Other("holographic".to_owned()),

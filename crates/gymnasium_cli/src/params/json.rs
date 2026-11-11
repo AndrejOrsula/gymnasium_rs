@@ -1,4 +1,5 @@
-//! `gymnasium.params/1`: one native environment's parameter and level schema as JSON.
+//! `gymnasium.params/1` and `gymnasium.params/2`: one native row's parameter and level schema as
+//! JSON.
 //!
 //! The document is emission only. [`ParamField`] holds `&'static` data and cannot be
 //! deserialized, so consumers (atune's `SpaceSchema` import, Oniro's `[train.env_params]`
@@ -21,10 +22,21 @@
 //!   [`INIT_PREFIX`] fields in level-schema order. A level schema's other fields must be
 //!   parameter fields unchanged, so `fields` already carries them.
 //!
+//! `gymnasium.params/1` names the public row and describes its default combination, so its
+//! bytes are unchanged for every row whose default implementation did not change.
+//! `gymnasium.params/2` adds the row's options beside it: keys `schema`, `id`, `options` (each
+//! `name`, `values`, `default`, in declaration order) and `variants`, one per legal combination
+//! this build registers, default first, each with `options` (the full name-to-value map, in name
+//! order), `implementation` (the registered implementation ID), `fields` and `init_fields` under
+//! the `/1` field rules. A row without options has an empty `options` list and one variant with
+//! an empty map.
+//!
 //! The specification and a fixture per native row are checked in; no `params --json` flag
 //! reaches this outside tests yet.
 
-use gymnasium::envs::{self, NativeEnvCatalog};
+use std::collections::BTreeMap;
+
+use gymnasium::envs::{self, NativeEnvCatalog, NativeEnvDescriptor};
 use gymnasium::{EnvParams, INIT_PREFIX, ParamField, ParamSchema};
 use serde::Serialize;
 
@@ -34,10 +46,36 @@ use crate::{CliError, CliResult};
 /// a breaking change publishes a new identifier alongside this one.
 pub(crate) const SCHEMA_ID: &str = "gymnasium.params/1";
 
+/// The options-aware document, published beside [`SCHEMA_ID`].
+pub(crate) const SCHEMA_ID_V2: &str = "gymnasium.params/2";
+
 #[derive(Debug, Serialize)]
 struct Document<'id> {
     schema: &'static str,
     id: &'id str,
+    fields: Vec<Field>,
+    init_fields: Vec<Field>,
+}
+
+#[derive(Debug, Serialize)]
+struct DocumentV2<'id> {
+    schema: &'static str,
+    id: &'id str,
+    options: Vec<OptionEntry>,
+    variants: Vec<Variant>,
+}
+
+#[derive(Debug, Serialize)]
+struct OptionEntry {
+    name: &'static str,
+    values: &'static [&'static str],
+    default: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct Variant {
+    options: BTreeMap<String, String>,
+    implementation: String,
     fields: Vec<Field>,
     init_fields: Vec<Field>,
 }
@@ -98,12 +136,8 @@ fn finite(field: &ParamField, what: &str, value: f64) -> CliResult<f64> {
     }
 }
 
-/// Render one environment's `gymnasium.params/1` document from its two schemas.
-pub(crate) fn render_document(
-    id: &str,
-    params: ParamSchema,
-    level: ParamSchema,
-) -> CliResult<String> {
+/// The `fields` and `init_fields` lists of one implementation's two schemas.
+fn field_lists(id: &str, params: ParamSchema, level: ParamSchema) -> CliResult<[Vec<Field>; 2]> {
     let mut init_fields = Vec::new();
     for field in level.fields() {
         if field.name.starts_with(INIT_PREFIX) {
@@ -116,45 +150,129 @@ pub(crate) fn render_document(
             )));
         }
     }
-    let document = Document {
-        schema: SCHEMA_ID,
-        id,
-        fields: params
-            .fields()
-            .iter()
-            .map(Field::new)
-            .collect::<CliResult<_>>()?,
-        init_fields,
-    };
-    let mut rendered = serde_json::to_string_pretty(&document).map_err(|error| {
-        CliError::unsupported(format!(
-            "cannot serialize the {SCHEMA_ID} document: {error}"
-        ))
+    let fields = params
+        .fields()
+        .iter()
+        .map(Field::new)
+        .collect::<CliResult<_>>()?;
+    Ok([fields, init_fields])
+}
+
+fn pretty<T: Serialize>(document: &T) -> CliResult<String> {
+    let mut rendered = serde_json::to_string_pretty(document).map_err(|error| {
+        CliError::unsupported(format!("cannot serialize a params document: {error}"))
     })?;
     rendered.push('\n');
     Ok(rendered)
 }
 
-/// Render the document of the native row `id` (canonical or alias), as the catalog publishes it.
+/// Render one environment's `gymnasium.params/1` document from its two schemas.
+pub(crate) fn render_document(
+    id: &str,
+    params: ParamSchema,
+    level: ParamSchema,
+) -> CliResult<String> {
+    let [fields, init_fields] = field_lists(id, params, level)?;
+    pretty(&Document {
+        schema: SCHEMA_ID,
+        id,
+        fields,
+        init_fields,
+    })
+}
+
+/// Render the `gymnasium.params/1` document of the native row `id` (canonical or alias): the
+/// row's ID with its default combination's schemas, as the catalog publishes them.
 pub(crate) fn native_document(catalog: &NativeEnvCatalog, id: &str) -> CliResult<String> {
     let descriptor = catalog.descriptor(id)?;
+    let (params, level) = implementation_schemas(&descriptor)?;
+    render_document(&catalog_row_id(catalog, id)?, params, level)
+}
+
+/// Render the `gymnasium.params/2` document of the native row `id` (canonical or alias).
+pub(crate) fn native_document_v2(catalog: &NativeEnvCatalog, id: &str) -> CliResult<String> {
+    let row = catalog_row_id(catalog, id)?;
+    let options = catalog
+        .options(&row)?
+        .iter()
+        .map(|option| OptionEntry {
+            name: option.name(),
+            values: option.values(),
+            default: option.default(),
+        })
+        .collect();
+    let variants = row_variants(catalog, &row)?
+        .into_iter()
+        .map(|(options, descriptor)| {
+            let (params, level) = implementation_schemas(&descriptor)?;
+            let [fields, init_fields] = field_lists(descriptor.id(), params, level)?;
+            Ok(Variant {
+                options,
+                implementation: descriptor.id().to_owned(),
+                fields,
+                init_fields,
+            })
+        })
+        .collect::<CliResult<_>>()?;
+    pretty(&DocumentV2 {
+        schema: SCHEMA_ID_V2,
+        id: &row,
+        options,
+        variants,
+    })
+}
+
+/// Every legal option combination of `row` with the descriptor it resolves to; a resident-only
+/// row is its one implementation with no options.
+fn row_variants<'a>(
+    catalog: &'a NativeEnvCatalog,
+    row: &str,
+) -> CliResult<Vec<(BTreeMap<String, String>, NativeEnvDescriptor<'a>)>> {
+    if catalog.resident_only_ids().contains(&row) {
+        return Ok(vec![(BTreeMap::new(), catalog.descriptor(row)?)]);
+    }
+    catalog
+        .variants(row)?
+        .into_iter()
+        .map(|variant| {
+            let descriptor =
+                catalog.descriptor_with_options(variant.row_id(), variant.options())?;
+            Ok((variant.options().clone(), descriptor))
+        })
+        .collect()
+}
+
+/// The public row an ID names; a resident-only row is its own.
+fn catalog_row_id(catalog: &NativeEnvCatalog, id: &str) -> CliResult<String> {
+    if catalog.resident_only_ids().contains(&id) {
+        return Ok(id.to_owned());
+    }
+    Ok(catalog.canonical_id(id)?)
+}
+
+/// The parameter schema a descriptor publishes, with the level schema of its implementation's
+/// parameter owner.
+fn implementation_schemas(
+    descriptor: &NativeEnvDescriptor<'_>,
+) -> CliResult<(ParamSchema, ParamSchema)> {
     let params = descriptor.params_schema();
     let Some((owner_params, level)) = owner_schemas(descriptor.id()) else {
         return Err(CliError::unsupported(format!(
-            "no level schema owner is known for native row '{}'",
+            "no level schema owner is known for native implementation '{}'",
             descriptor.id()
         )));
     };
     // The catalog descriptor publishes only the parameter schema, so the level schema comes from
-    // the row's parameter owner; a row mapped to the wrong owner is refused, never emitted.
+    // the implementation's parameter owner; one mapped to the wrong owner is refused, never
+    // emitted.
     if owner_params != params {
         return Err(CliError::unsupported(format!(
-            "the parameter owner mapped to native row '{}' publishes a different parameter schema \
-             than the catalog",
+            "the parameter owner mapped to native implementation '{}' publishes a different \
+             parameter schema than the catalog",
             descriptor.id()
         )));
     }
-    render_document(descriptor.id(), params, level)
+    Ok((params, level))
 }
 
 /// The parameter and level schemas of the parameter owner behind a canonical native ID.
@@ -251,16 +369,21 @@ mod tests {
     }
 
     /// The fixture file of a native ID: `/` becomes `__`, so an ID must not itself contain `__`.
-    fn fixture_file_name(id: &str) -> String {
+    /// `extension` is `json` for `gymnasium.params/1` and `v2.json` for `gymnasium.params/2`.
+    fn fixture_file_name(id: &str, extension: &str) -> String {
         assert!(
             !id.contains("__"),
             "{id}: the fixture name mapping ('/' to \"__\") needs IDs without \"__\""
         );
-        format!("{}.json", id.replace('/', "__"))
+        format!("{}.{extension}", id.replace('/', "__"))
     }
 
-    /// Every native row's document is regenerated from its live schemas and compared byte for
-    /// byte with `tests/fixtures/params/<id with '/' as "__">.json`.
+    /// Renders one fixture document of a catalog ID.
+    type RenderDocument = fn(&NativeEnvCatalog, &str) -> CliResult<String>;
+
+    /// Every native row's documents are regenerated from its live schemas and compared byte for
+    /// byte with `tests/fixtures/params/<id with '/' as "__">.json` (`gymnasium.params/1`) and
+    /// `<...>.v2.json` (`gymnasium.params/2`).
     ///
     /// Without the `rapier` and `rapier3d` features the catalog lacks the physics rows, so a
     /// fixture without a catalog row can only be judged stale by a `rapier3d` build.
@@ -272,21 +395,27 @@ mod tests {
         let mut expected = BTreeSet::new();
         let mut mismatched = Vec::new();
         for id in catalog.all_ids() {
-            let name = fixture_file_name(id);
-            let actual = native_document(&catalog, id)
-                .unwrap_or_else(|error| panic!("{id}: cannot render its params document: {error}"));
-            let path = directory.join(&name);
-            if bless {
-                std::fs::create_dir_all(&directory).expect("create the params fixture directory");
-                std::fs::write(&path, &actual).expect("rewrite a params JSON fixture");
-            } else if std::fs::read_to_string(&path).ok().as_deref() != Some(actual.as_str()) {
-                mismatched.push(format!("{id} ({name})"));
+            let documents: [(&str, RenderDocument); 2] =
+                [("json", native_document), ("v2.json", native_document_v2)];
+            for (extension, render) in documents {
+                let name = fixture_file_name(id, extension);
+                let actual = render(&catalog, id).unwrap_or_else(|error| {
+                    panic!("{id}: cannot render its params document: {error}")
+                });
+                let path = directory.join(&name);
+                if bless {
+                    std::fs::create_dir_all(&directory)
+                        .expect("create the params fixture directory");
+                    std::fs::write(&path, &actual).expect("rewrite a params JSON fixture");
+                } else if std::fs::read_to_string(&path).ok().as_deref() != Some(actual.as_str()) {
+                    mismatched.push(format!("{id} ({name})"));
+                }
+                expected.insert(name);
             }
-            expected.insert(name);
         }
         assert!(
             mismatched.is_empty(),
-            "the {SCHEMA_ID} document differs from its fixture for: {}\nIf the change is \
+            "the {SCHEMA_ID} or {SCHEMA_ID_V2} document differs from its fixture for: {}\nIf the change is \
              intentional, rerun with {BLESS_PARAMS_FIXTURES}=1 and review the fixture diff under \
              tests/fixtures/params/ as a schema contract change.",
             mismatched.join(", ")

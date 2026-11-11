@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 
-use gymnasium::envs::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig, Observation};
+use gymnasium::envs::{
+    AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvVariant,
+    Observation,
+};
 use gymnasium::space::SpaceSampleUniform;
 use gymnasium::{CheckOptions, CheckReport, Env, EnvExt, GymnasiumResult, InfoValue, RenderMode};
 
 use crate::CliResult;
+use crate::args::{OptionArgs, ParamArgs};
 use crate::availability::python_envs_unavailable;
 use crate::cleanup::run_with_cleanup;
 use crate::formatting::escape_terminal_text;
@@ -34,6 +38,17 @@ pub(super) fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
         for (alias, id) in catalog.aliases() {
             outln!("{}", escape_terminal_text(&format!("{alias} -> {id}")));
         }
+        // Retired IDs still resolve and construct, as the row combination they were merged into.
+        for (retired, variant) in catalog.deprecated_aliases() {
+            outln!(
+                "{}",
+                escape_terminal_text(&format!(
+                    "{retired} -> {} {} [deprecated]",
+                    variant.row_id(),
+                    option_text(variant.options())
+                ))
+            );
+        }
     }
 
     Ok(())
@@ -58,17 +73,53 @@ fn print_listed_schema(catalog: &NativeEnvCatalog, id: &str, schemas: bool) -> C
     Ok(())
 }
 
-/// `params <id>`: print the published schema as optimiser-DSL lines.
-pub(super) fn print_params(env_id: &str, all: bool) -> CliResult<()> {
+/// `params <id>`: print the row's options, then the selected combination's published schema,
+/// as optimiser-DSL lines.
+///
+/// A row that declares options leads with one `# option NAME=V1|V2 default=V` line per option
+/// and a `# variant <options> -> <implementation>` line naming what the selection resolves to.
+/// The DSL skips `#` comment lines, so the output still parses; a row without options prints
+/// exactly the field lines.
+pub(super) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> CliResult<()> {
     let catalog = catalog()?;
-    // Deliberately not `canonical_env_id`: that resolves through the registry, and the
-    // resident-only rows are absent from it on purpose. A schema is discovery, not construction,
-    // so every row this catalog knows can answer `params`, including the rows the erased `make_*`
-    // doors refuse.
-    let canonical_id = discovered_env_id(&catalog, env_id)?;
-    let descriptor = catalog.descriptor(&canonical_id)?;
+    // Deliberately not `resolve_env`: that resolves through the registry, and the resident-only
+    // rows are absent from it on purpose. A schema is discovery, not construction, so every row
+    // this catalog knows can answer `params`, including the rows the erased `make_*` doors refuse.
+    let descriptor = discovered_descriptor(&catalog, env_id, options)?;
+    let declared = catalog.options(env_id)?;
+    if !declared.is_empty() {
+        for option in declared {
+            outln!(
+                "{}",
+                escape_terminal_text(&format!(
+                    "# option {}={} default={}",
+                    option.name(),
+                    option.values().join("|"),
+                    option.default()
+                ))
+            );
+        }
+        let variant = catalog.resolve(env_id, &params::option_map(&options.option)?)?;
+        outln!(
+            "{}",
+            escape_terminal_text(&format!(
+                "# variant {} -> {}",
+                option_text(variant.options()),
+                variant.implementation_id()
+            ))
+        );
+    }
     params::print_schema_dsl(&descriptor.params_schema(), !all);
     Ok(())
+}
+
+/// A resolved option map as `name=value` pairs in name order, comma-separated.
+fn option_text(options: &BTreeMap<String, String>) -> String {
+    options
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Resolve `--param` assignments against one environment's published schema.
@@ -77,27 +128,20 @@ pub(super) fn print_params(env_id: &str, all: bool) -> CliResult<()> {
 /// override never leaves a half-built environment or a partially written
 /// dataset behind.
 pub(super) fn resolve_overrides(
-    catalog: &NativeEnvCatalog,
-    canonical_id: &str,
+    descriptor: &NativeEnvDescriptor<'_>,
     overrides: &[ParamAssignment],
 ) -> CliResult<BTreeMap<String, InfoValue>> {
     if overrides.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let descriptor = catalog.descriptor(canonical_id)?;
-    params::override_map(canonical_id, &descriptor.params_schema(), overrides)
+    params::override_map(descriptor.id(), &descriptor.params_schema(), overrides)
 }
 
-pub(super) fn check_env(
-    env_id: &str,
-    seed: u64,
-    strict: bool,
-    overrides: &[ParamAssignment],
-) -> CliResult<()> {
+pub(super) fn check_env(env_id: &str, seed: u64, strict: bool, args: &ParamArgs) -> CliResult<()> {
     let catalog = catalog()?;
-    let canonical_id = canonical_env_id(&catalog, env_id)?;
-    let descriptor = catalog.descriptor(&canonical_id)?;
-    let param_overrides = resolve_overrides(&catalog, &canonical_id, overrides)?;
+    let variant = resolve_env(&catalog, env_id, &args.option)?;
+    let descriptor = variant_descriptor(&catalog, &variant)?;
+    let param_overrides = resolve_overrides(&descriptor, &args.param)?;
     let param_line = (!param_overrides.is_empty())
         .then(|| params::summarize_overrides(&descriptor.params_schema(), &param_overrides));
     let options = if strict {
@@ -108,7 +152,7 @@ pub(super) fn check_env(
     .with_seed(seed);
     // The checker drives the typed `Env`, so the family handle is opened back up here.
     let report = match catalog.make_family(
-        NativeEnvConfig::new(env_id)
+        env_config(&variant)
             .with_seed(seed)
             .with_params_map(param_overrides),
     )? {
@@ -125,12 +169,12 @@ pub(super) fn rollout(
     steps: u64,
     seed: u64,
     render_mode: RenderMode,
-    overrides: &[ParamAssignment],
+    args: &ParamArgs,
 ) -> CliResult<()> {
     let catalog = catalog()?;
-    let canonical_id = canonical_env_id(&catalog, env_id)?;
-    let descriptor = catalog.descriptor(&canonical_id)?;
-    let param_overrides = resolve_overrides(&catalog, &canonical_id, overrides)?;
+    let variant = resolve_env(&catalog, env_id, &args.option)?;
+    let descriptor = variant_descriptor(&catalog, &variant)?;
+    let param_overrides = resolve_overrides(&descriptor, &args.param)?;
     let param_line = if param_overrides.is_empty() {
         None
     } else {
@@ -139,7 +183,7 @@ pub(super) fn rollout(
             &param_overrides,
         ))
     };
-    let cfg = NativeEnvConfig::new(env_id)
+    let cfg = env_config(&variant)
         .with_seed(seed)
         .with_render_mode(render_mode.clone())
         .with_params_map(param_overrides);
@@ -183,22 +227,49 @@ where
     )
 }
 
-/// Resolve an ID or alias through DISCOVERY, including the resident-only rows.
+/// Resolve an ID or alias and its `--option`s through DISCOVERY, including the resident-only
+/// rows, to the selected implementation's descriptor.
 ///
-/// [`canonical_env_id`] resolves through the registry, which is the right door for anything that
-/// then constructs a host environment. A surface that only needs the row — a schema, a
+/// [`resolve_env`] resolves through the registry, which is the right door for anything that then
+/// constructs a host environment. A surface that only needs the row — a schema, a
 /// device-resident view — uses this one instead.
-pub(super) fn discovered_env_id(catalog: &NativeEnvCatalog, env_id: &str) -> CliResult<String> {
+pub(super) fn discovered_descriptor<'catalog>(
+    catalog: &'catalog NativeEnvCatalog,
+    env_id: &str,
+    options: &OptionArgs,
+) -> CliResult<NativeEnvDescriptor<'catalog>> {
     if !catalog.owns_env_id(env_id) {
         return Err(python_envs_unavailable(env_id));
     }
-    Ok(catalog.descriptor(env_id)?.id().to_string())
+    Ok(catalog.descriptor_with_options(env_id, &params::option_map(&options.option)?)?)
 }
 
-pub(super) fn canonical_env_id(catalog: &NativeEnvCatalog, env_id: &str) -> CliResult<String> {
-    match catalog.spec(env_id) {
-        Ok(spec) => Ok(spec.id().to_string()),
+/// Resolve an ID or alias and its `--option`s, once, to the host implementation they select.
+///
+/// The variant's implementation ID is what a command reports and records; its full option map
+/// selects the same implementation again at every construction door (see [`env_config`]).
+pub(super) fn resolve_env(
+    catalog: &NativeEnvCatalog,
+    env_id: &str,
+    options: &OptionArgs,
+) -> CliResult<NativeEnvVariant> {
+    let options = params::option_map(&options.option)?;
+    match catalog.resolve(env_id, &options) {
+        Ok(variant) => Ok(variant),
         Err(_) if !catalog.owns_env_id(env_id) => Err(python_envs_unavailable(env_id)),
         Err(err) => Err(err.into()),
     }
+}
+
+/// The descriptor of a resolved variant's implementation.
+pub(super) fn variant_descriptor<'catalog>(
+    catalog: &'catalog NativeEnvCatalog,
+    variant: &NativeEnvVariant,
+) -> CliResult<NativeEnvDescriptor<'catalog>> {
+    Ok(catalog.descriptor_with_options(variant.row_id(), variant.options())?)
+}
+
+/// A scalar config that builds exactly the resolved variant.
+pub(super) fn env_config(variant: &NativeEnvVariant) -> NativeEnvConfig {
+    NativeEnvConfig::new(variant.row_id()).with_options(variant.options().clone())
 }

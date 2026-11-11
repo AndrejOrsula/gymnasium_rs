@@ -26,6 +26,7 @@ mod dataset_inspect;
 mod help;
 mod native;
 mod new_envs;
+mod options;
 mod params;
 mod python;
 mod record;

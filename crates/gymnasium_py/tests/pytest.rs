@@ -76,7 +76,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
         let preflight = Command::new(&python)
             .arg("-c")
             .arg(
-                "import gymnasium_rs; required = {'rs/physics/lander', 'rs/physics/lander_continuous', 'rs/physics/reacher', 'rs/physics/pusher', 'rs/physics/half_cheetah', 'rs/physics/hopper', 'rs/physics/walker2d', 'rs/control_suite/finger_spin', 'rs/physics/swimmer', 'rs/control_suite/acrobot_swingup'}; available = set(gymnasium_rs.available_env_ids()); missing = required - available; print(f'Rapier capability preflight: available={sorted(required & available)}, missing={sorted(missing)}'); assert not missing, f'Rapier was requested but the extension is missing physics environments: {sorted(missing)}'",
+                "import gymnasium_rs; required = {'rs/physics/lander', 'rs/classic_control/acrobot', 'rs/physics/reacher', 'rs/physics/pusher', 'rs/physics/half_cheetah', 'rs/physics/hopper', 'rs/physics/walker2d', 'rs/control_suite/finger_spin', 'rs/physics/swimmer'}; available = set(gymnasium_rs.available_env_ids()); missing = required - available; print(f'Rapier capability preflight: available={sorted(required & available)}, missing={sorted(missing)}'); assert not missing, f'Rapier was requested but the extension is missing physics environments: {sorted(missing)}'",
             )
             .current_dir(workspace_dir)
             .env("PYTHONPATH", &pythonpath)

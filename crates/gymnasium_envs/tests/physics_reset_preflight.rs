@@ -34,10 +34,10 @@ fn values(params: &[(&str, f64)], initial_state: &[f64]) -> ResetOptions {
 fn reject_discrete_lander_reset() {
     let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
     let mut tested = catalog
-        .make_discrete_vector(config("rs/physics/lander"))
+        .make_discrete_vector(config("rs/physics/lander").with_option("action", "discrete"))
         .expect("make_discrete_vector succeeds");
     let mut reference = catalog
-        .make_discrete_vector(config("rs/physics/lander"))
+        .make_discrete_vector(config("rs/physics/lander").with_option("action", "discrete"))
         .expect("make_discrete_vector succeeds");
     tested
         .reset(VectorResetOptions::new())

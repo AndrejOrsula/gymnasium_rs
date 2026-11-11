@@ -12,7 +12,12 @@ use crate::{gymnasium, stderr, stdout};
 #[test]
 #[cfg(feature = "envs")]
 fn params_prints_the_searchable_axes_as_dsl_lines() {
-    let output = gymnasium(&["params", "rs/classic_control/cart_pole"]);
+    let output = gymnasium(&[
+        "params",
+        "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
+    ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
 
@@ -114,7 +119,13 @@ fn params_text_output_matches_its_byte_golden_for_every_native_row() {
 #[test]
 #[cfg(feature = "envs")]
 fn params_all_prints_every_field_with_fixed_literals_for_the_rest() {
-    let output = gymnasium(&["params", "rs/classic_control/cart_pole", "--all"]);
+    let output = gymnasium(&[
+        "params",
+        "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
+        "--all",
+    ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let stdout = stdout(&output);
 
@@ -170,6 +181,8 @@ fn every_constructing_command_accepts_a_parameter_override() {
     let checked = gymnasium(&[
         "check",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--seed",
         "1",
         "--param",
@@ -183,6 +196,8 @@ fn every_constructing_command_accepts_a_parameter_override() {
     let rolled = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--steps",
         "2",
         "--param",
@@ -197,6 +212,8 @@ fn every_constructing_command_accepts_a_parameter_override() {
         let recorded = gymnasium(&[
             "record",
             "rs/classic_control/cart_pole",
+            "--option",
+            "action=discrete",
             path.to_str().expect("utf-8 temp path"),
             "--steps",
             "2",
@@ -218,6 +235,8 @@ fn every_constructing_command_accepts_a_parameter_override() {
         let viewed = gymnasium(&[
             "view",
             "rs/classic_control/cart_pole",
+            "--option",
+            "action=discrete",
             "--count",
             "1",
             "--param",
@@ -232,14 +251,16 @@ fn every_constructing_command_accepts_a_parameter_override() {
 #[test]
 #[cfg(feature = "dataset")]
 fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
-    for (id, explicit_default, expected) in [
+    for (id, options, explicit_default, expected) in [
         (
             "rs/classic_control/cart_pole",
+            &["--option", "action=discrete"][..],
             "tau=0.02",
             "gravity=5,tau=0.02",
         ),
         (
             "rs/classic_control/pendulum",
+            &[][..],
             "dt=0.05",
             "gravity=5,dt=0.05",
         ),
@@ -249,7 +270,7 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                 let path = temp_path("gymnasium-parameter-provenance", "jsonl");
                 #[cfg(feature = "arrow")]
                 let arrow_path = path.with_extension("arrow");
-                let args = vec![
+                let mut args = vec![
                     "record",
                     id,
                     path.to_str().expect("temporary dataset path must be UTF-8"),
@@ -262,6 +283,7 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                     "--param",
                     "g=5",
                 ];
+                args.extend(options);
                 #[cfg(feature = "arrow")]
                 let args = {
                     let mut args = args;
@@ -323,6 +345,8 @@ fn an_override_changes_the_transitions_a_rollout_produces() {
     let default = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--steps",
         "3",
         "--seed",
@@ -331,6 +355,8 @@ fn an_override_changes_the_transitions_a_rollout_produces() {
     let overridden = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--steps",
         "3",
         "--seed",
@@ -354,6 +380,8 @@ fn a_static_field_is_writable_at_construction() {
     let output = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--steps",
         "1",
         "--param",
@@ -370,6 +398,8 @@ fn a_rejected_override_fails_before_construction() {
     let unknown = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--param",
         "not_a_parameter=1",
     ]);
@@ -383,6 +413,8 @@ fn a_rejected_override_fails_before_construction() {
     let out_of_domain = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--param",
         "gravity=-1",
     ]);
@@ -396,6 +428,8 @@ fn a_rejected_override_fails_before_construction() {
     let malformed = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--param",
         "gravity",
     ]);

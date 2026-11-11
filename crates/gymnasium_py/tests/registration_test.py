@@ -21,21 +21,15 @@ _MISSING = object()
 _DEFAULT_NATIVE_IDS = {
     "rs/classic_control/cart_pole",
     "rs/classic_control/mountain_car",
-    "rs/classic_control/acrobot",
     "rs/classic_control/pendulum",
-    "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/point_mass",
     "rs/classic_control/flappy",
-    "rs/toy_text/frozen_lake",
-    "rs/toy_text/cliff_walking",
     "rs/toy_text/taxi",
     "rs/toy_text/blackjack",
     "rs/toy_text/grid_world",
     "rs/classic_control/ball_beam",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/quadrotor_2d",
-    "rs/control_suite/cartpole_swingup",
-    "rs/control_suite/cartpole_balance",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
     "rs/combinatorial/tsp",
@@ -46,9 +40,7 @@ _DEFAULT_NATIVE_IDS = {
     "rs/arcade/volleyball",
     "rs/arcade/air_hockey",
     "rs/arcade/paddle_ball",
-    "rs/maze/beacon",
-    "rs/maze/keys",
-    "rs/maze/recall",
+    "rs/maze/maze",
     "rs/fields/fluid_herding",
     "rs/fields/wildfire",
     "rs/fields/pattern_sculpting",
@@ -57,9 +49,10 @@ _DEFAULT_NATIVE_IDS = {
     "rs/swarm/shepherd",
     "rs/meta/hidden_lander",
 }
+# The `acrobot` row's default (swing-up) is Rapier-backed, so the row is listed only with Rapier.
 _RAPIER_NATIVE_IDS = {
+    "rs/classic_control/acrobot",
     "rs/physics/lander",
-    "rs/physics/lander_continuous",
     "rs/physics/reacher",
     "rs/physics/pusher",
     "rs/physics/half_cheetah",
@@ -67,7 +60,6 @@ _RAPIER_NATIVE_IDS = {
     "rs/physics/walker2d",
     "rs/control_suite/finger_spin",
     "rs/physics/swimmer",
-    "rs/control_suite/acrobot_swingup",
 }
 # Present only when the wheel is built with the `rapier3d` feature (which implies `rapier`).
 _RAPIER3D_NATIVE_IDS = {
@@ -77,21 +69,15 @@ _RAPIER3D_NATIVE_IDS = {
 _EXPECTED_PUBLIC_IDS = {
     "rs/ClassicControlCartPole-v0",
     "rs/ClassicControlMountainCar-v0",
-    "rs/ClassicControlAcrobot-v0",
     "rs/ClassicControlPendulum-v0",
-    "rs/ClassicControlMountainCarContinuous-v0",
     "rs/ClassicControlPointMass-v0",
     "rs/ClassicControlFlappy-v0",
-    "rs/ToyTextFrozenLake-v0",
-    "rs/ToyTextCliffWalking-v0",
     "rs/ToyTextTaxi-v0",
     "rs/ToyTextBlackjack-v0",
     "rs/ToyTextGridWorld-v0",
     "rs/ClassicControlBallBeam-v0",
     "rs/ClassicControlFurutaPendulum-v0",
     "rs/ClassicControlQuadrotor2d-v0",
-    "rs/ControlSuiteCartpoleSwingup-v0",
-    "rs/ControlSuiteCartpoleBalance-v0",
     "rs/BoardGamesFourInARow-v0",
     "rs/BoardGamesReversi-v0",
     "rs/CombinatorialTsp-v0",
@@ -102,9 +88,7 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/ArcadeVolleyball-v0",
     "rs/ArcadeAirHockey-v0",
     "rs/ArcadePaddleBall-v0",
-    "rs/MazeBeacon-v0",
-    "rs/MazeKeys-v0",
-    "rs/MazeRecall-v0",
+    "rs/MazeMaze-v0",
     "rs/FieldsFluidHerding-v0",
     "rs/FieldsWildfire-v0",
     "rs/FieldsPatternSculpting-v0",
@@ -114,8 +98,8 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/MetaHiddenLander-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
+    "rs/ClassicControlAcrobot-v0",
     "rs/PhysicsLander-v0",
-    "rs/PhysicsLanderContinuous-v0",
     "rs/PhysicsReacher-v0",
     "rs/PhysicsPusher-v0",
     "rs/PhysicsHalfCheetah-v0",
@@ -123,7 +107,6 @@ _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/PhysicsWalker2d-v0",
     "rs/ControlSuiteFingerSpin-v0",
     "rs/PhysicsSwimmer-v0",
-    "rs/ControlSuiteAcrobotSwingup-v0",
 }
 _EXPECTED_RAPIER3D_PUBLIC_IDS = {
     "rs/PhysicsAnt-v0",

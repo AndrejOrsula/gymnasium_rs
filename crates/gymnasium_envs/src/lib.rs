@@ -56,9 +56,9 @@ pub use catalog::{
     AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
     AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, AnyNativeVectorEnv, NativeActionKind,
     NativeBoxBounds, NativeCapability, NativeDiscreteDomain, NativeEnvCapabilities,
-    NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeFamilyAction,
-    NativeFamilyVectorReset, NativeFamilyVectorStep, NativeResidentEnvConfig, NativeSpaceSchema,
-    NativeVectorEnvConfig, VectorizationMode,
+    NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeEnvOption,
+    NativeEnvVariant, NativeFamilyAction, NativeFamilyVectorReset, NativeFamilyVectorStep,
+    NativeResidentEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig, VectorizationMode,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::acrobot::{

@@ -191,9 +191,16 @@ def test_short_native_calls_stay_attached(vector):
     sys.setswitchinterval(1.0)
     try:
         env = (
-            gymnasium_rs.NativeVectorEnv("rs/classic_control/cart_pole", 8, seed=5)
+            gymnasium_rs.NativeVectorEnv(
+                "rs/classic_control/cart_pole",
+                8,
+                seed=5,
+                options={"action": "discrete"},
+            )
             if vector
-            else gymnasium_rs.NativeEnv("rs/classic_control/cart_pole", seed=5)
+            else gymnasium_rs.NativeEnv(
+                "rs/classic_control/cart_pole", seed=5, options={"action": "discrete"}
+            )
         )
     finally:
         sys.setswitchinterval(previous_interval)
@@ -239,9 +246,13 @@ def test_short_native_calls_beside_a_busy_thread_keep_their_speed(vector):
 
     spinner = Thread(target=spin)
     env = (
-        gymnasium_rs.NativeVectorEnv("rs/classic_control/cart_pole", 8, seed=5)
+        gymnasium_rs.NativeVectorEnv(
+            "rs/classic_control/cart_pole", 8, seed=5, options={"action": "discrete"}
+        )
         if vector
-        else gymnasium_rs.NativeEnv("rs/classic_control/cart_pole", seed=5)
+        else gymnasium_rs.NativeEnv(
+            "rs/classic_control/cart_pole", seed=5, options={"action": "discrete"}
+        )
     )
     try:
         env.reset(seed=5)

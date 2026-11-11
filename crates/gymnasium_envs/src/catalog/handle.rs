@@ -104,6 +104,7 @@ impl NativeEnvCatalog {
     ) -> GymnasiumResult<NativeRecordedRollout> {
         self.require_action_kind(
             cfg.env_id(),
+            cfg.options(),
             NativeActionKind::Discrete,
             "discrete-action trajectory recording",
         )?;
@@ -124,6 +125,7 @@ impl NativeEnvCatalog {
     ) -> GymnasiumResult<NativeRecordedRollout<f32>> {
         self.require_action_kind(
             cfg.env_id(),
+            cfg.options(),
             NativeActionKind::Continuous,
             "continuous-action trajectory recording",
         )?;
@@ -144,6 +146,7 @@ impl NativeEnvCatalog {
     ) -> GymnasiumResult<NativeRecordedVectorRollout> {
         self.require_action_kind(
             cfg.env_id(),
+            cfg.options(),
             NativeActionKind::Discrete,
             "discrete-action vector trajectory recording",
         )?;
@@ -164,6 +167,7 @@ impl NativeEnvCatalog {
     ) -> GymnasiumResult<NativeRecordedVectorRollout<f32>> {
         self.require_action_kind(
             cfg.env_id(),
+            cfg.options(),
             NativeActionKind::Continuous,
             "continuous-action vector trajectory recording",
         )?;
@@ -175,10 +179,11 @@ impl NativeEnvCatalog {
     fn require_action_kind(
         &self,
         id_or_alias: &str,
+        options: &std::collections::BTreeMap<String, String>,
         kind: NativeActionKind,
         capability: &'static str,
     ) -> GymnasiumResult<()> {
-        let descriptor = self.descriptor(id_or_alias)?;
+        let descriptor = self.descriptor_with_options(id_or_alias, options)?;
         if descriptor.action_kind() != kind {
             return Err(crate::catalog::unsupported_capability(
                 descriptor.id(),

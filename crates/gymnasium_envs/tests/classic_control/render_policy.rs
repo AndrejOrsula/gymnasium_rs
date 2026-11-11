@@ -69,7 +69,11 @@ fn mountain_car_render_fps_matches_gymnasium_metadata() {
 fn native_catalog_render_fps_dispatch_covers_both_action_families() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    for descriptor in catalog.host_descriptors().unwrap() {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let env_id = descriptor.id();
         // The descriptor is the catalog's single FPS owner. Per-env tests
         // above pin the physics metadata; this matrix catches wrapper/factory
@@ -79,25 +83,35 @@ fn native_catalog_render_fps_dispatch_covers_both_action_families() {
 
         match descriptor.action_kind() {
             NativeActionKind::Discrete => {
-                let mut scalar = catalog.make(NativeEnvConfig::new(env_id)).unwrap();
+                let mut scalar = catalog
+                    .make(NativeEnvConfig::new(env_id).with_options(variant.options().clone()))
+                    .unwrap();
                 assert_eq!(scalar.render_fps(), expected, "scalar {env_id}");
                 scalar.close().unwrap();
 
                 let mut vector = catalog
-                    .make_vector(NativeVectorEnvConfig::new(env_id, 2))
+                    .make_vector(
+                        NativeVectorEnvConfig::new(env_id, 2)
+                            .with_options(variant.options().clone()),
+                    )
                     .unwrap();
                 assert_eq!(vector.render_fps(), expected, "vector {env_id}");
                 vector.close().unwrap();
             }
             NativeActionKind::Continuous => {
                 let mut scalar = catalog
-                    .make_continuous(NativeEnvConfig::new(env_id))
+                    .make_continuous(
+                        NativeEnvConfig::new(env_id).with_options(variant.options().clone()),
+                    )
                     .unwrap();
                 assert_eq!(scalar.render_fps(), expected, "scalar {env_id}");
                 scalar.close().unwrap();
 
                 let mut vector = catalog
-                    .make_continuous_vector(NativeVectorEnvConfig::new(env_id, 2))
+                    .make_continuous_vector(
+                        NativeVectorEnvConfig::new(env_id, 2)
+                            .with_options(variant.options().clone()),
+                    )
                     .unwrap();
                 assert_eq!(vector.render_fps(), expected, "vector {env_id}");
                 vector.close().unwrap();
@@ -202,7 +216,11 @@ fn native_catalog_render_mode_none_stays_none_before_and_after_reset() {
 #[test]
 fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.host_descriptors().unwrap() {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let env_id = descriptor.id();
         let (expected_width, expected_height) = match env_id {
             CART_POLE_ID
@@ -253,6 +271,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             other => panic!("missing RGB dimensions for {other}"),
         };
         let config = NativeEnvConfig::new(env_id)
+            .with_options(variant.options().clone())
             .with_seed(71)
             .with_render_mode(RenderMode::Image);
         let output = match descriptor.action_kind() {
@@ -315,6 +334,7 @@ fn host_cart_pole_vector_rgb_returns_one_frame_per_lane() {
     let mut env = catalog
         .make_vector(
             NativeVectorEnvConfig::new(CART_POLE_ID, 2)
+                .with_option("action", "discrete")
                 .with_seed(13)
                 .with_render_mode(RenderMode::Image),
         )
@@ -394,7 +414,11 @@ fn render_text_is_a_capability_error_for_non_text_output_without_mutating_state(
 
     // Scalar discrete env constructed without any render output.
     let mut env = catalog
-        .make(NativeEnvConfig::new(CART_POLE_ID).with_seed(7))
+        .make(
+            NativeEnvConfig::new(CART_POLE_ID)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )
         .unwrap();
     env.reset().unwrap();
     let error = env.render_text().unwrap_err();
@@ -422,6 +446,7 @@ fn render_text_is_a_capability_error_for_non_text_output_without_mutating_state(
     let mut env = catalog
         .make(
             NativeEnvConfig::new(CART_POLE_ID)
+                .with_option("action", "discrete")
                 .with_seed(7)
                 .with_render_mode(RenderMode::Scene),
         )
@@ -457,7 +482,11 @@ fn render_text_is_a_capability_error_for_non_text_output_without_mutating_state(
 
     // Vector env without render output: per-worker conversion fails the same way.
     let mut env = catalog
-        .make_vector(NativeVectorEnvConfig::new(CART_POLE_ID, 2).with_seed(7))
+        .make_vector(
+            NativeVectorEnvConfig::new(CART_POLE_ID, 2)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )
         .unwrap();
     env.reset(VectorResetOptions::new()).unwrap();
     let error = env.render_texts().unwrap_err();
@@ -495,6 +524,7 @@ fn unknown_render_modes_are_rejected_before_construction_with_exact_diagnostics(
     let mut env = catalog
         .make(
             NativeEnvConfig::new(CART_POLE_ID)
+                .with_option("action", "discrete")
                 .with_seed(7)
                 .with_render_mode(RenderMode::Other("ansi".to_string())),
         )
@@ -592,32 +622,21 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
     // string, a constant, or another env's output all fail.
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    // Discrete and continuous families construct through different doors, so
-    // both are walked from the catalog's own id lists rather than a hand-kept
-    // list that could silently drift from the registry.
-    for env_id in catalog.discrete_ids() {
+    // Every combination of every public row is walked from the catalog's own
+    // variant list rather than a hand-kept list that could silently drift from
+    // the registry; each implementation renders under its own label.
+    for variant in catalog.host_variants() {
         let mut env = catalog
-            .make(
-                NativeEnvConfig::new(env_id)
+            .make_family(
+                NativeEnvConfig::new(variant.row_id())
+                    .with_options(variant.options().clone())
                     .with_seed(7)
                     .with_render_mode(RenderMode::Text),
             )
             .unwrap();
         env.reset().unwrap();
-        assert_labelled(env_id, &env.render_text().unwrap());
-        env.close().unwrap();
-    }
-
-    for env_id in catalog.continuous_ids() {
-        let mut env = catalog
-            .make_continuous(
-                NativeEnvConfig::new(env_id)
-                    .with_seed(7)
-                    .with_render_mode(RenderMode::Text),
-            )
-            .unwrap();
-        env.reset().unwrap();
-        assert_labelled(env_id, &env.render_text().unwrap());
+        assert_eq!(env.env_id(), variant.implementation_id());
+        assert_labelled(variant.implementation_id(), &env.render_text().unwrap());
         env.close().unwrap();
     }
 }
@@ -626,16 +645,22 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
 fn declared_render_modes_construct_for_every_catalog_environment_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    for descriptor in catalog.host_descriptors().unwrap() {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let env_id = descriptor.id().to_string();
         let declared = descriptor.spec().render_modes().to_vec();
         assert!(!declared.is_empty(), "{env_id}");
 
         for mode in &declared {
             let scalar_cfg = NativeEnvConfig::new(&env_id)
+                .with_options(variant.options().clone())
                 .with_seed(3)
                 .with_render_mode(mode.clone());
             let vector_cfg = NativeVectorEnvConfig::new(&env_id, 1)
+                .with_options(variant.options().clone())
                 .with_seed(3)
                 .with_render_mode(mode.clone());
             match descriptor.action_kind() {

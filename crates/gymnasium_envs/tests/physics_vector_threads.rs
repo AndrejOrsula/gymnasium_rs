@@ -333,7 +333,7 @@ fn catalog_config(id: &str) -> NativeVectorEnvConfig {
 fn the_catalog_lander_vector_matches_a_serial_registry_vector() {
     let catalog = NativeEnvCatalog::new().expect("native catalog registers");
     let mut actual = catalog
-        .make_vector(catalog_config(LANDER_ID))
+        .make_vector(catalog_config(LANDER_ID).with_option("action", "discrete"))
         .expect("catalog Lander vector constructs");
     actual
         .reset(VectorResetOptions::new())

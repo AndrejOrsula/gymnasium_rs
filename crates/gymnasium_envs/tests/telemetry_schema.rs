@@ -232,8 +232,15 @@ fn capture_retains_deferred_fields_on_the_correct_span() {
     }
 }
 
-const ALIASED_FAMILIES: [(bool, &str, &str); 2] = [
-    (false, "rs/classic_control/cartpole", CART_POLE_ID),
+/// Inputs that resolve to another canonical implementation ID: a merged row's default, the
+/// registry alias of such a row, and a plain registry alias.
+const ALIASED_FAMILIES: [(bool, &str, &str); 3] = [
+    (false, "rs/maze/maze", "rs/maze/beacon"),
+    (
+        true,
+        "rs/classic_control/cartpole",
+        "rs/control_suite/cartpole_balance",
+    ),
     (true, "rs/classic_control/pointmass", POINT_MASS_ID),
 ];
 
@@ -354,7 +361,7 @@ fn materialized_vector_rollouts_preserve_constructor_admission_precedence() {
     let recorder = NativeRolloutRecorder::new(&catalog);
     for (continuous, alias, _) in ALIASED_FAMILIES {
         let wrong_family = if continuous {
-            CART_POLE_ID
+            "rs/toy_text/taxi"
         } else {
             POINT_MASS_ID
         };
@@ -418,7 +425,7 @@ fn streamed_vector_rollouts_preserve_constructor_admission_precedence() {
     let chunking = NativeRolloutChunking::new(1).unwrap();
     for (continuous, alias, _) in ALIASED_FAMILIES {
         let wrong_family = if continuous {
-            CART_POLE_ID
+            "rs/toy_text/taxi"
         } else {
             POINT_MASS_ID
         };
@@ -715,7 +722,11 @@ fn scalar_rollout_lifecycle_span_records_run_correlation_and_schema_version() {
     let recorder = NativeRolloutRecorder::new(&catalog);
 
     let (captured, rollout) = Recorder::capture(|| {
-        recorder.record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 5).with_seed(7))
+        recorder.record_rollout(
+            NativeRolloutConfig::new(CART_POLE_ID, 5)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )
     });
     rollout.unwrap();
 
@@ -745,7 +756,11 @@ fn scalar_rollout_lifecycle_span_records_run_correlation_and_schema_version() {
 
     // A second rollout is a new lifecycle unit with a fresh run ID.
     let (captured_again, rollout_again) = Recorder::capture(|| {
-        recorder.record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 5).with_seed(7))
+        recorder.record_rollout(
+            NativeRolloutConfig::new(CART_POLE_ID, 5)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )
     });
     rollout_again.unwrap();
     let second_run_id =
@@ -764,6 +779,7 @@ fn vector_rollout_lifecycle_span_records_vector_required_fields() {
     let (captured, rollout) = Recorder::capture(|| {
         recorder.record_vector_rollout(
             NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 4)
+                .with_option("action", "discrete")
                 .with_seed(3)
                 .with_auto_reset_mode(VectorAutoResetMode::NextStep),
         )
@@ -800,12 +816,16 @@ fn streamed_rollout_lifecycle_spans_record_chunking_and_fresh_run_ids() {
     let (captured, reports) = Recorder::capture(|| {
         let mut writer = NullWriter;
         let scalar = recorder.record_rollout_to(
-            NativeRolloutConfig::new(CART_POLE_ID, 5).with_seed(1),
+            NativeRolloutConfig::new(CART_POLE_ID, 5)
+                .with_option("action", "discrete")
+                .with_seed(1),
             chunking,
             &mut writer,
         );
         let vector = recorder.record_vector_rollout_to(
-            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 4).with_seed(1),
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 4)
+                .with_option("action", "discrete")
+                .with_seed(1),
             chunking,
             &mut writer,
         );
@@ -854,11 +874,17 @@ fn rollout_telemetry_stays_payload_free_and_inside_the_contract_vocabulary() {
     let (captured, result) = Recorder::capture(|| {
         let catalog = NativeEnvCatalog::new()?;
         let recorder = NativeRolloutRecorder::new(&catalog);
-        recorder.record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 5).with_seed(7))?;
-        recorder.record_vector_rollout(NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 4))?;
+        recorder.record_rollout(
+            NativeRolloutConfig::new(CART_POLE_ID, 5)
+                .with_option("action", "discrete")
+                .with_seed(7),
+        )?;
+        recorder.record_vector_rollout(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 4).with_option("action", "discrete"),
+        )?;
         let mut writer = NullWriter;
         recorder.record_rollout_to(
-            NativeRolloutConfig::new(CART_POLE_ID, 5),
+            NativeRolloutConfig::new(CART_POLE_ID, 5).with_option("action", "discrete"),
             NativeRolloutChunking::new(1)?,
             &mut writer,
         )?;

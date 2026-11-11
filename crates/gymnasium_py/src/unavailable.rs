@@ -103,6 +103,7 @@ impl NativeEnv {
 
 pub(crate) fn make_native_env(
     _env_id: &str,
+    _options: &BTreeMap<String, String>,
     _seed: Option<u64>,
     _render_mode: RenderMode,
     _params: BTreeMap<String, InfoValue>,

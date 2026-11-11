@@ -935,6 +935,8 @@ fn watch_replay_honours_render_pixel_and_colour_switches_under_pty() {
         "record",
         "rs/classic_control/cart_pole",
         path.to_str().expect("temporary replay path must be UTF-8"),
+        "--option",
+        "action=discrete",
         "--steps",
         "8",
         "--seed",

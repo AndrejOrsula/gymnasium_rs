@@ -16,6 +16,10 @@
 //!   that DSL prints is a value `--param` accepts.
 //! - The recorded metadata tag and the `check`/`rollout` display, which quote
 //!   the same canonical `name=value` text codec the environment itself emits.
+//!
+//! `--option NAME=VALUE` (a row option such as `action=discrete`) shares the
+//! `NAME=VALUE` grammar; the catalog, not this module, judges its meaning, and
+//! `params <id>` lists a row's options as `#` comment lines the DSL skips.
 
 #[cfg(feature = "envs")]
 use std::collections::BTreeMap;
@@ -32,6 +36,56 @@ use crate::{CliError, CliResult};
 #[cfg(all(test, feature = "envs"))]
 mod json;
 
+/// One `--option NAME=VALUE` argument: a row option, checked for shape here and for meaning by
+/// the catalog, which names the row's legal names, values and combinations when it refuses one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct OptionAssignment {
+    name: String,
+    value: String,
+}
+
+/// Clap value parser for `--option NAME=VALUE`, split at the first `=` like `--param`.
+pub(crate) fn parse_option_assignment(value: &str) -> Result<OptionAssignment, String> {
+    let (name, value) = split_assignment(value, "option")?;
+    Ok(OptionAssignment { name, value })
+}
+
+/// The `--option` assignments as the catalog's option map; an option given twice is refused
+/// rather than letting the last one silently win.
+#[cfg(feature = "envs")]
+pub(crate) fn option_map(assignments: &[OptionAssignment]) -> CliResult<BTreeMap<String, String>> {
+    let mut map = BTreeMap::new();
+    for assignment in assignments {
+        if map
+            .insert(assignment.name.clone(), assignment.value.clone())
+            .is_some()
+        {
+            return Err(CliError::unsupported(format!(
+                "option '{}' is given more than once",
+                assignment.name
+            )));
+        }
+    }
+    Ok(map)
+}
+
+/// Split a `NAME=VALUE` argument at its first `=`, both sides trimmed and non-empty.
+fn split_assignment(value: &str, what: &str) -> Result<(String, String), String> {
+    let Some((name, literal)) = value.split_once('=') else {
+        return Err(formatting::escape_terminal_text(&format!(
+            "invalid {what} assignment '{value}'; expected NAME=VALUE"
+        )));
+    };
+    let name = name.trim();
+    let literal = literal.trim();
+    if name.is_empty() || literal.is_empty() {
+        return Err(formatting::escape_terminal_text(&format!(
+            "invalid {what} assignment '{value}'; expected NAME=VALUE with both sides non-empty"
+        )));
+    }
+    Ok((name.to_string(), literal.to_string()))
+}
+
 /// One `--param NAME=VALUE` argument, checked for shape but not yet for meaning.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ParamAssignment {
@@ -45,22 +99,8 @@ pub(crate) struct ParamAssignment {
 /// own `name = spec` rule, so a literal that itself contains `=` is never
 /// mistaken for the separator.
 pub(crate) fn parse_param_assignment(value: &str) -> Result<ParamAssignment, String> {
-    let Some((name, literal)) = value.split_once('=') else {
-        return Err(formatting::escape_terminal_text(&format!(
-            "invalid parameter assignment '{value}'; expected NAME=VALUE"
-        )));
-    };
-    let name = name.trim();
-    let literal = literal.trim();
-    if name.is_empty() || literal.is_empty() {
-        return Err(formatting::escape_terminal_text(&format!(
-            "invalid parameter assignment '{value}'; expected NAME=VALUE with both sides non-empty"
-        )));
-    }
-    Ok(ParamAssignment {
-        name: name.to_string(),
-        literal: literal.to_string(),
-    })
+    let (name, literal) = split_assignment(value, "parameter")?;
+    Ok(ParamAssignment { name, literal })
 }
 
 /// Resolve `--param` assignments against a published schema.
@@ -172,6 +212,15 @@ pub(crate) fn summarize_overrides(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_an_option_like_a_parameter() {
+        let parsed = parse_option_assignment("action = discrete").expect("well-formed option");
+        assert_eq!(parsed.name, "action");
+        assert_eq!(parsed.value, "discrete");
+        assert!(parse_option_assignment("action").is_err());
+        assert!(parse_option_assignment("=discrete").is_err());
+    }
 
     #[test]
     fn splits_an_assignment_at_the_first_equals_sign() {

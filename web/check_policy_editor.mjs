@@ -109,7 +109,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   };
 
   await record("policy editor: heuristic numeric input commits to active WASM immediately", async () => {
-    await openLab("cartpole", "heuristic");
+    await openLab("pendulum", "heuristic");
     const before = await getState(page);
     const input = page.locator("#lab-policy-editor .policy-editor__number").first();
     const current = await input.inputValue();
@@ -132,7 +132,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: network edit updates real WASM copy, runtime identity, and inference", async () => {
-    await openLab("cartpole", "rl");
+    await openLab("pendulum", "rl");
     const editor = page.locator("#lab-policy-editor");
     const before = await getState(page);
     const baseline = await page.evaluate(() => {
@@ -147,7 +147,10 @@ export async function runPolicyEditorGate({ page, check, capture }) {
     const baselineAction = baseline.action;
     const meta = await page.evaluate(() => window.__lab.policyEditor.meta.network);
     const finalLayer = meta.layers.at(-1);
-    const desired = baselineAction[0] === 0 ? 1 : 0;
+    // Pendulum's head is `[mean | log_std]` under `tanh_mean`: a saturated mean bias with zero
+    // incoming weights drives the action to the bound opposite the trained one.
+    const [low, high] = await page.evaluate(() => Array.from(window.__lab.swarm.actionBounds()).slice(0, 2));
+    const desired = baselineAction[0] > (low + high) / 2 ? low : high;
     await editor.locator(".policy-editor__layer").selectOption(String(meta.layers.length - 1));
     const neuron = editor.locator(".policy-editor__neuron");
     await neuron.selectOption("0");
@@ -156,18 +159,9 @@ export async function runPolicyEditorGate({ page, check, capture }) {
       await weight.fill("0");
       await weight.dispatchEvent("input");
     }
-    const negative = editor.locator(`input[data-network-control="bias"][data-weight-index="${finalLayer.bias_offset}"]`);
-    await negative.fill(desired === 0 ? "100" : "-100");
-    await negative.dispatchEvent("input");
-    await neuron.selectOption("1");
-    for (let i = 0; i < finalLayer.input; i += 1) {
-      const weight = editor.locator('input[data-network-control="weight"]').nth(i);
-      await weight.fill("0");
-      await weight.dispatchEvent("input");
-    }
-    const positive = editor.locator(`input[data-network-control="bias"][data-weight-index="${finalLayer.bias_offset + 1}"]`);
-    await positive.fill(desired === 1 ? "100" : "-100");
-    await positive.dispatchEvent("input");
+    const mean = editor.locator(`input[data-network-control="bias"][data-weight-index="${finalLayer.bias_offset}"]`);
+    await mean.fill(desired === high ? "100" : "-100");
+    await mean.dispatchEvent("input");
     await page.evaluate(() => {
       const lab = window.__lab;
       lab.swarm.reset();
@@ -176,13 +170,13 @@ export async function runPolicyEditorGate({ page, check, capture }) {
     const after = await getState(page);
     return { ok: after.edited && after.runtimePolicy === "editable"
         && after.weights.some((v, i) => v !== before.weights[i])
-        && after.action.length > 0 && after.steps === baseline.lanes && after.action[0] === desired
+        && after.action.length > 0 && after.steps === baseline.lanes && Math.abs(after.action[0] - desired) < 1e-6
         && after.action[0] !== baselineAction[0],
       detail: `runtime=${after.runtimePolicy}; lanes=${baseline.lanes}; changed weights=${after.weights.filter((v, i) => v !== before.weights[i]).length}; baseline action=${baselineAction.join(",")}; edited action=${after.action.join(",")}` };
   });
 
   await record("policy editor: graph keyboard changes a weight and sign/zero text stay explicit", async () => {
-    await openLab("cartpole", "editable");
+    await openLab("pendulum", "editable");
     const target = page.locator('#lab-policy-editor [role="slider"][data-network-control="weight"]').first();
     const index = Number(await target.getAttribute("data-weight-index"));
     const before = await getState(page);
@@ -240,7 +234,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: invalid intermediate number preserves applied weights, share, and focus", async () => {
-    await openLab("cartpole", "editable");
+    await openLab("pendulum", "editable");
     const target = page.locator("#lab-policy-editor input[data-network-control=weight]").first();
     const before = await getState(page);
     await target.fill("");
@@ -266,7 +260,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: pointer cancel and Escape revert; pointer release outside commits", async () => {
-    await openLab("cartpole", "editable");
+    await openLab("pendulum", "editable");
     const slider = page.locator('#lab-policy-editor [role="slider"][data-network-control="weight"]').first();
     const index = Number(await slider.getAttribute("data-weight-index"));
     const start = await getState(page);
@@ -410,7 +404,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: blank SVG permits native touch pan without changing weights", async () => {
-    await openLab("cartpole", "editable");
+    await openLab("pendulum", "editable");
     const diagram = page.locator("#lab-policy-editor svg.network-graph__diagram");
     const originalScroll = await page.evaluate(() => ({
       top: document.scrollingElement.scrollTop,
@@ -494,7 +488,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: restore returns network to immutable baseline", async () => {
-    await openLab("cartpole", "rl");
+    await openLab("pendulum", "rl");
     const editor = page.locator("#lab-policy-editor");
     const baseline = await page.evaluate(() => Array.from(window.__lab.policyEditor.defaults.weights));
     const index = Number(await editor.locator("[data-network-control=weight]").first().getAttribute("data-weight-index"));
@@ -508,14 +502,17 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: both-vector import is immediate and atomic", async () => {
-    await openLab("cartpole", "editable");
+    await openLab("pendulum", "editable");
     const original = await getState(page);
     const payload = await page.evaluate(() => {
       const editor = window.__lab.policyEditor;
       return { version: 1, env: editor.env, heuristic: Array.from(editor.applied.heuristic),
         network: { model: editor.meta.network.model, weights: Array.from(editor.applied.weights) } };
     });
-    payload.heuristic[0] = Math.fround(payload.heuristic[0] + 0.05);
+    // Move the first heuristic coefficient inward so the import stays inside its domain, whatever
+    // earlier cases left it at.
+    const firstMax = await page.evaluate(() => JSON.parse(window.__lab.swarm.heuristicInfo()).parameters[0].max);
+    payload.heuristic[0] = Math.fround(payload.heuristic[0] + (payload.heuristic[0] + 0.05 <= firstMax ? 0.05 : -0.05));
     payload.network.weights[0] = Math.fround(payload.network.weights[0] + 0.25);
     await page.evaluate((payload) => {
       window.__lab.policyEditor.importFile(new File([JSON.stringify(payload)], "policy.json", { type: "application/json" }));
@@ -539,7 +536,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: completed import cancels an active graph gesture", async () => {
-    await openLab("cartpole", "editable");
+    await openLab("pendulum", "editable");
     const target = page.locator('#lab-policy-editor [role="slider"][data-network-control="weight"]').first();
     const index = Number(await target.getAttribute("data-weight-index"));
     const point = await hitPoint(target);
@@ -567,7 +564,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
   });
 
   await record("policy editor: stale async import is rejected after invalid intermediate input", async () => {
-    await openLab("cartpole", "editable");
+    await openLab("pendulum", "editable");
     const before = await getState(page);
     const payload = await page.evaluate(() => {
       const editor = window.__lab.policyEditor;
@@ -619,7 +616,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
       detail: `source=${trained}; runtime=${state.runtimePolicy}; label=${state.summary || labels}` };
   });
 
-  await record("policy editor: Taxi page 2 clamps on CartPole in Lab and map", async () => {
+  await record("policy editor: Taxi page 2 clamps on Pendulum in Lab and map", async () => {
     await openLab("taxi", "rl");
     await page.locator("#lab-policy-editor .policy-editor__pager button").nth(1).click();
     const taxiPage = await graphPage().textContent();
@@ -637,10 +634,10 @@ export async function runPolicyEditorGate({ page, check, capture }) {
       await page.locator("#lab-policy-editor .policy-editor__pager button").nth(1).click();
     }
     const taxiLastPage = await graphPage().textContent();
-    await chooseEnvironment(page, "lab", "cartpole");
-    await waitFor(page, () => window.__lab.policyEditor?.env === "cartpole"
+    await chooseEnvironment(page, "lab", "pendulum");
+    await waitFor(page, () => window.__lab.policyEditor?.env === "pendulum"
       && window.__lab.policyEditor.swarm === window.__lab.swarm
-      && window.__lab.policyEditor.meta?.network?.env === "cartpole" && window.__lab.policyEditor.graph?.info);
+      && window.__lab.policyEditor.meta?.network?.env === "pendulum" && window.__lab.policyEditor.graph?.info);
     const labClamped = await graphPage().textContent();
     await page.locator("#map-env").selectOption("taxi");
     await waitFor(page, () => window.__map.env === "taxi" && window.__map.policyEditor?.env === "taxi"
@@ -651,19 +648,19 @@ export async function runPolicyEditorGate({ page, check, capture }) {
     const mapDetailsOpened = await openPolicyDetails(page, "map");
     await page.locator("#map-policy-editor .policy-editor__pager button").nth(1).click();
     const mapTaxi = await graphPage("map").textContent();
-    await chooseEnvironment(page, "map", "cartpole");
-    await waitFor(page, () => window.__map.env === "cartpole" && window.__map.policyEditor?.env === "cartpole"
+    await chooseEnvironment(page, "map", "pendulum");
+    await waitFor(page, () => window.__map.env === "pendulum" && window.__map.policyEditor?.env === "pendulum"
       && window.__map.policyEditor.swarm === window.__map.swarm
-      && window.__map.policyEditor.meta?.network?.env === "cartpole" && window.__map.policyEditor.graph?.info);
+      && window.__map.policyEditor.meta?.network?.env === "pendulum" && window.__map.policyEditor.graph?.info);
     const mapClamped = await graphPage("map").textContent();
     return { ok: taxiPage.includes("of 500") && taxiPageWeightCount === 16
         && taxiDiagram.inputNodes === 16 && taxiDiagram.biasNodes === 1
         && taxiDiagram.outputNodes === 1 && taxiDiagram.connections === 17
         && taxiLastPage.includes("Incoming weights 497–500 of 500")
-        && labClamped.includes("of 4")
+        && labClamped.includes("of 3")
         && !labClamped.includes("Incoming weights 33–32") && mapTaxi.includes("of 500")
-        && mapClamped.includes("of 4") && !mapClamped.includes("Incoming weights 33–32") && mapDetailsOpened,
-      detail: `Lab Taxi=${taxiPage} (${taxiPageWeightCount} fields, ${JSON.stringify(taxiDiagram)}); last=${taxiLastPage}; CartPole=${labClamped}; map Taxi=${mapTaxi}; CartPole=${mapClamped}; map details opened=${mapDetailsOpened}` };
+        && mapClamped.includes("of 3") && !mapClamped.includes("Incoming weights 33–32") && mapDetailsOpened,
+      detail: `Lab Taxi=${taxiPage} (${taxiPageWeightCount} fields, ${JSON.stringify(taxiDiagram)}); last=${taxiLastPage}; Pendulum=${labClamped}; map Taxi=${mapTaxi}; Pendulum=${mapClamped}; map details opened=${mapDetailsOpened}` };
   });
 
   await record("policy editor: environment caches are per-view and legacy editable link migrates", async () => {
@@ -674,7 +671,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
     await taxiInput.fill(String(taxiBefore + 0.25));
     await taxiInput.dispatchEvent("input");
     const taxiChanged = await getState(page);
-    await chooseEnvironment(page, "lab", "cartpole");
+    await chooseEnvironment(page, "lab", "pendulum");
     await chooseEnvironment(page, "lab", "taxi");
     const taxiRestored = await getState(page);
     await page.locator("#map-env").selectOption("taxi");
@@ -686,35 +683,35 @@ export async function runPolicyEditorGate({ page, check, capture }) {
     const map = await getState(page, "map");
     const envCache = taxiRestored.weights[taxiIndex] === taxiChanged.weights[taxiIndex]
       && map.weights[taxiIndex] !== taxiChanged.weights[taxiIndex];
-    await chooseEnvironment(page, "lab", "cartpole");
-    await waitFor(page, () => window.__lab.env === "cartpole" && window.__lab.policyEditor?.env === "cartpole"
+    await chooseEnvironment(page, "lab", "pendulum");
+    await waitFor(page, () => window.__lab.env === "pendulum" && window.__lab.policyEditor?.env === "pendulum"
       && window.__lab.policyEditor.swarm === window.__lab.swarm
-      && window.__lab.policyEditor.meta?.network?.env === "cartpole");
+      && window.__lab.policyEditor.meta?.network?.env === "pendulum");
     await choosePolicy(page, "lab", "rl");
-    const cartpoleInput = page.locator("#lab-policy-editor input[data-network-control=weight]").first();
-    await cartpoleInput.fill(String(Number(await cartpoleInput.inputValue()) + 0.5));
-    await cartpoleInput.dispatchEvent("input");
+    const pendulumInput = page.locator("#lab-policy-editor input[data-network-control=weight]").first();
+    await pendulumInput.fill(String(Number(await pendulumInput.inputValue()) + 0.5));
+    await pendulumInput.dispatchEvent("input");
     const expectedWeight = (await getState(page)).weights[0];
     const encodedPolicyState = await page.evaluate(() => window.__lab.policyEditor.state());
     const base = new URL(page.url());
-    base.hash = `#lab?env=cartpole&policy=editable&lanes=1&speed=1&pc=${encodeURIComponent(encodedPolicyState)}`;
+    base.hash = `#lab?env=pendulum&policy=editable&lanes=1&speed=1&pc=${encodeURIComponent(encodedPolicyState)}`;
     await page.goto(base.href);
     await waitReady(page);
-    await waitFor(page, (value) => window.__lab.policyEditor?.env === "cartpole"
+    await waitFor(page, (value) => window.__lab.policyEditor?.env === "pendulum"
       && window.__lab.policyEditor.runtimePolicy() === "editable"
       && window.__lab.policyEditor.swarm === window.__lab.swarm
       && window.__lab.swarm.editableWeights()[0] === value, expectedWeight);
     const migrated = await page.evaluate(() => ({ env: window.__lab.env, policy: window.__lab.policy,
       runtime: window.__lab.policyEditor.runtimePolicy(), graph: Boolean(window.__lab.policyEditor.graph?.info),
       weight: window.__lab.swarm.editableWeights()[0] }));
-    return { ok: envCache && migrated.env === "cartpole" && migrated.policy === "rl"
+    return { ok: envCache && migrated.env === "pendulum" && migrated.policy === "rl"
         && migrated.runtime === "editable" && migrated.graph && migrated.weight === expectedWeight,
       detail: `Lab env cache preserved=${envCache}; legacy editable URL=${JSON.stringify(migrated)}` };
   });
 
   await record("policy editor: mid-gesture environment change cancels old context", async () => {
-    await openLab("cartpole", "rl");
-    const cartpoleBefore = await getState(page);
+    await openLab("pendulum", "rl");
+    const pendulumBefore = await getState(page);
     await openLab("taxi", "rl");
     const slider = page.locator('#lab-policy-editor [role="slider"][data-network-control="weight"]').first();
     const index = Number(await slider.getAttribute("data-weight-index"));
@@ -736,19 +733,19 @@ export async function runPolicyEditorGate({ page, check, capture }) {
         await frame(page);
         taxiDuringGesture = await getState(page);
       }
-      await chooseEnvironment(page, "lab", "cartpole");
-      await waitFor(page, () => window.__lab.env === "cartpole" && window.__lab.policyEditor?.env === "cartpole"
+      await chooseEnvironment(page, "lab", "pendulum");
+      await waitFor(page, () => window.__lab.env === "pendulum" && window.__lab.policyEditor?.env === "pendulum"
         && window.__lab.policyEditor.swarm === window.__lab.swarm
-        && window.__lab.policyEditor.meta?.network?.env === "cartpole");
+        && window.__lab.policyEditor.meta?.network?.env === "pendulum");
       switched = true;
     } finally {
       await page.mouse.up();
     }
-    const cartpoleAfter = await getState(page);
+    const pendulumAfter = await getState(page);
     const acceptedOnTaxi = taxiDuringGesture.weights[index] !== taxiBefore.weights[index];
-    const cartpoleUntouched = cartpoleAfter.weights.every((value, i) => value === cartpoleBefore.weights[i]);
-    return { ok: captured && switched && acceptedOnTaxi && cartpoleUntouched,
-      detail: `captured=${captured}; switched=${switched}; Taxi WASM accepted edit=${acceptedOnTaxi}; CartPole full-vector snapshot unchanged=${cartpoleUntouched}` };
+    const pendulumUntouched = pendulumAfter.weights.every((value, i) => value === pendulumBefore.weights[i]);
+    return { ok: captured && switched && acceptedOnTaxi && pendulumUntouched,
+      detail: `captured=${captured}; switched=${switched}; Taxi WASM accepted edit=${acceptedOnTaxi}; Pendulum full-vector snapshot unchanged=${pendulumUntouched}` };
   });
 
   if (capture) {

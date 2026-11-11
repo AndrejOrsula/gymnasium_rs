@@ -231,10 +231,10 @@ const SUITE_ACROBOT: &[Parameter] = &[
 /// Ordered coefficient descriptors for a supported physics heuristic.
 pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
-        "cartpolebalance" | "suiteswingup" => Some(SWING_UP),
-        "lander" | "landercontinuous" => Some(LANDER),
+        "cartpole" => Some(SWING_UP),
+        "lander" => Some(LANDER),
         "reacher" => Some(REACHER),
-        "acrobotswingup" => Some(SUITE_ACROBOT),
+        "acrobot" => Some(SUITE_ACROBOT),
         "pusher" => Some(PUSHER),
         _ => None,
     }
@@ -249,23 +249,9 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
         return false;
     }
     let success = match env {
-        "cartpolebalance" | "suiteswingup" => act_suite_cartpole(obs, values, action),
-        "acrobotswingup" => act_suite_acrobot(obs, values, action),
+        "cartpole" => act_suite_cartpole(obs, values, action),
+        "acrobot" => act_suite_acrobot(obs, values, action),
         "lander" if obs.len() == 9 && values.len() == LANDER.len() => {
-            let [_throttle, torque] = lander_controls(obs, values);
-            // Native discrete actions: 0 coast, 1 negative torque, 2 main engine, 3 positive torque.
-            let selected = if torque.abs() > 0.16 {
-                if torque < 0.0 { 1.0 } else { 3.0 }
-            } else if obs[3] < landing_target_velocity(obs[1], values[4]) - (0.1 + 0.45 * values[4])
-            {
-                2.0
-            } else {
-                0.0
-            };
-            action.push(selected);
-            true
-        }
-        "landercontinuous" if obs.len() == 9 && values.len() == LANDER.len() => {
             let [throttle, torque] = lander_controls(obs, values);
             action.extend([throttle, torque]);
             true
@@ -326,7 +312,8 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
     }
 }
 
-/// Adapt the suite's observation order to the swing-up controller.
+/// Adapt the Control Suite cartpole's observation order (the continuous `cartpole` row) to the
+/// swing-up controller.
 fn act_suite_cartpole(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
     let &[x, cos, sin, x_dot, theta_dot] = obs else {
         return false;
@@ -339,7 +326,7 @@ fn act_suite_cartpole(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> boo
 }
 
 /// The swing-up law on `[x, x_dot, cos, sin, theta_dot]`, tuned on the classic cart-pole
-/// swing-up row (since removed) and reused unchanged by the suite cartpoles.
+/// swing-up row (since removed) and reused unchanged by the Control Suite cartpole.
 fn swing_up(obs: [f32; 5], values: &[f32]) -> Option<f32> {
     if values.len() != SWING_UP.len() {
         return None;
@@ -446,8 +433,8 @@ mod tests {
     use super::*;
     use gymnasium::envs::physics::lander::LANDER_MAX_EPISODE_STEPS;
     use gymnasium::envs::physics::{
-        LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderState,
-        PusherConfig, PusherEnv, PusherState, ReacherConfig, ReacherEnv, ReacherState,
+        LanderContinuousConfig, LanderContinuousEnv, LanderState, PusherConfig, PusherEnv,
+        PusherState, ReacherConfig, ReacherEnv, ReacherState,
     };
     use gymnasium::{Env, InfoValue};
 
@@ -519,7 +506,7 @@ mod tests {
         expansion_success!(
             gymnasium::envs::control_suite::AcrobotSwingupEnv,
             gymnasium::envs::control_suite::AcrobotSwingupConfig,
-            "acrobotswingup",
+            "acrobot",
             1,
             1.0,
             0.1,
@@ -530,10 +517,9 @@ mod tests {
     #[test]
     fn schemas_are_bounded_and_have_the_expected_ordered_shapes() {
         for (env, size) in [
-            ("cartpolebalance", 5),
-            ("suiteswingup", 5),
+            ("cartpole", 5),
+            ("acrobot", 4),
             ("lander", 5),
-            ("landercontinuous", 5),
             ("reacher", 5),
             ("pusher", 4),
         ] {
@@ -552,7 +538,7 @@ mod tests {
     fn laws_follow_physical_signs_and_keep_actions_in_bounds() {
         let mut action = Vec::new();
         assert!(act(
-            "suiteswingup",
+            "cartpole",
             &[0.0, -1.0, 0.0, 0.0, 0.2],
             &[1.0, 0.82, 1.4, 0.35, 1.0],
             &mut action
@@ -562,29 +548,19 @@ mod tests {
             "at the bottom a positive swing rate pumps with positive cart force"
         );
         assert!(act(
-            "landercontinuous",
+            "lander",
             &[0.0, 4.0, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0],
             &[0.24, 0.42, 1.8, 0.65, 0.75],
             &mut action
         ));
         assert!(action[0] > 0.0 && action[0] <= 1.0);
         assert!(action[1].abs() <= f32::EPSILON);
-        assert!(act(
-            "lander",
-            &[1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-            &[0.24, 0.42, 1.8, 0.65, 0.75],
-            &mut action
-        ));
-        assert_eq!(
-            action,
-            [3.0],
-            "positive x needs positive lean to thrust left toward the pad"
-        );
-        for (x, vx, expected) in [
-            (1.0, 0.0, 3.0),
-            (-1.0, 0.0, 1.0),
-            (0.0, 1.0, 3.0),
-            (0.0, -1.0, 1.0),
+        // Positive torque leans the hull so the main engine thrusts it left (see the oracle test).
+        for (x, vx, sign) in [
+            (1.0, 0.0, 1.0),
+            (-1.0, 0.0, -1.0),
+            (0.0, 1.0, 1.0),
+            (0.0, -1.0, -1.0),
         ] {
             assert!(act(
                 "lander",
@@ -592,19 +568,21 @@ mod tests {
                 &[0.24, 0.42, 1.8, 0.65, 0.75],
                 &mut action
             ));
-            assert_eq!(action, [expected], "lateral error x={x}, vx={vx}");
+            assert!(
+                action[1] * sign > 0.16,
+                "lateral error x={x}, vx={vx}: {action:?}"
+            );
         }
-        for (sin_angle, expected) in [(0.2, 1.0), (-0.2, 3.0)] {
+        for (sin_angle, sign) in [(0.2, -1.0), (-0.2, 1.0)] {
             assert!(act(
                 "lander",
                 &[0.0, 3.0, 0.0, 0.0, sin_angle, 0.98, 0.0, 0.0, 0.0],
                 &[0.24, 0.42, 1.8, 0.65, 0.75],
                 &mut action
             ));
-            assert_eq!(
-                action,
-                [expected],
-                "attitude correction for sin(angle)={sin_angle}"
+            assert!(
+                action[1] * sign > 0.16,
+                "attitude correction for sin(angle)={sin_angle}: {action:?}"
             );
         }
         assert!(act(
@@ -694,12 +672,12 @@ mod tests {
 
         let mut base = [0.24, 0.42, 1.8, 0.65, 0.75];
         let obs = [1.0, 10.0, 0.2, 0.0, 0.1, 0.995, 0.2, 0.0, 0.0];
-        assert!(act("landercontinuous", &obs, &base, &mut action));
+        assert!(act("lander", &obs, &base, &mut action));
         let original = action.clone();
         for i in 0..base.len() {
             let old = base[i];
             base[i] = (old + 0.1).min(LANDER[i].max);
-            assert!(act("landercontinuous", &obs, &base, &mut action));
+            assert!(act("lander", &obs, &base, &mut action));
             assert_ne!(
                 action, original,
                 "lander parameter {} is inert",
@@ -765,7 +743,7 @@ mod tests {
     #[test]
     fn control_suite_cartpole_adapter_preserves_actions_and_refuses_malformed_observations() {
         let values: Vec<_> = SWING_UP.iter().map(|parameter| parameter.default).collect();
-        for short in ["cartpolebalance", "suiteswingup"] {
+        for short in ["cartpole"] {
             for classic in [[0.1, -0.2, 1.0, 0.0, -0.4], [-0.1, 0.3, -0.8, -0.6, 0.7]] {
                 let [x, x_dot, cos, sin, theta_dot] = classic;
                 let suite = [x, cos, sin, x_dot, theta_dot];
@@ -830,15 +808,8 @@ mod tests {
     }
 
     #[test]
-    fn control_suite_cartpole_balance_heuristic_succeeds() {
-        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::Balance>(
-            "cartpolebalance",
-        );
-    }
-
-    #[test]
-    fn control_suite_cartpole_swingup_heuristic_succeeds() {
-        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::Swingup>("suiteswingup");
+    fn continuous_cartpole_balance_heuristic_succeeds() {
+        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::Balance>("cartpole");
     }
 
     #[test]
@@ -951,7 +922,7 @@ mod tests {
         let mut max_impact_speed = 0.0_f32;
         let mut safely_landed = false;
         for _ in 0..500 {
-            assert!(act("landercontinuous", &obs, &coefficients, &mut action));
+            assert!(act("lander", &obs, &coefficients, &mut action));
             let next = lander_env
                 .step(LanderContinuousEnv::action(action[0], action[1]).unwrap())
                 .unwrap();
@@ -985,90 +956,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn seeded_native_discrete_lander_descends_to_pad() {
-        let mut action = Vec::new();
-        let lander_state = LanderState::new(0.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-        let coefficients: Vec<_> = LANDER.iter().map(|p| p.default).collect();
-        let mut discrete = LanderEnv::new(
-            LanderConfig::default()
-                .with_seed(19)
-                .with_initial_state(lander_state),
-        )
-        .unwrap();
-        let mut obs: [f32; 9] = discrete
-            .reset()
-            .unwrap()
-            .observation
-            .as_slice_memory_order()
-            .unwrap()
-            .try_into()
-            .unwrap();
-        for _ in 0..300 {
-            assert!(act("lander", &obs, &coefficients, &mut action));
-            let next = discrete
-                .step(LanderEnv::action(action[0] as usize).unwrap())
-                .unwrap();
-            obs = next
-                .observation
-                .as_slice_memory_order()
-                .unwrap()
-                .try_into()
-                .unwrap();
-            if next.terminated {
-                break;
-            }
-        }
-        assert!(obs.iter().all(|v| v.is_finite()));
-        assert!(
-            obs[1] < lander_state.height as f32,
-            "discrete lander did not descend toward the pad: height={}",
-            obs[1]
-        );
-    }
-
-    fn run_discrete_landing_episode(
-        env: &mut LanderEnv,
-        coefficients: &[f32],
-    ) -> (String, u64, f32, [f32; 7]) {
-        let mut action = Vec::new();
-        let mut obs: [f32; 9] = env
-            .reset()
-            .unwrap()
-            .observation
-            .as_slice_memory_order()
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let mut min_height = obs[1];
-        for step in 0..LANDER_MAX_EPISODE_STEPS {
-            assert!(act("lander", &obs, coefficients, &mut action));
-            let next = env
-                .step(LanderEnv::action(action[0] as usize).unwrap())
-                .unwrap();
-            obs = next
-                .observation
-                .as_slice_memory_order()
-                .unwrap()
-                .try_into()
-                .unwrap();
-            min_height = min_height.min(obs[1]);
-            if next.terminated || next.truncated {
-                let reason = match next.info.get("termination_reason") {
-                    Some(InfoValue::String(reason)) => reason.clone(),
-                    _ => "unknown".to_owned(),
-                };
-                return (
-                    reason,
-                    step + 1,
-                    min_height,
-                    [obs[0], obs[1], obs[2], obs[3], obs[4], obs[5], obs[6]],
-                );
-            }
-        }
-        unreachable!("native lander episode limit must terminate or truncate")
-    }
-
     fn run_continuous_landing_episode(
         env: &mut LanderContinuousEnv,
         coefficients: &[f32],
@@ -1084,7 +971,7 @@ mod tests {
             .unwrap();
         let mut min_height = obs[1];
         for step in 0..LANDER_MAX_EPISODE_STEPS {
-            assert!(act("landercontinuous", &obs, coefficients, &mut action));
+            assert!(act("lander", &obs, coefficients, &mut action));
             let next = env
                 .step(LanderContinuousEnv::action(action[0], action[1]).unwrap())
                 .unwrap();
@@ -1114,19 +1001,11 @@ mod tests {
     #[test]
     fn reported_seeded_lander_episodes_land_safely_within_native_horizon() {
         let coefficients: Vec<_> = LANDER.iter().map(|p| p.default).collect();
-        let mut discrete = LanderEnv::new(LanderConfig::default().with_seed(4104)).unwrap();
         let mut continuous =
             LanderContinuousEnv::new(LanderContinuousConfig::default().with_seed(4105)).unwrap();
-        let mut discrete_failures = Vec::new();
         let mut continuous_failures = Vec::new();
         let mut longest_episode = 0;
         for _ in 0..11 {
-            let (reason, steps, min_height, final_state) =
-                run_discrete_landing_episode(&mut discrete, &coefficients);
-            longest_episode = longest_episode.max(steps);
-            if reason != "landed" {
-                discrete_failures.push((reason, min_height, final_state));
-            }
             let (reason, steps, min_height, final_state) =
                 run_continuous_landing_episode(&mut continuous, &coefficients);
             longest_episode = longest_episode.max(steps);
@@ -1135,36 +1014,10 @@ mod tests {
             }
         }
         assert!(
-            discrete_failures.is_empty(),
-            "discrete seed 4104: {discrete_failures:?}"
-        );
-        assert!(
             continuous_failures.is_empty(),
             "continuous seed 4105: {continuous_failures:?}"
         );
         eprintln!("reported seeded Lander max episode steps: {longest_episode}");
-        assert!(longest_episode <= LANDER_MAX_EPISODE_STEPS);
-    }
-
-    #[test]
-    fn ordinary_seeded_discrete_lander_episodes_land_safely_within_native_horizon() {
-        let coefficients: Vec<_> = LANDER.iter().map(|p| p.default).collect();
-        let mut failures = Vec::new();
-        let mut longest_episode = 0;
-        for seed in 0..10 {
-            let mut env = LanderEnv::new(LanderConfig::default().with_seed(seed)).unwrap();
-            let (reason, steps, min_height, final_state) =
-                run_discrete_landing_episode(&mut env, &coefficients);
-            longest_episode = longest_episode.max(steps);
-            if reason != "landed" {
-                failures.push((seed, reason, min_height, final_state));
-            }
-        }
-        assert!(
-            failures.is_empty(),
-            "ordinary discrete seeds 0..9: {failures:?}"
-        );
-        eprintln!("ordinary discrete Lander max episode steps: {longest_episode}");
         assert!(longest_episode <= LANDER_MAX_EPISODE_STEPS);
     }
 

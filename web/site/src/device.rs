@@ -10,7 +10,7 @@
 //! A step checks the lanes' host actions against the row's action domain, uploads them as a
 //! fresh buffer and launches the row's `step_device_unchecked`, then reads every lane's state and
 //! the transition signals back in one batched read: one device round trip per step. The checked
-//! [`step_device_async`](gymnasium::envs::ResidentDiscreteEnv::step_device_async) would validate
+//! [`step_device_async`](gymnasium::envs::ResidentContinuousEnv::step_device_async) would validate
 //! the same values on the device and read the verdict back first, a second round trip for a
 //! proof the host already holds. Nothing here blocks: a synchronous device read would abort the
 //! page.
@@ -21,16 +21,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use cubecl::wgpu::{RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup, init_device};
 use cubecl_runtime::runtime::Runtime;
-use gymnasium::envs::classic_control::acrobot_params::AcrobotParams;
-use gymnasium::envs::classic_control::cart_pole_params::CartPoleParams;
 use gymnasium::envs::classic_control::flappy_params::FlappyParams;
-use gymnasium::envs::classic_control::mountain_car_params::MountainCarParams;
+use gymnasium::envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
 use gymnasium::envs::classic_control::pendulum_params::PendulumParams;
 use gymnasium::envs::classic_control::point_mass_params::PointMassParams;
 use gymnasium::envs::{
-    ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, WgpuResidentAcrobot,
-    WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCar, WgpuResidentPendulum,
-    WgpuResidentPointMass,
+    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentFlappy, WgpuResidentMountainCarContinuous,
+    WgpuResidentPendulum, WgpuResidentPointMass,
 };
 use gymnasium::{CubeClWgpuBuffer, DeviceDType, EnvParams, GymnasiumError, GymnasiumResult};
 use wasm_bindgen::prelude::*;
@@ -257,11 +254,10 @@ pub(crate) struct Readback {
     pub reset: Vec<bool>,
 }
 
-/// One catalog row's resident twin.
+/// One catalog row's resident twin. `cartpole` and `acrobot` have none: their rows run the
+/// continuous Control Suite implementations, whose twins do not exist.
 pub(crate) enum ResidentBatch {
-    CartPole(WgpuResidentCartPole),
-    MountainCar(WgpuResidentMountainCar),
-    Acrobot(WgpuResidentAcrobot),
+    MountainCar(WgpuResidentMountainCarContinuous),
     Flappy(WgpuResidentFlappy),
     Pendulum(WgpuResidentPendulum),
     PointMass(WgpuResidentPointMass),
@@ -272,16 +268,8 @@ pub(crate) enum ResidentBatch {
 macro_rules! each {
     ($batch:expr, $env:ident, $params:ident => $body:expr) => {
         match $batch {
-            ResidentBatch::CartPole($env) => {
-                type $params = CartPoleParams;
-                $body
-            }
             ResidentBatch::MountainCar($env) => {
-                type $params = MountainCarParams;
-                $body
-            }
-            ResidentBatch::Acrobot($env) => {
-                type $params = AcrobotParams;
+                type $params = MountainCarContinuousParams;
                 $body
             }
             ResidentBatch::Flappy($env) => {
@@ -311,11 +299,9 @@ impl ResidentBatch {
     ) -> GymnasiumResult<Self> {
         let device = device.clone();
         let mut batch = match short_name {
-            "cartpole" => Self::CartPole(WgpuResidentCartPole::try_new_on(lanes, seed, device)?),
-            "mountaincar" => {
-                Self::MountainCar(WgpuResidentMountainCar::try_new_on(lanes, seed, device)?)
-            }
-            "acrobot" => Self::Acrobot(WgpuResidentAcrobot::try_new_on(lanes, seed, device)?),
+            "mountaincar" => Self::MountainCar(WgpuResidentMountainCarContinuous::try_new_on(
+                lanes, seed, device,
+            )?),
             "flappy" => Self::Flappy(WgpuResidentFlappy::try_new_on(lanes, seed, device)?),
             "pendulum" => Self::Pendulum(WgpuResidentPendulum::try_new_on(lanes, seed, device)?),
             "pointmass" => Self::PointMass(WgpuResidentPointMass::try_new_on(lanes, seed, device)?),
@@ -333,9 +319,9 @@ impl ResidentBatch {
     /// Values in one lane's state row: the observation, or for Flappy its pixel frame.
     pub(crate) fn row_width(&self) -> usize {
         match self {
-            Self::CartPole(_) => <WgpuResidentCartPole as ResidentDiscreteEnv>::OBS_DIM,
-            Self::MountainCar(_) => <WgpuResidentMountainCar as ResidentDiscreteEnv>::OBS_DIM,
-            Self::Acrobot(_) => <WgpuResidentAcrobot as ResidentDiscreteEnv>::OBS_DIM,
+            Self::MountainCar(_) => {
+                <WgpuResidentMountainCarContinuous as ResidentContinuousEnv>::OBS_DIM
+            }
             Self::Flappy(_) => {
                 <WgpuResidentFlappy as ResidentPixelEnv>::RENDER_C
                     * <WgpuResidentFlappy as ResidentPixelEnv>::RENDER_H
@@ -374,9 +360,7 @@ impl ResidentBatch {
     /// A fresh lease over every lane's current state row.
     fn state_lease(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
         match self {
-            Self::CartPole(env) => ResidentDiscreteEnv::obs_packed_buffer(env),
-            Self::MountainCar(env) => ResidentDiscreteEnv::obs_packed_buffer(env),
-            Self::Acrobot(env) => ResidentDiscreteEnv::obs_packed_buffer(env),
+            Self::MountainCar(env) => ResidentContinuousEnv::obs_packed_buffer(env),
             Self::Flappy(env) => ResidentPixelEnv::render_packed_buffer(env),
             Self::Pendulum(env) => ResidentContinuousEnv::obs_packed_buffer(env),
             Self::PointMass(env) => ResidentContinuousEnv::obs_packed_buffer(env),
@@ -412,33 +396,7 @@ impl ResidentBatch {
             }};
         }
         let (step, _retained) = match self {
-            Self::CartPole(env) => unchecked!(
-                env,
-                discrete_action(
-                    actions,
-                    ResidentDiscreteEnv::num_envs(&*env),
-                    <WgpuResidentCartPole as ResidentDiscreteEnv>::N_ACTIONS,
-                    ResidentDiscreteEnv::device(&*env),
-                )?
-            ),
-            Self::MountainCar(env) => unchecked!(
-                env,
-                discrete_action(
-                    actions,
-                    ResidentDiscreteEnv::num_envs(&*env),
-                    <WgpuResidentMountainCar as ResidentDiscreteEnv>::N_ACTIONS,
-                    ResidentDiscreteEnv::device(&*env),
-                )?
-            ),
-            Self::Acrobot(env) => unchecked!(
-                env,
-                discrete_action(
-                    actions,
-                    ResidentDiscreteEnv::num_envs(&*env),
-                    <WgpuResidentAcrobot as ResidentDiscreteEnv>::N_ACTIONS,
-                    ResidentDiscreteEnv::device(&*env),
-                )?
-            ),
+            Self::MountainCar(env) => unchecked!(env, continuous_action(actions, &*env)?),
             Self::Flappy(env) => unchecked!(
                 env,
                 discrete_action(

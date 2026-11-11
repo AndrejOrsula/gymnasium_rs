@@ -206,6 +206,8 @@ pub(crate) enum Command {
         /// not an axis of the continuous search space.
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        option: OptionArgs,
     },
 }
 
@@ -219,6 +221,19 @@ pub(crate) struct ParamArgs {
     /// `gymnasium params <id>`.
     #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
     pub(crate) param: Vec<params::ParamAssignment>,
+    #[command(flatten)]
+    pub(crate) option: OptionArgs,
+}
+
+// Shared by every command that names a native environment.
+#[derive(Clone, Debug, Default, ClapArgs)]
+pub(crate) struct OptionArgs {
+    /// Row option, repeatable: `--option NAME=VALUE`, for example `--option action=discrete`.
+    ///
+    /// Selects one combination of a row that declares options; omitted options take the row's
+    /// defaults, and an unlisted combination is refused. See `gymnasium params <id>`.
+    #[arg(long = "option", value_name = "NAME=VALUE", value_parser = params::parse_option_assignment)]
+    pub(crate) option: Vec<params::OptionAssignment>,
 }
 
 // Terminal picture switches shared by `view` and `watch`; `crate::picture` maps them onto the

@@ -35,18 +35,25 @@ fn catalog() -> NativeEnvCatalog {
     NativeEnvCatalog::new().expect("the native catalog registers")
 }
 
-fn host_ids() -> Vec<(String, NativeActionKind)> {
+/// Every batch-capable combination of every public row: the row id, the options that
+/// select the combination, and its action family.
+fn host_ids() -> Vec<(String, BTreeMap<String, String>, NativeActionKind)> {
     let catalog = catalog();
     catalog
-        .host_descriptors()
-        .expect("every host id resolves")
-        .iter()
-        .filter(|descriptor| {
+        .host_variants()
+        .into_iter()
+        .filter(|variant| {
             catalog
-                .supports_batch(descriptor.id())
+                .supports_batch_with_options(variant.row_id(), variant.options())
                 .expect("host row capability resolves")
         })
-        .map(|descriptor| (descriptor.id().to_owned(), descriptor.action_kind()))
+        .map(|variant| {
+            let kind = catalog
+                .descriptor_with_options(variant.row_id(), variant.options())
+                .expect("host row descriptor resolves")
+                .action_kind();
+            (variant.row_id().to_owned(), variant.options().clone(), kind)
+        })
         .collect()
 }
 
@@ -73,9 +80,12 @@ enum Domain {
     Box(Vec<(f32, f32)>),
 }
 
-fn domain(id: &str) -> Domain {
+fn domain(id: &str, options: &BTreeMap<String, String>) -> Domain {
     let catalog = catalog();
-    let schema = catalog.descriptor(id).expect("host id").action_schema();
+    let schema = catalog
+        .descriptor_with_options(id, options)
+        .expect("host id")
+        .action_schema();
     if let Some(domain) = schema.discrete_domain() {
         return Domain::Discrete(domain.n());
     }
@@ -215,11 +225,11 @@ where
 #[test]
 fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
     let catalog = catalog();
-    for (id, kind) in host_ids() {
-        let domain = domain(&id);
+    for (id, options, kind) in host_ids() {
+        let domain = domain(&id, &options);
         for mode in MODES {
             let mut batch = catalog
-                .make_batch(vector_config(&id, mode))
+                .make_batch(vector_config(&id, mode).with_options(options.clone()))
                 .expect("host batch");
             assert_eq!(batch.num_envs(), LANES);
             assert_eq!(batch.action_kind(), kind);
@@ -230,7 +240,9 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
             match (&domain, kind) {
                 (Domain::Discrete(n), NativeActionKind::Discrete) => {
                     let mut vector = catalog
-                        .make_discrete_vector(vector_config(&id, mode))
+                        .make_discrete_vector(
+                            vector_config(&id, mode).with_options(options.clone()),
+                        )
                         .expect("vector");
                     // A batched space's shape is the lane count, then one lane's shape.
                     let action_shape = [LANES, 1];
@@ -263,7 +275,9 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
                 }
                 (Domain::Box(bounds), NativeActionKind::Continuous) => {
                     let mut vector = catalog
-                        .make_continuous_vector(vector_config(&id, mode))
+                        .make_continuous_vector(
+                            vector_config(&id, mode).with_options(options.clone()),
+                        )
                         .expect("vector");
                     // The lane count, then one lane's (possibly multi-dimensional) action shape.
                     let mut action_shape = vec![LANES];
@@ -318,11 +332,12 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
 fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
     let catalog = catalog();
     let seeds = [Some(5), Some(6), Some(7)];
-    for (id, kind) in host_ids() {
-        let domain = domain(&id);
+    for (id, options, kind) in host_ids() {
+        let domain = domain(&id, &options);
         let mut batch = catalog
             .make_batch(
                 NativeVectorEnvConfig::new(&id, seeds.len())
+                    .with_options(options.clone())
                     .with_worker_seeds(seeds)
                     .with_auto_reset_mode(VectorAutoResetMode::SameStep),
             )
@@ -334,6 +349,7 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                 let mut env = catalog
                     .make_family(
                         NativeEnvConfig::new(&id)
+                            .with_options(options.clone())
                             .with_optional_seed(*seed)
                             .with_render_mode(RenderMode::Scene),
                     )
@@ -427,7 +443,10 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
 fn a_refused_step_changes_no_lane() {
     let catalog = catalog();
     let mut cart_pole = catalog
-        .make_batch(vector_config("rs/classic_control/cart_pole", MODES[0]))
+        .make_batch(
+            vector_config("rs/classic_control/cart_pole", MODES[0])
+                .with_option("action", "discrete"),
+        )
         .expect("make_batch succeeds");
     cart_pole.reset().expect("reset succeeds");
     cart_pole
@@ -491,10 +510,13 @@ fn a_refused_step_changes_no_lane() {
 fn lifecycle_misuse_is_refused() {
     let catalog = catalog();
     let mut batch = catalog
-        .make_batch(vector_config(
-            "rs/classic_control/cart_pole",
-            VectorAutoResetMode::Disabled,
-        ))
+        .make_batch(
+            vector_config(
+                "rs/classic_control/cart_pole",
+                VectorAutoResetMode::Disabled,
+            )
+            .with_option("action", "discrete"),
+        )
         .expect("make_batch succeeds");
     assert!(!batch.is_reset());
     for error in [
@@ -543,15 +565,19 @@ fn lifecycle_misuse_is_refused() {
 #[test]
 fn a_seeded_lane_reset_matches_a_seeded_scalar_reset() {
     let catalog = catalog();
-    for (id, _) in host_ids() {
+    for (id, options, _) in host_ids() {
         let mut batch = catalog
-            .make_batch(NativeVectorEnvConfig::new(&id, 3).with_seed(1))
+            .make_batch(
+                NativeVectorEnvConfig::new(&id, 3)
+                    .with_options(options.clone())
+                    .with_seed(1),
+            )
             .expect("environment construction succeeds");
         batch.reset().expect("reset succeeds");
         batch.reset_lane(1, Some(99)).expect("reset_lane succeeds");
         assert_eq!(batch.reset_mask(), [true, true, true]);
         let mut scalar = catalog
-            .make_family(NativeEnvConfig::new(&id))
+            .make_family(NativeEnvConfig::new(&id).with_options(options.clone()))
             .expect("native family environment constructs");
         let reset = scalar
             .reset_with(ResetOptions::new().with_seed(99))
@@ -585,11 +611,19 @@ fn lane_parameter_writes_follow_the_scalar_rule() {
     let catalog = catalog();
     let id = "rs/classic_control/cart_pole";
     let mut batch = catalog
-        .make_batch(NativeVectorEnvConfig::new(id, 2).with_worker_seeds([Some(3), Some(3)]))
+        .make_batch(
+            NativeVectorEnvConfig::new(id, 2)
+                .with_option("action", "discrete")
+                .with_worker_seeds([Some(3), Some(3)]),
+        )
         .expect("batch construction succeeds");
     batch.reset().expect("reset succeeds");
     let mut scalar = catalog
-        .make_family(NativeEnvConfig::new(id).with_seed(3))
+        .make_family(
+            NativeEnvConfig::new(id)
+                .with_option("action", "discrete")
+                .with_seed(3),
+        )
         .expect("environment construction succeeds");
     scalar.reset().expect("reset succeeds");
 
@@ -755,7 +789,7 @@ fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
                 Err(GymnasiumError::UnsupportedEnvironmentCapability {
                     environment_id,
                     capability: "host batch construction",
-                }) if environment_id == id
+                }) if environment_id == catalog.spec(id).unwrap().id()
             ),
             "{id} must report its unavailable host batch capability"
         );

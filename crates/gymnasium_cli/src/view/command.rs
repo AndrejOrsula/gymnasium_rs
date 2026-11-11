@@ -30,7 +30,10 @@ pub(super) struct ViewOptions {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ViewState {
+    /// The implementation the view builds: its ID names tiles and routes a resident view.
     pub(super) env_id: String,
+    /// The full row options selecting that implementation at every host construction door.
+    pub(super) options: BTreeMap<String, String>,
     pub(super) count: usize,
     pub(super) focus: usize,
     pub(super) seed: u64,
@@ -46,6 +49,7 @@ pub(super) struct ViewState {
 impl ViewState {
     fn try_new(
         env_id: impl Into<String>,
+        env_options: BTreeMap<String, String>,
         count: usize,
         focus: Option<usize>,
         seed: u64,
@@ -72,6 +76,7 @@ impl ViewState {
 
         Ok(Self {
             env_id: env_id.into(),
+            options: env_options,
             count,
             focus,
             seed,
@@ -86,6 +91,7 @@ impl ViewState {
     #[must_use]
     pub(super) fn preview_config(&self) -> NativeTextPreviewConfig {
         NativeTextPreviewConfig::new(&self.env_id)
+            .with_options(self.options.clone())
             .with_count(self.count)
             .with_seed(self.seed)
             .with_focus(Some(self.focus))
@@ -101,6 +107,29 @@ impl ViewState {
             runtime: self.runtime,
         }
     }
+}
+
+/// The descriptor a view builds and the full row options selecting it: a resident view resolves
+/// through discovery (resident-only rows are absent from the registry) and carries no host
+/// options; a host view resolves the row's variant.
+fn view_target<'catalog>(
+    catalog: &'catalog gymnasium::envs::NativeEnvCatalog,
+    env_id: &str,
+    options: &crate::args::OptionArgs,
+    resident: bool,
+) -> CliResult<(
+    gymnasium::envs::NativeEnvDescriptor<'catalog>,
+    BTreeMap<String, String>,
+)> {
+    if resident {
+        return Ok((
+            native_env::discovered_descriptor(catalog, env_id, options)?,
+            BTreeMap::new(),
+        ));
+    }
+    let variant = native_env::resolve_env(catalog, env_id, options)?;
+    let descriptor = native_env::variant_descriptor(catalog, &variant)?;
+    Ok((descriptor, variant.options().clone()))
 }
 
 pub(crate) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
@@ -152,14 +181,11 @@ pub(crate) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
     // A resident view resolves through discovery rather than through the registry: the
     // resident-only rows are deliberately absent from the registry, and refusing to VIEW the one
     // environment that exists only on the device would defeat the point of the flag.
-    let canonical_id = if resident {
-        native_env::discovered_env_id(&catalog, env_id)?
-    } else {
-        native_env::canonical_env_id(&catalog, env_id)?
-    };
-    let param_overrides = native_env::resolve_overrides(&catalog, &canonical_id, params)?;
+    let (descriptor, env_options) = view_target(&catalog, env_id, &params.option, resident)?;
+    let param_overrides = native_env::resolve_overrides(&descriptor, &params.param)?;
     let state = ViewState::try_new(
-        canonical_id,
+        descriptor.id(),
+        env_options,
         count,
         focus,
         seed,
@@ -299,6 +325,7 @@ mod tests {
     fn view_state_validates_initial_count_and_focus() {
         let state = ViewState::try_new(
             "rs/classic_control/cart_pole",
+            BTreeMap::new(),
             3,
             Some(2),
             7,
@@ -312,6 +339,7 @@ mod tests {
         assert!(
             ViewState::try_new(
                 "rs/classic_control/cart_pole",
+                BTreeMap::new(),
                 0,
                 None,
                 7,
@@ -323,6 +351,7 @@ mod tests {
         assert!(
             ViewState::try_new(
                 "rs/classic_control/cart_pole",
+                BTreeMap::new(),
                 MAX_VIEW_EXTENT,
                 None,
                 7,
@@ -334,6 +363,7 @@ mod tests {
         assert!(
             ViewState::try_new(
                 "rs/classic_control/cart_pole",
+                BTreeMap::new(),
                 MAX_VIEW_EXTENT + 1,
                 None,
                 7,
@@ -345,6 +375,7 @@ mod tests {
         assert!(
             ViewState::try_new(
                 "rs/classic_control/cart_pole",
+                BTreeMap::new(),
                 3,
                 Some(3),
                 7,

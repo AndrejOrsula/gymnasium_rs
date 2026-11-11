@@ -21,19 +21,23 @@ pytestmark = pytest.mark.skipif(
 
 CART_POLE = "rs/classic_control/cart_pole"
 PENDULUM = "rs/classic_control/pendulum"
+# The `mountain_car` row's default combination is the continuous implementation.
+MOUNTAIN_CAR = "rs/classic_control/mountain_car"
 MOUNTAIN_CAR_CONTINUOUS = "rs/classic_control/mountain_car_continuous"
 
 
 @pytest.mark.parametrize(
-    ("env_id", "params", "expected"),
+    ("env_id", "options", "params", "expected"),
     [
         (
             PENDULUM,
+            {},
             {"reset_theta_bound": 0.0, "reset_thetadot_bound": 0.0},
             [1.0, 0.0, 0.0],
         ),
         (
             "rs/classic_control/acrobot",
+            {"action": "discrete"},
             {"reset_bound": 0.0},
             [1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         ),
@@ -42,9 +46,9 @@ MOUNTAIN_CAR_CONTINUOUS = "rs/classic_control/mountain_car_continuous"
 @pytest.mark.parametrize("door", ["constructor", "setter", "reset"])
 @pytest.mark.parametrize("vector", [False, True])
 def test_zero_reset_widths_through_python_and_catalog(
-    env_id, params, expected, door, vector
+    env_id, options, params, expected, door, vector
 ):
-    kwargs = params if door == "constructor" else {}
+    kwargs = {**options, **(params if door == "constructor" else {})}
     env = (
         gymnasium_rs.make_vec(env_id, num_envs=2, **kwargs)
         if vector
@@ -65,7 +69,7 @@ def test_zero_reset_widths_through_python_and_catalog(
 
 
 def test_make_accepts_a_schema_name_and_an_alias() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=0, gravity=5.0) as env:
+    with gymnasium_rs.make(CART_POLE, seed=0, gravity=5.0, action="discrete") as env:
         assert env.params["gravity"] == pytest.approx(5.0)
 
     # `g` is Pendulum's declared Gymnasium-spelling alias for `gravity`; an alias is
@@ -115,7 +119,7 @@ def test_mountain_car_continuous_custom_speed_and_reset_bounds_reach_python_spac
     None
 ):
     with gymnasium_rs.make(
-        MOUNTAIN_CAR_CONTINUOUS,
+        MOUNTAIN_CAR,
         seed=7,
         max_speed=0.05,
         reset_low=-0.8,
@@ -137,9 +141,7 @@ def test_catalog_metadata_is_instance_local_on_python_wrappers() -> None:
         gymnasium_rs.make(
             PENDULUM, seed=0, dt=0.1, max_torque=4.0, max_speed=16.0
         ) as pendulum,
-        gymnasium_rs.make(
-            MOUNTAIN_CAR_CONTINUOUS, seed=0, max_speed=0.05
-        ) as mountain_car,
+        gymnasium_rs.make(MOUNTAIN_CAR, seed=0, max_speed=0.05) as mountain_car,
     ):
         assert pendulum.params["dt"] == pytest.approx(0.1)
         assert pendulum.params["max_torque"] == pytest.approx(4.0)
@@ -168,13 +170,13 @@ def test_mountain_car_continuous_reset_rejects_initial_velocity_above_custom_spe
 ):
     with (
         gymnasium_rs.make(
-            MOUNTAIN_CAR_CONTINUOUS,
+            MOUNTAIN_CAR,
             seed=17,
             max_speed=0.05,
             gravity=0.003,
         ) as env,
         gymnasium_rs.make(
-            MOUNTAIN_CAR_CONTINUOUS,
+            MOUNTAIN_CAR,
             seed=17,
             max_speed=0.05,
             gravity=0.003,
@@ -197,7 +199,7 @@ def test_mountain_car_continuous_reset_rejects_initial_velocity_above_custom_spe
 
 
 def test_mountain_car_continuous_python_reset_accepts_a_pinned_state_and_tag() -> None:
-    with gymnasium_rs.make(MOUNTAIN_CAR_CONTINUOUS, seed=0, max_speed=0.05) as env:
+    with gymnasium_rs.make(MOUNTAIN_CAR, seed=0, max_speed=0.05) as env:
         observation, info = env.reset(
             options={"initial_state": [-0.5, 0.04], "tag": "level-a"}
         )
@@ -223,8 +225,8 @@ def test_direct_native_reset_rejects_oversized_tag_before_state_effects(
         def __str__(self):
             raise AssertionError("tag string hook must not run")
 
-    native = gymnasium_rs.NativeEnv(MOUNTAIN_CAR_CONTINUOUS, seed=17)
-    control = gymnasium_rs.NativeEnv(MOUNTAIN_CAR_CONTINUOUS, seed=17)
+    native = gymnasium_rs.NativeEnv(MOUNTAIN_CAR, seed=17)
+    control = gymnasium_rs.NativeEnv(MOUNTAIN_CAR, seed=17)
     try:
         with pytest.raises(ValueError, match="reset tag string byte budget exceeded"):
             native.reset(
@@ -251,6 +253,7 @@ def test_direct_native_constructor_rejects_oversized_parameter_key_before_utf8_c
             CART_POLE,
             seed=17,
             params={key: 1.0},
+            options={"action": "discrete"},
         )
 
     # CPython's cached UTF-8 representation is included in the Unicode object's
@@ -265,7 +268,7 @@ def test_direct_native_parameter_keys_charge_exact_cumulative_utf8_bytes() -> No
         ("a" * limit, "b"),
         ("\u0100" * (limit // 2), bytes((0xC4, 0x80)).decode()),
     )
-    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
+    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17, options={"action": "discrete"})
     try:
         for first, second in cases:
             assert len(first.encode()) == limit
@@ -289,7 +292,7 @@ def test_direct_native_multibyte_key_uses_exact_utf8_budget_before_schema_lookup
     assert len(key) < limit
     assert len(key.encode()) > limit
 
-    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
+    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17, options={"action": "discrete"})
     try:
         with pytest.raises(
             ValueError, match="parameter map string byte budget exceeded"
@@ -304,8 +307,8 @@ def test_direct_native_parameter_key_rejection_preserves_state_on_reset_and_sett
 ):
     limit = gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES
     oversized = "x" * (limit + 1)
-    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
-    control = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
+    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17, options={"action": "discrete"})
+    control = gymnasium_rs.NativeEnv(CART_POLE, seed=17, options={"action": "discrete"})
     try:
         native.reset(seed=23)
         control.reset(seed=23)
@@ -365,11 +368,15 @@ def test_direct_native_parameter_keys_preserve_aliases_and_bypass_string_hooks()
 
 
 def test_make_accepts_an_explicit_params_mapping_and_rejects_a_duplicate() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=0, params={"gravity": 5.0}) as env:
+    with gymnasium_rs.make(
+        CART_POLE, seed=0, params={"gravity": 5.0}, action="discrete"
+    ) as env:
         assert env.params["gravity"] == pytest.approx(5.0)
 
     with pytest.raises(ValueError, match="gravity"):
-        gymnasium_rs.make(CART_POLE, seed=0, params={"gravity": 5.0}, gravity=6.0)
+        gymnasium_rs.make(
+            CART_POLE, seed=0, params={"gravity": 5.0}, gravity=6.0, action="discrete"
+        )
 
 
 def test_parameter_merge_accepts_dict_subclasses_without_running_hooks() -> None:
@@ -454,11 +461,13 @@ def test_parameter_merge_checks_types_and_combined_budgets_before_duplicates(
 
 def test_make_rejects_an_unknown_parameter_before_construction() -> None:
     with pytest.raises(ValueError, match="not_a_parameter"):
-        gymnasium_rs.make(CART_POLE, seed=0, not_a_parameter=1.0)
+        gymnasium_rs.make(CART_POLE, seed=0, not_a_parameter=1.0, action="discrete")
 
 
 def test_a_static_field_is_writable_at_construction_and_never_after() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=0, x_threshold=1.5) as env:
+    with gymnasium_rs.make(
+        CART_POLE, seed=0, x_threshold=1.5, action="discrete"
+    ) as env:
         assert env.params["x_threshold"] == pytest.approx(1.5)
         with pytest.raises(ValueError, match="x_threshold"):
             env.set_params({"x_threshold": 2.0})
@@ -466,7 +475,7 @@ def test_a_static_field_is_writable_at_construction_and_never_after() -> None:
 
 def test_set_params_changes_the_next_transition() -> None:
     def first_step(**kwargs):
-        with gymnasium_rs.make(CART_POLE, seed=7, **kwargs) as env:
+        with gymnasium_rs.make(CART_POLE, seed=7, **kwargs, action="discrete") as env:
             env.reset(seed=7)
             observation, _, _, _, _ = env.step(1)
             return list(observation)
@@ -475,7 +484,7 @@ def test_set_params_changes_the_next_transition() -> None:
     heavier = first_step(gravity=15.0)
     assert default != heavier
 
-    with gymnasium_rs.make(CART_POLE, seed=7) as env:
+    with gymnasium_rs.make(CART_POLE, seed=7, action="discrete") as env:
         env.reset(seed=7)
         env.set_params({"gravity": 15.0})
         observation, _, _, _, _ = env.step(1)
@@ -483,12 +492,14 @@ def test_set_params_changes_the_next_transition() -> None:
 
 
 def test_reset_options_params_change_the_next_transition() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=7) as env:
+    with gymnasium_rs.make(CART_POLE, seed=7, action="discrete") as env:
         env.reset(seed=7, options={"params": {"gravity": 15.0}})
         assert env.params["gravity"] == pytest.approx(15.0)
         observation, _, _, _, _ = env.step(1)
 
-    with gymnasium_rs.make(CART_POLE, seed=7, gravity=15.0) as constructed:
+    with gymnasium_rs.make(
+        CART_POLE, seed=7, gravity=15.0, action="discrete"
+    ) as constructed:
         constructed.reset(seed=7)
         expected, _, _, _, _ = constructed.step(1)
 
@@ -496,13 +507,13 @@ def test_reset_options_params_change_the_next_transition() -> None:
 
 
 def test_reset_options_refuse_a_static_field() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=7) as env:
+    with gymnasium_rs.make(CART_POLE, seed=7, action="discrete") as env:
         with pytest.raises(ValueError, match="x_threshold"):
             env.reset(seed=7, options={"params": {"x_threshold": 1.5}})
 
 
 def test_a_seeded_replacement_reset_preserves_the_current_parameters() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=7, gravity=15.0) as env:
+    with gymnasium_rs.make(CART_POLE, seed=7, gravity=15.0, action="discrete") as env:
         env.set_params({"mass_pole": 0.3})
         env.reset(seed=11)
         assert env.params["gravity"] == pytest.approx(15.0)
@@ -510,7 +521,7 @@ def test_a_seeded_replacement_reset_preserves_the_current_parameters() -> None:
 
 
 def test_params_schema_is_published_in_schema_order() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=0) as env:
+    with gymnasium_rs.make(CART_POLE, seed=0, action="discrete") as env:
         schema = env.params_schema()
     names = [field["name"] for field in schema]
     assert names[0] == "gravity"
@@ -526,7 +537,9 @@ def test_params_schema_is_published_in_schema_order() -> None:
 
 
 def test_vector_construction_applies_one_level_to_every_lane() -> None:
-    env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1, gravity=5.0)
+    env = gymnasium_rs.make_vec(
+        CART_POLE, num_envs=3, seed=1, gravity=5.0, action="discrete"
+    )
     try:
         assert [lane["gravity"] for lane in env.params] == pytest.approx([5.0] * 3)
     finally:
@@ -534,7 +547,7 @@ def test_vector_construction_applies_one_level_to_every_lane() -> None:
 
 
 def test_vector_reset_options_write_one_level_per_lane() -> None:
-    env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1)
+    env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1, action="discrete")
     try:
         env.reset(
             seed=1,
@@ -549,7 +562,7 @@ def test_vector_reset_options_write_one_level_per_lane() -> None:
 
 
 def test_vector_reset_options_reject_a_mismatched_lane_count() -> None:
-    env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1)
+    env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1, action="discrete")
     try:
         with pytest.raises(ValueError, match="exactly 3"):
             env.reset(seed=1, options={"params": [{"gravity": 5.0}]})
@@ -564,8 +577,10 @@ def test_vector_reset_parameter_budget_rejects_before_state_or_rng_changes(
     env_id, direct, broadcast
 ) -> None:
     constructor = gymnasium_rs.NativeVectorEnv if direct else gymnasium_rs.make_vec
-    native = constructor(env_id, num_envs=2, seed=17)
-    control = constructor(env_id, num_envs=2, seed=17)
+    options = {"action": "discrete"} if env_id == CART_POLE else {}
+    selection = {"options": options} if direct else options
+    native = constructor(env_id, num_envs=2, seed=17, **selection)
+    control = constructor(env_id, num_envs=2, seed=17, **selection)
     try:
         native.reset()
         control.reset()
@@ -598,7 +613,7 @@ def test_vector_reset_parameter_budget_rejects_before_state_or_rng_changes(
 
 
 def test_vector_set_params_writes_one_lane_or_every_lane() -> None:
-    env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1)
+    env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1, action="discrete")
     try:
         env.reset(seed=1)
         env.set_params({"gravity": 5.0}, index=1)
@@ -612,6 +627,6 @@ def test_vector_set_params_writes_one_lane_or_every_lane() -> None:
 
 
 def test_unsupported_reset_option_keys_are_still_refused() -> None:
-    with gymnasium_rs.make(CART_POLE, seed=0) as env:
+    with gymnasium_rs.make(CART_POLE, seed=0, action="discrete") as env:
         with pytest.raises(NotImplementedError, match="not_a_reset_option"):
             env.reset(options={"not_a_reset_option": 1})

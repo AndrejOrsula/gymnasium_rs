@@ -469,8 +469,12 @@ fn specs_declare_gymnasium_reward_thresholds() {
     assert_eq!(PointMassEnv::spec().unwrap().reward_threshold(), None);
 
     let catalog = NativeEnvCatalog::new().unwrap();
+    let discrete = BTreeMap::from([("action".to_owned(), "discrete".to_owned())]);
     assert_eq!(
-        catalog.spec(CART_POLE_ID).unwrap().reward_threshold(),
+        catalog
+            .spec_with_options(CART_POLE_ID, &discrete)
+            .unwrap()
+            .reward_threshold(),
         Some(475.0)
     );
 }

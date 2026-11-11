@@ -1,0 +1,133 @@
+{
+  "schema": "gymnasium.params/2",
+  "id": "rs/physics/humanoid",
+  "options": [],
+  "variants": [
+    {
+      "options": {},
+      "implementation": "rs/physics/humanoid",
+      "fields": [
+        {
+          "name": "forward_reward_weight",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            10.0
+          ],
+          "default": 1.25,
+          "default_range": [
+            0.5,
+            2.0
+          ],
+          "doc": "weight of the center-of-mass forward-velocity reward"
+        },
+        {
+          "name": "ctrl_cost_weight",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            10.0
+          ],
+          "default": 0.1,
+          "default_range": [
+            0.0,
+            0.5
+          ],
+          "doc": "weight of the squared-action cost"
+        },
+        {
+          "name": "healthy_reward",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            20.0
+          ],
+          "default": 5.0,
+          "default_range": [
+            2.0,
+            8.0
+          ],
+          "doc": "reward for each healthy step"
+        },
+        {
+          "name": "terminate_when_unhealthy",
+          "aliases": [],
+          "kind": "bool",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 1.0,
+          "default_range": [
+            0.0,
+            1.0
+          ],
+          "doc": "whether an unhealthy state terminates the episode"
+        },
+        {
+          "name": "healthy_z_min",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.39
+          ],
+          "default": 1.0,
+          "default_range": [
+            0.8,
+            1.2
+          ],
+          "doc": "least healthy torso height; its domain lies below healthy_z_max's"
+        },
+        {
+          "name": "healthy_z_max",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.4,
+            5.0
+          ],
+          "default": 2.0,
+          "default_range": [
+            1.8,
+            2.2
+          ],
+          "doc": "greatest healthy torso height"
+        },
+        {
+          "name": "reset_noise_scale",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            0.2
+          ],
+          "default": 0.01,
+          "default_range": [
+            0.0,
+            0.02
+          ],
+          "doc": "half-width of the uniform reset noise"
+        }
+      ],
+      "init_fields": []
+    }
+  ]
+}

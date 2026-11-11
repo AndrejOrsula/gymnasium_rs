@@ -21,7 +21,7 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features 12 environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 19 of the 49 native environments. In Lab,
+editable parametric heuristics for 19 of the 49 native implementations. In Lab,
 the nine curated environments offer **RL policy**, **Heuristic**, **Random**,
 or **You**; the three added Control Suite tasks offer **Heuristic**,
 **Random**, or **You**. Automated cards and Robustness omit **You**. The added
@@ -71,7 +71,9 @@ python3 -m pip install '.[test]'
 ```python
 import gymnasium_rs
 
-env = gymnasium_rs.make("rs/classic_control/cart_pole", render_mode="ansi")
+env = gymnasium_rs.make(
+    "rs/classic_control/cart_pole", action="discrete", render_mode="ansi"
+)
 observation, info = env.reset(seed=42)
 observation, reward, terminated, truncated, info = env.step(0)
 print(env.render())
@@ -83,9 +85,13 @@ observations, rewards, terminated, truncated, infos = vec.step([[0.0, 0.0], [0.0
 vec.close()
 ```
 
-Importing `gymnasium_rs` also registers every native ID with Gymnasium under a
+Importing `gymnasium_rs` also registers every catalog row with Gymnasium under a
 folded name, so `gymnasium.make("rs/ClassicControlCartPole-v0")` works; there
-Gymnasium owns the time limit. The package exports `make`, `make_vec`,
+Gymnasium owns the time limit. A registration is its row's default combination
+(see Catalog rows and options): `gymnasium.make` forwards option keywords, but
+refuses a combination whose time limit or reward threshold differs from the
+default's, because Gymnasium would apply the default's; build that one with
+`gymnasium_rs.make`. Retired IDs are not registered. The package exports `make`, `make_vec`,
 `available_env_ids`, `has_envs`/`HAS_ENVS` (whether the wheel bundles native
 environments), `RustEnv`/`RustVectorEnv` (Gymnasium-compatible wrappers) and the
 low-level `NativeEnv`/`NativeVectorEnv`.
@@ -119,16 +125,64 @@ absorption and action admission; the family contract suites cover the rest:
   wrappers). Masked rows publish `action_mask` in the info and the observation
   tail, and device tasks publish their episode `key`.
 
-The native catalog includes the original CartPole, MountainCar, Acrobot,
-Pendulum, MountainCarContinuous, PointMass and Flappy tasks, plus the following
-native tasks. Shapes below are exact; `Discrete(n)` actions are one-element
-integer tensors and `Box(shape)` values are `f32` tensors.
+### Catalog rows and options
+
+The catalog lists 40 public rows (`gymnasium list`, Python `available_env_ids()`,
+`NativeEnvCatalog::ids()`): 29 with default features, 9 more with `rapier` and 2
+more with `rapier3d`. Six rows declare a closed set of named options. Each legal
+combination resolves once, at the catalog, to one implementation with its own
+fixed spec, spaces, parameter schema and descriptor; an ID without options means
+the row's default combination (`spec(id)`, `descriptor(id)`, the Gymnasium
+registration). An unlisted combination, an unknown option or value, and any
+option on a row without options are refused with an error naming the legal
+values (a Python `ValueError`). Spec, telemetry and recording IDs name the
+resolved implementation.
+
+| Row | Options (default first) | Combination: implementation |
+| --- | --- | --- |
+| `rs/classic_control/cart_pole` | `action`: `continuous`, `discrete`; `task`: `balance`, `swingup` | `continuous,balance`: `rs/control_suite/cartpole_balance`; `continuous,swingup`: `rs/control_suite/cartpole_swingup`; `discrete,balance`: Gymnasium CartPole (`rs/classic_control/cart_pole`) |
+| `rs/classic_control/acrobot`¹ | `action`: `continuous`, `discrete` | `continuous`: `rs/control_suite/acrobot_swingup`¹; `discrete`: Gymnasium Acrobot (`rs/classic_control/acrobot`) |
+| `rs/classic_control/mountain_car` | `action`: `continuous`, `discrete` | `continuous`: `rs/classic_control/mountain_car_continuous`; `discrete`: Gymnasium MountainCar (`rs/classic_control/mountain_car`) |
+| `rs/physics/lander`¹ | `action`: `continuous`, `discrete` | `continuous`: `rs/physics/lander_continuous`; `discrete`: `rs/physics/lander` |
+| `rs/maze/maze` | `task`: `beacon`, `keys`, `recall` | `rs/maze/beacon`, `rs/maze/keys`, `rs/maze/recall` |
+| `rs/toy_text/grid_world` | `map`: `grid_world`, `frozen_lake`, `cliff_walking` | `rs/toy_text/grid_world`, `rs/toy_text/frozen_lake`, `rs/toy_text/cliff_walking` |
+
+Options go beside parameters: `NativeEnvConfig::with_option`/`with_options` (and
+the vector, resident, text-preview and rollout configs) in Rust, a repeatable
+`--option NAME=VALUE` on every CLI command that takes a native ID, and keyword
+arguments in Python, mixed freely with parameter keywords:
+
+```python
+env = gymnasium_rs.make("rs/toy_text/grid_world", map="frozen_lake", seed=3)
+vec = gymnasium_rs.make_vec("rs/maze/maze", num_envs=4, task="keys")
+```
+
+The ten retired IDs `rs/control_suite/cartpole_balance`,
+`rs/control_suite/cartpole_swingup`, `rs/control_suite/acrobot_swingup`,
+`rs/classic_control/mountain_car_continuous`, `rs/physics/lander_continuous`,
+`rs/maze/beacon`, `rs/maze/keys`, `rs/maze/recall`, `rs/toy_text/frozen_lake`
+and `rs/toy_text/cliff_walking` are deprecated aliases: they still resolve and
+construct their own combination (a requested option overrides only that
+option), but no listing shows them; `gymnasium list --aliases` prints each with
+its row and options. Because a merged row's ID wins over the implementation
+that shares it, `rs/classic_control/cart_pole`, `acrobot` and `mountain_car`
+and `rs/physics/lander` without options now mean the continuous default; their
+Gymnasium (or discrete) forms need `action=discrete`. A row's default never
+depends on Cargo features: without `rapier` the `acrobot` row is unlisted and
+its default is refused naming the feature, while `action=discrete` still
+constructs.
+
+The rows below list each combination by its implementation's ID (select it on
+its row as above) beside the original CartPole, MountainCar, Acrobot, Pendulum,
+MountainCarContinuous, PointMass and Flappy implementations. Shapes below are
+exact; `Discrete(n)` actions are one-element integer tensors and `Box(shape)`
+values are `f32` tensors.
 
 Rust consumers matching `NativeEnvKind` exhaustively must handle the new
 discrete variants. `NativeEnvDescriptor` supports discovery across both action
 families.
 
-| ID | Action | Observation | Time limit |
+| Implementation | Action | Observation | Time limit |
 | --- | --- | --- | ---: |
 | `rs/toy_text/frozen_lake` | `Discrete(4)`: left, down, right, up | `Box([16])`, row-major one-hot tile | 100 |
 | `rs/toy_text/cliff_walking` | `Discrete(4)`: up, right, down, left | `Box([1])`, row-major tile index | 200 |
@@ -382,7 +436,7 @@ maturin develop --features python,envs,rapier3d,pyo3/extension-module
 ```
 
 ```python
-env = gymnasium_rs.make("rs/physics/lander")
+env = gymnasium_rs.make("rs/physics/lander", action="discrete")
 observation, info = env.reset(seed=42)
 observation, reward, terminated, truncated, info = env.step(0)
 env.close()
@@ -446,8 +500,11 @@ The executable is `gymnasium` (`cargo run --locked -p gymnasium_cli --features r
 
 ```bash
 gymnasium params rs/classic_control/cart_pole
+gymnasium params rs/classic_control/cart_pole --option action=discrete
 gymnasium list --params
+gymnasium list --aliases
 gymnasium rollout rs/classic_control/cart_pole --param gravity=5
+gymnasium rollout rs/maze/maze --option task=keys --render-mode text
 gymnasium record rs/classic_control/pendulum out.jsonl --param gravity=5
 gymnasium dataset inspect rollout.arrow
 gymnasium view rs/classic_control/pendulum --interactive --count 4
@@ -455,9 +512,18 @@ gymnasium view rs/classic_control/pendulum --interactive --count 4
 
 `--param` applies to native IDs (not `view --resident`) and is recorded as
 `env_params`, shown by `dataset inspect` and Arrow `watch` but not JSONL `watch`.
-The TUI's experimental terminal-image protocols (kitty/sixel/iTerm2) are not
-enabled by the CLI. `auto` colour is detected only in interactive runs, so
-headless output is deterministic.
+`--option NAME=VALUE` (repeatable; a name given twice is refused) selects a
+row's combination wherever a native ID is accepted, `view --resident` included;
+recordings and `check` name the resolved implementation. For a row with options,
+`params` first prints `# option NAME=V1|V2 default=V` lines and a
+`# variant k=v,... -> <implementation>` line before the selected combination's
+fields; rows without options print fields only. The parameter documents keep
+`gymnasium.params/1` (the row's default combination, under the row ID) and add
+`gymnasium.params/2`, which lists the row's options and one variant per
+registered combination (default first) with its implementation and fields. The
+TUI's experimental terminal-image protocols (kitty/sixel/iTerm2) are not enabled
+by the CLI. `auto` colour is detected only in interactive runs, so headless
+output is deterministic.
 
 ```bash
 cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
@@ -468,9 +534,10 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 ## Batch and resident environments
 
 `NativeEnvCatalog::make_batch` returns optimized host batches for the 37
-default-feature catalog environments. They step every lane in one call and match
-their catalog vector workers bit for bit. The 12 optional `rapier` and `rapier3d`
-environments support scalar and sync/async vector host execution, but have no
+default-feature implementations (every combination of the 29 default-feature
+rows, plus the `acrobot` row's `action=discrete`). They step every lane in one
+call and match their catalog vector workers bit for bit. The 12 optional
+`rapier` and `rapier3d` implementations support scalar and sync/async vector host execution, but have no
 optimized batch or device-resident implementation. Their trace-path math uses
 `libm`, as Rapier's `enhanced-determinism` does, so traces are meant to match bit
 for bit on x86_64 and aarch64; pinned digests check this for the original rows,

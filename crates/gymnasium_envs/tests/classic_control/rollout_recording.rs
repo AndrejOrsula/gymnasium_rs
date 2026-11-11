@@ -105,6 +105,7 @@ fn parameter_provenance_materialized_scalar_and_vector_canonicalize_applied_over
     let scalar = recorder
         .record_rollout(
             NativeRolloutConfig::new(CART_POLE_ID, 1)
+                .with_option("action", "discrete")
                 .with_seed(7)
                 .with_params_map(params.clone())
                 .with_tag("source", "Rust caller"),
@@ -118,6 +119,7 @@ fn parameter_provenance_materialized_scalar_and_vector_canonicalize_applied_over
     let vector = recorder
         .record_vector_rollout(
             NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1)
+                .with_option("action", "discrete")
                 .with_seed(7)
                 .with_params_map(params),
         )
@@ -150,7 +152,9 @@ fn parameter_provenance_streamed_scalar_and_vector_covers_empty_rollouts_and_eve
     let mut writer = StreamingCapabilityWriter::default();
     recorder
         .record_rollout_to(
-            NativeRolloutConfig::new(CART_POLE_ID, 0).with_params_map(params.clone()),
+            NativeRolloutConfig::new(CART_POLE_ID, 0)
+                .with_option("action", "discrete")
+                .with_params_map(params.clone()),
             NativeRolloutChunking::new(1).unwrap(),
             &mut writer,
         )
@@ -162,6 +166,7 @@ fn parameter_provenance_streamed_scalar_and_vector_covers_empty_rollouts_and_eve
     recorder
         .record_vector_rollout_to_with_step_observer(
             NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 500)
+                .with_option("action", "discrete")
                 .with_seed(11)
                 .with_params_map(params.clone()),
             NativeRolloutChunking::new(1).unwrap(),
@@ -207,10 +212,12 @@ fn parameter_provenance_streamed_scalar_and_vector_covers_empty_rollouts_and_eve
 fn parameter_provenance_empty_maps_replacements_and_matching_tags_remain_compatible() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let recorder = NativeRolloutRecorder::new(&catalog);
-    let base = NativeRolloutConfig::new(CART_POLE_ID, 0).with_params_map(BTreeMap::from([(
-        "gravity".to_string(),
-        InfoValue::F64(5.0),
-    )]));
+    let base = NativeRolloutConfig::new(CART_POLE_ID, 0)
+        .with_option("action", "discrete")
+        .with_params_map(BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(5.0),
+        )]));
     let replaced = recorder
         .record_rollout(base.clone().with_params_map(BTreeMap::new()))
         .unwrap();
@@ -229,7 +236,11 @@ fn parameter_provenance_empty_maps_replacements_and_matching_tags_remain_compati
         .unwrap();
     assert_parameter_provenance(matched.trajectory_batch().metadata(), "gravity=5");
     let empty_tag = recorder
-        .record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 0).with_tag("env_params", ""))
+        .record_rollout(
+            NativeRolloutConfig::new(CART_POLE_ID, 0)
+                .with_option("action", "discrete")
+                .with_tag("env_params", ""),
+        )
         .unwrap();
     assert_parameter_provenance(empty_tag.trajectory_batch().metadata(), "");
 }
@@ -375,6 +386,7 @@ fn native_rollout_recorder_captures_scalar_and_vector_rollouts_as_dedicated_seam
     let scalar = recorder
         .record_rollout(
             NativeRolloutConfig::new("rs/classic_control/cartpole", 2)
+                .with_option("action", "discrete")
                 .with_seed(4)
                 .with_render_mode(RenderMode::Text)
                 .with_metadata_name("native_recorder_scalar")
@@ -391,6 +403,7 @@ fn native_rollout_recorder_captures_scalar_and_vector_rollouts_as_dedicated_seam
     let vector = recorder
         .record_vector_rollout(
             NativeVectorRolloutConfig::new("rs/classic_control/cartpole", 2, 2)
+                .with_option("action", "discrete")
                 .with_seed(8)
                 .with_render_mode(RenderMode::Text)
                 .with_metadata_name("native_recorder_vector")
@@ -414,7 +427,9 @@ fn native_vector_rollout_steps_expose_worker_step_semantics_for_summaries() {
 
     let rollout = recorder
         .record_vector_rollout(
-            NativeVectorRolloutConfig::new("rs/classic_control/cartpole", 2, 1).with_seed(8),
+            NativeVectorRolloutConfig::new("rs/classic_control/cartpole", 2, 1)
+                .with_option("action", "discrete")
+                .with_seed(8),
         )
         .unwrap();
 
@@ -435,10 +450,19 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let recorder = NativeRolloutRecorder::new(&catalog);
 
-    for env_id in catalog.discrete_ids() {
+    // Every discrete combination of every public row, recorded under its implementation ID.
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .unwrap();
+        if descriptor.action_kind() != gymnasium_envs::NativeActionKind::Discrete {
+            continue;
+        }
+        let env_id = variant.implementation_id();
         let scalar = recorder
             .record_rollout(
-                NativeRolloutConfig::new(env_id, 2)
+                NativeRolloutConfig::new(variant.row_id(), 2)
+                    .with_options(variant.options().clone())
                     .with_seed(13)
                     .with_render_mode(RenderMode::Text)
                     .with_metadata_name(format!("{env_id}_scalar_dataset_smoke"))
@@ -464,7 +488,8 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
 
         let vector = recorder
             .record_vector_rollout(
-                NativeVectorRolloutConfig::new(env_id, 2, 2)
+                NativeVectorRolloutConfig::new(variant.row_id(), 2, 2)
+                    .with_options(variant.options().clone())
                     .with_seed(17)
                     .with_render_mode(RenderMode::Text)
                     .with_metadata_name(format!("{env_id}_vector_dataset_smoke"))
@@ -509,6 +534,8 @@ fn typed_recording_doors_reject_the_other_action_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
     for env_id in catalog.continuous_ids() {
+        // A row's default may resolve to an implementation with another ID.
+        let implementation = catalog.spec(env_id).unwrap().id();
         let scalar_error = catalog
             .record_rollout(NativeRolloutConfig::new(env_id, 2))
             .unwrap_err();
@@ -517,7 +544,7 @@ fn typed_recording_doors_reject_the_other_action_family() {
             GymnasiumError::UnsupportedEnvironmentCapability {
                 environment_id,
                 capability: "discrete-action trajectory recording",
-            } if environment_id == env_id
+            } if environment_id == implementation
         ));
 
         let vector_error = catalog
@@ -528,14 +555,14 @@ fn typed_recording_doors_reject_the_other_action_family() {
             GymnasiumError::UnsupportedEnvironmentCapability {
                 environment_id,
                 capability: "discrete-action vector trajectory recording",
-            } if environment_id == env_id
+            } if environment_id == implementation
         ));
 
         // ...and the continuous door records the same row without complaint.
         let scalar = catalog
             .record_continuous_rollout(NativeRolloutConfig::new(env_id, 2).with_seed(5))
             .unwrap_or_else(|error| panic!("{env_id} continuous scalar recording failed: {error}"));
-        assert_eq!(scalar.spec().id(), env_id);
+        assert_eq!(scalar.spec().id(), implementation);
         assert_eq!(scalar.steps().len(), 2);
 
         let vector = catalog
@@ -543,7 +570,7 @@ fn typed_recording_doors_reject_the_other_action_family() {
                 NativeVectorRolloutConfig::new(env_id, 2, 2).with_seed(6),
             )
             .unwrap_or_else(|error| panic!("{env_id} continuous vector recording failed: {error}"));
-        assert_eq!(vector.spec().id(), env_id);
+        assert_eq!(vector.spec().id(), implementation);
         assert_eq!(vector.num_envs(), 2);
     }
 
@@ -567,7 +594,11 @@ fn native_streaming_recording_capabilities_cover_every_catalog_id() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let recorder = NativeRolloutRecorder::new(&catalog);
 
-    for descriptor in catalog.host_descriptors().unwrap() {
+    for variant in catalog.host_variants() {
+        let descriptor = catalog
+            .descriptor_with_options(variant.row_id(), variant.options())
+            .expect("every host variant has a descriptor");
+
         let id = descriptor.id();
         let capabilities = descriptor.capabilities();
         let mut scalar_writer = StreamingCapabilityWriter::default();
@@ -590,7 +621,9 @@ fn native_streaming_recording_capabilities_cover_every_catalog_id() {
         let (scalar, vector) = if continuous {
             let scalar = recorder
                 .record_continuous_rollout_to_with_observer(
-                    NativeRolloutConfig::new(id, 1).with_seed(31),
+                    NativeRolloutConfig::new(id, 1)
+                        .with_options(variant.options().clone())
+                        .with_seed(31),
                     NativeRolloutChunking::new(1).unwrap(),
                     &mut scalar_writer,
                     |_observation, _text| Ok(()),
@@ -599,7 +632,9 @@ fn native_streaming_recording_capabilities_cover_every_catalog_id() {
                 .unwrap_or_else(|error| panic!("{id} scalar streaming failed: {error}"));
             let vector = recorder
                 .record_continuous_vector_rollout_to_with_observer(
-                    NativeVectorRolloutConfig::new(id, 2, 1).with_seed(37),
+                    NativeVectorRolloutConfig::new(id, 2, 1)
+                        .with_options(variant.options().clone())
+                        .with_seed(37),
                     NativeRolloutChunking::new(1).unwrap(),
                     &mut vector_writer,
                     |_observations, _texts| Ok(()),
@@ -610,14 +645,18 @@ fn native_streaming_recording_capabilities_cover_every_catalog_id() {
         } else {
             let scalar = recorder
                 .record_rollout_to(
-                    NativeRolloutConfig::new(id, 1).with_seed(31),
+                    NativeRolloutConfig::new(id, 1)
+                        .with_options(variant.options().clone())
+                        .with_seed(31),
                     NativeRolloutChunking::new(1).unwrap(),
                     &mut scalar_writer,
                 )
                 .unwrap_or_else(|error| panic!("{id} scalar streaming failed: {error}"));
             let vector = recorder
                 .record_vector_rollout_to(
-                    NativeVectorRolloutConfig::new(id, 2, 1).with_seed(37),
+                    NativeVectorRolloutConfig::new(id, 2, 1)
+                        .with_options(variant.options().clone())
+                        .with_seed(37),
                     NativeRolloutChunking::new(1).unwrap(),
                     &mut vector_writer,
                 )
@@ -653,6 +692,7 @@ fn native_catalog_records_scalar_rollouts_without_callers_matching_env_ids() {
     let rollout = catalog
         .record_rollout(
             NativeRolloutConfig::new("rs/classic_control/cartpole", 2)
+                .with_option("action", "discrete")
                 .with_seed(4)
                 .with_render_mode(RenderMode::Text)
                 .with_metadata_name("native_catalog_rollout")
@@ -695,6 +735,7 @@ fn native_catalog_records_vector_rollouts_without_callers_matching_env_ids() {
     let rollout = catalog
         .record_vector_rollout(
             NativeVectorRolloutConfig::new("rs/classic_control/cartpole", 2, 3)
+                .with_option("action", "discrete")
                 .with_seed(8)
                 .with_render_mode(RenderMode::Text)
                 .with_metadata_name("native_catalog_vector_rollout")
@@ -837,6 +878,7 @@ fn rollout_summaries_capture_render_text_only_under_text_producing_modes() {
         recorder
             .record_rollout(
                 NativeRolloutConfig::new(CART_POLE_ID, 2)
+                    .with_option("action", "discrete")
                     .with_seed(4)
                     .with_render_mode(render_mode),
             )
@@ -884,6 +926,7 @@ fn rollout_summaries_capture_render_text_only_under_text_producing_modes() {
         recorder
             .record_vector_rollout(
                 NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 2)
+                    .with_option("action", "discrete")
                     .with_seed(8)
                     .with_render_mode(render_mode),
             )

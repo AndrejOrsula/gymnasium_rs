@@ -28,6 +28,7 @@ pub struct NativeEnvConfig {
     seed: Option<u64>,
     render_mode: RenderMode,
     params: BTreeMap<String, InfoValue>,
+    options: BTreeMap<String, String>,
     time_limit: bool,
 }
 
@@ -39,6 +40,7 @@ impl NativeEnvConfig {
             seed: None,
             render_mode: RenderMode::None,
             params: BTreeMap::new(),
+            options: BTreeMap::new(),
             time_limit: true,
         }
     }
@@ -107,6 +109,8 @@ impl NativeEnvConfig {
         &self.params
     }
 
+    crate::catalog::options::row_option_builders!();
+
     #[must_use]
     pub fn env_id(&self) -> &str {
         &self.env_id
@@ -152,6 +156,7 @@ pub struct NativeVectorEnvConfig {
     auto_reset_mode: VectorAutoResetMode,
     vectorization_mode: VectorizationMode,
     params: BTreeMap<String, InfoValue>,
+    options: BTreeMap<String, String>,
 }
 
 impl NativeVectorEnvConfig {
@@ -177,6 +182,7 @@ impl NativeVectorEnvConfig {
             auto_reset_mode: VectorAutoResetMode::NextStep,
             vectorization_mode: VectorizationMode::Sync,
             params: BTreeMap::new(),
+            options: BTreeMap::new(),
         }
     }
 
@@ -236,6 +242,8 @@ impl NativeVectorEnvConfig {
     pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
         &self.params
     }
+
+    crate::catalog::options::row_option_builders!();
 
     #[must_use]
     pub fn env_id(&self) -> &str {
@@ -298,6 +306,7 @@ pub struct NativeResidentEnvConfig {
     num_envs: usize,
     seed: u64,
     params: BTreeMap<String, InfoValue>,
+    options: BTreeMap<String, String>,
 }
 
 impl NativeResidentEnvConfig {
@@ -308,6 +317,7 @@ impl NativeResidentEnvConfig {
             num_envs,
             seed,
             params: BTreeMap::new(),
+            options: BTreeMap::new(),
         }
     }
 
@@ -348,6 +358,8 @@ impl NativeResidentEnvConfig {
     pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
         &self.params
     }
+
+    crate::catalog::options::row_option_builders!();
 }
 
 impl NativeEnvCatalog {
@@ -364,7 +376,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: &NativeResidentEnvConfig,
     ) -> GymnasiumResult<P> {
-        let descriptor = self.descriptor(cfg.env_id())?;
+        let descriptor = self.descriptor_with_options(cfg.env_id(), cfg.options())?;
         if matches!(
             descriptor.capabilities().resident_execution(),
             NativeCapability::Unsupported { .. }
@@ -403,7 +415,9 @@ impl NativeEnvCatalog {
         // Checked against the ONE row this door builds, not merely against "is resident-only":
         // the parameter type is chosen here, so a different resident row would have its override
         // map resolved against Flappy's schema and would silently get a Flappy environment.
-        let requested = self.descriptor(cfg.env_id())?.id();
+        let requested = self
+            .descriptor_with_options(cfg.env_id(), cfg.options())?
+            .id();
         if requested != crate::classic_control::FLAPPY_ID {
             return Err(GymnasiumError::InvalidConfigError(format!(
                 "Environment '{requested}' is not '{}'; this door builds only the resident Flappy \
@@ -453,14 +467,14 @@ impl NativeEnvCatalog {
             execution = "scalar",
         );
         let _entered = span.enter();
-        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let registered_spec = self.traced_spec(&span, cfg.env_id(), cfg.options())?;
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
             adapters::adapter_for_id,
             "discrete-action scalar construction",
         )?;
-        let inner = adapter.make(&self.registry, &cfg)?;
+        let inner = adapter.make(&self.registry, registered_spec.id(), &cfg)?;
         AnyNativeEnv::from_parts(registered_spec, inner)
     }
 
@@ -485,14 +499,14 @@ impl NativeEnvCatalog {
             execution = "scalar",
         );
         let _entered = span.enter();
-        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let registered_spec = self.traced_spec(&span, cfg.env_id(), cfg.options())?;
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
             adapters::continuous_adapter_for_id,
             "continuous-action scalar construction",
         )?;
-        let inner = adapter.make(&self.registry, &cfg)?;
+        let inner = adapter.make(&self.registry, registered_spec.id(), &cfg)?;
         AnyNativeContinuousEnv::from_parts(registered_spec, inner)
     }
 
@@ -564,7 +578,7 @@ impl NativeEnvCatalog {
         let _entered = span.enter();
         // Vector order: size before resolution, seeds before the adapter lookup.
         validate_vector_count(cfg.num_envs())?;
-        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let registered_spec = self.traced_spec(&span, cfg.env_id(), cfg.options())?;
         let seeds = cfg.seeds()?;
         let adapter = admit_adapter(
             &registered_spec,
@@ -572,7 +586,7 @@ impl NativeEnvCatalog {
             adapters::adapter_for_id,
             "discrete-action vector construction",
         )?;
-        let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
+        let inner = adapter.make_vector(&self.registry, registered_spec.id(), &cfg, seeds)?;
         AnyNativeVectorEnv::from_parts(registered_spec, inner)
     }
 
@@ -605,7 +619,7 @@ impl NativeEnvCatalog {
         let _entered = span.enter();
         // Vector order: size before resolution, seeds before the adapter lookup.
         validate_vector_count(cfg.num_envs())?;
-        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let registered_spec = self.traced_spec(&span, cfg.env_id(), cfg.options())?;
         let seeds = cfg.seeds()?;
         let adapter = admit_adapter(
             &registered_spec,
@@ -613,7 +627,7 @@ impl NativeEnvCatalog {
             adapters::continuous_adapter_for_id,
             "continuous-action vector construction",
         )?;
-        let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
+        let inner = adapter.make_vector(&self.registry, registered_spec.id(), &cfg, seeds)?;
         AnyNativeContinuousVectorEnv::from_parts(registered_spec, inner)
     }
 
@@ -656,7 +670,7 @@ impl NativeEnvCatalog {
         let _entered = span.enter();
         // Vector order: size before resolution, seeds before the adapter lookup.
         validate_vector_count(cfg.num_envs())?;
-        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let registered_spec = self.traced_spec(&span, cfg.env_id(), cfg.options())?;
         let seeds = cfg.seeds()?;
         let factory = adapters::batch_factory_for_id(registered_spec.id()).ok_or_else(|| {
             super::unsupported_capability(registered_spec.id(), "host batch construction")
@@ -674,11 +688,17 @@ impl NativeEnvCatalog {
         Ok(batch)
     }
 
-    /// Resolve the registered spec for a construction door and record its canonical ID on the
-    /// door's span. The span itself stays at each door so its literal name and fields are
-    /// visible where they are emitted.
-    fn traced_spec(&self, span: &tracing::Span, env_id: &str) -> GymnasiumResult<EnvSpec> {
-        let registered_spec = self.spec(env_id)?.clone();
+    /// Resolve the ID and options once to the implementation's registered spec, and record its
+    /// canonical ID on the door's span. The span itself stays at each door so its literal name
+    /// and fields are visible where they are emitted. Everything after this point addresses the
+    /// implementation by that spec's ID.
+    fn traced_spec(
+        &self,
+        span: &tracing::Span,
+        env_id: &str,
+        options: &BTreeMap<String, String>,
+    ) -> GymnasiumResult<EnvSpec> {
+        let registered_spec = self.spec_with_options(env_id, options)?.clone();
         span.record("environment_id", registered_spec.id());
         Ok(registered_spec)
     }
@@ -739,6 +759,7 @@ impl crate::rollout::NativeRolloutConfig {
             .with_seed(self.seed())
             .with_render_mode(self.render_mode().clone())
             .with_params_map(self.params().clone())
+            .with_options(self.options().clone())
     }
 }
 
@@ -751,5 +772,6 @@ impl crate::rollout::NativeVectorRolloutConfig {
             .with_render_mode(self.render_mode().clone())
             .with_auto_reset_mode(self.auto_reset_mode())
             .with_params_map(self.params().clone())
+            .with_options(self.options().clone())
     }
 }

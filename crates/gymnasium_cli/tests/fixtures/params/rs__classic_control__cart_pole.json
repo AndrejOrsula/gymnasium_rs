@@ -4,17 +4,15 @@
   "fields": [
     {
       "name": "gravity",
-      "aliases": [
-        "g"
-      ],
+      "aliases": [],
       "kind": "f64",
       "mutability": "dynamic",
       "scale": "linear",
       "domain": [
-        0.0,
-        1000000.0
+        1.0,
+        20.0
       ],
-      "default": 9.8,
+      "default": 9.81,
       "default_range": [
         5.0,
         15.0
@@ -23,15 +21,13 @@
     },
     {
       "name": "mass_cart",
-      "aliases": [
-        "masscart"
-      ],
+      "aliases": [],
       "kind": "f64",
       "mutability": "dynamic",
-      "scale": "log",
+      "scale": "linear",
       "domain": [
-        1e-6,
-        1000000.0
+        0.1,
+        10.0
       ],
       "default": 1.0,
       "default_range": [
@@ -42,228 +38,106 @@
     },
     {
       "name": "mass_pole",
-      "aliases": [
-        "masspole"
-      ],
+      "aliases": [],
       "kind": "f64",
       "mutability": "dynamic",
-      "scale": "log",
+      "scale": "linear",
       "domain": [
-        1e-6,
-        1000000.0
+        0.01,
+        2.0
       ],
       "default": 0.1,
       "default_range": [
         0.05,
-        0.5
+        0.3
       ],
       "doc": "pole mass"
     },
     {
-      "name": "length",
+      "name": "pole_length",
       "aliases": [],
       "kind": "f64",
       "mutability": "dynamic",
-      "scale": "log",
+      "scale": "linear",
       "domain": [
-        1e-6,
-        1000000.0
+        0.2,
+        3.0
       ],
-      "default": 0.5,
+      "default": 1.0,
       "default_range": [
-        0.25,
-        1.0
+        0.5,
+        1.5
       ],
-      "doc": "half the pole's length, matching the reference attribute"
+      "doc": "full pole length; the pole is a 0.045 m capsule"
     },
     {
-      "name": "force_mag",
+      "name": "gear",
       "aliases": [],
       "kind": "f64",
       "mutability": "dynamic",
-      "scale": "log",
+      "scale": "linear",
       "domain": [
-        1e-6,
-        1000000.0
+        0.1,
+        50.0
       ],
       "default": 10.0,
       "default_range": [
         5.0,
         20.0
       ],
-      "doc": "magnitude of the force each action applies"
+      "doc": "cart force in newtons per unit action"
     },
     {
-      "name": "reset_low",
+      "name": "slider_damping",
       "aliases": [],
       "kind": "f64",
       "mutability": "dynamic",
       "scale": "linear",
       "domain": [
-        -1000000.0,
-        1000000.0
+        0.0,
+        10.0
       ],
-      "default": -0.05,
+      "default": 0.0005,
       "default_range": [
-        -0.09,
-        -0.01
+        0.0,
+        0.01
       ],
-      "doc": "lower end of the uniform draw applied to all four state components"
+      "doc": "viscous damping of the cart on its rail"
     },
     {
-      "name": "reset_high",
+      "name": "hinge_damping",
       "aliases": [],
       "kind": "f64",
-      "mutability": "dynamic",
-      "scale": "linear",
-      "domain": [
-        -1000000.0,
-        1000000.0
-      ],
-      "default": 0.05,
-      "default_range": [
-        0.01,
-        0.09
-      ],
-      "doc": "upper end of the uniform reset draw"
-    },
-    {
-      "name": "sutton_barto_reward",
-      "aliases": [],
-      "kind": "bool",
       "mutability": "dynamic",
       "scale": "linear",
       "domain": [
         0.0,
         1.0
       ],
-      "default": 0.0,
+      "default": 2e-6,
       "default_range": [
         0.0,
-        1.0
+        0.001
       ],
-      "doc": "emit the Sutton and Barto reward convention instead of +1 per step"
+      "doc": "viscous damping at the pole hinge"
     },
     {
-      "name": "tau",
+      "name": "dt",
       "aliases": [],
       "kind": "f64",
       "mutability": "static",
       "scale": "linear",
       "domain": [
-        1e-6,
-        1.0
+        0.01,
+        0.01
       ],
-      "default": 0.02,
+      "default": 0.01,
       "default_range": [
         0.01,
-        0.05
+        0.01
       ],
-      "doc": "integration step; published as the decision interval"
-    },
-    {
-      "name": "x_threshold",
-      "aliases": [],
-      "kind": "f64",
-      "mutability": "static",
-      "scale": "linear",
-      "domain": [
-        1e-6,
-        1000000.0
-      ],
-      "default": 2.4,
-      "default_range": [
-        1.0,
-        5.0
-      ],
-      "doc": "cart-position failure threshold; the observation space declares twice this"
-    },
-    {
-      "name": "theta_threshold_radians",
-      "aliases": [],
-      "kind": "f64",
-      "mutability": "static",
-      "scale": "linear",
-      "domain": [
-        1e-6,
-        3.141592653589793
-      ],
-      "default": 0.20943951023931953,
-      "default_range": [
-        0.1,
-        0.5
-      ],
-      "doc": "pole-angle failure threshold; the observation space declares twice this"
+      "doc": "fixed integration and decision interval"
     }
   ],
-  "init_fields": [
-    {
-      "name": "init_x",
-      "aliases": [],
-      "kind": "f64",
-      "mutability": "dynamic",
-      "scale": "linear",
-      "domain": [
-        -2.4,
-        2.4
-      ],
-      "default": 0.0,
-      "default_range": [
-        -0.05,
-        0.05
-      ],
-      "doc": "initial cart position"
-    },
-    {
-      "name": "init_x_dot",
-      "aliases": [],
-      "kind": "f64",
-      "mutability": "dynamic",
-      "scale": "linear",
-      "domain": [
-        -10.0,
-        10.0
-      ],
-      "default": 0.0,
-      "default_range": [
-        -0.05,
-        0.05
-      ],
-      "doc": "initial cart velocity"
-    },
-    {
-      "name": "init_theta",
-      "aliases": [],
-      "kind": "f64",
-      "mutability": "dynamic",
-      "scale": "linear",
-      "domain": [
-        -0.20943951023931953,
-        0.20943951023931953
-      ],
-      "default": 0.0,
-      "default_range": [
-        -0.05,
-        0.05
-      ],
-      "doc": "initial pole angle"
-    },
-    {
-      "name": "init_theta_dot",
-      "aliases": [],
-      "kind": "f64",
-      "mutability": "dynamic",
-      "scale": "linear",
-      "domain": [
-        -10.0,
-        10.0
-      ],
-      "default": 0.0,
-      "default_range": [
-        -0.05,
-        0.05
-      ],
-      "doc": "initial pole angular velocity"
-    }
-  ]
+  "init_fields": []
 }

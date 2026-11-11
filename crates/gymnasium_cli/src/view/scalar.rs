@@ -30,6 +30,7 @@ impl ScalarTile {
     fn new(
         catalog: &gymnasium::envs::NativeEnvCatalog,
         env_id: &str,
+        options: &std::collections::BTreeMap<String, String>,
         index: usize,
         base_seed: u64,
         params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
@@ -40,6 +41,7 @@ impl ScalarTile {
         let seed = support::tile_seed(base_seed, index)?;
         let mut env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(env_id)
+                .with_options(options.clone())
                 .with_seed(seed)
                 .with_render_mode(presentation.render)
                 .with_params_map(params.clone()),
@@ -122,6 +124,8 @@ impl Drop for ScalarTile {
 pub(super) struct ScalarLiveApp {
     catalog: gymnasium::envs::NativeEnvCatalog,
     env_id: String,
+    /// Row options selecting the viewed combination, reapplied whenever a tile is added.
+    options: std::collections::BTreeMap<String, String>,
     base_seed: u64,
     /// Resolved construction-time overrides, reapplied whenever a tile is added.
     params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
@@ -142,7 +146,7 @@ impl ScalarLiveApp {
     ) -> CliResult<Self> {
         Self::new_with_presentation(
             catalog,
-            env_id,
+            support::ViewEnv::new(env_id, std::collections::BTreeMap::new()),
             count,
             base_seed,
             params,
@@ -153,7 +157,7 @@ impl ScalarLiveApp {
 
     pub(super) fn new_with_presentation(
         catalog: gymnasium::envs::NativeEnvCatalog,
-        env_id: impl Into<String>,
+        env: support::ViewEnv,
         count: usize,
         base_seed: u64,
         params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
@@ -165,12 +169,16 @@ impl ScalarLiveApp {
                 "scalar live view requires at least one environment",
             ));
         }
-        let env_id = env_id.into();
+        let support::ViewEnv {
+            id: env_id,
+            options,
+        } = env;
         let mut tiles = Vec::with_capacity(count);
         for index in 0..count {
             match ScalarTile::new(
                 &catalog,
                 &env_id,
+                &options,
                 index,
                 base_seed,
                 &params,
@@ -188,6 +196,7 @@ impl ScalarLiveApp {
         Ok(Self {
             catalog,
             env_id,
+            options,
             base_seed,
             params,
             tiles,
@@ -208,6 +217,7 @@ impl ScalarLiveApp {
         let tile = ScalarTile::new(
             &self.catalog,
             &self.env_id,
+            &self.options,
             index,
             self.base_seed,
             &self.params,

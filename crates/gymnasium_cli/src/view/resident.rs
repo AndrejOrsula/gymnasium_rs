@@ -88,8 +88,9 @@ impl<R: CubeClBackend> ResidentEnv<R> {
             other => {
                 return Err(CliError::unsupported(format!(
                     "environment '{other}' ships no device-resident implementation; \
-                     view --resident supports acrobot, cart_pole, flappy, mountain_car, \
-                     mountain_car_continuous, pendulum, and point_mass"
+                     view --resident supports flappy, pendulum, point_mass, mountain_car \
+                     (its continuous default), and acrobot, cart_pole and mountain_car with \
+                     --option action=discrete"
                 )));
             }
         };

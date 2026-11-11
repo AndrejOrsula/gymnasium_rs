@@ -619,24 +619,11 @@ mod tests {
 
     #[test]
     fn trained_defaults_match_shipped_action_outputs() {
-        for (env, continuous) in [
-            ("cartpole", false),
-            ("acrobot", false),
-            ("pendulum", true),
-            ("pointmass", true),
-        ] {
+        for env in ["pendulum", "pointmass"] {
             let shipped = pretrained::for_env(env).expect("catalog actor is shipped");
-            let outputs = if continuous {
-                shipped.action_dim()
-            } else {
-                shipped
-                    .layers
-                    .last()
-                    .expect("shipped actor has a final layer")
-                    .output
-            };
-            let editable = EditablePolicy::new(env, shipped.layers[0].input, outputs, continuous)
-                .expect("editable copy of the shipped actor builds");
+            let editable =
+                EditablePolicy::new(env, shipped.layers[0].input, shipped.action_dim(), true)
+                    .expect("editable copy of the shipped actor builds");
             assert_eq!(editable.source, "trained", "{env}");
             assert_eq!(
                 editable.model,

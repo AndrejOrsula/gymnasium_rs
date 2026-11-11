@@ -37,9 +37,9 @@ pub(super) struct RecordRolloutRequest<'request> {
     pub(super) max_active_episode_bytes: usize,
     pub(super) record_path: Option<&'request Path>,
     pub(super) arrow_path: Option<&'request Path>,
-    /// Construction-time parameter overrides, unresolved: the schema that gives them meaning
-    /// belongs to the environment this request names.
-    pub(super) params: &'request [crate::params::ParamAssignment],
+    /// Construction-time parameter overrides and row options, unresolved: the schema that gives
+    /// them meaning belongs to the environment this request and its options select.
+    pub(super) params: &'request crate::args::ParamArgs,
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
@@ -93,16 +93,15 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     preflight_recording_output_paths(&pinned_output_refs)?;
 
     let catalog = crate::native_env::catalog()?;
-    let canonical_id = crate::native_env::canonical_env_id(&catalog, request.env_id)?;
-    let param_overrides =
-        crate::native_env::resolve_overrides(&catalog, &canonical_id, request.params)?;
-    preflight_streaming_recording(&catalog, &request, &param_overrides)?;
+    let variant = crate::native_env::resolve_env(&catalog, request.env_id, &request.params.option)?;
+    let descriptor = crate::native_env::variant_descriptor(&catalog, &variant)?;
+    let canonical_id = variant.implementation_id();
+    let param_overrides = crate::native_env::resolve_overrides(&descriptor, &request.params.param)?;
+    preflight_streaming_recording(&catalog, &request, &variant, &param_overrides)?;
     // Keep the printed summary aligned with the schema. The native recorder owns the
     // corresponding env_params metadata tag for CLI and direct Rust callers alike.
-    let param_tag = crate::params::summarize_overrides(
-        &catalog.descriptor(&canonical_id)?.params_schema(),
-        &param_overrides,
-    );
+    let param_tag =
+        crate::params::summarize_overrides(&descriptor.params_schema(), &param_overrides);
 
     let chunking = NativeRolloutChunking::new(request.chunk_episodes)
         .and_then(|chunking| {
@@ -112,26 +111,22 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
             chunking.with_max_active_episode_bytes(request.max_active_episode_bytes)
         })?;
     let metadata = if request.num_envs > 1 {
-        gymnasium::DatasetMetadata::new("gymnasium_cli_vector_rollout", &canonical_id)
+        gymnasium::DatasetMetadata::new("gymnasium_cli_vector_rollout", canonical_id)
             .with_tag("schema", "experimental")
             .with_tag("env_source", "rust")
             .with_tag("source", "gymnasium_cli")
             .with_tag("num_envs", request.num_envs.to_string())
             .with_tag("auto_reset_mode", request.auto_reset_mode.as_str())
     } else {
-        gymnasium::DatasetMetadata::new("gymnasium_cli_rollout", &canonical_id)
+        gymnasium::DatasetMetadata::new("gymnasium_cli_rollout", canonical_id)
             .with_tag("schema", "experimental")
             .with_tag("env_source", "rust")
             .with_tag("source", "gymnasium_cli")
     };
     let recorder = gymnasium::envs::NativeRolloutRecorder::new(&catalog);
-    let continuous = catalog.descriptor(request.env_id)?.action_kind()
-        == gymnasium::envs::NativeActionKind::Continuous;
+    let continuous = descriptor.action_kind() == gymnasium::envs::NativeActionKind::Continuous;
 
-    outln!(
-        "env_id: {}",
-        formatting::escape_terminal_text(&canonical_id)
-    );
+    outln!("env_id: {}", formatting::escape_terminal_text(canonical_id));
     if !param_tag.is_empty() {
         outln!("params: {}", formatting::escape_terminal_text(&param_tag));
     }
@@ -147,10 +142,11 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     let writer_limits = recording_writer_limits(request.max_active_episode_transitions);
     let report = if request.num_envs > 1 {
         let cfg = gymnasium::envs::NativeVectorRolloutConfig::new(
-            request.env_id,
+            variant.row_id(),
             request.num_envs,
             request.steps,
         )
+        .with_options(variant.options().clone())
         .with_seed(request.seed)
         .with_render_mode(request.render_mode)
         .with_auto_reset_mode(request.auto_reset_mode)
@@ -191,7 +187,8 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
             report
         }
     } else {
-        let cfg = gymnasium::envs::NativeRolloutConfig::new(request.env_id, request.steps)
+        let cfg = gymnasium::envs::NativeRolloutConfig::new(variant.row_id(), request.steps)
+            .with_options(variant.options().clone())
             .with_seed(request.seed)
             .with_render_mode(request.render_mode)
             .with_metadata_name("gymnasium_cli_rollout")
@@ -400,9 +397,10 @@ fn recording_writer_limits(max_episode_transitions: usize) -> gymnasium::Dataset
 fn preflight_streaming_recording(
     catalog: &gymnasium::envs::NativeEnvCatalog,
     request: &RecordRolloutRequest<'_>,
+    variant: &gymnasium::envs::NativeEnvVariant,
     param_overrides: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
 ) -> gymnasium::GymnasiumResult<()> {
-    let descriptor = catalog.descriptor(request.env_id)?;
+    let descriptor = catalog.descriptor_with_options(variant.row_id(), variant.options())?;
     let capability = if request.num_envs > 1 {
         descriptor.capabilities().streaming_recording_vector()
     } else {
@@ -432,7 +430,8 @@ fn preflight_streaming_recording(
                 request.num_envs - 1
             ))
         })?;
-        let cfg = gymnasium::envs::NativeVectorEnvConfig::new(request.env_id, request.num_envs)
+        let cfg = gymnasium::envs::NativeVectorEnvConfig::new(variant.row_id(), request.num_envs)
+            .with_options(variant.options().clone())
             .with_seed(request.seed)
             .with_render_mode(request.render_mode.clone())
             .with_auto_reset_mode(request.auto_reset_mode)
@@ -445,7 +444,7 @@ fn preflight_streaming_recording(
             gymnasium::VectorEnv::close(&mut env)?;
         }
     } else {
-        let cfg = gymnasium::envs::NativeEnvConfig::new(request.env_id)
+        let cfg = crate::native_env::env_config(variant)
             .with_seed(request.seed)
             .with_render_mode(request.render_mode.clone())
             .with_params_map(param_overrides.clone());

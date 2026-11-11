@@ -117,6 +117,8 @@ fn view_renders_headless_ratatui_grid() {
     let output = gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--count",
         "4",
         "--focus",
@@ -408,9 +410,12 @@ fn resident_view_draws_new_discrete_twins() {
         "rs/classic_control/acrobot",
         "rs/classic_control/mountain_car",
     ] {
+        // The resident twins are the Gymnasium (discrete) forms of these rows.
         let output = gymnasium(&[
             "view",
             id,
+            "--option",
+            "action=discrete",
             "--resident",
             "--count",
             "1",
@@ -492,6 +497,8 @@ fn headless_cpu_resident_view_covers_pixel_and_scene_rows() {
         let output = gymnasium(&[
             "view",
             id,
+            "--option",
+            "action=discrete",
             "--resident",
             "--runtime",
             "cpu",
@@ -552,6 +559,8 @@ fn resident_runtime_explicit_cpu_is_available_in_dual_runtime_build() {
     let output = gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
+        "--option",
+        "action=discrete",
         "--resident",
         "--runtime",
         "cpu",

@@ -56,9 +56,15 @@ pub(crate) struct PyNativeVectorEnv {
 
 #[pymethods]
 impl PyNativeVectorEnv {
+    /// `options` selects one combination of the row's declared options (`name -> value`) for
+    /// every lane; `env_id` then names the resolved implementation.
     #[new]
-    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step", params=None, vectorization_mode="sync"))]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step", params=None, options=None, vectorization_mode="sync"))]
     #[cfg(feature = "envs")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the Python constructor's keyword arguments"
+    )]
     fn new(
         env_id: &str,
         num_envs: usize,
@@ -66,6 +72,7 @@ impl PyNativeVectorEnv {
         render_mode: Option<String>,
         auto_reset_mode: &str,
         params: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
         vectorization_mode: &str,
     ) -> PyResult<Self> {
         let render_mode = modes::parse_render_mode(render_mode.as_deref())?;
@@ -75,8 +82,13 @@ impl PyNativeVectorEnv {
             Some(params) => crate::params::params_from_py(params)?,
             None => std::collections::BTreeMap::new(),
         };
+        let options = match options {
+            Some(options) => crate::params::options_from_py(options)?,
+            None => std::collections::BTreeMap::new(),
+        };
         let (inner, spec) = make_native_vector_env(
             env_id,
+            options,
             num_envs,
             seeds,
             render_mode.clone(),
@@ -96,8 +108,12 @@ impl PyNativeVectorEnv {
     }
 
     #[new]
-    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode=None, params=None, vectorization_mode=None))]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode=None, params=None, options=None, vectorization_mode=None))]
     #[cfg(not(feature = "envs"))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the Python constructor's keyword arguments"
+    )]
     fn new(
         env_id: &Bound<'_, PyAny>,
         num_envs: &Bound<'_, PyAny>,
@@ -105,6 +121,7 @@ impl PyNativeVectorEnv {
         render_mode: Option<&Bound<'_, PyAny>>,
         auto_reset_mode: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
         vectorization_mode: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let _ = (
@@ -114,6 +131,7 @@ impl PyNativeVectorEnv {
             render_mode,
             auto_reset_mode,
             params,
+            options,
             vectorization_mode,
         );
         Err(unavailable::envs_unavailable_error())
@@ -510,8 +528,13 @@ impl NativeVecEnv {
 }
 
 #[cfg(feature = "envs")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per Python constructor keyword"
+)]
 pub(crate) fn make_native_vector_env(
     env_id: &str,
+    options: std::collections::BTreeMap<String, String>,
     num_envs: usize,
     seeds: Option<Vec<Option<u64>>>,
     render_mode: RenderMode,
@@ -551,6 +574,7 @@ pub(crate) fn make_native_vector_env(
         }
     };
     let cfg = gymnasium::envs::NativeVectorEnvConfig::new(env_id, num_envs)
+        .with_options(options)
         .with_vectorization_mode(mode)
         .with_worker_seeds(seeds)
         .with_render_mode(render_mode)

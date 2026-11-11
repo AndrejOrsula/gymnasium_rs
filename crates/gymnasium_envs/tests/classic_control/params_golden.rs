@@ -111,8 +111,16 @@ where
     assert_eq!(P::schema(), owner.param_schema, "{} schema()", owner.label);
     let level = owner.level_schema.unwrap_or(owner.param_schema);
     assert_eq!(P::level_schema(), level, "{} level_schema()", owner.label);
+    // `catalog_id` names an implementation; publish through the row
+    // combination that resolves to it.
+    let variant = catalog
+        .variants(owner.catalog_id)
+        .unwrap_or_else(|error| panic!("{} variants: {error}", owner.catalog_id))
+        .into_iter()
+        .find(|variant| variant.implementation_id() == owner.catalog_id)
+        .unwrap_or_else(|| panic!("{} has no combination", owner.catalog_id));
     let published = catalog
-        .descriptor(owner.catalog_id)
+        .descriptor_with_options(owner.catalog_id, variant.options())
         .unwrap_or_else(|error| panic!("{} descriptor: {error}", owner.catalog_id))
         .params_schema();
     assert_eq!(

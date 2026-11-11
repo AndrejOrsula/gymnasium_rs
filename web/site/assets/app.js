@@ -10,19 +10,22 @@ import { PolicyEditor } from "./policy-editor.js";
 const CURATED_ENVIRONMENTS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
 ];
-const FEATURED_ENVIRONMENTS = [
-  ...CURATED_ENVIRONMENTS,
-  "cartpolebalance", "suiteswingup", "acrobotswingup",
-];
-const RAPIER_ENVIRONMENTS = new Set(["lander", "pusher", "acrobotswingup"]);
+const FEATURED_ENVIRONMENTS = CURATED_ENVIRONMENTS;
+const RAPIER_ENVIRONMENTS = new Set(["lander", "pusher", "acrobot"]);
 const defaultLabLanes = (id) => RAPIER_ENVIRONMENTS.has(id) ? 64 : 256;
 const DEFAULT_FEATURED_ENVIRONMENT = "cartpole";
-const LEGACY_ENVIRONMENT_ALIASES = { mountaincarcontinuous: "mountaincar", landercontinuous: "lander" };
+// Retired row names open their merged continuous row; each keeps the title its link was shared under.
+const LEGACY_ENVIRONMENT_ALIASES = {
+  mountaincarcontinuous: { id: "mountaincar", title: "MountainCarContinuous" },
+  landercontinuous: { id: "lander", title: "LanderContinuous" },
+  cartpolebalance: { id: "cartpole", title: "Balance" },
+  acrobotswingup: { id: "acrobot", title: "Acrobot Swingup" },
+};
 const featuredEnv = (id) => FEATURED_ENVIRONMENTS.includes(id);
 function recoverEnvironment(id) {
   if (featuredEnv(id)) return { id, migrated: false };
   const alias = Object.hasOwn(LEGACY_ENVIRONMENT_ALIASES, id) ? LEGACY_ENVIRONMENT_ALIASES[id] : null;
-  if (alias) return { id: alias, migrated: true, message: `Legacy ${ENV_INFO[id].title} link opened as ${ENV_INFO[alias].title}; environment-specific settings were reset.` };
+  if (alias) return { id: alias.id, migrated: true, message: `Legacy ${alias.title} link opened as ${ENV_INFO[alias.id].title}; environment-specific settings were reset.` };
   if (typeof id === "string" && id) return {
     id: DEFAULT_FEATURED_ENVIRONMENT,
     migrated: true,
@@ -31,23 +34,16 @@ function recoverEnvironment(id) {
   return { id: DEFAULT_FEATURED_ENVIRONMENT, migrated: false };
 }
 const ENV_INFO = {
-  cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", labels: ["cart pos", "cart vel", "pole ang", "pole vel"], map: ["gravity", "force_mag"] },
-  mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", labels: ["position", "velocity"], map: ["force", "gravity"] },
-  acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", labels: ["cos θ1", "sin θ1", "cos θ2", "sin θ2", "ω1", "ω2"], map: ["link_length_1", "link_mass_2"] },
+  cartpole: { title: "CartPole", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Balance a pole on a cart with continuous force and a smooth reward.", labels: ["cart pos", "cos θ", "sin θ", "cart vel", "pole vel"], map: ["gravity", "gear"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
+  mountaincar: { title: "MountainCar", action: "Box(-1, 1, (1,))", obs: 2, blurb: "An underpowered car must build momentum across the valley with continuous throttle.", labels: ["position", "velocity"], map: ["power", "gravity"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply throttle" } },
+  acrobot: { title: "Acrobot", action: "Box(-1, 1, (1,))", obs: 6, blurb: "Pump the elbow to swing both links toward the overhead target.", labels: ["sin upper", "sin lower", "cos upper", "cos lower", "shoulder ω", "elbow ω"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply torque" } },
   pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", labels: ["cos θ", "sin θ", "ω"], map: ["mass", "length"], keys: { axes: [["ArrowRight", "ArrowLeft"]], hint: "← / → apply torque" } },
   flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"], keys: { discrete: { ArrowUp: 1 }, idle: 0, hint: "↑ flaps" } },
   pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", labels: ["x", "y", "vx", "vy"], map: ["drag", "reset_radius_high"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrow keys thrust in 2D" } },
-  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "Build momentum across the valley with continuous throttle.", labels: ["position", "velocity"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply throttle" } },
-  frozenlake: { title: "FrozenLake", action: "Discrete(4)", obs: 16, blurb: "Cross a slippery frozen lake and reach the goal without falling in a hole.", labels: Array.from({ length: 16 }, (_, i) => `tile ${i + 1}`), keys: { stepMode: true, discrete: { ArrowLeft: 0, ArrowDown: 1, ArrowRight: 2, ArrowUp: 3 }, idle: 0, hint: "arrows move once per press: ← / ↓ / → / ↑" } },
-  cliffwalking: { title: "CliffWalking", action: "Discrete(4)", obs: 1, blurb: "Reach the goal along the cliff edge without falling.", labels: ["tile index"], map: ["step_reward", "cliff_reward"], keys: { stepMode: true, discrete: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 }, idle: 0, hint: "arrows move once per press: ↑ / → / ↓ / ←" } },
   taxi: { title: "Taxi", action: "Discrete(6)", obs: 4, blurb: "Navigate the taxi, pick up the passenger, and deliver them to the destination.", labels: ["row", "column", "passenger (4 aboard)", "destination"], map: ["step_reward", "illegal_reward"], keys: { stepMode: true, discrete: { ArrowDown: 0, ArrowUp: 1, ArrowRight: 2, ArrowLeft: 3, KeyP: 4, KeyD: 5 }, idle: 0, hint: "arrows drive · P pick up · D drop off (one action per press)" } },
   blackjack: { title: "Blackjack", action: "Discrete(2)", obs: 3, blurb: "Choose whether to stick or hit against the dealer.", labels: ["player sum", "dealer upcard", "usable ace"], keys: { stepMode: true, discrete: { Enter: 0, Space: 1 }, idle: 0, hint: "Enter sticks · Space hits (one action per press)" } },
   gridworld: { title: "GridWorld", action: "Discrete(4)", obs: "5 planes × 5 × 5", labels: Array.from({ length: 125 }, (_, i) => `${["wall", "hazard", "goal", "start", "agent"][Math.floor(i / 25)]} tile ${i % 25 + 1}`), blurb: "Navigate a small grid with walls, hazards, a goal, and a start tile.", map: ["slipperiness", "step_cost"], keys: { stepMode: true, discrete: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 }, idle: 0, hint: "arrows move once per press: ↑ / → / ↓ / ←" } },
-  cartpolebalance: { title: "Balance", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Control Suite cartpole: balance with continuous force and a smooth reward.", labels: ["cart pos", "cos θ", "sin θ", "cart vel", "pole vel"], map: ["gravity", "gear"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
-  suiteswingup: { title: "Swingup", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Control Suite cartpole: swing a hanging pole upright with continuous force and a smooth reward.", labels: ["cart pos", "cos θ", "sin θ", "cart vel", "pole vel"], map: ["gravity", "gear"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
-  acrobotswingup: { title: "Acrobot Swingup", action: "Box(-1, 1, (1,))", obs: 6, blurb: "Pump the elbow to swing both Control Suite links toward the overhead target.", labels: ["sin upper", "sin lower", "cos upper", "cos lower", "shoulder ω", "elbow ω"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply torque" } },
-  lander: { title: "Lander", action: "Discrete(4)", obs: 9, blurb: "Land upright between the flags using the side thrusters and main engine.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { discrete: { ArrowLeft: 1, ArrowUp: 2, ArrowRight: 3 }, idle: 0, hint: "← / → side thrusters · ↑ main engine" } },
-  landercontinuous: { title: "LanderContinuous", action: "Box([0, 1] × [-1, 1], (2,))", obs: 9, blurb: "Land upright with continuous main throttle and torque.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { axes: [["ArrowDown", "ArrowUp"], ["ArrowLeft", "ArrowRight"]], hint: "↑ / ↓ throttle · ← / → torque" } },
+  lander: { title: "Lander", action: "Box([0, 1] × [-1, 1], (2,))", obs: 9, blurb: "Land upright between the flags with continuous main throttle and torque.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { axes: [["ArrowDown", "ArrowUp"], ["ArrowLeft", "ArrowRight"]], hint: "↑ / ↓ throttle · ← / → torque" } },
   reacher: { title: "Reacher", action: "Box(-1, 1, (2,))", obs: 14, blurb: "Move a two-joint arm tip to its target.", labels: ["link1 x", "link1 y", "link1 angle", "link1 vx", "link1 vy", "link1 omega", "link2 x", "link2 y", "link2 angle", "link2 vx", "link2 vy", "link2 omega", "target x", "target y"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows control shoulder and elbow" } },
   pusher: { title: "Pusher", action: "Box(-1, 1, (2,))", obs: 10, blurb: "Push the puck toward the target using two-dimensional force.", labels: ["pusher x", "pusher y", "pusher vx", "pusher vy", "puck x", "puck y", "puck vx", "puck vy", "target x", "target y"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows apply force in 2D" } },
 };
@@ -781,30 +777,21 @@ function makeCards() {
 // ---------------------------------------------------------------- vector lab
 
 const KEYMAP = {
-  cartpole: { discrete: { ArrowLeft: 0, ArrowRight: 1 }, idle: "alternate", hint: "← / → push the cart" },
-  mountaincar: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → accelerate" },
-  acrobot: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → torque the elbow" },
   ...Object.fromEntries(Object.entries(ENV_INFO).filter(([, info]) => info.keys).map(([id, info]) => [id, info.keys])),
 };
 
 // Accessible names describe the action the user chooses, including the particular Box axis.
 const KEY_ACTION_LABELS = {
-  cartpole: { ArrowLeft: "Push cart left", ArrowRight: "Push cart right" },
-  mountaincar: { ArrowLeft: "Accelerate left", ArrowRight: "Accelerate right" },
+  cartpole: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
+  mountaincar: { ArrowLeft: "Apply negative throttle", ArrowRight: "Apply positive throttle" },
   acrobot: { ArrowLeft: "Apply negative elbow torque", ArrowRight: "Apply positive elbow torque" },
   pendulum: { ArrowRight: "Apply negative pendulum torque", ArrowLeft: "Apply positive pendulum torque" },
   flappy: { ArrowUp: "Flap" },
   pointmass: { ArrowLeft: "Thrust left", ArrowRight: "Thrust right", ArrowDown: "Thrust down", ArrowUp: "Thrust up" },
-  mountaincarcontinuous: { ArrowLeft: "Apply negative throttle", ArrowRight: "Apply positive throttle" },
-  frozenlake: { ArrowLeft: "Move left (action 0)", ArrowDown: "Move down (action 1)", ArrowRight: "Move right (action 2)", ArrowUp: "Move up (action 3)" },
-  cliffwalking: { ArrowUp: "Move up (action 0)", ArrowRight: "Move right (action 1)", ArrowDown: "Move down (action 2)", ArrowLeft: "Move left (action 3)" },
   taxi: { ArrowDown: "Drive south (action 0)", ArrowUp: "Drive north (action 1)", ArrowRight: "Drive east (action 2)", ArrowLeft: "Drive west (action 3)", KeyP: "Pick up passenger (action 4)", KeyD: "Drop off passenger (action 5)" },
   blackjack: { Enter: "Stick (action 0)", Space: "Hit (action 1)" },
   gridworld: { ArrowUp: "Move up (action 0)", ArrowRight: "Move right (action 1)", ArrowDown: "Move down (action 2)", ArrowLeft: "Move left (action 3)" },
-  cartpolebalance: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
-  suiteswingup: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
-  lander: { ArrowLeft: "Fire left torque engine (action 1)", ArrowUp: "Fire main engine (action 2)", ArrowRight: "Fire right torque engine (action 3)" },
-  landercontinuous: { ArrowDown: "Set throttle to zero", ArrowUp: "Set throttle to one", ArrowLeft: "Apply negative torque", ArrowRight: "Apply positive torque" },
+  lander: { ArrowDown: "Set throttle to zero", ArrowUp: "Set throttle to one", ArrowLeft: "Apply negative torque", ArrowRight: "Apply positive torque" },
   reacher: { ArrowLeft: "Apply negative shoulder control", ArrowRight: "Apply positive shoulder control", ArrowDown: "Apply negative elbow control", ArrowUp: "Apply positive elbow control" },
   pusher: { ArrowLeft: "Apply negative x force", ArrowRight: "Apply positive x force", ArrowDown: "Apply negative y force", ArrowUp: "Apply positive y force" },
 };
@@ -861,7 +848,6 @@ const lab = {
   pointerKeys: new Map(),
   buttonKeys: new Map(),
   manualQueue: [],
-  flip: 0,
   visible: false,
   // Paused, the lab takes only the steps "Step once" asks for.
   held: false,
@@ -1567,7 +1553,6 @@ const lab = {
       for (const [key, value] of Object.entries(map.discrete)) {
         if (this.keys.has(key)) return new Float32Array([value]);
       }
-      if (map.idle === "alternate") return new Float32Array([(this.flip ^= 1)]);
       return new Float32Array([map.idle]);
     }
     const bounds = this.swarm.actionBounds();
@@ -1660,7 +1645,7 @@ const lab = {
 
   tick(dt) {
     if (paused || !this.visible || !this.swarm) return;
-    // A paused lab reads the keys only for a step it takes (CartPole's idle action alternates).
+    // A paused lab reads the keys only for a step it takes.
     const stepping = !this.held || this.pending > 0;
     const stepMode = this.policy === "manual" && KEYMAP[this.env].stepMode;
     const action = this.policy === "manual" && stepping && !stepMode ? this.manualAction() : NO_ACTION;

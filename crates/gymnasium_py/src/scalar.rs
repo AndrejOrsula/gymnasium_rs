@@ -4,7 +4,6 @@
 //! machine, and its `make_native_env` construction seam. Without `envs` the
 //! wrapper and the seam come from the `unavailable` stand-in.
 
-#[cfg(feature = "envs")]
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
@@ -177,6 +176,10 @@ fn unknown_native_env_state_error() -> PyErr {
 #[pyclass(name = "NativeEnv", unsendable)]
 pub(crate) struct PyNativeEnv {
     env_id: String,
+    // The ID and row options construction asked for; a seeded reset rebuilds from these, because
+    // the implementation ID alone can name a different combination of a row that shares its ID.
+    requested_id: String,
+    options: BTreeMap<String, String>,
     render_mode: RenderMode,
     spec: EnvSpec,
     // Whether construction applies the registered `TimeLimit`; a seeded reset rebuilds alike.
@@ -190,15 +193,18 @@ pub(crate) struct PyNativeEnv {
 #[pymethods]
 impl PyNativeEnv {
     /// `time_limit=False` omits the registered `TimeLimit` so the caller can apply its own, as
-    /// the Gymnasium registration does through `gym.make`.
+    /// the Gymnasium registration does through `gym.make`. `options` selects one combination of
+    /// the row's declared options (`name -> value`); `env_id` then names the resolved
+    /// implementation.
     #[new]
-    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None, time_limit=true))]
+    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None, options=None, time_limit=true))]
     #[cfg(feature = "envs")]
     fn new(
         env_id: &str,
         seed: Option<u64>,
         render_mode: Option<String>,
         params: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
         time_limit: bool,
     ) -> PyResult<Self> {
         let render_mode = modes::parse_render_mode(render_mode.as_deref())?;
@@ -206,10 +212,22 @@ impl PyNativeEnv {
             Some(params) => crate::params::params_from_py(params)?,
             None => BTreeMap::new(),
         };
-        let (inner, spec) =
-            make_native_env(env_id, seed, render_mode.clone(), overrides, time_limit)?;
+        let options = match options {
+            Some(options) => crate::params::options_from_py(options)?,
+            None => BTreeMap::new(),
+        };
+        let (inner, spec) = make_native_env(
+            env_id,
+            &options,
+            seed,
+            render_mode.clone(),
+            overrides,
+            time_limit,
+        )?;
         Ok(Self {
             env_id: spec.id().to_string(),
+            requested_id: env_id.to_owned(),
+            options,
             render_mode,
             spec,
             time_limit,
@@ -219,16 +237,17 @@ impl PyNativeEnv {
     }
 
     #[new]
-    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None, time_limit=None))]
+    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None, options=None, time_limit=None))]
     #[cfg(not(feature = "envs"))]
     fn new(
         env_id: &Bound<'_, PyAny>,
         seed: Option<&Bound<'_, PyAny>>,
         render_mode: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
         time_limit: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let _ = (env_id, seed, render_mode, params, time_limit);
+        let _ = (env_id, seed, render_mode, params, options, time_limit);
         Err(unavailable::envs_unavailable_error())
     }
 
@@ -309,7 +328,8 @@ impl PyNativeEnv {
                 transfer_replacement(
                     &mut self.inner,
                     construct_native_env(
-                        &self.env_id,
+                        &self.requested_id,
+                        &self.options,
                         seed,
                         self.render_mode.clone(),
                         current_params,
@@ -538,6 +558,7 @@ impl NativeEnv {
 #[cfg(feature = "envs")]
 pub(crate) fn make_native_env(
     env_id: &str,
+    options: &BTreeMap<String, String>,
     seed: Option<u64>,
     render_mode: RenderMode,
     params: BTreeMap<String, InfoValue>,
@@ -550,6 +571,7 @@ pub(crate) fn make_native_env(
     // and surface as Python ValueError. The family door refuses an unknown or
     // resident-only ID with the same errors as the typed doors it selects.
     let mut cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
+        .with_options(options.clone())
         .with_optional_seed(seed)
         .with_render_mode(render_mode)
         .with_params_map(params);
@@ -914,6 +936,8 @@ mod replacement_tests {
         let spec = EnvSpec::new_rs("rs/test_env", "test::Env").expect("valid test spec");
         let mut env = PyNativeEnv {
             env_id: spec.id().to_owned(),
+            requested_id: spec.id().to_owned(),
+            options: BTreeMap::new(),
             render_mode: RenderMode::None,
             spec,
             time_limit: true,
@@ -964,6 +988,7 @@ mod replacement_tests {
                 .expect("hostile Python argument fixture should evaluate");
             let Err(error) = PyNativeEnv::new(
                 &hostile,
+                Some(&hostile),
                 Some(&hostile),
                 Some(&hostile),
                 Some(&hostile),

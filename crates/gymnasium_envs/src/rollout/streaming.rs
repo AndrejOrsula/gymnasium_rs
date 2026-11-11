@@ -297,7 +297,7 @@ impl NativeRolloutRecorder<'_> {
         );
         let descriptor = self
             .catalog
-            .descriptor(cfg.env_id())
+            .descriptor_with_options(cfg.env_id(), cfg.options())
             .map_err(|error| progress.abort_error(error))?;
         let registered_spec = descriptor.spec().clone();
         span.record("environment_id", registered_spec.id());
@@ -555,7 +555,7 @@ impl NativeRolloutRecorder<'_> {
             .map_err(|error| progress.abort_error(error))?;
         let descriptor = self
             .catalog
-            .descriptor(cfg.env_id())
+            .descriptor_with_options(cfg.env_id(), cfg.options())
             .map_err(|error| progress.abort_error(error))?;
         let registered_spec = descriptor.spec().clone();
         span.record("environment_id", registered_spec.id());
