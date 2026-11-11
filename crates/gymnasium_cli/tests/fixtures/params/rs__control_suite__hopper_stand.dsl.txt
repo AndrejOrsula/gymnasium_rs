@@ -1,4 +1,0 @@
-$ gymnasium params rs/control_suite/hopper_stand
-stand_height=uniform(0.5, 0.7)
-$ gymnasium params rs/control_suite/hopper_stand --all
-stand_height=uniform(0.5, 0.7)

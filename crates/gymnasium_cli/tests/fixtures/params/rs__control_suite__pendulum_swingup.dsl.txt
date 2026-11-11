@@ -1,4 +1,0 @@
-$ gymnasium params rs/control_suite/pendulum_swingup
-upright_angle_deg=uniform(5, 15)
-$ gymnasium params rs/control_suite/pendulum_swingup --all
-upright_angle_deg=uniform(5, 15)

@@ -1,12 +1,10 @@
 #![cfg(feature = "rapier")]
 
 // Integration suite for the Rapier locomotion rows: the Gymnasium tasks (HalfCheetah, Hopper,
-// Walker2d, and with `rapier3d` Ant and Humanoid) and the DeepMind Control Suite tasks (cheetah-run, walker-walk/run,
-// finger-spin).
+// Walker2d, and with `rapier3d` Ant and Humanoid) and the DeepMind Control Suite task finger-spin.
 //
 // Seam map:
-// - `chain`     — the analytic-chain rows (InvertedPendulum, InvertedDoublePendulum, Swimmer, and
-//                 the Control Suite pendulum, acrobot, reacher and point mass) under feedback
+// - `chain`     — the analytic-chain rows (Swimmer and the Control Suite acrobot) under feedback
 // - `contracts` — strict env checker, parameter contract, reset-stream stability, parameter
 //                 endpoints, pinned-state round trips, determinism and stateless scene replay,
 //                 for every row

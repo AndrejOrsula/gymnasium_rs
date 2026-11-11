@@ -363,7 +363,6 @@ fn seeded_heuristic_rollouts_report_task_progress() {
         ("blackjack", 0x1004),
         ("gridworld", 0x1005),
         ("mountaincarcontinuous", 0x1006),
-        ("cartpoleswingup", 0x1007),
         ("lander", 0x1008),
         ("landercontinuous", 0x1009),
         ("reacher", 0x1010),
@@ -398,7 +397,6 @@ fn collect_rollout_metrics(env: &str, seed: u64, policy_name: &str, policy: &Pol
     let mut terminal_steps = Vec::new();
     let mut completed_returns = Vec::new();
     let mut peak_position = f32::NEG_INFINITY;
-    let mut peak_upright_cos = f32::NEG_INFINITY;
     let mut min_height = f32::INFINITY;
     let mut positive_rewards = 0_u32;
     let mut reacher_start_distance = None;
@@ -437,7 +435,6 @@ fn collect_rollout_metrics(env: &str, seed: u64, policy_name: &str, policy: &Pol
                 .expect("rollout lane should retain its observation"),
             &initial,
             &mut peak_position,
-            &mut peak_upright_cos,
             &mut min_height,
             &mut reacher_start_distance,
             &mut reacher_best_distance,
@@ -457,7 +454,6 @@ fn collect_rollout_metrics(env: &str, seed: u64, policy_name: &str, policy: &Pol
         "terminal_steps": terminal_steps,
         "positive_reward_steps": positive_rewards,
         "peak_position": (peak_position.is_finite()).then_some(peak_position),
-        "peak_upright_cos": (peak_upright_cos.is_finite()).then_some(peak_upright_cos),
         "minimum_height": (min_height.is_finite()).then_some(min_height),
         "reacher_start_distance": reacher_start_distance,
         "reacher_best_distance": (reacher_best_distance.is_finite()).then_some(reacher_best_distance),
@@ -475,7 +471,6 @@ fn update_rollout_metrics(
     obs: &[f32],
     initial: &[f32],
     peak_position: &mut f32,
-    peak_upright_cos: &mut f32,
     min_height: &mut f32,
     reacher_start_distance: &mut Option<f32>,
     reacher_best_distance: &mut f32,
@@ -484,7 +479,6 @@ fn update_rollout_metrics(
 ) {
     match env {
         "mountaincarcontinuous" => *peak_position = peak_position.max(obs[0]),
-        "cartpoleswingup" => *peak_upright_cos = peak_upright_cos.max(obs[2]),
         "lander" | "landercontinuous" => *min_height = min_height.min(obs[1]),
         "reacher" => {
             let distance = (obs[6] - obs[12]).hypot(obs[7] - obs[13]);
@@ -524,11 +518,6 @@ fn assert_task_outcome(env: &str, metrics: &Value) {
             "continuous MountainCar made no uphill progress: {} -> {}",
             number("initial_position"),
             number("peak_position")
-        ),
-        "cartpoleswingup" => assert!(
-            number("peak_upright_cos") > 0.6,
-            "swing-up heuristic never approached upright: cos={}",
-            number("peak_upright_cos")
         ),
         "reacher" => assert!(
             number("reacher_best_distance") < number("reacher_start_distance"),

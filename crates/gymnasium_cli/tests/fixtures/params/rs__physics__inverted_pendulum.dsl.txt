@@ -1,6 +1,0 @@
-$ gymnasium params rs/physics/inverted_pendulum
-reset_noise_scale=uniform(0, 0.02)
-healthy_angle_bound=uniform(0.1, 0.3)
-$ gymnasium params rs/physics/inverted_pendulum --all
-reset_noise_scale=uniform(0, 0.02)
-healthy_angle_bound=uniform(0.1, 0.3)

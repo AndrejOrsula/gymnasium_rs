@@ -70,8 +70,6 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         ),
         "acrobot" => draw(obs, params, acrobot_state, visual::acrobot_scene),
         "pointmass" => draw(obs, params, point_mass_state, visual::point_mass_scene),
-        "cartpoleswingup" => super::cart_pole_swing_up::scene_from_observation(obs, params),
-        "doublecartpole" => super::double_cart_pole::scene_from_observation(obs, params),
         "ballbeam" => super::ball_beam::scene_from_observation(obs, params),
         "furutapendulum" => super::furuta_pendulum::scene_from_observation(obs, params),
         "quadrotor2d" => super::quadrotor_2d::scene_from_observation(obs, params),
@@ -120,93 +118,18 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "ant" => crate::physics::AntEnv::scene_from_observation(obs, params),
         #[cfg(feature = "rapier3d")]
         "humanoid" => crate::physics::HumanoidEnv::scene_from_observation(obs, params),
-        #[cfg(feature = "rapier3d")]
-        "humanoidstandup" => {
-            crate::physics::HumanoidStandupEnv::scene_from_observation(obs, params)
-        }
-        "controlsuitecartpoleswingup"
-        | "controlsuitecartpoleswingupsparse"
-        | "controlsuitecartpolebalance"
-        | "controlsuitecartpolebalancesparse" => {
+        "controlsuitecartpoleswingup" | "controlsuitecartpolebalance" => {
             crate::control_suite::cartpole::scene_from_observation(obs, params)
         }
         #[cfg(feature = "rapier")]
-        "invertedpendulum" => {
-            crate::physics::InvertedPendulumEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "inverteddoublependulum" => {
-            crate::physics::InvertedDoublePendulumEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
         "swimmer" => crate::physics::SwimmerEnv::scene_from_observation(obs, params),
-        #[cfg(feature = "rapier")]
-        "controlsuitewalkerstand" => {
-            crate::control_suite::WalkerStandEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitependulumswingup" => {
-            crate::control_suite::PendulumSwingupEnv::scene_from_observation(obs, params)
-        }
         #[cfg(feature = "rapier")]
         "controlsuiteacrobotswingup" => {
             crate::control_suite::AcrobotSwingupEnv::scene_from_observation(obs, params)
         }
         #[cfg(feature = "rapier")]
-        "controlsuiteacrobotswingupsparse" => {
-            crate::control_suite::AcrobotSwingupSparseEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitereachereasy" => {
-            crate::control_suite::ReacherEasyEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitereacherhard" => {
-            crate::control_suite::ReacherHardEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitepointmasseasy" => {
-            crate::control_suite::PointMassEasyEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitecheetahrun" => {
-            crate::control_suite::CheetahRunEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitewalkerwalk" => {
-            crate::control_suite::WalkerWalkEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitewalkerrun" => {
-            crate::control_suite::WalkerRunEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
         "controlsuitefingerspin" => {
             crate::control_suite::FingerSpinEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuiteswimmerswimmer6" => {
-            crate::control_suite::Swimmer6Env::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuiteswimmerswimmer15" => {
-            crate::control_suite::Swimmer15Env::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitecartpoletwopoles" => {
-            crate::control_suite::CartpoleTwoPolesEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitecartpolethreepoles" => {
-            crate::control_suite::CartpoleThreePolesEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitehopperstand" => {
-            crate::control_suite::HopperStandEnv::scene_from_observation(obs, params)
-        }
-        #[cfg(feature = "rapier")]
-        "controlsuitehopperhop" => {
-            crate::control_suite::HopperHopEnv::scene_from_observation(obs, params)
         }
         // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
         // pixels because the frame does not determine the state, and the four-value state row
@@ -315,9 +238,8 @@ pub(super) fn point_mass_state(obs: &[f32]) -> Option<PointMassState> {
 fn normalize_name(env: &str) -> String {
     let tail = env.rsplit('/').next().unwrap_or(env);
     let tail = strip_version_suffix(tail);
-    // Control Suite rows keep their family in the key: `rs/control_suite/cartpole_swingup` and
-    // `rs/classic_control/cart_pole_swing_up` share a tail, and the Python-folded name
-    // (`ControlSuiteCartpoleSwingup-v0`) already carries the family.
+    // Control Suite rows keep their family in the key: the Python-folded name
+    // (`ControlSuiteCartpoleSwingup-v0`) already carries the family, so the registry ID must too.
     // The maze rows' tails (`beacon`, `keys`, `recall`) need their family the same way.
     let family = if env.contains("control_suite/") {
         "controlsuite"
@@ -564,13 +486,7 @@ mod tests {
     #[test]
     fn scene_routes_the_host_only_continuous_control_rows() {
         type Direct = fn(&[f32], Option<&[f64]>) -> Option<Scene>;
-        let rows: [(&str, &str, &[f32], Direct); 4] = [
-            (
-                "rs/classic_control/double_cart_pole",
-                "DoubleCartPole-v0",
-                &[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-                super::super::double_cart_pole::scene_from_observation,
-            ),
+        let rows: [(&str, &str, &[f32], Direct); 3] = [
             (
                 "rs/classic_control/ball_beam",
                 "BallBeam-v0",
@@ -619,21 +535,9 @@ mod tests {
             scene_from_obs("rs/ControlSuiteCartpoleSwingup-v0", &cartpole),
             suite
         );
-        for variant in ["swingup_sparse", "balance", "balance_sparse"] {
-            assert_eq!(
-                scene_from_obs(&format!("rs/control_suite/cartpole_{variant}"), &cartpole),
-                suite
-            );
-        }
-        // The classic swing-up shares the tail but draws its own five-value layout.
-        let classic = [0.0, 0.0, -1.0, 0.0, 0.0];
         assert_eq!(
-            scene_from_obs("rs/classic_control/cart_pole_swing_up", &classic),
-            super::super::cart_pole_swing_up::scene_from_observation(&classic, None)
-        );
-        assert_ne!(
-            scene_from_obs("rs/classic_control/cart_pole_swing_up", &classic),
-            scene_from_obs("rs/control_suite/cartpole_swingup", &classic)
+            scene_from_obs("rs/control_suite/cartpole_balance", &cartpole),
+            suite
         );
     }
 
@@ -659,46 +563,12 @@ mod tests {
             scene_from_obs("rs/physics/walker2d", &[0.0; 17]),
             Walker2dEnv::scene_from_observation(&[0.0; 17], None)
         );
-        assert!(scene_from_obs("rs/control_suite/cheetah_run", &cheetah).is_some());
-        let mut walker = [0.0_f32; 24];
-        for body in 0..7 {
-            walker[2 * body] = 1.0;
-        }
-        walker[14] = 1.25;
-        assert!(scene_from_obs("rs/control_suite/walker_walk", &walker).is_some());
-        assert!(scene_from_obs("rs/control_suite/walker_run", &walker).is_some());
-        assert!(scene_from_obs("rs/control_suite/walker_stand", &walker).is_some());
-        assert!(scene_from_obs("rs/physics/inverted_pendulum", &[0.0; 4]).is_some());
-        let idp = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        assert!(scene_from_obs("rs/physics/inverted_double_pendulum", &idp).is_some());
-        assert!(scene_from_obs("InvertedDoublePendulum-v4", &idp).is_some());
         assert!(scene_from_obs("rs/physics/swimmer", &[0.0; 8]).is_some());
-        assert!(scene_from_obs("rs/control_suite/pendulum_swingup", &[1.0, 0.0, 0.0]).is_some());
         let acrobot = [0.0, 0.0, 1.0, 1.0, 0.0, 0.0];
         assert!(scene_from_obs("rs/control_suite/acrobot_swingup", &acrobot).is_some());
-        assert!(scene_from_obs("rs/control_suite/acrobot_swingup_sparse", &acrobot).is_some());
-        assert!(scene_from_obs("rs/control_suite/reacher_easy", &[0.0; 6]).is_some());
-        assert!(scene_from_obs("rs/control_suite/reacher_hard", &[0.0; 6]).is_some());
-        assert!(scene_from_obs("rs/control_suite/point_mass_easy", &[0.0; 4]).is_some());
-        // The suite's point mass keeps its family and does not draw as the classic one.
-        assert_ne!(
-            scene_from_obs("rs/control_suite/point_mass_easy", &[0.1, 0.0, 0.0, 0.0]),
-            scene_from_obs("rs/classic_control/point_mass", &[0.1, 0.0, 0.0, 0.0])
-        );
         let finger = [0.0, 0.0, 0.0, 0.13, 0.0, 0.0, 0.0, 0.0, 0.0];
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger).is_some());
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger[..8]).is_none());
-        assert!(scene_from_obs("rs/control_suite/swimmer_swimmer6", &[0.0; 25]).is_some());
-        assert!(scene_from_obs("rs/control_suite/swimmer_swimmer15", &[0.0; 61]).is_some());
-        assert!(scene_from_obs("rs/control_suite/swimmer_swimmer6", &[0.0; 61]).is_none());
-        let poles = [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
-        assert!(scene_from_obs("rs/control_suite/cartpole_two_poles", &poles).is_some());
-        let poles = [0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        assert!(scene_from_obs("rs/control_suite/cartpole_three_poles", &poles).is_some());
-        assert!(scene_from_obs("rs/control_suite/hopper_stand", &[0.0; 15]).is_some());
-        assert!(scene_from_obs("rs/control_suite/hopper_hop", &[0.0; 15]).is_some());
-        // The suite's hopper keeps its family and does not draw as Gymnasium's.
-        assert!(scene_from_obs("rs/physics/hopper", &[0.0; 15]).is_none());
     }
 
     #[test]
@@ -854,18 +724,6 @@ mod tests {
                 "{id} params"
             );
         }
-    }
-
-    #[test]
-    fn scene_routes_cart_pole_swing_up() {
-        let observation = [0.0, 0.0, -1.0, 0.0, 0.0];
-        assert_eq!(
-            scene_from_obs("rs/classic_control/cart_pole_swing_up", &observation),
-            super::super::cart_pole_swing_up::scene_from_observation(&observation, None)
-        );
-        assert!(scene_from_obs("CartPoleSwingUp-v0", &observation).is_some());
-        assert!(scene_from_obs("cart_pole_swing_up", &observation[..4]).is_none());
-        assert!(scene_from_obs_with_params("cart_pole_swing_up", &observation, &[]).is_none());
     }
 
     #[cfg(feature = "rapier")]

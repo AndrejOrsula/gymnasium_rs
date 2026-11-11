@@ -21,7 +21,7 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 41] = [
+const EXPECTED_CATALOG_IDS: [&str; 37] = [
     "rs/fields/cell_garden",
     "rs/fields/echo_locate",
     "rs/fields/fluid_herding",
@@ -41,8 +41,6 @@ const EXPECTED_CATALOG_IDS: [&str; 41] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
-    "rs/classic_control/cart_pole_swing_up",
-    "rs/classic_control/double_cart_pole",
     "rs/classic_control/flappy",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/mountain_car",
@@ -53,9 +51,7 @@ const EXPECTED_CATALOG_IDS: [&str; 41] = [
     "rs/combinatorial/knapsack",
     "rs/combinatorial/tsp",
     "rs/control_suite/cartpole_balance",
-    "rs/control_suite/cartpole_balance_sparse",
     "rs/control_suite/cartpole_swingup",
-    "rs/control_suite/cartpole_swingup_sparse",
     "rs/swarm/flocking",
     "rs/swarm/target_tracking",
     "rs/toy_text/blackjack",
@@ -66,35 +62,14 @@ const EXPECTED_CATALOG_IDS: [&str; 41] = [
 ];
 
 #[cfg(feature = "rapier3d")]
-const EXPECTED_RAPIER3D_CATALOG_IDS: [&str; 3] = [
-    "rs/physics/ant",
-    "rs/physics/humanoid",
-    "rs/physics/humanoid_standup",
-];
+const EXPECTED_RAPIER3D_CATALOG_IDS: [&str; 2] = ["rs/physics/ant", "rs/physics/humanoid"];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_CATALOG_IDS: [&str; 27] = [
+const EXPECTED_RAPIER_CATALOG_IDS: [&str; 10] = [
     "rs/control_suite/acrobot_swingup",
-    "rs/control_suite/acrobot_swingup_sparse",
-    "rs/control_suite/cartpole_three_poles",
-    "rs/control_suite/cartpole_two_poles",
-    "rs/control_suite/cheetah_run",
     "rs/control_suite/finger_spin",
-    "rs/control_suite/hopper_hop",
-    "rs/control_suite/hopper_stand",
-    "rs/control_suite/pendulum_swingup",
-    "rs/control_suite/point_mass_easy",
-    "rs/control_suite/reacher_easy",
-    "rs/control_suite/reacher_hard",
-    "rs/control_suite/swimmer_swimmer15",
-    "rs/control_suite/swimmer_swimmer6",
-    "rs/control_suite/walker_run",
-    "rs/control_suite/walker_stand",
-    "rs/control_suite/walker_walk",
     "rs/physics/half_cheetah",
     "rs/physics/hopper",
-    "rs/physics/inverted_double_pendulum",
-    "rs/physics/inverted_pendulum",
     "rs/physics/lander",
     "rs/physics/lander_continuous",
     "rs/physics/pusher",
@@ -106,7 +81,7 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 27] = [
 // Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
 // analytic chain solver) own a simulation per environment and support scalar/vector
 // construction only.
-const EXPECTED_BATCH_IDS: [&str; 41] = [
+const EXPECTED_BATCH_IDS: [&str; 37] = [
     "rs/fields/cell_garden",
     "rs/fields/echo_locate",
     "rs/fields/fluid_herding",
@@ -126,8 +101,6 @@ const EXPECTED_BATCH_IDS: [&str; 41] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/ball_beam",
     "rs/classic_control/cart_pole",
-    "rs/classic_control/cart_pole_swing_up",
-    "rs/classic_control/double_cart_pole",
     "rs/classic_control/flappy",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/mountain_car",
@@ -138,9 +111,7 @@ const EXPECTED_BATCH_IDS: [&str; 41] = [
     "rs/combinatorial/knapsack",
     "rs/combinatorial/tsp",
     "rs/control_suite/cartpole_balance",
-    "rs/control_suite/cartpole_balance_sparse",
     "rs/control_suite/cartpole_swingup",
-    "rs/control_suite/cartpole_swingup_sparse",
     "rs/swarm/flocking",
     "rs/swarm/target_tracking",
     "rs/toy_text/blackjack",
@@ -835,33 +806,6 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
         );
     }
 
-    let swing_up = catalog
-        .descriptor("rs/classic_control/cart_pole_swing_up")
-        .unwrap();
-    assert_box_schema_bounds(
-        swing_up.action_schema(),
-        &[1],
-        NativeBoxBounds::Identical {
-            low: -1.0,
-            high: 1.0,
-        },
-        "CartPoleSwingUp action",
-    );
-    assert_box_schema_bounds(
-        swing_up.observation_schema(),
-        &[5],
-        NativeBoxBounds::Independent {
-            bounds: &[
-                (-4.8, 4.8),
-                (-10.0, 10.0),
-                (-1.0, 1.0),
-                (-1.0, 1.0),
-                (-15.0, 15.0),
-            ],
-        },
-        "CartPoleSwingUp observation",
-    );
-
     for (id, agents, features) in [
         ("rs/swarm/flocking", 64, 34),
         ("rs/swarm/target_tracking", 16, 36),
@@ -950,25 +894,6 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
         low: -1.0,
         high: 1.0,
     };
-    independent(
-        "rs/classic_control/double_cart_pole",
-        (&[1], unit_action),
-        (
-            &[8],
-            NativeBoxBounds::Independent {
-                bounds: &[
-                    (-4.8, 4.8),
-                    (-10.0, 10.0),
-                    (-1.0, 1.0),
-                    (-1.0, 1.0),
-                    (-1.0, 1.0),
-                    (-1.0, 1.0),
-                    (-20.0, 20.0),
-                    (-20.0, 20.0),
-                ],
-            },
-        ),
-    );
     independent(
         "rs/classic_control/ball_beam",
         (&[1], unit_action),
@@ -1664,35 +1589,9 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 41] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
     (
         "rs/control_suite/cartpole_balance",
-        &[
-            ("gravity", "f64", "dynamic"),
-            ("mass_cart", "f64", "dynamic"),
-            ("mass_pole", "f64", "dynamic"),
-            ("pole_length", "f64", "dynamic"),
-            ("gear", "f64", "dynamic"),
-            ("slider_damping", "f64", "dynamic"),
-            ("hinge_damping", "f64", "dynamic"),
-            ("dt", "f64", "static"),
-        ],
-    ),
-    (
-        "rs/control_suite/cartpole_balance_sparse",
-        &[
-            ("gravity", "f64", "dynamic"),
-            ("mass_cart", "f64", "dynamic"),
-            ("mass_pole", "f64", "dynamic"),
-            ("pole_length", "f64", "dynamic"),
-            ("gear", "f64", "dynamic"),
-            ("slider_damping", "f64", "dynamic"),
-            ("hinge_damping", "f64", "dynamic"),
-            ("dt", "f64", "static"),
-        ],
-    ),
-    (
-        "rs/control_suite/cartpole_swingup_sparse",
         &[
             ("gravity", "f64", "dynamic"),
             ("mass_cart", "f64", "dynamic"),
@@ -1821,21 +1720,6 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 41] = [
         ],
     ),
     (
-        "rs/classic_control/cart_pole_swing_up",
-        &[
-            ("gravity", "f64", "dynamic"),
-            ("mass_cart", "f64", "dynamic"),
-            ("mass_pole", "f64", "dynamic"),
-            ("length", "f64", "dynamic"),
-            ("force_mag", "f64", "dynamic"),
-            ("reset_perturbation", "f64", "dynamic"),
-            ("dt", "f64", "static"),
-            ("x_threshold", "f64", "static"),
-            ("max_cart_speed", "f64", "static"),
-            ("max_angular_speed", "f64", "static"),
-        ],
-    ),
-    (
         "rs/classic_control/ball_beam",
         &[
             ("gravity", "f64", "dynamic"),
@@ -1850,24 +1734,6 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 41] = [
             ("max_beam_angle", "f64", "static"),
             ("max_ball_speed", "f64", "static"),
             ("max_beam_speed", "f64", "static"),
-        ],
-    ),
-    (
-        "rs/classic_control/double_cart_pole",
-        &[
-            ("gravity", "f64", "dynamic"),
-            ("mass_cart", "f64", "dynamic"),
-            ("mass_pole_1", "f64", "dynamic"),
-            ("mass_pole_2", "f64", "dynamic"),
-            ("length_1", "f64", "dynamic"),
-            ("length_2", "f64", "dynamic"),
-            ("force_mag", "f64", "dynamic"),
-            ("angle_threshold", "f64", "dynamic"),
-            ("reset_perturbation", "f64", "dynamic"),
-            ("dt", "f64", "static"),
-            ("x_threshold", "f64", "static"),
-            ("max_cart_speed", "f64", "static"),
-            ("max_angular_speed", "f64", "static"),
         ],
     ),
     (
@@ -2149,21 +2015,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 41] = [
 ];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
-    (
-        "rs/physics/inverted_pendulum",
-        &[
-            ("reset_noise_scale", "f64", "dynamic"),
-            ("healthy_angle_bound", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/physics/inverted_double_pendulum",
-        &[
-            ("healthy_reward", "f64", "dynamic"),
-            ("reset_noise_scale", "f64", "dynamic"),
-        ],
-    ),
+const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
     (
         "rs/physics/swimmer",
         &[
@@ -2173,79 +2025,8 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
         ],
     ),
     (
-        "rs/control_suite/walker_stand",
-        &[("stand_height", "f64", "dynamic")],
-    ),
-    (
-        "rs/control_suite/pendulum_swingup",
-        &[("upright_angle_deg", "f64", "dynamic")],
-    ),
-    (
         "rs/control_suite/acrobot_swingup",
         &[("reward_margin", "f64", "dynamic")],
-    ),
-    (
-        "rs/control_suite/acrobot_swingup_sparse",
-        &[("target_radius", "f64", "dynamic")],
-    ),
-    (
-        "rs/control_suite/reacher_easy",
-        &[
-            ("target_size", "f64", "static"),
-            ("reward_margin", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/reacher_hard",
-        &[
-            ("target_size", "f64", "static"),
-            ("reward_margin", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/point_mass_easy",
-        &[("target_size", "f64", "dynamic")],
-    ),
-    (
-        "rs/control_suite/swimmer_swimmer6",
-        &[
-            ("target_size", "f64", "static"),
-            ("margin_radii", "f64", "dynamic"),
-            ("close_target_probability", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/swimmer_swimmer15",
-        &[
-            ("target_size", "f64", "static"),
-            ("margin_radii", "f64", "dynamic"),
-            ("close_target_probability", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/cartpole_two_poles",
-        &[
-            ("centered_margin", "f64", "dynamic"),
-            ("velocity_margin", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/cartpole_three_poles",
-        &[
-            ("centered_margin", "f64", "dynamic"),
-            ("velocity_margin", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/hopper_stand",
-        &[("stand_height", "f64", "dynamic")],
-    ),
-    (
-        "rs/control_suite/hopper_hop",
-        &[
-            ("hop_speed", "f64", "dynamic"),
-            ("stand_height", "f64", "dynamic"),
-        ],
     ),
     (
         "rs/physics/half_cheetah",
@@ -2279,24 +2060,6 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
             ("healthy_z_max", "f64", "dynamic"),
             ("healthy_angle_bound", "f64", "dynamic"),
             ("reset_noise_scale", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/cheetah_run",
-        &[("run_speed", "f64", "dynamic")],
-    ),
-    (
-        "rs/control_suite/walker_walk",
-        &[
-            ("move_speed", "f64", "dynamic"),
-            ("stand_height", "f64", "dynamic"),
-        ],
-    ),
-    (
-        "rs/control_suite/walker_run",
-        &[
-            ("move_speed", "f64", "dynamic"),
-            ("stand_height", "f64", "dynamic"),
         ],
     ),
     (
@@ -2345,15 +2108,7 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 27] = [
 ];
 
 #[cfg(feature = "rapier3d")]
-const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [(&str, &[PinnedField]); 3] = [
-    (
-        "rs/physics/humanoid_standup",
-        &[
-            ("uph_cost_weight", "f64", "dynamic"),
-            ("ctrl_cost_weight", "f64", "dynamic"),
-            ("reset_noise_scale", "f64", "dynamic"),
-        ],
-    ),
+const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [(&str, &[PinnedField]); 2] = [
     (
         "rs/physics/ant",
         &[

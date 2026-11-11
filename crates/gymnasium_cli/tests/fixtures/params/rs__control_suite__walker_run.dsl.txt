@@ -1,6 +1,0 @@
-$ gymnasium params rs/control_suite/walker_run
-move_speed=uniform(5, 10)
-stand_height=uniform(1, 1.3)
-$ gymnasium params rs/control_suite/walker_run --all
-move_speed=uniform(5, 10)
-stand_height=uniform(1, 1.3)

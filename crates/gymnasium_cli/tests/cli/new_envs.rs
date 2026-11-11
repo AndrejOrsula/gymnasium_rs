@@ -5,14 +5,13 @@ use crate::{gymnasium, stderr, stdout};
 
 #[test]
 #[cfg(feature = "envs")]
-fn toy_text_and_swing_up_are_listed_discoverable_and_runnable() {
+fn toy_text_rows_are_listed_discoverable_and_runnable() {
     let ids = [
         "rs/toy_text/frozen_lake",
         "rs/toy_text/cliff_walking",
         "rs/toy_text/taxi",
         "rs/toy_text/blackjack",
         "rs/toy_text/grid_world",
-        "rs/classic_control/cart_pole_swing_up",
     ];
     smoke_new_envs(&ids);
 }
@@ -21,7 +20,6 @@ fn toy_text_and_swing_up_are_listed_discoverable_and_runnable() {
 #[cfg(feature = "envs")]
 fn continuous_control_rows_are_listed_discoverable_and_runnable() {
     let ids = [
-        "rs/classic_control/double_cart_pole",
         "rs/classic_control/ball_beam",
         "rs/classic_control/furuta_pendulum",
         "rs/classic_control/quadrotor_2d",
@@ -87,9 +85,7 @@ fn rapier_envs_are_listed_discoverable_and_runnable() {
 fn control_suite_cartpole_is_listed_discoverable_and_runnable() {
     smoke_new_envs(&[
         "rs/control_suite/cartpole_swingup",
-        "rs/control_suite/cartpole_swingup_sparse",
         "rs/control_suite/cartpole_balance",
-        "rs/control_suite/cartpole_balance_sparse",
     ]);
 }
 
@@ -100,9 +96,6 @@ fn locomotion_and_control_suite_rows_are_listed_discoverable_and_runnable() {
         "rs/physics/half_cheetah",
         "rs/physics/hopper",
         "rs/physics/walker2d",
-        "rs/control_suite/cheetah_run",
-        "rs/control_suite/walker_walk",
-        "rs/control_suite/walker_run",
         "rs/control_suite/finger_spin",
     ];
     smoke_new_envs(&ids);
@@ -111,42 +104,14 @@ fn locomotion_and_control_suite_rows_are_listed_discoverable_and_runnable() {
 #[test]
 #[cfg(feature = "rapier")]
 fn analytic_chain_and_more_control_suite_rows_are_listed_discoverable_and_runnable() {
-    let ids = [
-        "rs/physics/inverted_pendulum",
-        "rs/physics/inverted_double_pendulum",
-        "rs/physics/swimmer",
-        "rs/control_suite/walker_stand",
-        "rs/control_suite/pendulum_swingup",
-        "rs/control_suite/acrobot_swingup",
-        "rs/control_suite/acrobot_swingup_sparse",
-        "rs/control_suite/reacher_easy",
-        "rs/control_suite/reacher_hard",
-        "rs/control_suite/point_mass_easy",
-    ];
+    let ids = ["rs/physics/swimmer", "rs/control_suite/acrobot_swingup"];
     smoke_new_envs(&ids);
-}
-
-#[test]
-#[cfg(feature = "rapier")]
-fn control_suite_swimmer_multi_pole_and_hopper_rows_are_listed_discoverable_and_runnable() {
-    smoke_new_envs(&[
-        "rs/control_suite/swimmer_swimmer6",
-        "rs/control_suite/swimmer_swimmer15",
-        "rs/control_suite/cartpole_two_poles",
-        "rs/control_suite/cartpole_three_poles",
-        "rs/control_suite/hopper_stand",
-        "rs/control_suite/hopper_hop",
-    ]);
 }
 
 #[test]
 #[cfg(feature = "rapier3d")]
 fn spatial_locomotion_rows_are_listed_discoverable_and_runnable() {
-    smoke_new_envs(&[
-        "rs/physics/ant",
-        "rs/physics/humanoid",
-        "rs/physics/humanoid_standup",
-    ]);
+    smoke_new_envs(&["rs/physics/ant", "rs/physics/humanoid"]);
 }
 
 #[cfg(any(feature = "envs", feature = "rapier"))]

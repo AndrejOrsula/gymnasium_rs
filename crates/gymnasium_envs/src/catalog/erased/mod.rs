@@ -39,33 +39,21 @@ use crate::classic_control::{
     AcrobotEnv, CartPoleEnv, FlappyEnv, MountainCarContinuousEnv, MountainCarEnv, PendulumEnv,
     PointMassEnv,
 };
-use crate::classic_control::{
-    BallBeamEnv, CartPoleSwingUpEnv, DoubleCartPoleEnv, FurutaPendulumEnv, Quadrotor2DEnv,
-};
+use crate::classic_control::{BallBeamEnv, FurutaPendulumEnv, Quadrotor2DEnv};
 use crate::combinatorial::{KnapsackEnv, TspEnv};
 #[cfg(feature = "rapier")]
-use crate::control_suite::{
-    AcrobotSwingupEnv, AcrobotSwingupSparseEnv, CheetahRunEnv, FingerSpinEnv, PendulumSwingupEnv,
-    PointMassEasyEnv, ReacherEasyEnv, ReacherHardEnv, WalkerRunEnv, WalkerStandEnv, WalkerWalkEnv,
-};
-use crate::control_suite::{
-    CartpoleBalanceEnv, CartpoleBalanceSparseEnv, CartpoleSwingupEnv, CartpoleSwingupSparseEnv,
-};
-#[cfg(feature = "rapier")]
-use crate::control_suite::{
-    CartpoleThreePolesEnv, CartpoleTwoPolesEnv, HopperHopEnv, HopperStandEnv, Swimmer6Env,
-    Swimmer15Env,
-};
+use crate::control_suite::{AcrobotSwingupEnv, FingerSpinEnv};
+use crate::control_suite::{CartpoleBalanceEnv, CartpoleSwingupEnv};
 use crate::device_tasks::{
     CellGardenEnv, EchoLocateEnv, FluidHerdingEnv, HiddenLanderEnv, MazeBeaconEnv, MazeKeysEnv,
     MazeRecallEnv, PatternSculptingEnv, ShepherdEnv, WildfireEnv,
 };
+#[cfg(feature = "rapier")]
+use crate::physics::SwimmerEnv;
 #[cfg(feature = "rapier3d")]
-use crate::physics::{AntEnv, HumanoidEnv, HumanoidStandupEnv};
+use crate::physics::{AntEnv, HumanoidEnv};
 #[cfg(feature = "rapier")]
 use crate::physics::{HalfCheetahEnv, HopperEnv, Walker2dEnv};
-#[cfg(feature = "rapier")]
-use crate::physics::{InvertedDoublePendulumEnv, InvertedPendulumEnv, SwimmerEnv};
 #[cfg(feature = "rapier")]
 use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
 use crate::swarm::{FlockingEnv, TargetTrackingEnv};
@@ -415,15 +403,11 @@ native_roster! {
         Pendulum => PendulumEnv,
         MountainCarContinuous => MountainCarContinuousEnv,
         PointMass => PointMassEnv,
-        CartPoleSwingUp => CartPoleSwingUpEnv,
-        DoubleCartPole => DoubleCartPoleEnv,
         BallBeam => BallBeamEnv,
         FurutaPendulum => FurutaPendulumEnv,
         Quadrotor2D => Quadrotor2DEnv,
         CartpoleSwingup => CartpoleSwingupEnv,
-        CartpoleSwingupSparse => CartpoleSwingupSparseEnv,
         CartpoleBalance => CartpoleBalanceEnv,
-        CartpoleBalanceSparse => CartpoleBalanceSparseEnv,
         Flocking => FlockingEnv,
         TargetTracking => TargetTrackingEnv,
         AirHockey => AirHockeyEnv,
@@ -447,51 +431,15 @@ native_roster! {
         #[cfg(feature = "rapier")]
         Walker2d => Walker2dEnv,
         #[cfg(feature = "rapier")]
-        CheetahRun => CheetahRunEnv,
-        #[cfg(feature = "rapier")]
-        WalkerWalk => WalkerWalkEnv,
-        #[cfg(feature = "rapier")]
-        WalkerRun => WalkerRunEnv,
-        #[cfg(feature = "rapier")]
         FingerSpin => FingerSpinEnv,
-        #[cfg(feature = "rapier")]
-        InvertedPendulum => InvertedPendulumEnv,
-        #[cfg(feature = "rapier")]
-        InvertedDoublePendulum => InvertedDoublePendulumEnv,
         #[cfg(feature = "rapier")]
         Swimmer => SwimmerEnv,
         #[cfg(feature = "rapier")]
-        WalkerStand => WalkerStandEnv,
-        #[cfg(feature = "rapier")]
-        PendulumSwingup => PendulumSwingupEnv,
-        #[cfg(feature = "rapier")]
         AcrobotSwingup => AcrobotSwingupEnv,
-        #[cfg(feature = "rapier")]
-        AcrobotSwingupSparse => AcrobotSwingupSparseEnv,
-        #[cfg(feature = "rapier")]
-        ReacherEasy => ReacherEasyEnv,
-        #[cfg(feature = "rapier")]
-        ReacherHard => ReacherHardEnv,
-        #[cfg(feature = "rapier")]
-        PointMassEasy => PointMassEasyEnv,
-        #[cfg(feature = "rapier")]
-        Swimmer6 => Swimmer6Env,
-        #[cfg(feature = "rapier")]
-        Swimmer15 => Swimmer15Env,
-        #[cfg(feature = "rapier")]
-        CartpoleTwoPoles => CartpoleTwoPolesEnv,
-        #[cfg(feature = "rapier")]
-        CartpoleThreePoles => CartpoleThreePolesEnv,
-        #[cfg(feature = "rapier")]
-        HopperStand => HopperStandEnv,
-        #[cfg(feature = "rapier")]
-        HopperHop => HopperHopEnv,
         #[cfg(feature = "rapier3d")]
         Ant => AntEnv,
         #[cfg(feature = "rapier3d")]
         Humanoid => HumanoidEnv,
-        #[cfg(feature = "rapier3d")]
-        HumanoidStandup => HumanoidStandupEnv,
     ],
 }
 

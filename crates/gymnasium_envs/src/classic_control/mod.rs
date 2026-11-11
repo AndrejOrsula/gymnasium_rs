@@ -1,6 +1,6 @@
 //! Classic-control environments with Gymnasium-compatible physics, plus PointMass and Flappy,
-//! and the host-only continuous-control rows (CartPoleSwingUp, DoubleCartPole, BallBeam,
-//! FurutaPendulum and Quadrotor2D) that integrate their own fixed-step Runge-Kutta dynamics.
+//! and the host-only continuous-control rows (BallBeam, FurutaPendulum and Quadrotor2D) that
+//! integrate their own fixed-step Runge-Kutta dynamics.
 
 use gymnasium_core::{EnvConfig, EnvParams, RenderMode};
 use ndarray::{Array, IxDyn};
@@ -16,9 +16,7 @@ pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
 pub mod cart_pole_params;
-pub mod cart_pole_swing_up;
 pub(crate) mod contract;
-pub mod double_cart_pole;
 pub mod flappy;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod flappy_cubecl;
@@ -135,14 +133,6 @@ pub use ball_beam::{
 pub use cart_pole::{
     CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     register as register_cart_pole,
-};
-pub use cart_pole_swing_up::{
-    CART_POLE_SWING_UP_ID, CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpParams,
-    CartPoleSwingUpState,
-};
-pub use double_cart_pole::{
-    DOUBLE_CART_POLE_ID, DOUBLE_CART_POLE_MAX_EPISODE_STEPS, DoubleCartPoleConfig,
-    DoubleCartPoleEnv, DoubleCartPoleParams, DoubleCartPoleState,
 };
 pub use flappy::{
     FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState, register as register_flappy,

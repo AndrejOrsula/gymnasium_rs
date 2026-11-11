@@ -88,16 +88,6 @@ pub use classic_control::cart_pole_cubecl::{
     WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv, WgpuResidentCartPole,
 };
 #[cfg(feature = "ndarray")]
-pub use classic_control::cart_pole_swing_up::{
-    CART_POLE_SWING_UP_ID, CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpParams,
-    CartPoleSwingUpState,
-};
-#[cfg(feature = "ndarray")]
-pub use classic_control::double_cart_pole::{
-    DOUBLE_CART_POLE_ID, DOUBLE_CART_POLE_MAX_EPISODE_STEPS, DoubleCartPoleConfig,
-    DoubleCartPoleEnv, DoubleCartPoleParams, DoubleCartPoleState,
-};
-#[cfg(feature = "ndarray")]
 pub use classic_control::flappy::{
     FLAPPY_ID, FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState,
 };
@@ -158,38 +148,15 @@ pub use combinatorial::{
 };
 #[cfg(feature = "rapier")]
 pub use control_suite::{
-    ACROBOT_SWINGUP_ID, ACROBOT_SWINGUP_SPARSE_ID, AcrobotSwingupConfig, AcrobotSwingupEnv,
-    AcrobotSwingupParams, AcrobotSwingupSparseConfig, AcrobotSwingupSparseEnv,
-    AcrobotSwingupSparseParams, AcrobotSwingupState, PENDULUM_SWINGUP_ID, POINT_MASS_EASY_ID,
-    PendulumSwingupConfig, PendulumSwingupEnv, PendulumSwingupParams, PendulumSwingupState,
-    PointMassEasyConfig, PointMassEasyEnv, PointMassEasyParams, PointMassEasyState,
-    REACHER_EASY_ID, REACHER_HARD_ID, ReacherEasyConfig, ReacherEasyEnv, ReacherEasyParams,
-    ReacherHardConfig, ReacherHardEnv, ReacherHardParams, ReacherSuiteState, WALKER_STAND_ID,
-    WalkerStandConfig, WalkerStandEnv, WalkerStandParams,
+    ACROBOT_SWINGUP_ID, AcrobotSwingupConfig, AcrobotSwingupEnv, AcrobotSwingupParams,
+    AcrobotSwingupState, FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams,
+    FingerSpinState,
 };
 #[cfg(feature = "ndarray")]
 pub use control_suite::{
-    CARTPOLE_BALANCE_ID, CARTPOLE_BALANCE_SPARSE_ID, CARTPOLE_SWINGUP_ID,
-    CARTPOLE_SWINGUP_MAX_EPISODE_STEPS, CARTPOLE_SWINGUP_SPARSE_ID, CartpoleBalanceEnv,
-    CartpoleBalanceSparseEnv, CartpoleEnv, CartpoleSwingupConfig, CartpoleSwingupEnv,
-    CartpoleSwingupParams, CartpoleSwingupSparseEnv, CartpoleSwingupState, CartpoleTask,
-};
-#[cfg(feature = "rapier")]
-pub use control_suite::{
-    CARTPOLE_THREE_POLES_ID, CARTPOLE_TWO_POLES_ID, CartpoleThreePolesConfig,
-    CartpoleThreePolesEnv, CartpoleThreePolesParams, CartpoleThreePolesState,
-    CartpoleTwoPolesConfig, CartpoleTwoPolesEnv, CartpoleTwoPolesParams, CartpoleTwoPolesState,
-    HOPPER_HOP_ID, HOPPER_STAND_ID, HopperHopConfig, HopperHopEnv, HopperHopParams,
-    HopperStandConfig, HopperStandEnv, HopperStandParams, HopperSuiteState, SWIMMER6_ID,
-    SWIMMER15_ID, Swimmer6Config, Swimmer6Env, Swimmer6Params, Swimmer6State, Swimmer15Config,
-    Swimmer15Env, Swimmer15Params, Swimmer15State,
-};
-#[cfg(feature = "rapier")]
-pub use control_suite::{
-    CHEETAH_RUN_ID, CheetahRunConfig, CheetahRunEnv, CheetahRunParams, CheetahRunState,
-    FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams, FingerSpinState,
-    WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunConfig, WalkerRunEnv, WalkerRunParams, WalkerState,
-    WalkerWalkConfig, WalkerWalkEnv, WalkerWalkParams,
+    CARTPOLE_BALANCE_ID, CARTPOLE_SWINGUP_ID, CARTPOLE_SWINGUP_MAX_EPISODE_STEPS,
+    CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupConfig, CartpoleSwingupEnv,
+    CartpoleSwingupParams, CartpoleSwingupState, CartpoleTask,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use device_tasks::resident::{
@@ -226,9 +193,8 @@ pub use device_tasks::{
 pub use masked::{ACTION_MASK_KEY, ILLEGAL_ACTION_KEY};
 #[cfg(feature = "rapier3d")]
 pub use physics::{
-    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HUMANOID_STANDUP_ID,
-    HumanoidConfig, HumanoidEnv, HumanoidParams, HumanoidStandupConfig, HumanoidStandupEnv,
-    HumanoidStandupParams, HumanoidState,
+    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HumanoidConfig, HumanoidEnv,
+    HumanoidParams, HumanoidState,
 };
 #[cfg(feature = "rapier")]
 pub use physics::{
@@ -238,17 +204,12 @@ pub use physics::{
 };
 #[cfg(feature = "rapier")]
 pub use physics::{
-    INVERTED_DOUBLE_PENDULUM_ID, INVERTED_PENDULUM_ID, InvertedDoublePendulumConfig,
-    InvertedDoublePendulumEnv, InvertedDoublePendulumParams, InvertedDoublePendulumState,
-    InvertedPendulumConfig, InvertedPendulumEnv, InvertedPendulumParams, InvertedPendulumState,
-    SWIMMER_ID, SwimmerConfig, SwimmerEnv, SwimmerParams, SwimmerState,
-};
-#[cfg(feature = "rapier")]
-pub use physics::{
     LANDER_CONTINUOUS_ID, LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,
     LanderEnv, LanderParams, LanderState, PUSHER_ID, PusherConfig, PusherEnv, PusherParams,
     PusherState, REACHER_ID, ReacherConfig, ReacherEnv, ReacherParams, ReacherState,
 };
+#[cfg(feature = "rapier")]
+pub use physics::{SWIMMER_ID, SwimmerConfig, SwimmerEnv, SwimmerParams, SwimmerState};
 #[cfg(feature = "ndarray")]
 pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};
 #[cfg(all(feature = "ndarray", feature = "dataset"))]

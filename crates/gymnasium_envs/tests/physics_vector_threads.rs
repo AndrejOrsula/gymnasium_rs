@@ -5,8 +5,8 @@
 //! same seeds and actions, at 1, 8, 64 and 1,024 lanes and through autoresets in both modes; the
 //! catalog's Rapier-gated rows, which step threaded, must match a serial vector built from the
 //! registry: Lander and Pusher, and one articulated row per mechanism (the planar Gymnasium
-//! Hopper, the analytic-chain Control Suite swimmer, the planar Control Suite hopper and, with
-//! `rapier3d`, the spatial Ant) at 64 lanes in both autoreset modes.
+//! Hopper, the analytic-chain Gymnasium Swimmer and, with `rapier3d`, the spatial Ant) at 64
+//! lanes in both autoreset modes.
 
 use std::num::NonZeroUsize;
 
@@ -454,14 +454,12 @@ macro_rules! articulated_catalog_matches {
 #[test]
 fn the_catalog_articulated_vectors_match_serial_registry_vectors() {
     use gymnasium_envs::{
-        HOPPER_ID, HOPPER_STAND_ID, HopperConfig, HopperEnv, HopperStandConfig, HopperStandEnv,
-        SWIMMER6_ID, Swimmer6Config, Swimmer6Env,
+        HOPPER_ID, HopperConfig, HopperEnv, SWIMMER_ID, SwimmerConfig, SwimmerEnv,
     };
 
     for mode in [VectorAutoResetMode::NextStep, VectorAutoResetMode::SameStep] {
         articulated_catalog_matches!(HopperEnv, HopperConfig, HOPPER_ID, 3, mode);
-        articulated_catalog_matches!(Swimmer6Env, Swimmer6Config, SWIMMER6_ID, 5, mode);
-        articulated_catalog_matches!(HopperStandEnv, HopperStandConfig, HOPPER_STAND_ID, 4, mode);
+        articulated_catalog_matches!(SwimmerEnv, SwimmerConfig, SWIMMER_ID, 2, mode);
     }
 }
 

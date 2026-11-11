@@ -51,45 +51,23 @@ use super::{
     NativeSpaceSchema, NativeVectorEnvConfig,
 };
 use crate::classic_control::{
-    BALL_BEAM_ID, BallBeamEnv, BallBeamParams, CART_POLE_SWING_UP_ID, CartPoleSwingUpEnv,
-    CartPoleSwingUpParams, DOUBLE_CART_POLE_ID, DoubleCartPoleEnv, DoubleCartPoleParams,
-    FURUTA_PENDULUM_ID, FurutaPendulumEnv, FurutaPendulumParams, QUADROTOR_2D_ID, Quadrotor2DEnv,
-    Quadrotor2DParams,
+    BALL_BEAM_ID, BallBeamEnv, BallBeamParams, FURUTA_PENDULUM_ID, FurutaPendulumEnv,
+    FurutaPendulumParams, QUADROTOR_2D_ID, Quadrotor2DEnv, Quadrotor2DParams,
 };
 #[cfg(feature = "rapier")]
 use crate::control_suite::{
-    ACROBOT_SWINGUP_ID, ACROBOT_SWINGUP_SPARSE_ID, AcrobotSwingupEnv, AcrobotSwingupParams,
-    AcrobotSwingupSparseEnv, AcrobotSwingupSparseParams, PENDULUM_SWINGUP_ID, POINT_MASS_EASY_ID,
-    PendulumSwingupEnv, PendulumSwingupParams, PointMassEasyEnv, PointMassEasyParams,
-    REACHER_EASY_ID, REACHER_HARD_ID, ReacherEasyEnv, ReacherEasyParams, ReacherHardEnv,
-    ReacherHardParams, WALKER_STAND_ID, WalkerStandEnv, WalkerStandParams,
-};
-#[cfg(feature = "rapier")]
-use crate::control_suite::{
-    CARTPOLE_THREE_POLES_ID, CARTPOLE_TWO_POLES_ID, CartpoleThreePolesEnv,
-    CartpoleThreePolesParams, CartpoleTwoPolesEnv, CartpoleTwoPolesParams, HOPPER_HOP_ID,
-    HOPPER_STAND_ID, HopperHopEnv, HopperHopParams, HopperStandEnv, HopperStandParams, SWIMMER6_ID,
-    SWIMMER15_ID, Swimmer6Env, Swimmer6Params, Swimmer15Env, Swimmer15Params,
-};
-#[cfg(feature = "rapier")]
-use crate::control_suite::{
-    CHEETAH_RUN_ID, CheetahRunEnv, CheetahRunParams, FINGER_SPIN_ID, FingerSpinEnv,
-    FingerSpinParams, WALKER_RUN_ID, WALKER_WALK_ID, WalkerRunEnv, WalkerRunParams, WalkerWalkEnv,
-    WalkerWalkParams,
+    ACROBOT_SWINGUP_ID, AcrobotSwingupEnv, AcrobotSwingupParams, FINGER_SPIN_ID, FingerSpinEnv,
+    FingerSpinParams,
 };
 use crate::control_suite::{
-    CartpoleBalanceEnv, CartpoleBalanceSparseEnv, CartpoleEnv, CartpoleSwingupEnv,
-    CartpoleSwingupParams, CartpoleSwingupSparseEnv, CartpoleTask,
+    CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleTask,
 };
 #[cfg(feature = "rapier")]
 use crate::physics::lander::{
     register as register_lander, register_continuous as register_lander_continuous,
 };
 #[cfg(feature = "rapier3d")]
-use crate::physics::{
-    ANT_ID, AntEnv, AntParams, HUMANOID_ID, HUMANOID_STANDUP_ID, HumanoidEnv, HumanoidParams,
-    HumanoidStandupEnv, HumanoidStandupParams,
-};
+use crate::physics::{ANT_ID, AntEnv, AntParams, HUMANOID_ID, HumanoidEnv, HumanoidParams};
 #[cfg(feature = "rapier")]
 use crate::physics::{
     HALF_CHEETAH_ID, HOPPER_ID, HalfCheetahEnv, HalfCheetahParams, HopperEnv, HopperParams,
@@ -97,16 +75,12 @@ use crate::physics::{
 };
 #[cfg(feature = "rapier")]
 use crate::physics::{
-    INVERTED_DOUBLE_PENDULUM_ID, INVERTED_PENDULUM_ID, InvertedDoublePendulumEnv,
-    InvertedDoublePendulumParams, InvertedPendulumEnv, InvertedPendulumParams, SWIMMER_ID,
-    SwimmerEnv, SwimmerParams,
-};
-#[cfg(feature = "rapier")]
-use crate::physics::{
     LANDER_CONTINUOUS_ID, LANDER_ID, LanderContinuousEnv, LanderEnv, LanderParams, PUSHER_ID,
     PusherEnv, PusherParams, REACHER_ID, ReacherEnv, ReacherParams, register_pusher,
     register_reacher,
 };
+#[cfg(feature = "rapier")]
+use crate::physics::{SWIMMER_ID, SwimmerEnv, SwimmerParams};
 
 /// Closed set retained for the legacy discrete-action catalog surface.
 ///
@@ -676,49 +650,6 @@ impl CatalogRow for GridWorldEnv {
     const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
 }
 
-impl CatalogRow for CartPoleSwingUpEnv {
-    const ID: &'static str = CART_POLE_SWING_UP_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::classic_control::cart_pole_swing_up::register;
-    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
-    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
-        &[5],
-        &[
-            (-4.8, 4.8),
-            (-10.0, 10.0),
-            (-1.0, 1.0),
-            (-1.0, 1.0),
-            (-15.0, 15.0),
-        ],
-    );
-    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
-    const PARAMS_SCHEMA: fn() -> ParamSchema = CartPoleSwingUpParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
-}
-
-impl CatalogRow for DoubleCartPoleEnv {
-    const ID: &'static str = DOUBLE_CART_POLE_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::classic_control::double_cart_pole::register;
-    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
-    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
-        &[8],
-        &[
-            (-4.8, 4.8),
-            (-10.0, 10.0),
-            (-1.0, 1.0),
-            (-1.0, 1.0),
-            (-1.0, 1.0),
-            (-1.0, 1.0),
-            (-20.0, 20.0),
-            (-20.0, 20.0),
-        ],
-    );
-    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
-    const PARAMS_SCHEMA: fn() -> ParamSchema = DoubleCartPoleParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<Self>);
-}
-
 impl CatalogRow for BallBeamEnv {
     const ID: &'static str = BALL_BEAM_ID;
     const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
@@ -817,9 +748,7 @@ impl<V: CartpoleTask> CartpoleRowTask for CartpoleEnv<V> {
 }
 
 cartpole_row!(CartpoleSwingupEnv);
-cartpole_row!(CartpoleSwingupSparseEnv);
 cartpole_row!(CartpoleBalanceEnv);
-cartpole_row!(CartpoleBalanceSparseEnv);
 
 /// One catalog row of a masked discrete (`MaskedEnv`) task: `Discrete(n)` actions and a `[0, 1]`
 /// observation box whose tail is the action mask.
@@ -943,49 +872,6 @@ macro_rules! articulated_row {
 #[cfg(feature = "rapier")]
 const UNIT: (f32, f32) = (-1.0, 1.0);
 
-#[cfg(feature = "rapier3d")]
-articulated_row!(
-    HumanoidStandupEnv,
-    HUMANOID_STANDUP_ID,
-    HumanoidStandupParams,
-    [17, 0.4],
-    uniform_box(&[45], f32::NEG_INFINITY, f32::INFINITY),
-    67
-);
-
-#[cfg(feature = "rapier")]
-articulated_row!(
-    InvertedPendulumEnv,
-    INVERTED_PENDULUM_ID,
-    InvertedPendulumParams,
-    [1, 3.0],
-    uniform_box(&[4], f32::NEG_INFINITY, f32::INFINITY),
-    25
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    InvertedDoublePendulumEnv,
-    INVERTED_DOUBLE_PENDULUM_ID,
-    InvertedDoublePendulumParams,
-    [1, 1.0],
-    per_element_box(
-        &[11],
-        &[
-            UNBOUNDED,
-            UNIT,
-            UNIT,
-            UNIT,
-            UNIT,
-            CLIPPED_VELOCITY,
-            CLIPPED_VELOCITY,
-            CLIPPED_VELOCITY,
-            CLIPPED_VELOCITY,
-            CLIPPED_VELOCITY,
-            CLIPPED_VELOCITY,
-        ],
-    ),
-    20
-);
 #[cfg(feature = "rapier")]
 articulated_row!(
     SwimmerEnv,
@@ -994,15 +880,6 @@ articulated_row!(
     [2, 1.0],
     uniform_box(&[8], f32::NEG_INFINITY, f32::INFINITY),
     25
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    PendulumSwingupEnv,
-    PENDULUM_SWINGUP_ID,
-    PendulumSwingupParams,
-    [1, 1.0],
-    per_element_box(&[3], &[UNIT, UNIT, UNBOUNDED]),
-    50
 );
 #[cfg(feature = "rapier")]
 const ACROBOT_SUITE_OBSERVATION: NativeSpaceSchema =
@@ -1015,138 +892,6 @@ articulated_row!(
     [1, 1.0],
     ACROBOT_SUITE_OBSERVATION,
     100
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    AcrobotSwingupSparseEnv,
-    ACROBOT_SWINGUP_SPARSE_ID,
-    AcrobotSwingupSparseParams,
-    [1, 1.0],
-    ACROBOT_SUITE_OBSERVATION,
-    100
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    ReacherEasyEnv,
-    REACHER_EASY_ID,
-    ReacherEasyParams,
-    [2, 1.0],
-    uniform_box(&[6], f32::NEG_INFINITY, f32::INFINITY),
-    50
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    ReacherHardEnv,
-    REACHER_HARD_ID,
-    ReacherHardParams,
-    [2, 1.0],
-    uniform_box(&[6], f32::NEG_INFINITY, f32::INFINITY),
-    50
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    PointMassEasyEnv,
-    POINT_MASS_EASY_ID,
-    PointMassEasyParams,
-    [2, 1.0],
-    uniform_box(&[4], f32::NEG_INFINITY, f32::INFINITY),
-    50
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    WalkerStandEnv,
-    WALKER_STAND_ID,
-    WalkerStandParams,
-    [6, 1.0],
-    WALKER_SUITE_OBSERVATION,
-    40
-);
-
-#[cfg(feature = "rapier")]
-articulated_row!(
-    Swimmer6Env,
-    SWIMMER6_ID,
-    Swimmer6Params,
-    [5, 1.0],
-    uniform_box(&[25], f32::NEG_INFINITY, f32::INFINITY),
-    33
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    Swimmer15Env,
-    SWIMMER15_ID,
-    Swimmer15Params,
-    [14, 1.0],
-    uniform_box(&[61], f32::NEG_INFINITY, f32::INFINITY),
-    33
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    CartpoleTwoPolesEnv,
-    CARTPOLE_TWO_POLES_ID,
-    CartpoleTwoPolesParams,
-    [1, 1.0],
-    per_element_box(
-        &[8],
-        &[
-            UNBOUNDED, UNIT, UNIT, UNIT, UNIT, UNBOUNDED, UNBOUNDED, UNBOUNDED,
-        ],
-    ),
-    100
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    CartpoleThreePolesEnv,
-    CARTPOLE_THREE_POLES_ID,
-    CartpoleThreePolesParams,
-    [1, 1.0],
-    per_element_box(
-        &[11],
-        &[
-            UNBOUNDED, UNIT, UNIT, UNIT, UNIT, UNIT, UNIT, UNBOUNDED, UNBOUNDED, UNBOUNDED,
-            UNBOUNDED,
-        ],
-    ),
-    100
-);
-#[cfg(feature = "rapier")]
-const HOPPER_SUITE_OBSERVATION: NativeSpaceSchema = per_element_box(
-    &[15],
-    &[
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        (0.0, f32::INFINITY),
-        (0.0, f32::INFINITY),
-    ],
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    HopperStandEnv,
-    HOPPER_STAND_ID,
-    HopperStandParams,
-    [4, 1.0],
-    HOPPER_SUITE_OBSERVATION,
-    50
-);
-#[cfg(feature = "rapier")]
-articulated_row!(
-    HopperHopEnv,
-    HOPPER_HOP_ID,
-    HopperHopParams,
-    [4, 1.0],
-    HOPPER_SUITE_OBSERVATION,
-    50
 );
 
 #[cfg(feature = "rapier")]
@@ -1216,71 +961,6 @@ impl CatalogRow for Walker2dEnv {
     );
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(125);
     const PARAMS_SCHEMA: fn() -> ParamSchema = Walker2dParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = None;
-}
-
-#[cfg(feature = "rapier")]
-impl CatalogRow for CheetahRunEnv {
-    const ID: &'static str = CHEETAH_RUN_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
-    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
-    const OBSERVATION_SCHEMA: NativeSpaceSchema =
-        uniform_box(&[17], f32::NEG_INFINITY, f32::INFINITY);
-    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(100);
-    const PARAMS_SCHEMA: fn() -> ParamSchema = CheetahRunParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = None;
-}
-
-#[cfg(feature = "rapier")]
-const WALKER_SUITE_OBSERVATION: NativeSpaceSchema = per_element_box(
-    &[24],
-    &[
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 1.0),
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-        UNBOUNDED,
-    ],
-);
-
-#[cfg(feature = "rapier")]
-impl CatalogRow for WalkerWalkEnv {
-    const ID: &'static str = WALKER_WALK_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
-    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
-    const OBSERVATION_SCHEMA: NativeSpaceSchema = WALKER_SUITE_OBSERVATION;
-    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(40);
-    const PARAMS_SCHEMA: fn() -> ParamSchema = WalkerWalkParams::schema;
-    const BATCH_FACTORY: Option<BatchFactory> = None;
-}
-
-#[cfg(feature = "rapier")]
-impl CatalogRow for WalkerRunEnv {
-    const ID: &'static str = WALKER_RUN_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
-    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[6], -1.0, 1.0);
-    const OBSERVATION_SCHEMA: NativeSpaceSchema = WALKER_SUITE_OBSERVATION;
-    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(40);
-    const PARAMS_SCHEMA: fn() -> ParamSchema = WalkerRunParams::schema;
     const BATCH_FACTORY: Option<BatchFactory> = None;
 }
 
@@ -1437,15 +1117,11 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<TaxiEnv>(),
     host_row::<BlackjackEnv>(),
     host_row::<GridWorldEnv>(),
-    host_row::<CartPoleSwingUpEnv>(),
-    host_row::<DoubleCartPoleEnv>(),
     host_row::<BallBeamEnv>(),
     host_row::<FurutaPendulumEnv>(),
     host_row::<Quadrotor2DEnv>(),
     host_row::<CartpoleSwingupEnv>(),
-    host_row::<CartpoleSwingupSparseEnv>(),
     host_row::<CartpoleBalanceEnv>(),
-    host_row::<CartpoleBalanceSparseEnv>(),
     host_row::<FourInARowEnv>(),
     host_row::<ReversiEnv>(),
     host_row::<TspEnv>(),
@@ -1481,51 +1157,15 @@ const REGISTRATIONS: &[NativeEnvRegistration] = &[
     #[cfg(feature = "rapier")]
     host_row::<Walker2dEnv>(),
     #[cfg(feature = "rapier")]
-    host_row::<CheetahRunEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<WalkerWalkEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<WalkerRunEnv>(),
-    #[cfg(feature = "rapier")]
     host_row::<FingerSpinEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<InvertedPendulumEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<InvertedDoublePendulumEnv>(),
     #[cfg(feature = "rapier")]
     host_row::<SwimmerEnv>(),
     #[cfg(feature = "rapier")]
-    host_row::<WalkerStandEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<PendulumSwingupEnv>(),
-    #[cfg(feature = "rapier")]
     host_row::<AcrobotSwingupEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<AcrobotSwingupSparseEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<ReacherEasyEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<ReacherHardEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<PointMassEasyEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<Swimmer6Env>(),
-    #[cfg(feature = "rapier")]
-    host_row::<Swimmer15Env>(),
-    #[cfg(feature = "rapier")]
-    host_row::<CartpoleTwoPolesEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<CartpoleThreePolesEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<HopperStandEnv>(),
-    #[cfg(feature = "rapier")]
-    host_row::<HopperHopEnv>(),
     #[cfg(feature = "rapier3d")]
     host_row::<AntEnv>(),
     #[cfg(feature = "rapier3d")]
     host_row::<HumanoidEnv>(),
-    #[cfg(feature = "rapier3d")]
-    host_row::<HumanoidStandupEnv>(),
 ];
 
 /// Apply a construction-time parameter override map to a classic-control config.

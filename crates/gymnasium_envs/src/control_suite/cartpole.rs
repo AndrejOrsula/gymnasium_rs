@@ -1,15 +1,13 @@
-//! DeepMind Control Suite `cartpole-balance`, `cartpole-balance_sparse`, `cartpole-swingup` and
-//! `cartpole-swingup_sparse` with a fixed-step, double-precision host solver.
+//! DeepMind Control Suite `cartpole-balance` and `cartpole-swingup` with a fixed-step,
+//! double-precision host solver.
 //!
 //! The cart (1 kg) slides under `10 * action` newtons on a rail whose ends at `+-1.8` m are soft
 //! limits (a critically damped spring with `cartpole.xml`'s 0.08 s `solreflimit`, scaled by the
 //! cart's effective mass); a 1 m capsule pole (radius 0.045, 0.1 kg, MuJoCo's capsule inertia)
-//! hinges on it. `theta == 0` is upright. Slider and hinge damping follow `cartpole.xml`. The balance tasks start near upright (cart `U(-0.1, 0.1)`, pole
-//! `U(-0.034, 0.034)`), the swing-up tasks near hanging (each coordinate `0.01 * N(0, 1)` about
-//! it); every task draws both rates `0.01 * N(0, 1)`. The smooth tasks pay DeepMind Control's
-//! smooth reward of the post-step state and the action as given (the cart feels it clipped to
-//! `[-1, 1]`); the sparse tasks pay `1` while the
-//! cart is within `[-0.25, 0.25]` and the pole's cosine is at least 0.995, else `0`. No task
+//! hinges on it. `theta == 0` is upright. Slider and hinge damping follow `cartpole.xml`. The balance task starts near upright (cart `U(-0.1, 0.1)`, pole
+//! `U(-0.034, 0.034)`), the swing-up task near hanging (each coordinate `0.01 * N(0, 1)` about
+//! it); both draw both rates `0.01 * N(0, 1)`. Both pay DeepMind Control's smooth reward of the
+//! post-step state and the action as given (the cart feels it clipped to `[-1, 1]`). No task
 //! terminates; each runs 1,000 steps of 0.01 s. The equations are the cart-pole's Lagrangian
 //! mass-matrix form integrated by fourth-order Runge-Kutta substeps; there is no MuJoCo
 //! trajectory-parity claim, and the IDs carry no version.
@@ -39,12 +37,8 @@ use crate::classic_control::{
 
 /// Registration ID of DeepMind Control's cartpole swing-up task.
 pub const CARTPOLE_SWINGUP_ID: &str = "rs/control_suite/cartpole_swingup";
-/// Registration ID of DeepMind Control's sparse cartpole swing-up task.
-pub const CARTPOLE_SWINGUP_SPARSE_ID: &str = "rs/control_suite/cartpole_swingup_sparse";
 /// Registration ID of DeepMind Control's cartpole balancing task.
 pub const CARTPOLE_BALANCE_ID: &str = "rs/control_suite/cartpole_balance";
-/// Registration ID of DeepMind Control's sparse cartpole balancing task.
-pub const CARTPOLE_BALANCE_SPARSE_ID: &str = "rs/control_suite/cartpole_balance_sparse";
 /// Episode limit applied by the registry wrapper (10 s at 0.01 s per step), for every cartpole
 /// task.
 pub const CARTPOLE_SWINGUP_MAX_EPISODE_STEPS: u64 = 1000;
@@ -58,12 +52,10 @@ pub trait CartpoleTask: std::fmt::Debug + Send + Sync + 'static {
     const NAME: &'static str;
     /// Whether episodes start near hanging (else near upright).
     const SWING_UP: bool;
-    /// Whether the reward is the sparse in-bounds indicator (else the smooth reward).
-    const SPARSE: bool;
 }
 
 macro_rules! cartpole_task {
-    ($(#[$meta:meta])* $task:ident, $id:expr, $name:literal, $swing_up:expr, $sparse:expr) => {
+    ($(#[$meta:meta])* $task:ident, $id:expr, $name:literal, $swing_up:expr) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, Default)]
         pub struct $task;
@@ -72,48 +64,31 @@ macro_rules! cartpole_task {
             const ID: &'static str = $id;
             const NAME: &'static str = $name;
             const SWING_UP: bool = $swing_up;
-            const SPARSE: bool = $sparse;
         }
     };
 }
 
 cartpole_task!(
     /// The smooth swing-up task; see [`CartpoleSwingupEnv`].
-    Swingup, CARTPOLE_SWINGUP_ID, "CartpoleSwingup", true, false
-);
-cartpole_task!(
-    /// The sparse swing-up task; see [`CartpoleSwingupSparseEnv`].
-    SwingupSparse, CARTPOLE_SWINGUP_SPARSE_ID, "CartpoleSwingupSparse", true, true
+    Swingup, CARTPOLE_SWINGUP_ID, "CartpoleSwingup", true
 );
 cartpole_task!(
     /// The smooth balancing task; see [`CartpoleBalanceEnv`].
-    Balance, CARTPOLE_BALANCE_ID, "CartpoleBalance", false, false
-);
-cartpole_task!(
-    /// The sparse balancing task; see [`CartpoleBalanceSparseEnv`].
-    BalanceSparse, CARTPOLE_BALANCE_SPARSE_ID, "CartpoleBalanceSparse", false, true
+    Balance, CARTPOLE_BALANCE_ID, "CartpoleBalance", false
 );
 
 /// DeepMind Control cartpole swing-up: action `Box([1])` in `[-1, 1]`, observation
 /// `[x, cos theta, sin theta, x_dot, theta_dot]`, reward in `[0, 1]`.
 pub type CartpoleSwingupEnv = CartpoleEnv<Swingup>;
-/// DeepMind Control cartpole swing-up with the sparse in-bounds reward.
-pub type CartpoleSwingupSparseEnv = CartpoleEnv<SwingupSparse>;
 /// DeepMind Control cartpole balancing from near upright, smooth reward.
 pub type CartpoleBalanceEnv = CartpoleEnv<Balance>;
-/// DeepMind Control cartpole balancing from near upright, sparse reward.
-pub type CartpoleBalanceSparseEnv = CartpoleEnv<BalanceSparse>;
 const FIXED_DT: f64 = 0.01;
 const INTEGRATION_SUBSTEPS: usize = 2;
 const RESET_NOISE: f64 = 0.01;
-/// Half-width of the balance tasks' uniform cart reset.
+/// Half-width of the balance task's uniform cart reset.
 const BALANCE_CART_NOISE: f64 = 0.1;
-/// Half-width of the balance tasks' uniform pole reset.
+/// Half-width of the balance task's uniform pole reset.
 const BALANCE_POLE_NOISE: f64 = 0.034;
-/// The sparse tasks' rewarded cart range.
-const SPARSE_CART_RANGE: (f64, f64) = (-0.25, 0.25);
-/// The sparse tasks' least rewarded pole cosine.
-const SPARSE_COSINE_MIN: f64 = 0.995;
 /// The soft limits of the suite's slider.
 const SLIDER_LIMIT: f64 = 1.8;
 /// Time constant of the slider limit (`solreflimit`).
@@ -550,8 +525,8 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[5];
     const OBSERVATION_LEN: usize = 5;
-    // Scaled estimate, not a reference-host measurement: two RK4 substeps against
-    // CartPoleSwingUp's four.
+    // Scaled estimate, not a reference-host measurement: two RK4 substeps against the four of the
+    // classic cart-pole swing-up row (380, since removed).
     const LANE_STEP_NS: u64 = 200;
 
     fn validate_construction(params: &CartpoleSwingupParams) -> GymnasiumResult<()> {
@@ -608,11 +583,7 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
         )?;
         Ok(LaneStep {
             state: next,
-            reward: if V::SPARSE {
-                sparse_reward(next)
-            } else {
-                swingup_reward(next, control)
-            } as f32,
+            reward: swingup_reward(next, control) as f32,
             terminated: false,
         })
     }
@@ -681,21 +652,7 @@ fn derivative(params: &CartpoleSwingupParams, y: &[f64; 4], force: f64) -> [f64;
     [x_dot, theta_dot, x_ddot, theta_ddot]
 }
 
-/// DeepMind Control's sparse reward: `1` while the cart is within [`SPARSE_CART_RANGE`] and the
-/// pole's cosine at least [`SPARSE_COSINE_MIN`], else `0`.
-fn sparse_reward(state: CartpoleSwingupState) -> f64 {
-    let cart = tolerance::<StdMath>(state.x, SPARSE_CART_RANGE, 0.0, Sigmoid::Gaussian, 0.1);
-    let angle = tolerance::<StdMath>(
-        state.theta.cos(),
-        (SPARSE_COSINE_MIN, 1.0),
-        0.0,
-        Sigmoid::Gaussian,
-        0.1,
-    );
-    cart * angle
-}
-
-/// DeepMind Control's smooth reward (both smooth tasks): uprightness times a centered-cart, small-control
+/// DeepMind Control's smooth reward (both tasks): uprightness times a centered-cart, small-control
 /// and small-angular-velocity factor, each in `[0, 1]`.
 fn swingup_reward(state: CartpoleSwingupState, control: f64) -> f64 {
     let upright = f64::midpoint(state.theta.cos(), 1.0);

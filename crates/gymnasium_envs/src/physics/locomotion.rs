@@ -164,12 +164,6 @@ pub trait LocomotionTask: Debug + Send + Sync + 'static {
     /// Draw a reset state.
     fn sample(params: &Self::Params, model: &Self::Mechanism, rng: &mut StdRng) -> Self::State;
 
-    /// Zero-control substeps run after building a sampled state, before the first observation
-    /// (DeepMind Control lets its randomized poses settle).
-    fn settle_substeps() -> usize {
-        0
-    }
-
     /// Task-specific admission rules beyond finiteness, magnitude and joint ranges.
     fn validate_state(_params: &Self::Params, _state: &Self::State) -> GymnasiumResult<()> {
         Ok(())
@@ -468,16 +462,13 @@ impl<T: LocomotionTask> LocomotionEnv<T> {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let mut seeded = seed.map(|seed| classic_control::seeded_rng(Some(seed)));
         let model = T::model(&params);
-        let (state, settle) = if let Some(state) = pinned {
-            (state, 0)
+        let state = if let Some(state) = pinned {
+            state
         } else {
             let rng = seeded.as_mut().unwrap_or(&mut self.rng);
-            (T::sample(&params, &model, rng), T::settle_substeps())
+            T::sample(&params, &model, rng)
         };
-        let mut sim = model.build(state.qpos(), state.qvel(), T::SUBSTEP_DT);
-        if settle > 0 {
-            model.step(&mut sim, &vec![0.0; model.nu()], settle);
-        }
+        let sim = model.build(state.qpos(), state.qvel(), T::SUBSTEP_DT);
         let state = read_state::<T>(&model, &sim)?;
         let observation = classic_control::observation(T::observation(&params, &model, &sim))?;
         if let Some(rng) = seeded {
@@ -746,5 +737,3 @@ pub(crate) fn uniform_noise(rng: &mut StdRng, scale: f64) -> f64 {
         0.0
     }
 }
-
-pub(crate) use super::planar::{randomized_joints, randomized_limited_joints};

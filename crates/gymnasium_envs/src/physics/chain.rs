@@ -1,5 +1,5 @@
-//! Analytic planar multibody chains: the contact-free MuJoCo models (cart-poles, pendulums,
-//! acrobots, reaching arms, point masses and the viscous-fluid swimmer) in reduced coordinates.
+//! Analytic planar multibody chains: the contact-free MuJoCo models (the acrobot and the
+//! viscous-fluid swimmer) in reduced coordinates.
 //!
 //! # Model
 //!
@@ -17,14 +17,13 @@
 //! (`M = sum m Jc^T Jc + I Jphi^T Jphi + armature`), adds actuator, damping, joint-limit and fluid
 //! forces, and solves for the accelerations by Cholesky factorization; fixed substeps advance
 //! the state by fourth-order Runge-Kutta, MuJoCo's `RK4` integrator. Geometry masses and
-//! inertias follow MuJoCo's volume-based rules for capsules, spheres and body-aligned boxes.
+//! inertias follow MuJoCo's volume-based rules for capsules and spheres.
 //!
-//! Joint limits are soft and unilateral: past `range` (less `margin`) a joint feels a critically
-//! damped spring with the joint's `solreflimit` time constant (MuJoCo's default 0.02 s unless the
-//! model sets one), scaled by the joint's effective inertia. This approximates, and does not reproduce, MuJoCo's constraint solver. The fluid
+//! Joint limits are soft and unilateral: past `range` a joint feels a critically damped spring
+//! with MuJoCo's default `solreflimit` time constant (0.02 s), scaled by the joint's effective
+//! inertia. This approximates, and does not reproduce, MuJoCo's constraint solver. The fluid
 //! forces are MuJoCo's inertia-box model (Stokes viscosity plus quadratic drag of each body's
-//! equivalent inertia box). *Frozen* coordinates (a task target's position) are part of `qpos`
-//! but never move. There is no MuJoCo trajectory-parity claim.
+//! equivalent inertia box). There is no MuJoCo trajectory-parity claim.
 //!
 //! Trace-path math calls `libm` (see [`super`]).
 
@@ -65,16 +64,10 @@ pub(crate) struct Joint {
     pub(crate) kind: JointKind,
     /// MuJoCo-convention limits, or `None` for an unlimited joint.
     pub(crate) range: Option<(f64, f64)>,
-    /// Distance inside the range at which the limit engages (MuJoCo's joint `margin`).
-    pub(crate) margin: f64,
     pub(crate) damping: f64,
     pub(crate) armature: f64,
     /// Actuator gear, or zero for an unactuated joint.
     pub(crate) gear: f64,
-    /// A frozen coordinate is part of the state but never moves.
-    pub(crate) frozen: bool,
-    /// Time constant of the soft limit (MuJoCo's `solreflimit[0]`).
-    pub(crate) limit_time_constant: f64,
 }
 
 impl Joint {
@@ -91,22 +84,14 @@ impl Joint {
             name,
             kind,
             range: None,
-            margin: 0.0,
             damping: 0.0,
             armature: 0.0,
             gear: 0.0,
-            frozen: false,
-            limit_time_constant: LIMIT_TIME_CONSTANT,
         }
     }
 
     pub(crate) const fn range(mut self, low: f64, high: f64) -> Self {
         self.range = Some((low, high));
-        self
-    }
-
-    pub(crate) const fn margin(mut self, margin: f64) -> Self {
-        self.margin = margin;
         self
     }
 
@@ -124,17 +109,6 @@ impl Joint {
         self.gear = gear;
         self
     }
-
-    pub(crate) const fn frozen(mut self) -> Self {
-        self.frozen = true;
-        self
-    }
-
-    /// Soften the limit to time constant `seconds` (MuJoCo's `solreflimit="seconds 1"`).
-    pub(crate) const fn limit_time_constant(mut self, seconds: f64) -> Self {
-        self.limit_time_constant = seconds;
-        self
-    }
 }
 
 /// How a geometry is drawn.
@@ -142,26 +116,12 @@ impl Joint {
 pub(crate) enum Role {
     /// The actuated or passive body itself.
     Body,
-    /// An end effector (a fingertip, a pendulum bob, a point mass).
-    Effector,
     /// A goal region.
     Target,
-    /// Scenery (a rail).
-    Decor,
 }
 
-/// A geometry's solid: what its mass and inertia are computed from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Solid {
-    /// A capsule of radius `radius` between `from` and `to` (a sphere when they coincide).
-    Capsule,
-    /// A box centered between `from` and `to`, aligned with the body frame, of half-sizes
-    /// `[x, y, normal]` (the two plane axes, then the plane normal).
-    Cuboid([f64; 3]),
-}
-
-/// A body geometry. It is drawn as a capsule between two body-frame points; [`Solid`] says
-/// which solid it weighs as.
+/// A body geometry: a capsule of radius `radius` between two body-frame points (a sphere when
+/// they coincide), drawn and weighed as that capsule.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Geom {
     pub(crate) from: [f64; 2],
@@ -170,7 +130,6 @@ pub(crate) struct Geom {
     /// Explicit mass, or `None` for the model density times the volume.
     pub(crate) mass: Option<f64>,
     pub(crate) role: Role,
-    pub(crate) solid: Solid,
 }
 
 /// One geometry's mass, moment about the plane normal through its center, and MuJoCo
@@ -191,25 +150,6 @@ impl Geom {
             radius,
             mass: None,
             role: Role::Body,
-            solid: Solid::Capsule,
-        }
-    }
-
-    /// A body-aligned box centered at `center` with half-sizes `[x, y, normal]`, drawn as a bar
-    /// along its longer plane axis.
-    pub(crate) const fn cuboid(center: [f64; 2], half: [f64; 3]) -> Self {
-        let (along, radius) = if half[0] >= half[1] {
-            ([half[0] - half[1], 0.0], half[1])
-        } else {
-            ([0.0, half[1] - half[0]], half[0])
-        };
-        Self {
-            from: [center[0] - along[0], center[1] - along[1]],
-            to: [center[0] + along[0], center[1] + along[1]],
-            radius,
-            mass: None,
-            role: Role::Body,
-            solid: Solid::Cuboid(half),
         }
     }
 
@@ -246,43 +186,27 @@ impl Geom {
             box_dims: [0.0; 3],
             axis: [1.0, 0.0],
         };
-        match self.solid {
-            Solid::Cuboid([x, y, normal]) => {
-                let mass = self.mass.unwrap_or(density * 8.0 * x * y * normal);
-                if mass <= 0.0 {
-                    return empty;
-                }
-                GeomInertia {
-                    mass,
-                    moment: mass * (x * x + y * y) / 3.0,
-                    box_dims: [2.0 * x, 2.0 * y, 2.0 * normal],
-                    axis: [1.0, 0.0],
-                }
-            }
-            Solid::Capsule => {
-                let (mass, axial, perpendicular) = self.inertial(density);
-                if mass <= 0.0 {
-                    return empty;
-                }
-                // MuJoCo's box of a body with moments (Ia, Ip, Ip): each side
-                // sqrt(6 (I_j + I_k - I_i) / m).
-                let side = |value: f64| libm::sqrt((6.0 * value / mass).max(1.0e-15));
-                let length = self.length();
-                let axis = if length > 0.0 {
-                    [
-                        (self.to[0] - self.from[0]) / length,
-                        (self.to[1] - self.from[1]) / length,
-                    ]
-                } else {
-                    [1.0, 0.0]
-                };
-                GeomInertia {
-                    mass,
-                    moment: perpendicular,
-                    box_dims: [side(2.0 * perpendicular - axial), side(axial), side(axial)],
-                    axis,
-                }
-            }
+        let (mass, axial, perpendicular) = self.inertial(density);
+        if mass <= 0.0 {
+            return empty;
+        }
+        // MuJoCo's box of a body with moments (Ia, Ip, Ip): each side
+        // sqrt(6 (I_j + I_k - I_i) / m).
+        let side = |value: f64| libm::sqrt((6.0 * value / mass).max(1.0e-15));
+        let length = self.length();
+        let axis = if length > 0.0 {
+            [
+                (self.to[0] - self.from[0]) / length,
+                (self.to[1] - self.from[1]) / length,
+            ]
+        } else {
+            [1.0, 0.0]
+        };
+        GeomInertia {
+            mass,
+            moment: perpendicular,
+            box_dims: [side(2.0 * perpendicular - axial), side(axial), side(axial)],
+            axis,
         }
     }
 
@@ -598,14 +522,6 @@ impl Chain {
                 rhs[k] += joint.gear * ctrl[actuator];
                 actuator += 1;
             }
-            if joint.frozen {
-                for other in 0..n {
-                    mass[k * n + other] = 0.0;
-                    mass[other * n + k] = 0.0;
-                }
-                mass[k * n + k] = 1.0;
-                rhs[k] = 0.0;
-            }
         }
         let factor = cholesky(&mass, n);
         let mut limits = vec![0.0; n];
@@ -613,18 +529,15 @@ impl Chain {
             let Some((low, high)) = joint.range else {
                 continue;
             };
-            if joint.frozen {
-                continue;
-            }
-            let upper = q[k] - (high - joint.margin);
-            let lower = (low + joint.margin) - q[k];
+            let upper = q[k] - high;
+            let lower = low - q[k];
             if upper <= 0.0 && lower <= 0.0 {
                 continue;
             }
             let mut unit = vec![0.0; n];
             unit[k] = 1.0;
             let effective = 1.0 / solve(&factor, n, &unit)[k];
-            let tau = joint.limit_time_constant;
+            let tau = LIMIT_TIME_CONSTANT;
             let (stiffness, damping) = (1.0 / (tau * tau), 2.0 / tau);
             limits[k] = if upper > 0.0 {
                 (effective * (-stiffness * upper - damping * qd[k])).min(0.0)
@@ -722,11 +635,13 @@ impl Frame {
     }
 
     /// Counter-clockwise plane angular velocity.
+    #[cfg(test)]
     pub(crate) fn omega(&self) -> f64 {
         self.omega
     }
 
     /// World velocity of body-frame point `local`.
+    #[cfg(test)]
     pub(crate) fn velocity_at(&self, local: [f64; 2]) -> [f64; 2] {
         let arm = perp(rotate(self.angle, local));
         [
@@ -736,6 +651,7 @@ impl Frame {
     }
 
     /// World vector `v` in body-frame components.
+    #[cfg(test)]
     pub(crate) fn to_local(&self, v: [f64; 2]) -> [f64; 2] {
         rotate(-self.angle, v)
     }
@@ -830,6 +746,7 @@ pub struct ChainSim {
 impl ChainSim {
     /// Joint-limit generalized forces at the current state (MuJoCo's `qfrc_constraint` for a
     /// model whose only constraints are joint limits).
+    #[cfg(test)]
     pub(crate) fn constraint_forces(&self, model: &Chain) -> Vec<f64> {
         model
             .accelerations(&self.qpos, &self.qvel, &vec![0.0; model.nu()])
@@ -855,20 +772,14 @@ impl super::locomotion::Mechanism for Chain {
     fn ranges(&self) -> Vec<(usize, (f64, f64))> {
         self.joints()
             .enumerate()
-            .filter(|(_, joint)| !joint.frozen)
             .filter_map(|(index, joint)| Some((index, joint.range?)))
             .collect()
     }
 
     fn build(&self, qpos: &[f64], qvel: &[f64], substep_dt: f64) -> ChainSim {
-        let qvel = self
-            .joints()
-            .zip(qvel)
-            .map(|(joint, rate)| if joint.frozen { 0.0 } else { *rate })
-            .collect();
         ChainSim {
             qpos: qpos.to_vec(),
-            qvel,
+            qvel: qvel.to_vec(),
             substep_dt,
         }
     }
@@ -947,9 +858,7 @@ impl super::locomotion::Mechanism for Chain {
         let mut draw = |geom: &Geom, place: &dyn Fn([f64; 2]) -> [f64; 2], fallback| {
             let color = match geom.role {
                 Role::Body => fallback,
-                Role::Effector => visual::ACCENT_ORANGE,
                 Role::Target => visual::GOAL_GREEN,
-                Role::Decor => visual::TRACK_GREY,
             };
             let (x1, y1) = to_scene(place(geom.from));
             let (x2, y2) = to_scene(place(geom.to));
@@ -1128,16 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn cuboid_inertia_and_box_match_the_solid() {
-        let plate = Geom::cuboid([0.0, 0.5], [0.001, 0.05, 0.01]).mass(0.01);
-        let part = plate.inertia(1000.0);
-        assert!(
-            (part.moment - 0.01 * (0.001_f64.powi(2) + 0.05_f64.powi(2)) / 3.0).abs() < 1.0e-15
-        );
-        assert_eq!(part.box_dims, [0.002, 0.1, 0.02]);
-        // Drawn along its longer plane axis, centered where it was placed.
-        assert!(plate.from[0] == 0.0 && plate.to[0] == 0.0);
-        assert!((plate.center()[1] - 0.5).abs() < 1.0e-15);
+    fn capsule_inertia_box_matches_the_solid() {
         // A capsule's box recovers a solid whose principal moments are the capsule's.
         let rod = Geom::capsule([0.0, 0.0], [1.0, 0.0], 0.1).mass(2.0);
         let (_, axial, perpendicular) = rod.inertial(1000.0);
@@ -1192,30 +1092,5 @@ mod tests {
         );
         let force = sim.constraint_forces(&model)[0];
         assert!(force < -4.0, "the limit should carry the push: {force}");
-    }
-
-    #[test]
-    fn frozen_coordinates_never_move() {
-        let model = Chain::new(
-            "target",
-            Plane::Xz,
-            vec![Body::new(
-                "target",
-                None,
-                [0.0, 0.0],
-                vec![
-                    Joint::slide("target_x", [1.0, 0.0]).frozen(),
-                    Joint::slide("target_z", [0.0, 1.0]).frozen(),
-                ],
-                vec![Geom::sphere([0.0, 0.0], 0.05).mass(0.0)],
-            )],
-            Vec::new(),
-            9.81,
-            None,
-        );
-        let mut sim = model.build(&[0.1, 0.2], &[1.0, 1.0], 0.01);
-        model.step(&mut sim, &[], 50);
-        assert_eq!(sim.qpos, vec![0.1, 0.2]);
-        assert_eq!(sim.qvel, vec![0.0, 0.0]);
     }
 }

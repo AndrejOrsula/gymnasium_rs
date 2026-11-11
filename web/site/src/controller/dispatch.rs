@@ -49,7 +49,7 @@ pub fn schema(env: &str) -> Option<&'static [Parameter]> {
         "mountaincar" => Some(MOUNTAIN_CAR),
         "acrobot" => Some(ACROBOT),
         "pendulum" => Some(PENDULUM),
-        "pointmass" | "pointmasseasy" => Some(POINT_MASS),
+        "pointmass" => Some(POINT_MASS),
         "flappy" => Some(FLAPPY),
         "mountaincarcontinuous" => Some(MOUNTAIN_CAR_CONTINUOUS),
         _ => toy::schema(env).or_else(|| physics::schema(env)),
@@ -304,7 +304,7 @@ fn act_with_values(
             action.push(pendulum(cos, sin, theta_dot, values));
             true
         }
-        ("pointmass" | "pointmasseasy", &[x, y, vx, vy]) => {
+        ("pointmass", &[x, y, vx, vy]) => {
             match (point_mass(x, vx, values), point_mass(y, vy, values)) {
                 (Some(x), Some(y)) => {
                     action.extend([x, y]);
@@ -330,21 +330,8 @@ fn act_with_values(
             }
         }
         (
-            "cartpoleswingup"
-            | "cartpolebalance"
-            | "cartpolebalancesparse"
-            | "suiteswingup"
-            | "suiteswingupsparse"
-            | "pendulumswingup"
-            | "acrobotswingup"
-            | "acrobotswingupsparse"
-            | "reachereasy"
-            | "reacherhard"
-            | "invertedpendulum"
-            | "lander"
-            | "landercontinuous"
-            | "reacher"
-            | "pusher",
+            "cartpolebalance" | "suiteswingup" | "acrobotswingup" | "lander" | "landercontinuous"
+            | "reacher" | "pusher",
             _,
         ) => physics::act(env, obs, values, action),
         _ => false,

@@ -281,8 +281,8 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
     /// environment refuses it (a discrete action outside the action space, or a non-finite
     /// continuous element), with the lane named in the message. Returns
     /// [`GymnasiumError::EnvLifecycleError`] naming the lane if its dynamics produce a state the
-    /// scalar environment rejects (Acrobot, CartPole and CartPoleSwingUp refuse non-finite or
-    /// beyond-`f32` state values).
+    /// scalar environment rejects (Acrobot, CartPole and the Control Suite Cartpoles refuse
+    /// non-finite or beyond-`f32` state values).
     pub fn step(&mut self, actions: &[E::ActionElem]) -> GymnasiumResult<()> {
         self.step_with_workers(actions, self.dynamics_workers)
     }

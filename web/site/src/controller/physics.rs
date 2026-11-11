@@ -228,59 +228,13 @@ const SUITE_ACROBOT: &[Parameter] = &[
     },
 ];
 
-// InvertedPendulum's gear-100 cart needs continuous, relatively small forces.
-const INVERTED_PENDULUM: &[Parameter] = &[
-    Parameter {
-        name: "position_gain",
-        label: "Cart centering",
-        description: "Cart feedback during upright balance.",
-        default: 0.1,
-        min: 0.0,
-        max: 1.0,
-        step: 0.01,
-    },
-    Parameter {
-        name: "velocity_gain",
-        label: "Cart velocity",
-        description: "Cart velocity feedback during balance.",
-        default: 0.2,
-        min: 0.0,
-        max: 2.0,
-        step: 0.01,
-    },
-    Parameter {
-        name: "angle_gain",
-        label: "Pole angle",
-        description: "Force toward the falling pole.",
-        default: 2.8,
-        min: 0.1,
-        max: 10.0,
-        step: 0.1,
-    },
-    Parameter {
-        name: "rate_gain",
-        label: "Pole rate",
-        description: "Force response to pole angular speed.",
-        default: 0.7,
-        min: 0.01,
-        max: 3.0,
-        step: 0.01,
-    },
-];
-
 /// Ordered coefficient descriptors for a supported physics heuristic.
 pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
-        "cartpoleswingup"
-        | "cartpolebalance"
-        | "cartpolebalancesparse"
-        | "suiteswingup"
-        | "suiteswingupsparse" => Some(SWING_UP),
+        "cartpolebalance" | "suiteswingup" => Some(SWING_UP),
         "lander" | "landercontinuous" => Some(LANDER),
-        "reacher" | "reachereasy" | "reacherhard" => Some(REACHER),
-        "pendulumswingup" => super::dispatch::schema("pendulum"),
-        "acrobotswingup" | "acrobotswingupsparse" => Some(SUITE_ACROBOT),
-        "invertedpendulum" => Some(INVERTED_PENDULUM),
+        "reacher" => Some(REACHER),
+        "acrobotswingup" => Some(SUITE_ACROBOT),
         "pusher" => Some(PUSHER),
         _ => None,
     }
@@ -295,33 +249,8 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
         return false;
     }
     let success = match env {
-        "cartpolebalance" | "cartpolebalancesparse" | "suiteswingup" | "suiteswingupsparse" => {
-            act_suite_cartpole(obs, values, action)
-        }
-        "pendulumswingup" => act_suite_pendulum(obs, values, action),
-        "acrobotswingup" | "acrobotswingupsparse" => act_suite_acrobot(obs, values, action),
-        "reachereasy" | "reacherhard" => act_suite_reacher(obs, values, action),
-        "invertedpendulum" => act_inverted_pendulum(obs, values, action),
-        "cartpoleswingup" if obs.len() == 5 && values.len() == SWING_UP.len() => {
-            let [x, x_dot, cos, sin, theta_dot] = [obs[0], obs[1], obs[2], obs[3], obs[4]];
-            let [pump_gain, capture_cos, angle_gain, rate_gain, center_gain] =
-                [values[0], values[1], values[2], values[3], values[4]];
-            if (cos.hypot(sin) - 1.0).abs() > 2.0e-3 {
-                return false;
-            }
-            let theta = sin.atan2(cos);
-            let drive = if cos >= capture_cos {
-                // First lean toward the origin: upright balance needs positive cart feedback.
-                angle_gain * theta + rate_gain * theta_dot + center_gain * x + 0.25 * x_dot
-            } else {
-                let energy = 0.5 * theta_dot * theta_dot + 19.6 * cos;
-                let pump = (19.6 - energy) * theta_dot * -cos;
-                // Stronger cart confinement keeps the swing inside the classic row's finite rail.
-                pump_gain * (pump / (0.25 + pump.abs())) - 5.0 * center_gain * x - 0.45 * x_dot
-            };
-            action.push(drive.clamp(-1.0, 1.0));
-            true
-        }
+        "cartpolebalance" | "suiteswingup" => act_suite_cartpole(obs, values, action),
+        "acrobotswingup" => act_suite_acrobot(obs, values, action),
         "lander" if obs.len() == 9 && values.len() == LANDER.len() => {
             let [_throttle, torque] = lander_controls(obs, values);
             // Native discrete actions: 0 coast, 1 negative torque, 2 main engine, 3 positive torque.
@@ -397,46 +326,41 @@ pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>)
     }
 }
 
-/// Adapt the suite's observation order to the shared classic swing-up controller.
+/// Adapt the suite's observation order to the swing-up controller.
 fn act_suite_cartpole(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
     let &[x, cos, sin, x_dot, theta_dot] = obs else {
         return false;
     };
-    act(
-        "cartpoleswingup",
-        &[x, x_dot, cos, sin, theta_dot],
-        values,
-        action,
-    )
-}
-
-fn act_suite_pendulum(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
-    let &[cos, sin, rate] = obs else {
+    let Some(drive) = swing_up([x, x_dot, cos, sin, theta_dot], values) else {
         return false;
     };
-    if values.len() != 4 || !unit_orientation(cos, sin) {
-        return false;
-    }
-    // Match the classic controller's dimensionless energy: g/l is 19.62 here,
-    // versus 15 in the classic row. Its ±2 torque becomes this row's ±1 control.
-    let rate = rate * (15.0_f32 / 19.62).sqrt();
-    action.push(0.5 * super::dispatch::pendulum(cos, sin, rate, values));
+    action.push(drive);
     true
 }
 
-fn act_inverted_pendulum(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
-    let &[x, angle, velocity, rate] = obs else {
-        return false;
+/// The swing-up law on `[x, x_dot, cos, sin, theta_dot]`, tuned on the classic cart-pole
+/// swing-up row (since removed) and reused unchanged by the suite cartpoles.
+fn swing_up(obs: [f32; 5], values: &[f32]) -> Option<f32> {
+    if values.len() != SWING_UP.len() {
+        return None;
+    }
+    let [x, x_dot, cos, sin, theta_dot] = obs;
+    let [pump_gain, capture_cos, angle_gain, rate_gain, center_gain] =
+        [values[0], values[1], values[2], values[3], values[4]];
+    if (cos.hypot(sin) - 1.0).abs() > 2.0e-3 {
+        return None;
+    }
+    let theta = sin.atan2(cos);
+    let drive = if cos >= capture_cos {
+        // First lean toward the origin: upright balance needs positive cart feedback.
+        angle_gain * theta + rate_gain * theta_dot + center_gain * x + 0.25 * x_dot
+    } else {
+        let energy = 0.5 * theta_dot * theta_dot + 19.6 * cos;
+        let pump = (19.6 - energy) * theta_dot * -cos;
+        // Stronger cart confinement kept the swing inside the classic row's finite rail.
+        pump_gain * (pump / (0.25 + pump.abs())) - 5.0 * center_gain * x - 0.45 * x_dot
     };
-    if values.len() != INVERTED_PENDULUM.len() {
-        return false;
-    }
-    let drive = values[0] * x + values[1] * velocity + values[2] * angle + values[3] * rate;
-    if !drive.is_finite() {
-        return false;
-    }
-    action.push(drive.clamp(-3.0, 3.0));
-    true
+    Some(drive.clamp(-1.0, 1.0))
 }
 
 fn act_suite_acrobot(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
@@ -473,37 +397,6 @@ fn act_suite_acrobot(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool
 
 fn unit_orientation(cos: f32, sin: f32) -> bool {
     (cos.hypot(sin) - 1.0).abs() <= 2.0e-3
-}
-
-fn act_suite_reacher(obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
-    let &[shoulder, wrist, dx, dy, shoulder_rate, wrist_rate] = obs else {
-        return false;
-    };
-    // Both fingertip lever arms are 0.12 m. The existing IK law uses two 0.5 m arms.
-    let lower = shoulder + wrist;
-    let tx = (0.12 * shoulder.cos() + 0.12 * lower.cos() + dx) / 0.24;
-    let ty = (0.12 * shoulder.sin() + 0.12 * lower.sin() + dy) / 0.24;
-    act(
-        "reacher",
-        &[
-            0.0,
-            0.0,
-            shoulder,
-            0.0,
-            0.0,
-            shoulder_rate,
-            0.0,
-            0.0,
-            lower,
-            0.0,
-            0.0,
-            shoulder_rate + wrist_rate,
-            tx,
-            ty,
-        ],
-        values,
-        action,
-    )
 }
 
 fn lander_controls(obs: &[f32], values: &[f32]) -> [f32; 2] {
@@ -551,9 +444,6 @@ fn angle_delta(target: f32, current: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gymnasium::envs::classic_control::{
-        CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpState,
-    };
     use gymnasium::envs::physics::lander::LANDER_MAX_EPISODE_STEPS;
     use gymnasium::envs::physics::{
         LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderState,
@@ -625,19 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn expansion_pendulum_heuristic_succeeds() {
-        expansion_success!(
-            gymnasium::envs::control_suite::PendulumSwingupEnv,
-            gymnasium::envs::control_suite::PendulumSwingupConfig,
-            "pendulumswingup",
-            1,
-            1.0,
-            0.8,
-            false
-        );
-    }
-
-    #[test]
     fn expansion_acrobot_heuristic_succeeds() {
         expansion_success!(
             gymnasium::envs::control_suite::AcrobotSwingupEnv,
@@ -651,78 +528,10 @@ mod tests {
     }
 
     #[test]
-    fn expansion_acrobot_sparse_heuristic_succeeds() {
-        expansion_success!(
-            gymnasium::envs::control_suite::AcrobotSwingupSparseEnv,
-            gymnasium::envs::control_suite::AcrobotSwingupSparseConfig,
-            "acrobotswingupsparse",
-            1,
-            1.0,
-            0.01,
-            true
-        );
-    }
-
-    #[test]
-    fn expansion_point_mass_heuristic_succeeds() {
-        expansion_success!(
-            gymnasium::envs::control_suite::PointMassEasyEnv,
-            gymnasium::envs::control_suite::PointMassEasyConfig,
-            "pointmasseasy",
-            2,
-            1.0,
-            0.9,
-            false
-        );
-    }
-
-    #[test]
-    fn expansion_reacher_easy_heuristic_succeeds() {
-        expansion_success!(
-            gymnasium::envs::control_suite::ReacherEasyEnv,
-            gymnasium::envs::control_suite::ReacherEasyConfig,
-            "reachereasy",
-            2,
-            1.0,
-            0.9,
-            false
-        );
-    }
-
-    #[test]
-    fn expansion_reacher_hard_heuristic_succeeds() {
-        expansion_success!(
-            gymnasium::envs::control_suite::ReacherHardEnv,
-            gymnasium::envs::control_suite::ReacherHardConfig,
-            "reacherhard",
-            2,
-            1.0,
-            0.9,
-            false
-        );
-    }
-
-    #[test]
-    fn expansion_inverted_pendulum_heuristic_succeeds() {
-        expansion_success!(
-            gymnasium::envs::physics::InvertedPendulumEnv,
-            gymnasium::envs::physics::InvertedPendulumConfig,
-            "invertedpendulum",
-            1,
-            3.0,
-            0.95,
-            false
-        );
-    }
-
-    #[test]
     fn schemas_are_bounded_and_have_the_expected_ordered_shapes() {
         for (env, size) in [
-            ("cartpoleswingup", 5),
             ("cartpolebalance", 5),
-            ("cartpolebalancesparse", 5),
             ("suiteswingup", 5),
-            ("suiteswingupsparse", 5),
             ("lander", 5),
             ("landercontinuous", 5),
             ("reacher", 5),
@@ -743,8 +552,8 @@ mod tests {
     fn laws_follow_physical_signs_and_keep_actions_in_bounds() {
         let mut action = Vec::new();
         assert!(act(
-            "cartpoleswingup",
-            &[0.0, 0.0, -1.0, 0.0, 0.2],
+            "suiteswingup",
+            &[0.0, -1.0, 0.0, 0.0, 0.2],
             &[1.0, 0.82, 1.4, 0.35, 1.0],
             &mut action
         ));
@@ -841,22 +650,20 @@ mod tests {
             &mut action,
         ));
         assert_eq!(action, [] as [f32; 0]);
-        for short in ["pendulum", "pendulumswingup"] {
-            let mut memory = super::super::Memory::default();
-            let mut scratch = super::super::Scratch::default();
-            for cos in [-1.0, 1.0] {
-                assert!(
-                    !super::super::act(
-                        short,
-                        &[cos, 0.0, f32::MAX],
-                        &mut memory,
-                        &mut scratch,
-                        &mut action
-                    ),
-                    "{short}: overflowing energy or hold feedback must fail"
-                );
-                assert!(action.is_empty());
-            }
+        let mut memory = super::super::Memory::default();
+        let mut scratch = super::super::Scratch::default();
+        for cos in [-1.0, 1.0] {
+            assert!(
+                !super::super::act(
+                    "pendulum",
+                    &[cos, 0.0, f32::MAX],
+                    &mut memory,
+                    &mut scratch,
+                    &mut action
+                ),
+                "pendulum: overflowing energy or hold feedback must fail"
+            );
+            assert!(action.is_empty());
         }
     }
 
@@ -874,12 +681,11 @@ mod tests {
                 [0.1, 0.1, 0.9799, 0.2, 0.4]
             };
             let old = base[i];
-            assert!(act("cartpoleswingup", &swing_obs, &base, &mut action));
-            let original = action[0];
+            let original = swing_up(swing_obs, &base).unwrap();
             base[i] = (old + 0.1).min(SWING_UP[i].max);
-            assert!(act("cartpoleswingup", &swing_obs, &base, &mut action));
+            let changed = swing_up(swing_obs, &base).unwrap();
             assert!(
-                (action[0] - original).abs() > f32::EPSILON,
+                (changed - original).abs() > f32::EPSILON,
                 "swing-up parameter {} is inert",
                 SWING_UP[i].name
             );
@@ -959,20 +765,14 @@ mod tests {
     #[test]
     fn control_suite_cartpole_adapter_preserves_actions_and_refuses_malformed_observations() {
         let values: Vec<_> = SWING_UP.iter().map(|parameter| parameter.default).collect();
-        for short in [
-            "cartpolebalance",
-            "cartpolebalancesparse",
-            "suiteswingup",
-            "suiteswingupsparse",
-        ] {
+        for short in ["cartpolebalance", "suiteswingup"] {
             for classic in [[0.1, -0.2, 1.0, 0.0, -0.4], [-0.1, 0.3, -0.8, -0.6, 0.7]] {
                 let [x, x_dot, cos, sin, theta_dot] = classic;
                 let suite = [x, cos, sin, x_dot, theta_dot];
-                let mut expected = Vec::new();
+                let expected = swing_up(classic, &values).unwrap();
                 let mut actual = Vec::new();
-                assert!(act("cartpoleswingup", &classic, &values, &mut expected));
                 assert!(act(short, &suite, &values, &mut actual));
-                assert_eq!(actual, expected, "{short}");
+                assert_eq!(actual, [expected], "{short}");
             }
             for malformed in [&[0.0; 4][..], &[0.0; 5][..], &[f32::NAN; 5][..]] {
                 let mut action = vec![42.0];
@@ -1037,87 +837,8 @@ mod tests {
     }
 
     #[test]
-    fn control_suite_cartpole_balance_sparse_heuristic_succeeds() {
-        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::BalanceSparse>(
-            "cartpolebalancesparse",
-        );
-    }
-
-    #[test]
     fn control_suite_cartpole_swingup_heuristic_succeeds() {
         suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::Swingup>("suiteswingup");
-    }
-
-    #[test]
-    fn control_suite_cartpole_swingup_sparse_heuristic_succeeds() {
-        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::SwingupSparse>(
-            "suiteswingupsparse",
-        );
-    }
-
-    #[test]
-    fn seeded_native_swingup_moves_toward_upright() {
-        let mut action = Vec::new();
-
-        let swing_state = CartPoleSwingUpState::new(0.0, 0.0, std::f64::consts::PI - 0.05, 0.02);
-        let mut swing = CartPoleSwingUpEnv::new(
-            CartPoleSwingUpConfig::default()
-                .with_seed(7)
-                .with_initial_state(swing_state),
-        )
-        .expect("seeded CartPoleSwingUp construction succeeds");
-        let mut obs: [f32; 5] = swing
-            .reset()
-            .expect("seeded CartPoleSwingUp reset succeeds")
-            .observation
-            .as_slice_memory_order()
-            .expect("CartPoleSwingUp reset observation is contiguous")
-            .try_into()
-            .expect("CartPoleSwingUp reset observation has five values");
-        let mut highest_cos = obs[2];
-        let mut final_upright_steps = 0;
-        let mut final_reward = 0.0;
-        for step in 0..500 {
-            assert!(act(
-                "cartpoleswingup",
-                &obs,
-                SWING_UP
-                    .iter()
-                    .map(|p| p.default)
-                    .collect::<Vec<_>>()
-                    .as_slice(),
-                &mut action
-            ));
-            let next = swing
-                .step(CartPoleSwingUpEnv::action(action[0]).expect("controller action is in range"))
-                .expect("seeded CartPoleSwingUp step succeeds");
-            obs = next
-                .observation
-                .as_slice_memory_order()
-                .expect("CartPoleSwingUp step observation is contiguous")
-                .try_into()
-                .expect("CartPoleSwingUp step observation has five values");
-            highest_cos = highest_cos.max(obs[2]);
-            if step >= 300 {
-                final_upright_steps += usize::from(obs[2] >= 0.995 && obs[0].abs() <= 0.25);
-                final_reward += next.reward;
-            }
-            if next.terminated {
-                break;
-            }
-        }
-        assert!(
-            highest_cos > 0.6,
-            "swing-up never approached upright: max cos={highest_cos}"
-        );
-        assert!(
-            final_upright_steps >= 180,
-            "classic swing-up held only {final_upright_steps}/200 final steps"
-        );
-        assert!(
-            final_reward >= 180.0,
-            "classic swing-up final reward {final_reward}/200"
-        );
     }
 
     #[test]

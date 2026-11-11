@@ -43,18 +43,10 @@ const CURATED_ENVS = [
 ];
 const CONTROL_SUITE_IDS = {
   cartpolebalance: "rs/control_suite/cartpole_balance",
-  cartpolebalancesparse: "rs/control_suite/cartpole_balance_sparse",
   suiteswingup: "rs/control_suite/cartpole_swingup",
-  suiteswingupsparse: "rs/control_suite/cartpole_swingup_sparse",
 };
 const EXPANSION_RAPIER_IDS = {
-  pendulumswingup: "rs/control_suite/pendulum_swingup",
   acrobotswingup: "rs/control_suite/acrobot_swingup",
-  acrobotswingupsparse: "rs/control_suite/acrobot_swingup_sparse",
-  pointmasseasy: "rs/control_suite/point_mass_easy",
-  reachereasy: "rs/control_suite/reacher_easy",
-  reacherhard: "rs/control_suite/reacher_hard",
-  invertedpendulum: "rs/physics/inverted_pendulum",
 };
 const EXPECTED_ENVS = [...CURATED_ENVS, ...Object.keys(CONTROL_SUITE_IDS), ...Object.keys(EXPANSION_RAPIER_IDS)];
 const PUBLIC_ENV_IDS = {
@@ -67,7 +59,7 @@ const PUBLIC_ENV_IDS = {
 };
 const NATIVE_ENVS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "mountaincarcontinuous",
-  "frozenlake", "cliffwalking", "taxi", "blackjack", "gridworld", "cartpoleswingup",
+  "frozenlake", "cliffwalking", "taxi", "blackjack", "gridworld",
   "lander", "landercontinuous", "reacher", "pusher",
   ...Object.keys(CONTROL_SUITE_IDS),
   ...Object.keys(EXPANSION_RAPIER_IDS),
@@ -78,19 +70,18 @@ const MAX_LANES = (env) => (NATIVE_RAPIER_ENVS.has(env) ? 1024 : 16384);
 const OBS_LENGTHS = {
   cartpole: 4, mountaincar: 2, acrobot: 6, pendulum: 3, flappy: 256, pointmass: 4,
   mountaincarcontinuous: 2, frozenlake: 16, cliffwalking: 1, taxi: 4, blackjack: 3,
-  cartpolebalance: 5, cartpolebalancesparse: 5, suiteswingup: 5, suiteswingupsparse: 5,
-  pendulumswingup: 3, acrobotswingup: 6, acrobotswingupsparse: 6, pointmasseasy: 4, reachereasy: 6, reacherhard: 6, invertedpendulum: 4,
-  gridworld: 125, cartpoleswingup: 5, lander: 9, landercontinuous: 9, reacher: 14, pusher: 10,
+  cartpolebalance: 5, suiteswingup: 5, acrobotswingup: 6,
+  gridworld: 125, lander: 9, landercontinuous: 9, reacher: 14, pusher: 10,
 };
 const DISCRETE_ACTIONS = {
   cartpole: 2, mountaincar: 3, acrobot: 3, flappy: 2, frozenlake: 4,
   cliffwalking: 4, taxi: 6, blackjack: 2, gridworld: 4, lander: 4,
 };
 const CONTINUOUS_ACTION_WIDTHS = {
-  mountaincarcontinuous: 1, cartpoleswingup: 1, pendulum: 1, pointmass: 2,
+  mountaincarcontinuous: 1, pendulum: 1, pointmass: 2,
   landercontinuous: 2, reacher: 2, pusher: 2,
-  pendulumswingup: 1, acrobotswingup: 1, acrobotswingupsparse: 1, pointmasseasy: 2, reachereasy: 2, reacherhard: 2, invertedpendulum: 1,
-  cartpolebalance: 1, cartpolebalancesparse: 1, suiteswingup: 1, suiteswingupsparse: 1,
+  acrobotswingup: 1,
+  cartpolebalance: 1, suiteswingup: 1,
 };
 const actionWidth = (env) => (DISCRETE_ACTIONS[env] ? 1 : CONTINUOUS_ACTION_WIDTHS[env]);
 const TOY_ACTION_KEYS = {
@@ -110,29 +101,27 @@ const MANUAL_DISCRETE_KEYS = {
 const MANUAL_CONTINUOUS_POSITIVE = {
   pendulum: ["ArrowLeft"], pointmass: ["ArrowRight", "ArrowUp"],
   pusher: ["ArrowRight", "ArrowUp"],
-  pendulumswingup: ["ArrowRight"], acrobotswingup: ["ArrowRight"], acrobotswingupsparse: ["ArrowRight"],
-  pointmasseasy: ["ArrowRight", "ArrowUp"], reachereasy: ["ArrowRight", "ArrowUp"], reacherhard: ["ArrowRight", "ArrowUp"], invertedpendulum: ["ArrowRight"],
-  cartpolebalance: ["ArrowRight"], cartpolebalancesparse: ["ArrowRight"],
-  suiteswingup: ["ArrowRight"], suiteswingupsparse: ["ArrowRight"],
+  acrobotswingup: ["ArrowRight"],
+  cartpolebalance: ["ArrowRight"],
+  suiteswingup: ["ArrowRight"],
 };
 const HERO_TITLES = {
   cartpole: "CartPole", mountaincar: "MountainCar", acrobot: "Acrobot", pendulum: "Pendulum", flappy: "Flappy",
   pointmass: "PointMass", mountaincarcontinuous: "MountainCarContinuous", frozenlake: "FrozenLake", cliffwalking: "CliffWalking",
-  taxi: "Taxi", blackjack: "Blackjack", gridworld: "GridWorld", cartpoleswingup: "CartPoleSwingUp", lander: "Lander",
-  cartpolebalance: "Balance", cartpolebalancesparse: "Balance Sparse",
-  suiteswingup: "Swingup", suiteswingupsparse: "Swingup Sparse",
-  pendulumswingup: "Pendulum Swingup", acrobotswingup: "Acrobot Swingup", acrobotswingupsparse: "Acrobot Swingup Sparse", pointmasseasy: "Point Mass Easy", reachereasy: "Reacher Easy", reacherhard: "Reacher Hard", invertedpendulum: "Inverted Pendulum",
+  taxi: "Taxi", blackjack: "Blackjack", gridworld: "GridWorld", lander: "Lander",
+  cartpolebalance: "Balance",
+  suiteswingup: "Swingup",
+  acrobotswingup: "Acrobot Swingup",
   landercontinuous: "LanderContinuous", reacher: "Reacher", pusher: "Pusher",
 };
 const HERO_HOVER_FIELDS = {
-  invertedpendulum: ["reset_noise_scale", "healthy_angle_bound"],
-  cartpolebalance: ["gravity", "gear"], cartpolebalancesparse: ["gravity", "gear"],
-  suiteswingup: ["gravity", "gear"], suiteswingupsparse: ["gravity", "gear"],
+  cartpolebalance: ["gravity", "gear"],
+  suiteswingup: ["gravity", "gear"],
   cartpole: ["gravity", "force_mag"], mountaincar: ["force", "gravity"], acrobot: ["link_length_1", "link_mass_2"],
   pendulum: ["mass", "length"], flappy: ["gravity", "gap_half_height"], pointmass: ["drag", "reset_radius_high"],
   cliffwalking: ["step_reward", "cliff_reward"], taxi: ["step_reward", "illegal_reward"], gridworld: ["slipperiness", "step_cost"],
 };
-const MAP_UNAVAILABLE = new Set(["frozenlake", "blackjack", "pendulumswingup", "acrobotswingup", "acrobotswingupsparse", "pointmasseasy", "reachereasy", "reacherhard"]);
+const MAP_UNAVAILABLE = new Set(["frozenlake", "blackjack", "acrobotswingup"]);
 const RL_ENVS = new Set(["cartpole", "acrobot", "pendulum", "pointmass", "lander", "pusher", "taxi"]);
 const HEURISTIC_ENVS = new Set(NATIVE_ENVS);
 // The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
@@ -744,14 +733,14 @@ try {
     JSON.stringify(await page.evaluate(() => Object.fromEntries(["lab-policy-details", "map-policy-details"].map((id) => [id, document.getElementById(id)?.open ?? null])))));
   const mapDefault = await page.evaluate(() => [window.__map.env, window.__map.x]);
   const bridgeIds = await page.evaluate(() => [...window.wasmBindings.environmentIds()]);
-  check("the browser bridge retains the explicit 28-environment native set", bridgeIds.length === NATIVE_ENVS.length && NATIVE_ENVS.every((id) => bridgeIds.includes(id)), JSON.stringify(bridgeIds));
+  check("the browser bridge retains the explicit 19-environment native set", bridgeIds.length === NATIVE_ENVS.length && NATIVE_ENVS.every((id) => bridgeIds.includes(id)), JSON.stringify(bridgeIds));
   const publicIds = await page.evaluate((canonicalIds) => ({
     lab: [...document.querySelectorAll("#lab-env option")].map((option) => option.value),
     map: [...document.querySelectorAll("#map-env option")].map((option) => option.value),
     cards: [...document.querySelectorAll(".card .id")].map((el) => Object.keys(canonicalIds).find((id) => canonicalIds[id] === el.textContent)),
   }), PUBLIC_ENV_IDS);
   const publicOrder = Object.values(publicIds).every((ids) => JSON.stringify(ids) === JSON.stringify(EXPECTED_ENVS));
-  check("lab, map, and cards expose the curated nine, four suite cartpoles, then seven Rapier additions in order", publicOrder, JSON.stringify(publicIds));
+  check("lab, map, and cards expose the curated nine, two suite cartpoles, then one Rapier addition in order", publicOrder, JSON.stringify(publicIds));
   const catalogHeading = await page.locator("#arcade h2").textContent();
   check("the environment catalog uses its requested heading", catalogHeading?.trim() === "Environment Catalog", catalogHeading?.trim() ?? "missing heading");
   const cardPolicies = await page.evaluate((curatedCount) => [...document.querySelectorAll(".card .toggle")].map((button, cardIndex) => {
@@ -763,14 +752,14 @@ try {
     }
     return { start, end: button.dataset.policy, cycle, label: button.textContent.trim() };
   }), CURATED_ENVS.length);
-  check("curated cards cycle RL policy, Heuristic, Random; added cards cycle Heuristic, Random", cardPolicies.length === 20 && cardPolicies.every(({ start, end, cycle, label }, index) => {
+  check("curated cards cycle RL policy, Heuristic, Random; added cards cycle Heuristic, Random", cardPolicies.length === 12 && cardPolicies.every(({ start, end, cycle, label }, index) => {
     const expected = index < CURATED_ENVS.length ? ["rl", "heuristic", "random"] : ["heuristic", "random"];
     const startIndex = expected.indexOf(start);
     return startIndex >= 0 && start === end && cycle.length === expected.length &&
       cycle.every((policy, turn) => policy === expected[(startIndex + turn + 1) % expected.length]) &&
       ({ rl: "RL policy", heuristic: "Heuristic", random: "Random" })[end] === label;
   }), JSON.stringify(cardPolicies));
-  check("excluded native environments stay out of every public environment list", Object.values(publicIds).every((ids) => ids.every((id) => !["mountaincarcontinuous", "frozenlake", "cliffwalking", "blackjack", "gridworld", "cartpoleswingup", "landercontinuous", "reacher"].includes(id))), JSON.stringify(publicIds));
+  check("excluded native environments stay out of every public environment list", Object.values(publicIds).every((ids) => ids.every((id) => !["mountaincarcontinuous", "frozenlake", "cliffwalking", "blackjack", "gridworld", "landercontinuous", "reacher"].includes(id))), JSON.stringify(publicIds));
   const headerNavigation = await page.evaluate(() => {
     const headerElements = [...document.querySelectorAll("header.nav a, header.nav button, header.nav [role=link]")];
     const sectionLinks = [...document.querySelectorAll("header.nav nav a")].map((link) => link.getAttribute("href"));
@@ -825,7 +814,7 @@ try {
     ids: [...NATIVE_RAPIER_ENVS], obsLengths: OBS_LENGTHS, discreteActions: DISCRETE_ACTIONS,
     actionWidths: { ...CONTINUOUS_ACTION_WIDTHS, lander: 1 },
   });
-  check("all eleven Rapier bridge constructors, 1,024-lane steps, finite observations, scenes, and cleanup work", rapierCapacity.length === 11 && rapierCapacity.every((row) =>
+  check("all five Rapier bridge constructors, 1,024-lane steps, finite observations, scenes, and cleanup work", rapierCapacity.length === 5 && rapierCapacity.every((row) =>
     row.cap === 1024 && row.lanes === 1024 && row.steps === 1024 && row.initialValid && row.observationsValid && row.transitionsValid && row.scenesValid && row.freed), JSON.stringify(rapierCapacity));
   const bridgeWidths = Object.fromEntries(NATIVE_ENVS.map((id) => [id, actionWidth(id)]));
   const nativeSmoke = await page.evaluate(({ ids, discreteActions, actionWidths }) => ids.map((id) => {
@@ -879,7 +868,7 @@ try {
     row.transitionLength === 4 + bridgeWidths[row.id] && row.transitionFinite && Number.isFinite(row.reward) &&
     row.flags?.length === 2 && row.flags.every((flag) => flag === 0 || flag === 1) && Number.isFinite(row.episodeStep) && row.episodeStep >= 1 &&
     row.actionWidth === bridgeWidths[row.id] && row.validAction && row.boundsValid && row.scenesValid && row.freed);
-  check("all 28 native WASM bridges construct, step Random once, return finite state and scenes, and free", nativeSmokeValid, JSON.stringify(nativeSmoke));
+  check("all 19 native WASM bridges construct, step Random once, return finite state and scenes, and free", nativeSmokeValid, JSON.stringify(nativeSmoke));
   const nativeSuccessProbe = await page.evaluate(() => {
     const swarm = new window.wasmBindings.Swarm("pusher", 1, 812);
     swarm.step("manual", new Float32Array([0, 0]), 1);
@@ -1053,7 +1042,7 @@ try {
   const policySmokeValid = policySmoke.length === NATIVE_ENVS.length && policySmoke.every((row) =>
     row.heuristicSchema && row.heuristicAccepted && row.heuristicAtomic && row.integerRejected && row.heuristicStepped && row.heuristicReset &&
     row.editableSchema && row.editableAccepted && row.editableAtomic && row.editableStepped && row.editableReset && row.rlParity);
-  check("all 28 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
+  check("all 19 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
@@ -1362,11 +1351,11 @@ try {
   }
   const reproducedLayout = hoverCells.map((cell) => cell.envIndex).join("");
   check(
-    "the fixed hero wall reproduces its 20-environment seed and grid",
+    "the fixed hero wall reproduces its 12-environment seed and grid",
     hoverSetup.seed === 0 && reproducedLayout === hoverSetup.layout && hoverSetup.ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((id) => hoverSetup.ids.includes(id)),
     JSON.stringify({ seed: hoverSetup.seed, grid: hoverSetup.grid, ids: hoverSetup.ids, reproduced: reproducedLayout === hoverSetup.layout }),
   );
-  // With 20 environments some rows' only still-wall cells sit under the copy; hide it so every
+  // Some rows' only still-wall cells can sit under the copy; hide it so every
   // row's hover readout is checked (the copy's own layering is checked above).
   await hoverPage.evaluate(() => { document.querySelector(".hero-copy").style.visibility = "hidden"; });
   for (const env of EXPECTED_ENVS) {
@@ -1402,7 +1391,7 @@ try {
       `${JSON.stringify({ cell: target ? [target.r, target.c, target.lane] : null, hint, expectedFields: fields, outline })}`,
     );
   }
-  check("all 20 hero hover readouts have no errors", faults(hlog).length === 0, faults(hlog).join(" | "));
+  check("all 12 hero hover readouts have no errors", faults(hlog).length === 0, faults(hlog).join(" | "));
   await hoverPage.close();
   // Each visit draws its own wall; a still capture draws the same one every time.
   const walls = [];
@@ -1443,13 +1432,13 @@ try {
     return `${EXPECTED_ENVS[i]} ${min}..${max}px (${visible}/${samples.length} above 500; ${samples.join(",")})`;
   });
   check(
-    "all 20 catalog cards paint above 500 pixels within 24 visible frames",
+    "all 12 catalog cards paint above 500 pixels within 24 visible frames",
     cardPixels.length === EXPECTED_ENVS.length && cardPixels.every((samples) => samples.length === CARD_PAINT_SAMPLES) && cardPixelPeaks.every((n) => n > 500),
     cardPixelEvidence.join("; "),
   );
   await reveal(page, "#arcade");
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
-  check("cards show the exact 20 canonical environment ids in order", ids.length === 20 && EXPECTED_ENVS.every((env, index) => ids[index] === PUBLIC_ENV_IDS[env]), ids.join(" "));
+  check("cards show the exact 12 canonical environment ids in order", ids.length === 12 && EXPECTED_ENVS.every((env, index) => ids[index] === PUBLIC_ENV_IDS[env]), ids.join(" "));
   const cardLayout = async (width) => {
     await page.setViewportSize({ width, height: 900 });
     // A hovered card lifts visually; clear hover before counting grid rows from card rectangles.
@@ -1472,11 +1461,11 @@ try {
     });
   };
   const desktopCards = await cardLayout(1440);
-  check("20 cards form seven rows and three columns on desktop", desktopCards.count === 20 && desktopCards.rows === 7 && desktopCards.columns === 3 && desktopCards.overflow <= 1, JSON.stringify(desktopCards));
+  check("12 cards form four rows and three columns on desktop", desktopCards.count === 12 && desktopCards.rows === 4 && desktopCards.columns === 3 && desktopCards.overflow <= 1, JSON.stringify(desktopCards));
   const tabletCards = await cardLayout(900);
-  check("20 cards form ten rows and two columns without tablet overflow", tabletCards.count === 20 && tabletCards.columns === 2 && tabletCards.rows === 10 && tabletCards.overflow <= 1, JSON.stringify(tabletCards));
+  check("12 cards form six rows and two columns without tablet overflow", tabletCards.count === 12 && tabletCards.columns === 2 && tabletCards.rows === 6 && tabletCards.overflow <= 1, JSON.stringify(tabletCards));
   const phoneCards = await cardLayout(390);
-  check("20 cards form one column without phone overflow", phoneCards.count === 20 && phoneCards.columns === 1 && phoneCards.rows === 20 && phoneCards.overflow <= 1, JSON.stringify(phoneCards));
+  check("12 cards form one column without phone overflow", phoneCards.count === 12 && phoneCards.columns === 1 && phoneCards.rows === 12 && phoneCards.overflow <= 1, JSON.stringify(phoneCards));
   await page.setViewportSize({ width: 1440, height: 900 });
   // Each card opens on its environment's default and names it; cards follow the lab's order.
   const envOrder = await page.$$eval("#lab-env option", (options) => options.map((o) => o.value));
@@ -2323,7 +2312,7 @@ try {
   await page.selectOption("#lab-env", "cartpole");
   const ordinaryCap = await page.evaluate(() => [window.__lab.lanes, Number(document.getElementById("lab-lanes").max)]);
   check("environment switches enforce and restore the 1,024 / 16,384 lane caps", rapierCap.join() === "1024,10" && ordinaryCap.join() === "1024,14", `${rapierCap.join("/")} then ${ordinaryCap.join("/")}`);
-  // The advertised Rapier ceiling must construct and step for all four rows. Performance remains
+  // The advertised Rapier ceiling must construct and step for all three rows. Performance remains
   // qualified at the previous 64-lane Rapier workload below.
   for (const env of FEATURED_RAPIER_ENVS) {
     await page.selectOption("#lab-env", env);

@@ -1,5 +1,0 @@
-$ gymnasium params rs/control_suite/reacher_easy
-reward_margin=uniform(0, 0.1)
-$ gymnasium params rs/control_suite/reacher_easy --all
-target_size=0.05
-reward_margin=uniform(0, 0.1)

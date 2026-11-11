@@ -176,50 +176,10 @@ fn walker2d_trace_digest_is_pinned() {
 }
 
 #[test]
-fn cheetah_run_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/cheetah_run", 6),
-        "da6ffbc6311f0bf2"
-    );
-}
-
-#[test]
-fn walker_walk_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/walker_walk", 6),
-        "d9e3de3152bd1721"
-    );
-}
-
-#[test]
-fn walker_run_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/walker_run", 6),
-        "15f589d045f805e9"
-    );
-}
-
-#[test]
 fn finger_spin_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/finger_spin", 2),
         "740c5f8df13955dc"
-    );
-}
-
-#[test]
-fn inverted_pendulum_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/physics/inverted_pendulum", 1),
-        "6f61393ff7a01a0a"
-    );
-}
-
-#[test]
-fn inverted_double_pendulum_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/physics/inverted_double_pendulum", 1),
-        "a1581a3944da6f76"
     );
 }
 
@@ -232,100 +192,10 @@ fn swimmer_trace_digest_is_pinned() {
 }
 
 #[test]
-fn walker_stand_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/walker_stand", 6),
-        "58255c5041846416"
-    );
-}
-
-#[test]
-fn pendulum_swingup_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/pendulum_swingup", 1),
-        "93d34d407ca533bc"
-    );
-}
-
-#[test]
 fn acrobot_swingup_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/control_suite/acrobot_swingup", 1),
         "ff954df04b25f9b1"
-    );
-}
-
-#[test]
-fn acrobot_swingup_sparse_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/acrobot_swingup_sparse", 1),
-        "879a977721f89ec1"
-    );
-}
-
-// Reacher-hard shares reacher-easy's dynamics and observation; under this action stream
-// neither fingertip touches its target, so its digest would repeat this one.
-#[test]
-fn reacher_easy_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/reacher_easy", 2),
-        "4d98c7e5f5ab82b0"
-    );
-}
-
-#[test]
-fn point_mass_easy_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/point_mass_easy", 2),
-        "4f8c296ca9e95ac5"
-    );
-}
-
-#[test]
-fn swimmer6_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/swimmer_swimmer6", 5),
-        "adf156e18f5b2096"
-    );
-}
-
-#[test]
-fn swimmer15_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/swimmer_swimmer15", 14),
-        "c98f09f6f3ee969b"
-    );
-}
-
-#[test]
-fn cartpole_two_poles_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/cartpole_two_poles", 1),
-        "1118377cfb5b8d74"
-    );
-}
-
-#[test]
-fn cartpole_three_poles_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/cartpole_three_poles", 1),
-        "4cb0307a936272ff"
-    );
-}
-
-#[test]
-fn hopper_stand_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/hopper_stand", 4),
-        "0d7fcdbc190fd00b"
-    );
-}
-
-#[test]
-fn hopper_hop_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/control_suite/hopper_hop", 4),
-        "7ce3235fdcc69702"
     );
 }
 
@@ -341,14 +211,5 @@ fn humanoid_trace_digest_is_pinned() {
     assert_eq!(
         continuous_digest_n("rs/physics/humanoid", 17),
         "829dc3392db5337c"
-    );
-}
-
-#[cfg(feature = "rapier3d")]
-#[test]
-fn humanoid_standup_trace_digest_is_pinned() {
-    assert_eq!(
-        continuous_digest_n("rs/physics/humanoid_standup", 17),
-        "a3c05324bcc2ee9f"
     );
 }

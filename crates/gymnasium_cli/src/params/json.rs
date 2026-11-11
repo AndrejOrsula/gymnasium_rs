@@ -174,15 +174,12 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
     Some(match id {
         envs::ACROBOT_ID => owner::<AcrobotParams>(),
         envs::CART_POLE_ID => owner::<CartPoleParams>(),
-        envs::CART_POLE_SWING_UP_ID => owner::<envs::CartPoleSwingUpParams>(),
-        envs::DOUBLE_CART_POLE_ID => owner::<envs::DoubleCartPoleParams>(),
         envs::BALL_BEAM_ID => owner::<envs::BallBeamParams>(),
         envs::FURUTA_PENDULUM_ID => owner::<envs::FurutaPendulumParams>(),
         envs::QUADROTOR_2D_ID => owner::<envs::Quadrotor2DParams>(),
-        envs::CARTPOLE_SWINGUP_ID
-        | envs::CARTPOLE_SWINGUP_SPARSE_ID
-        | envs::CARTPOLE_BALANCE_ID
-        | envs::CARTPOLE_BALANCE_SPARSE_ID => owner::<envs::CartpoleSwingupParams>(),
+        envs::CARTPOLE_SWINGUP_ID | envs::CARTPOLE_BALANCE_ID => {
+            owner::<envs::CartpoleSwingupParams>()
+        }
         envs::FLAPPY_ID => owner::<FlappyParams>(),
         envs::MOUNTAIN_CAR_ID => owner::<MountainCarParams>(),
         envs::MOUNTAIN_CAR_CONTINUOUS_ID => owner::<MountainCarContinuousParams>(),
@@ -226,51 +223,15 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         #[cfg(feature = "rapier")]
         envs::WALKER2D_ID => owner::<envs::Walker2dParams>(),
         #[cfg(feature = "rapier")]
-        envs::CHEETAH_RUN_ID => owner::<envs::CheetahRunParams>(),
-        #[cfg(feature = "rapier")]
-        envs::WALKER_WALK_ID => owner::<envs::WalkerWalkParams>(),
-        #[cfg(feature = "rapier")]
-        envs::WALKER_RUN_ID => owner::<envs::WalkerRunParams>(),
-        #[cfg(feature = "rapier")]
         envs::FINGER_SPIN_ID => owner::<envs::FingerSpinParams>(),
-        #[cfg(feature = "rapier")]
-        envs::WALKER_STAND_ID => owner::<envs::WalkerStandParams>(),
-        #[cfg(feature = "rapier")]
-        envs::INVERTED_PENDULUM_ID => owner::<envs::InvertedPendulumParams>(),
-        #[cfg(feature = "rapier")]
-        envs::INVERTED_DOUBLE_PENDULUM_ID => owner::<envs::InvertedDoublePendulumParams>(),
         #[cfg(feature = "rapier")]
         envs::SWIMMER_ID => owner::<envs::SwimmerParams>(),
         #[cfg(feature = "rapier")]
-        envs::PENDULUM_SWINGUP_ID => owner::<envs::PendulumSwingupParams>(),
-        #[cfg(feature = "rapier")]
         envs::ACROBOT_SWINGUP_ID => owner::<envs::AcrobotSwingupParams>(),
-        #[cfg(feature = "rapier")]
-        envs::ACROBOT_SWINGUP_SPARSE_ID => owner::<envs::AcrobotSwingupSparseParams>(),
-        #[cfg(feature = "rapier")]
-        envs::REACHER_EASY_ID => owner::<envs::ReacherEasyParams>(),
-        #[cfg(feature = "rapier")]
-        envs::REACHER_HARD_ID => owner::<envs::ReacherHardParams>(),
-        #[cfg(feature = "rapier")]
-        envs::POINT_MASS_EASY_ID => owner::<envs::PointMassEasyParams>(),
-        #[cfg(feature = "rapier")]
-        envs::SWIMMER6_ID => owner::<envs::Swimmer6Params>(),
-        #[cfg(feature = "rapier")]
-        envs::SWIMMER15_ID => owner::<envs::Swimmer15Params>(),
-        #[cfg(feature = "rapier")]
-        envs::CARTPOLE_TWO_POLES_ID => owner::<envs::CartpoleTwoPolesParams>(),
-        #[cfg(feature = "rapier")]
-        envs::CARTPOLE_THREE_POLES_ID => owner::<envs::CartpoleThreePolesParams>(),
-        #[cfg(feature = "rapier")]
-        envs::HOPPER_STAND_ID => owner::<envs::HopperStandParams>(),
-        #[cfg(feature = "rapier")]
-        envs::HOPPER_HOP_ID => owner::<envs::HopperHopParams>(),
         #[cfg(feature = "rapier3d")]
         envs::ANT_ID => owner::<envs::AntParams>(),
         #[cfg(feature = "rapier3d")]
         envs::HUMANOID_ID => owner::<envs::HumanoidParams>(),
-        #[cfg(feature = "rapier3d")]
-        envs::HUMANOID_STANDUP_ID => owner::<envs::HumanoidStandupParams>(),
         _ => return None,
     })
 }

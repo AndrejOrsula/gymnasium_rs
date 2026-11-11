@@ -1,8 +1,7 @@
 //! Native physics environments: the Rapier 2D rows (Lander, Reacher, Pusher and the planar
-//! Gymnasium MuJoCo and Control Suite locomotion rows), the Rapier 3D rows (Ant, Humanoid and
-//! HumanoidStandup, behind `rapier3d`) and the contact-free rows on the analytic planar chain
-//! solver (`chain`), which calls no Rapier code but shares the articulated-task layer behind
-//! `rapier`.
+//! Gymnasium MuJoCo and Control Suite locomotion rows), the Rapier 3D rows (Ant and Humanoid,
+//! behind `rapier3d`) and the contact-free rows on the analytic planar chain solver (`chain`),
+//! which calls no Rapier code but shares the articulated-task layer behind `rapier`.
 //!
 //! Trace-path math, meaning anything that feeds a published observation, reward, flag, info
 //! value or physics state, calls the `libm` crate instead of std's platform `f64` transcendentals
@@ -26,12 +25,7 @@ pub mod reacher;
 pub(crate) mod spatial;
 mod world;
 
-pub use gym_chain::{
-    INVERTED_DOUBLE_PENDULUM_ID, INVERTED_PENDULUM_ID, InvertedDoublePendulumConfig,
-    InvertedDoublePendulumEnv, InvertedDoublePendulumParams, InvertedDoublePendulumState,
-    InvertedPendulumConfig, InvertedPendulumEnv, InvertedPendulumParams, InvertedPendulumState,
-    SWIMMER_ID, SwimmerConfig, SwimmerEnv, SwimmerParams, SwimmerState,
-};
+pub use gym_chain::{SWIMMER_ID, SwimmerConfig, SwimmerEnv, SwimmerParams, SwimmerState};
 pub use gym_locomotion::{
     HALF_CHEETAH_ID, HOPPER_ID, HalfCheetahConfig, HalfCheetahEnv, HalfCheetahParams,
     HalfCheetahState, HopperConfig, HopperEnv, HopperParams, HopperState, WALKER2D_ID,
@@ -39,9 +33,8 @@ pub use gym_locomotion::{
 };
 #[cfg(feature = "rapier3d")]
 pub use gym_spatial::{
-    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HUMANOID_STANDUP_ID,
-    HumanoidConfig, HumanoidEnv, HumanoidParams, HumanoidStandupConfig, HumanoidStandupEnv,
-    HumanoidStandupParams, HumanoidState,
+    ANT_ID, AntConfig, AntEnv, AntParams, AntState, HUMANOID_ID, HumanoidConfig, HumanoidEnv,
+    HumanoidParams, HumanoidState,
 };
 pub use lander::{
     LANDER_CONTINUOUS_ID, LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,

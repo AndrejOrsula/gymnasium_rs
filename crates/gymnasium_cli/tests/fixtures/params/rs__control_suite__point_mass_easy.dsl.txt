@@ -1,4 +1,0 @@
-$ gymnasium params rs/control_suite/point_mass_easy
-target_size=uniform(0.01, 0.02)
-$ gymnasium params rs/control_suite/point_mass_easy --all
-target_size=uniform(0.01, 0.02)

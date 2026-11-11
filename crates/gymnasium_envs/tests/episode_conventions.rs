@@ -42,8 +42,6 @@ const MUST_ABSORB: &[&str] = &[
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
     "rs/classic_control/ball_beam",
-    "rs/classic_control/cart_pole_swing_up",
-    "rs/classic_control/double_cart_pole",
     "rs/classic_control/flappy",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/quadrotor_2d",

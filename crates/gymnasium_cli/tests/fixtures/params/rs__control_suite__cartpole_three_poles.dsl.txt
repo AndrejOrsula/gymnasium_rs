@@ -1,6 +1,0 @@
-$ gymnasium params rs/control_suite/cartpole_three_poles
-centered_margin=uniform(1, 3)
-velocity_margin=uniform(3, 8)
-$ gymnasium params rs/control_suite/cartpole_three_poles --all
-centered_margin=uniform(1, 3)
-velocity_margin=uniform(3, 8)

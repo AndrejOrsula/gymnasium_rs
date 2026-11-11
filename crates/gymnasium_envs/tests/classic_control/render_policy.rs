@@ -208,12 +208,9 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             CART_POLE_ID
             | MOUNTAIN_CAR_ID
             | MOUNTAIN_CAR_CONTINUOUS_ID
-            | "rs/classic_control/cart_pole_swing_up"
             | "rs/classic_control/ball_beam"
             | "rs/physics/lander"
             | "rs/physics/lander_continuous" => (600, 400),
-            // The default track and reach (2.4 m + 1 m each side) at a fixed 400-pixel height.
-            "rs/classic_control/double_cart_pole" => (1180, 400),
             // The default 4 m x 3 m arena at a fixed 450-pixel height.
             "rs/classic_control/quadrotor_2d" => (600, 450),
             "rs/physics/half_cheetah"
@@ -221,31 +218,11 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             | "rs/physics/walker2d"
             | "rs/physics/ant"
             | "rs/physics/humanoid"
-            | "rs/physics/humanoid_standup"
-            | "rs/physics/inverted_pendulum"
-            | "rs/physics/inverted_double_pendulum"
             | "rs/physics/swimmer" => (480, 480),
             "rs/control_suite/cartpole_swingup"
-            | "rs/control_suite/cheetah_run"
-            | "rs/control_suite/walker_walk"
-            | "rs/control_suite/walker_run"
             | "rs/control_suite/finger_spin"
-            | "rs/control_suite/cartpole_swingup_sparse"
             | "rs/control_suite/cartpole_balance"
-            | "rs/control_suite/cartpole_balance_sparse"
-            | "rs/control_suite/walker_stand"
-            | "rs/control_suite/pendulum_swingup"
-            | "rs/control_suite/acrobot_swingup"
-            | "rs/control_suite/acrobot_swingup_sparse"
-            | "rs/control_suite/cartpole_two_poles"
-            | "rs/control_suite/cartpole_three_poles"
-            | "rs/control_suite/hopper_stand"
-            | "rs/control_suite/hopper_hop" => (320, 240),
-            "rs/control_suite/reacher_easy"
-            | "rs/control_suite/reacher_hard"
-            | "rs/control_suite/point_mass_easy"
-            | "rs/control_suite/swimmer_swimmer6"
-            | "rs/control_suite/swimmer_swimmer15" => (240, 240),
+            | "rs/control_suite/acrobot_swingup" => (320, 240),
             PENDULUM_ID
             | ACROBOT_ID
             | "rs/classic_control/furuta_pendulum"
@@ -544,8 +521,6 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/toy_text/taxi" => "+---------+\n",
             "rs/toy_text/blackjack" => "Blackjack player=",
             "rs/toy_text/grid_world" => "GridWorld\n",
-            "rs/classic_control/cart_pole_swing_up" => "CartPoleSwingUp x=",
-            "rs/classic_control/double_cart_pole" => "DoubleCartPole x=",
             "rs/classic_control/ball_beam" => "BallBeam r=",
             "rs/classic_control/furuta_pendulum" => "FurutaPendulum theta=",
             "rs/classic_control/quadrotor_2d" => "Quadrotor2D x=",
@@ -555,29 +530,9 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/physics/walker2d" => "Walker2d x=",
             "rs/physics/ant" => "Ant x=",
             "rs/physics/humanoid" => "Humanoid x=",
-            "rs/physics/humanoid_standup" => "HumanoidStandup x=",
-            "rs/control_suite/cheetah_run" => "CheetahRun x=",
-            "rs/control_suite/walker_walk" => "WalkerWalk x=",
-            "rs/control_suite/walker_run" => "WalkerRun x=",
             "rs/control_suite/finger_spin" => "FingerSpin proximal=",
-            "rs/control_suite/cartpole_swingup_sparse" => "CartpoleSwingupSparse x=",
             "rs/control_suite/cartpole_balance" => "CartpoleBalance x=",
-            "rs/control_suite/cartpole_balance_sparse" => "CartpoleBalanceSparse x=",
-            "rs/control_suite/walker_stand" => "WalkerStand x=",
-            "rs/control_suite/pendulum_swingup" => "PendulumSwingup hinge=",
             "rs/control_suite/acrobot_swingup" => "AcrobotSwingup shoulder=",
-            "rs/control_suite/acrobot_swingup_sparse" => "AcrobotSwingupSparse shoulder=",
-            "rs/control_suite/reacher_easy" => "ReacherEasy shoulder=",
-            "rs/control_suite/reacher_hard" => "ReacherHard shoulder=",
-            "rs/control_suite/point_mass_easy" => "PointMassEasy root_x=",
-            "rs/control_suite/swimmer_swimmer6" => "Swimmer6 rootx=",
-            "rs/control_suite/swimmer_swimmer15" => "Swimmer15 rootx=",
-            "rs/control_suite/cartpole_two_poles" => "CartpoleTwoPoles slider=",
-            "rs/control_suite/cartpole_three_poles" => "CartpoleThreePoles slider=",
-            "rs/control_suite/hopper_stand" => "HopperStand x=",
-            "rs/control_suite/hopper_hop" => "HopperHop x=",
-            "rs/physics/inverted_pendulum" => "InvertedPendulum slider=",
-            "rs/physics/inverted_double_pendulum" => "InvertedDoublePendulum slider=",
             "rs/physics/swimmer" => "Swimmer slider1=",
             "rs/physics/lander" => "Lander x=",
             "rs/physics/lander_continuous" => "LanderContinuous x=",

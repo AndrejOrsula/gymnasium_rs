@@ -31,31 +31,13 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("taxi", "rs/toy_text/taxi"),
     ("blackjack", "rs/toy_text/blackjack"),
     ("gridworld", "rs/toy_text/grid_world"),
-    ("cartpoleswingup", "rs/classic_control/cart_pole_swing_up"),
     ("lander", "rs/physics/lander"),
     ("landercontinuous", "rs/physics/lander_continuous"),
     ("reacher", "rs/physics/reacher"),
     ("pusher", "rs/physics/pusher"),
     ("cartpolebalance", "rs/control_suite/cartpole_balance"),
-    (
-        "cartpolebalancesparse",
-        "rs/control_suite/cartpole_balance_sparse",
-    ),
     ("suiteswingup", "rs/control_suite/cartpole_swingup"),
-    (
-        "suiteswingupsparse",
-        "rs/control_suite/cartpole_swingup_sparse",
-    ),
-    ("pendulumswingup", "rs/control_suite/pendulum_swingup"),
     ("acrobotswingup", "rs/control_suite/acrobot_swingup"),
-    (
-        "acrobotswingupsparse",
-        "rs/control_suite/acrobot_swingup_sparse",
-    ),
-    ("pointmasseasy", "rs/control_suite/point_mass_easy"),
-    ("reachereasy", "rs/control_suite/reacher_easy"),
-    ("reacherhard", "rs/control_suite/reacher_hard"),
-    ("invertedpendulum", "rs/physics/inverted_pendulum"),
 ];
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -344,13 +326,7 @@ pub(super) fn uses_scalar_vector(id: &str) -> bool {
             | "rs/physics/lander_continuous"
             | "rs/physics/reacher"
             | "rs/physics/pusher"
-            | "rs/control_suite/pendulum_swingup"
             | "rs/control_suite/acrobot_swingup"
-            | "rs/control_suite/acrobot_swingup_sparse"
-            | "rs/control_suite/point_mass_easy"
-            | "rs/control_suite/reacher_easy"
-            | "rs/control_suite/reacher_hard"
-            | "rs/physics/inverted_pendulum"
     )
 }
 
@@ -401,15 +377,7 @@ mod tests {
     fn control_suite_cartpoles_construct_host_swarms() {
         for (short, id) in [
             ("cartpolebalance", "rs/control_suite/cartpole_balance"),
-            (
-                "cartpolebalancesparse",
-                "rs/control_suite/cartpole_balance_sparse",
-            ),
             ("suiteswingup", "rs/control_suite/cartpole_swingup"),
-            (
-                "suiteswingupsparse",
-                "rs/control_suite/cartpole_swingup_sparse",
-            ),
         ] {
             for name in [short, id] {
                 let mut swarm = Swarm::new(name, 2, 7).unwrap();
@@ -432,45 +400,27 @@ mod tests {
 
     #[test]
     fn expansion_rapier_rows_construct_scalar_swarms() {
-        for (short, id, width, bound) in [
-            (
-                "pendulumswingup",
-                "rs/control_suite/pendulum_swingup",
-                3,
-                1.0,
-            ),
-            ("acrobotswingup", "rs/control_suite/acrobot_swingup", 6, 1.0),
-            (
-                "acrobotswingupsparse",
-                "rs/control_suite/acrobot_swingup_sparse",
-                6,
-                1.0,
-            ),
-            ("pointmasseasy", "rs/control_suite/point_mass_easy", 4, 1.0),
-            ("reachereasy", "rs/control_suite/reacher_easy", 6, 1.0),
-            ("reacherhard", "rs/control_suite/reacher_hard", 6, 1.0),
-            ("invertedpendulum", "rs/physics/inverted_pendulum", 4, 3.0),
-        ] {
-            for name in [short, id] {
-                let mut swarm = Swarm::new(name, 2, 7).unwrap();
-                assert_eq!(swarm.env_id(), id);
-                assert!(matches!(swarm.sim, Simulator::Scalar(_)));
-                assert_eq!(max_lanes(name).unwrap(), RAPIER_MAX_LANES);
-                assert!(Swarm::new(name, RAPIER_MAX_LANES + 1, 7).is_err());
-                assert!(
-                    swarm
-                        .action_bounds()
-                        .chunks_exact(2)
-                        .all(|v| v == [-bound, bound])
-                );
-                for policy in [Policy::Random, Policy::Controller] {
-                    swarm.step(&policy).unwrap();
-                    for lane in 0..2 {
-                        let obs = swarm.observation(lane).unwrap();
-                        assert_eq!(obs.len(), width);
-                        assert!(obs.iter().all(|v| v.is_finite()));
-                        assert!(!swarm.scene(lane).unwrap().primitives.is_empty());
-                    }
+        let (short, id, width, bound) =
+            ("acrobotswingup", "rs/control_suite/acrobot_swingup", 6, 1.0);
+        for name in [short, id] {
+            let mut swarm = Swarm::new(name, 2, 7).unwrap();
+            assert_eq!(swarm.env_id(), id);
+            assert!(matches!(swarm.sim, Simulator::Scalar(_)));
+            assert_eq!(max_lanes(name).unwrap(), RAPIER_MAX_LANES);
+            assert!(Swarm::new(name, RAPIER_MAX_LANES + 1, 7).is_err());
+            assert!(
+                swarm
+                    .action_bounds()
+                    .chunks_exact(2)
+                    .all(|v| v == [-bound, bound])
+            );
+            for policy in [Policy::Random, Policy::Controller] {
+                swarm.step(&policy).unwrap();
+                for lane in 0..2 {
+                    let obs = swarm.observation(lane).unwrap();
+                    assert_eq!(obs.len(), width);
+                    assert!(obs.iter().all(|v| v.is_finite()));
+                    assert!(!swarm.scene(lane).unwrap().primitives.is_empty());
                 }
             }
         }

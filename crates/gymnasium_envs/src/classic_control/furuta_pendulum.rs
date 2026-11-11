@@ -641,8 +641,8 @@ impl LaneDynamics for FurutaPendulumEnv {
     const ACTION_DIM: usize = 1;
     const OBSERVATION_SHAPE: &'static [usize] = &[6];
     const OBSERVATION_LEN: usize = 6;
-    // Scaled estimate, not a reference-host measurement: two-point fit against CartPoleSwingUp
-    // (380) and Pendulum (56) on a cloud host, 2026-11-03.
+    // Scaled estimate, not a reference-host measurement: two-point fit against the classic
+    // cart-pole swing-up row (380, since removed) and Pendulum (56) on a cloud host, 2026-11-03.
     const LANE_STEP_NS: u64 = 580;
 
     fn validate_construction(params: &FurutaPendulumParams) -> GymnasiumResult<()> {

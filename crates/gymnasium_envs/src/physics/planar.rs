@@ -355,7 +355,8 @@ pub(crate) fn forward_kinematics(
 }
 
 /// The lowest capsule surface point of `model` at `qpos`, in world meters.
-pub(crate) fn lowest_point_at(model: &Model, qpos: &[f64]) -> f64 {
+#[cfg(test)]
+fn lowest_point_at(model: &Model, qpos: &[f64]) -> f64 {
     let zeros = vec![0.0; qpos.len()];
     let mut lowest = f64::INFINITY;
     for (link, (pose, _, _)) in model
@@ -680,37 +681,6 @@ impl PlanarSim {
         })
     }
 
-    /// Ground contacts of link `index`: each contact point on the link, in world coordinates, and
-    /// the normal force it carried over the last substep, in newtons.
-    pub(crate) fn ground_contacts(&self, index: usize) -> Vec<([f64; 2], f64)> {
-        let Some(ground) = self.ground else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for collider in &self.colliders[index] {
-            let Some(pair) = self.world.narrow_phase.contact_pair(ground, *collider) else {
-                continue;
-            };
-            let first = pair.collider1 == *collider;
-            let pose = self.world.colliders[*collider].position();
-            for manifold in pair.manifolds() {
-                for point in &manifold.points {
-                    if point.data.impulse <= 0.0 {
-                        continue;
-                    }
-                    let local = if first {
-                        point.local_p1
-                    } else {
-                        point.local_p2
-                    };
-                    let world = pose.transform_point(local);
-                    out.push(([world.x, world.y], point.data.impulse / self.substep_dt));
-                }
-            }
-        }
-        out
-    }
-
     /// Contacts between links `a` and `b`: each manifold's world normal (pointing from `a` toward
     /// `b`) and the normal force it carried over the last substep, in newtons.
     pub(crate) fn contact_forces(&self, a: usize, b: usize) -> Vec<([f64; 2], f64)> {
@@ -898,52 +868,6 @@ pub(crate) const GRAVITY: f64 = 9.81;
 
 /// Joint rate, in radians per second, below which dry friction scales down linearly.
 const FRICTIONLOSS_RATE: f64 = 0.05;
-
-/// DeepMind Control's `randomize_limited_and_rotational_joints` for a planar model: each limited
-/// hinge uniform within its range, each unlimited hinge (the root pitch included) uniform in
-/// `[-pi, pi)`, slides at their reference values. The suite leaves an interpenetrating pose for
-/// MuJoCo's soft contacts to push apart; Rapier's stiffer contacts would launch the body, so the
-/// root is then lifted until no capsule is below the ground. Rates are zero.
-pub(crate) fn randomized_joints(model: &Model, rng: &mut rand::rngs::StdRng) -> Vec<f64> {
-    randomized(model, rng, true)
-}
-
-/// [`randomized_joints`] for a task that randomizes only the limited hinges (the suite's
-/// cheetah): the root pitch stays at zero.
-pub(crate) fn randomized_limited_joints(model: &Model, rng: &mut rand::rngs::StdRng) -> Vec<f64> {
-    randomized(model, rng, false)
-}
-
-fn randomized(model: &Model, rng: &mut rand::rngs::StdRng, root_pitch: bool) -> Vec<f64> {
-    use rand::RngExt;
-    use std::f64::consts::PI;
-
-    let mut qpos = vec![0.0; model.nq()];
-    if model.coordinate(0).is_none() {
-        qpos[0] = model.root_reference[0];
-        qpos[1] = model.root_reference[1];
-        if root_pitch {
-            qpos[2] = rng.random_range(-PI..PI);
-        }
-    }
-    for (index, link) in model.links.iter().enumerate() {
-        let Some(coordinate) = model.coordinate(index) else {
-            continue;
-        };
-        qpos[coordinate] = match link.range {
-            Some((low, high)) => rng.random_range(low..high),
-            None if root_pitch => rng.random_range(-PI..PI),
-            None => 0.0,
-        };
-    }
-    if model.ground && model.coordinate(0).is_none() {
-        let lowest = lowest_point_at(model, &qpos);
-        if lowest < 0.0 {
-            qpos[1] -= lowest;
-        }
-    }
-    qpos
-}
 
 #[cfg(test)]
 mod tests {

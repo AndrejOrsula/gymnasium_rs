@@ -639,8 +639,8 @@ impl LaneDynamics for Quadrotor2DEnv {
     const ACTION_DIM: usize = 2;
     const OBSERVATION_SHAPE: &'static [usize] = &[9];
     const OBSERVATION_LEN: usize = 9;
-    // Scaled estimate, not a reference-host measurement: two-point fit against CartPoleSwingUp
-    // (380) and Pendulum (56) on a cloud host, 2026-11-03.
+    // Scaled estimate, not a reference-host measurement: two-point fit against the classic
+    // cart-pole swing-up row (380, since removed) and Pendulum (56) on a cloud host, 2026-11-03.
     const LANE_STEP_NS: u64 = 200;
 
     fn validate_construction(params: &Quadrotor2DParams) -> GymnasiumResult<()> {

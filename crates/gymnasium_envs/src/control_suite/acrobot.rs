@@ -1,13 +1,11 @@
-//! DeepMind Control Suite `acrobot-swingup` and `acrobot-swingup_sparse` on the analytic planar
-//! solver.
+//! DeepMind Control Suite `acrobot-swingup` on the analytic planar solver.
 //!
 //! Two 1 m links hang from a shoulder 2 m up and only the elbow is actuated (see
 //! `crate::physics::chain_models::dmc_acrobot`). Reset draws both hinges uniformly in `[-pi, pi)`
 //! at rest. The observation is the suite's `orientations` (the `xz` then `zz` rotation entries of
 //! both links: the sines, then the cosines, of their absolute angles, 4) then `velocity` (2). The
-//! reward is `tolerance(|tip - target|, (0, 0.2), margin)` with the Gaussian fall-off: `margin =
-//! 1` for the smooth task, `0` (a step) for the sparse one. Neither task terminates; 1,000 steps
-//! of 0.01 s.
+//! reward is `tolerance(|tip - target|, (0, 0.2), margin)` with the Gaussian fall-off (`margin =
+//! 1`). The task never terminates; 1,000 steps of 0.01 s.
 
 use rand::RngExt;
 use rand::rngs::StdRng;
@@ -21,22 +19,12 @@ use crate::physics::locomotion::{
 
 /// Registration ID of the suite's smooth acrobot swing-up task.
 pub const ACROBOT_SWINGUP_ID: &str = "rs/control_suite/acrobot_swingup";
-/// Registration ID of the suite's sparse acrobot swing-up task.
-pub const ACROBOT_SWINGUP_SPARSE_ID: &str = "rs/control_suite/acrobot_swingup_sparse";
 
 task_params! {
     /// Acrobot swing-up reward parameters.
     AcrobotSwingupParams {
         /// Tip-to-target distance beyond the target radius at which the reward falls to 0.1.
         reward_margin: f64 = (F64, 1.0, (0.01, 5.0), (0.5, 2.0), Dynamic, "distance beyond the target at which the reward falls to 0.1"),
-    }
-}
-
-task_params! {
-    /// Acrobot sparse swing-up reward parameters.
-    AcrobotSwingupSparseParams {
-        /// Radius of the rewarded region around the target.
-        target_radius: f64 = (F64, ACROBOT_TARGET_RADIUS, (0.05, 1.0), (0.1, 0.3), Dynamic, "radius of the rewarded region around the target"),
     }
 }
 
@@ -49,19 +37,12 @@ task_state! {
 /// The smooth acrobot swing-up task marker; see [`AcrobotSwingupEnv`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AcrobotSwingup;
-/// The sparse acrobot swing-up task marker; see [`AcrobotSwingupSparseEnv`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AcrobotSwingupSparse;
 
 /// DeepMind Control acrobot-swingup: one elbow torque in `[-1, 1]`, 6-value observation, reward
 /// in `[0, 1]`.
 pub type AcrobotSwingupEnv = LocomotionEnv<AcrobotSwingup>;
 /// Construction options for [`AcrobotSwingupEnv`].
 pub type AcrobotSwingupConfig = LocomotionConfig<AcrobotSwingup>;
-/// DeepMind Control acrobot-swingup_sparse: the swing-up with a `{0, 1}` reward.
-pub type AcrobotSwingupSparseEnv = LocomotionEnv<AcrobotSwingupSparse>;
-/// Construction options for [`AcrobotSwingupSparseEnv`].
-pub type AcrobotSwingupSparseConfig = LocomotionConfig<AcrobotSwingupSparse>;
 
 fn acrobot_observation(sim: &ChainSim) -> Vec<f64> {
     let (upper, lower) = (sim.qpos[0], sim.qpos[0] + sim.qpos[1]);
@@ -171,11 +152,4 @@ acrobot_task!(
     ACROBOT_SWINGUP_ID,
     "AcrobotSwingup",
     |params| (ACROBOT_TARGET_RADIUS, params.reward_margin)
-);
-acrobot_task!(
-    AcrobotSwingupSparse,
-    AcrobotSwingupSparseParams,
-    ACROBOT_SWINGUP_SPARSE_ID,
-    "AcrobotSwingupSparse",
-    |params| (params.target_radius, 0.0)
 );

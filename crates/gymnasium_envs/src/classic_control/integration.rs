@@ -1,5 +1,5 @@
-//! Fixed-step numerics shared by the host-only continuous-control rows (DoubleCartPole, BallBeam,
-//! FurutaPendulum and Quadrotor2D): a classic fourth-order Runge-Kutta step over a fixed-size
+//! Fixed-step numerics shared by the host-only continuous-control rows (BallBeam, FurutaPendulum
+//! and Quadrotor2D): a classic fourth-order Runge-Kutta step over a fixed-size
 //! state, the canonical angle wrap, the symmetric reset draw, and the fixed-width action decoder.
 //!
 //! Every helper is deterministic and allocation-free so the scalar environment and its host batch

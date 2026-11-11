@@ -1,6 +1,0 @@
-$ gymnasium params rs/physics/inverted_double_pendulum
-healthy_reward=uniform(5, 15)
-reset_noise_scale=uniform(0, 0.2)
-$ gymnasium params rs/physics/inverted_double_pendulum --all
-healthy_reward=uniform(5, 15)
-reset_noise_scale=uniform(0, 0.2)

@@ -6,23 +6,20 @@
 
 use gymnasium_core::{Env, GymnasiumError, InfoValue, ResetOptions, Space};
 use gymnasium_envs::{
-    CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpState, ContinuousAction,
-    FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState, LanderConfig,
-    LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderState, NativeEnvCatalog,
-    NativeEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig, PusherConfig, PusherEnv,
-    PusherParams, PusherState, TaxiConfig, TaxiEnv, TaxiState, VectorizationMode,
+    ContinuousAction, FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState,
+    LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderState,
+    NativeEnvCatalog, NativeEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig, PusherConfig,
+    PusherEnv, PusherParams, PusherState, TaxiConfig, TaxiEnv, TaxiState, VectorizationMode,
 };
 use ndarray::{Array, IxDyn};
 use wasm_bindgen_test::wasm_bindgen_test;
 
-const NEW_IDS: [&str; 61] = [
+const NEW_IDS: [&str; 40] = [
     "rs/toy_text/frozen_lake",
     "rs/toy_text/cliff_walking",
     "rs/toy_text/taxi",
     "rs/toy_text/blackjack",
     "rs/toy_text/grid_world",
-    "rs/classic_control/cart_pole_swing_up",
-    "rs/classic_control/double_cart_pole",
     "rs/classic_control/ball_beam",
     "rs/classic_control/furuta_pendulum",
     "rs/classic_control/quadrotor_2d",
@@ -34,29 +31,10 @@ const NEW_IDS: [&str; 61] = [
     "rs/physics/half_cheetah",
     "rs/physics/hopper",
     "rs/physics/walker2d",
-    "rs/control_suite/cheetah_run",
-    "rs/control_suite/walker_walk",
-    "rs/control_suite/walker_run",
     "rs/control_suite/finger_spin",
-    "rs/control_suite/cartpole_swingup_sparse",
     "rs/control_suite/cartpole_balance",
-    "rs/control_suite/cartpole_balance_sparse",
-    "rs/physics/inverted_pendulum",
-    "rs/physics/inverted_double_pendulum",
     "rs/physics/swimmer",
-    "rs/control_suite/walker_stand",
-    "rs/control_suite/pendulum_swingup",
     "rs/control_suite/acrobot_swingup",
-    "rs/control_suite/acrobot_swingup_sparse",
-    "rs/control_suite/reacher_easy",
-    "rs/control_suite/reacher_hard",
-    "rs/control_suite/point_mass_easy",
-    "rs/control_suite/swimmer_swimmer6",
-    "rs/control_suite/swimmer_swimmer15",
-    "rs/control_suite/cartpole_two_poles",
-    "rs/control_suite/cartpole_three_poles",
-    "rs/control_suite/hopper_stand",
-    "rs/control_suite/hopper_hop",
     "rs/board_games/four_in_a_row",
     "rs/board_games/reversi",
     "rs/combinatorial/tsp",
@@ -243,7 +221,7 @@ fn asynchronous_vectors_are_refused_on_wasm32() {
 }
 
 #[wasm_bindgen_test]
-fn deterministic_toy_and_swing_up_terminal_paths_report_expected_results() {
+fn deterministic_toy_terminal_paths_report_expected_results() {
     let mut lake = FrozenLakeEnv::new(FrozenLakeConfig {
         params: FrozenLakeParams { slippery_rate: 0.0 },
         initial_state: Some(FrozenLakeState::new(14)),
@@ -270,18 +248,6 @@ fn deterministic_toy_and_swing_up_terminal_paths_report_expected_results() {
     assert!(!delivered.truncated);
     assert_eq!(delivered.reward, 20.0);
     assert_eq!(taxi.state(), Some(TaxiState::new(4, 3, 3, 3)));
-
-    let start = CartPoleSwingUpState::new(2.39, 10.0, 0.0, 0.0);
-    let mut swing =
-        CartPoleSwingUpEnv::new(CartPoleSwingUpConfig::default().with_initial_state(start))
-            .expect("environment construction with initial state succeeds");
-    swing.reset().expect("reset succeeds");
-    let terminal = swing
-        .step(CartPoleSwingUpEnv::action(1.0).expect("action succeeds"))
-        .expect("step succeeds");
-    assert!(terminal.terminated);
-    assert!(!terminal.truncated);
-    assert!(terminal.observation[0] > 2.4);
 }
 
 #[wasm_bindgen_test]

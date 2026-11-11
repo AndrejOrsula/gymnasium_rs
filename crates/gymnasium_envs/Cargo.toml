@@ -34,8 +34,7 @@ wasm-bindgen-test = "=0.3.79"
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
 rapier = ["dep:rapier2d-f64", "dep:libm", "ndarray"]
-# The 3D Rapier rows (Ant, Humanoid, HumanoidStandup); implies the 2D physics rows and their
-# shared layer.
+# The 3D Rapier rows (Ant, Humanoid); implies the 2D physics rows and their shared layer.
 rapier3d = ["dep:rapier3d-f64", "rapier"]
 dataset = ["gymnasium_core/dataset", "ndarray"]
 # CubeCL CPU: the resident kernels JIT-compiled through LLVM for host threads, beside the

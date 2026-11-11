@@ -403,17 +403,6 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                     let RenderOutput::Scene(scene) = env.render().expect("scalar render") else {
                         panic!("{lane_context}: scalar scene render returned another frame");
                     };
-                    if id == "rs/classic_control/cart_pole_swing_up" {
-                        let replay = gymnasium_envs::scene_from_obs(
-                            &id,
-                            observation.as_slice().expect("as_slice succeeds"),
-                        )
-                        .expect("valid SwingUp observation replays to a scene");
-                        assert_eq!(
-                            scene, replay,
-                            "{lane_context}: scalar render and stateless replay"
-                        );
-                    }
                     assert_eq!(
                         scene,
                         batch.lane_scene(lane).unwrap_or_else(|error| {
@@ -748,32 +737,13 @@ fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
         "rs/physics/half_cheetah",
         "rs/physics/hopper",
         "rs/physics/walker2d",
-        "rs/control_suite/cheetah_run",
-        "rs/control_suite/walker_walk",
-        "rs/control_suite/walker_run",
         "rs/control_suite/finger_spin",
-        "rs/physics/inverted_pendulum",
-        "rs/physics/inverted_double_pendulum",
         "rs/physics/swimmer",
-        "rs/control_suite/walker_stand",
-        "rs/control_suite/pendulum_swingup",
         "rs/control_suite/acrobot_swingup",
-        "rs/control_suite/acrobot_swingup_sparse",
-        "rs/control_suite/reacher_easy",
-        "rs/control_suite/reacher_hard",
-        "rs/control_suite/point_mass_easy",
-        "rs/control_suite/swimmer_swimmer6",
-        "rs/control_suite/swimmer_swimmer15",
-        "rs/control_suite/cartpole_two_poles",
-        "rs/control_suite/cartpole_three_poles",
-        "rs/control_suite/hopper_stand",
-        "rs/control_suite/hopper_hop",
         #[cfg(feature = "rapier3d")]
         "rs/physics/ant",
         #[cfg(feature = "rapier3d")]
         "rs/physics/humanoid",
-        #[cfg(feature = "rapier3d")]
-        "rs/physics/humanoid_standup",
     ] {
         assert!(
             !catalog.supports_batch(id).expect("physics row resolves"),
