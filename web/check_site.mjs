@@ -431,7 +431,7 @@ async function expectedLabShareHash(page) {
 }
 // HTTP failures are recorded with their URL by the response listener, so the browser's URL-less
 // "Failed to load resource" console duplicate is skipped; the root /favicon.ico lookup and the
-// portfolio's /img/favicon.svg (named by the Oniro page's demo kit, fetched by full Chrome but not
+// portfolio's /img/favicon.svg (the demo kit's favicon on both pages, fetched by full Chrome but not
 // the headless shell) lie outside the Pages project path by design. Nothing else is excused.
 const ROOT_FAVICONS = ["/favicon.ico", "/img/favicon.svg"];
 const rootFavicon = (l) => ROOT_FAVICONS.some((path) =>
@@ -731,17 +731,24 @@ try {
       ({ rl: "RL policy", heuristic: "Heuristic", random: "Random" })[end] === label;
   }), JSON.stringify(cardPolicies));
   check("excluded native environments stay out of every public environment list", Object.values(publicIds).every((ids) => ids.every((id) => !["blackjack", "gridworld", "reacher", "mountaincarcontinuous", "landercontinuous", "cartpolebalance", "suiteswingup", "acrobotswingup", "frozenlake", "cliffwalking"].includes(id))), JSON.stringify(publicIds));
+  // The portfolio's demo kit (v1) asks a full-page demo for a header link to / and a footer link
+  // to /demos/, both with class demo-home (hidden when embedded), and for /img/favicon.svg.
   const headerNavigation = await page.evaluate(() => {
-    const headerElements = [...document.querySelectorAll("header.nav a, header.nav button, header.nav [role=link]")];
-    const sectionLinks = [...document.querySelectorAll("header.nav nav a")].map((link) => link.getAttribute("href"));
+    const hrefs = (selector) => [...document.querySelectorAll(selector)].map((link) => link.getAttribute("href"));
+    const shown = (selector) => [...document.querySelectorAll(selector)].every((link) => link.getClientRects().length > 0);
+    const sectionLinks = hrefs("header.nav nav a:not(.demo-home)");
     return {
-      hasPortfolio: headerElements.some((element) => /portfolio|demo-home/i.test(`${element.textContent} ${element.getAttribute("href")} ${element.getAttribute("aria-label")} ${element.className}`)) ||
-        Boolean(document.querySelector("header.nav [data-demo-home], header.nav .demo-home")),
       sectionLinks,
       validSections: sectionLinks.every((href) => href?.startsWith("#") && document.querySelector(href)),
+      headerHome: hrefs("header.nav a.demo-home"),
+      footerHome: hrefs("footer a.demo-home"),
+      homeShown: shown("a.demo-home"),
+      icons: [...document.querySelectorAll('link[rel~="icon"]')].map((link) => `${link.getAttribute("type")} ${link.getAttribute("href")}`),
     };
   });
-  check("header omits the Portfolio link and keeps valid section navigation", !headerNavigation.hasPortfolio && headerNavigation.validSections && headerNavigation.sectionLinks.join() === "#arcade,#lab,#map,#train,#code", JSON.stringify(headerNavigation));
+  check("header keeps valid section navigation", headerNavigation.validSections && headerNavigation.sectionLinks.join() === "#arcade,#lab,#map,#train,#code", JSON.stringify(headerNavigation));
+  check("the kit's way back is shown: a header demo-home link to / and a footer one to /demos/", headerNavigation.headerHome.join() === "/" && headerNavigation.footerHome.join() === "/demos/" && headerNavigation.homeShown, JSON.stringify(headerNavigation));
+  check("the favicon is the portfolio's /img/favicon.svg", headerNavigation.icons.join() === "image/svg+xml /img/favicon.svg", JSON.stringify(headerNavigation.icons));
   const bridgeCaps = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, window.wasmBindings.maxLanes(id)])), NATIVE_ENVS);
   check("native WASM lane ceilings are 16,384 except Rapier's 1,024", NATIVE_ENVS.every((id) => bridgeCaps[id] === MAX_LANES(id)), JSON.stringify(bridgeCaps));
   const rapierCapacity = await page.evaluate(({ ids, obsLengths, discreteActions, actionWidths }) => ids.map((id) => {
@@ -4196,6 +4203,26 @@ try {
   check("cold delayed stylesheet loads local Inter Site without any origin-root font request", delayedFont.theme === "dark" && delayedFont.background === "rgb(31, 31, 31)" && delayedFont.localLoaded && delayedFont.loaded && /^['"]?Inter Site['"]?(?:,|$)/.test(delayedFont.family) && localFontRequests.length === 1 && rootFontRequests.length === 0, JSON.stringify({ delayedFont, fontRequests, rootFontRequests }));
   check("cold delayed font page has no browser errors", faults(fdlog).length === 0, faults(fdlog).join(" | "));
   await fontDelayPage.close();
+
+  // A WebAssembly module that never arrives must leave the kit's failure words and one thing to try.
+  const startupFailurePage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await startupFailurePage.route(/\.wasm(?:\?.*)?$/, (route) => route.abort());
+  await startupFailurePage.goto(origin + BASE, { waitUntil: "load" });
+  await startupFailurePage.waitForFunction(() => !document.getElementById("demo-fault").hidden, null, { timeout: 30000 });
+  const startupFailure = await startupFailurePage.evaluate(() => ({
+    fault: document.getElementById("demo-fault").textContent,
+    boot: document.getElementById("boot").textContent,
+    bootHidden: document.getElementById("boot").hidden,
+    ready: window.__demoReady === true,
+  }));
+  check(
+    "a failed WebAssembly start says the demo is unavailable and what to try",
+    startupFailure.fault.startsWith("The gymnasium_rs demo is unavailable right now. Reload the page") && startupFailure.boot === startupFailure.fault && !startupFailure.bootHidden && !startupFailure.ready,
+    JSON.stringify(startupFailure),
+  );
+  await startupFailurePage.close();
+  const servedPage = await (await fetch(origin + BASE)).text();
+  check("the loading line uses the kit's words", /id="boot">Loading the gymnasium_rs demo(…|&hellip;)<\/p>/.test(servedPage), servedPage.match(/id="boot">[^<]*/)?.[0] ?? "no boot line");
 
   // Deterministic desktop captures use the built-in fixed-seed still mode for the hero, then
   // invoke the app's own paused lab renderer and map draw method with seed-42 state.

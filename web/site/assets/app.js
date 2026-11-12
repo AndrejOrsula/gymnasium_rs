@@ -3256,7 +3256,8 @@ function fault(message) {
 
 main().catch((err) => {
   console.error(err);
-  const message = `Could not start the WebAssembly demo: ${err && err.message ? err.message : err}`;
+  const detail = err && err.message ? err.message : err;
+  const message = `The gymnasium_rs demo is unavailable right now. Reload the page, or open it in a current browser with WebAssembly enabled (${detail}).`;
   const boot = document.getElementById("boot");
   boot.hidden = false;
   boot.textContent = message;

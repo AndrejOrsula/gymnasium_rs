@@ -35,10 +35,13 @@
     <style>:root { --demo-font: "Inter Site", Inter, Helvetica, Arial, sans-serif !important; }</style>
     <script src="./demo-kit/theme.js"></script>
     <link rel="stylesheet" href="./demo-kit/tokens.css" />
+    <!-- Before Trunk's loader (inserted at the next line): module scripts run in document
+         order, so app.js is already listening when a failed WebAssembly start is reported. -->
+    <script type="module" src="./app.js"></script>
     <link data-trunk rel="rust" href="Cargo.toml" data-bindgen-target="web" data-wasm-opt="3" data-type="main" />
     <link data-trunk rel="css" href="assets/style.css" />
     <link data-trunk rel="css" href="assets/network-graph.css" />
-    <link data-trunk rel="icon" href="assets/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href="/img/favicon.svg" />
     <link data-trunk rel="copy-file" href="assets/app.js" />
     <link data-trunk rel="copy-file" href="assets/policy-editor.js" />
     <link data-trunk rel="copy-file" href="assets/network-graph.js" />
@@ -59,6 +62,7 @@
         <a href="#map">Robustness</a>
         <a href="#train">Train</a>
         <a href="#code">Code</a>
+        <a class="demo-home" href="/">Andrej Orsula</a>
         <button type="button" class="demo-theme-toggle" data-demo-theme-toggle aria-label="Toggle dark mode" title="Toggle dark/light mode"></button>
     </nav>
 </header>
@@ -88,7 +92,7 @@
             </dl>
             <p class="hero-hint" id="hero-hint">Each visit draws a new wall, and every environment on it runs its own physics.</p>
         </div>
-        <p class="boot" id="boot">Loading the WebAssembly environment catalog&hellip;</p>
+        <p class="boot" id="boot">Loading the gymnasium_rs demo&hellip;</p>
     </section>
 
     <section id="arcade" class="section">
@@ -338,11 +342,10 @@ vec = gymnasium_rs.make_vec(<span class="s">"rs/classic_control/point_mass"</spa
 <footer class="foot">
     <p>gymnasium_rs is in private pre-release development. The featured simulations run locally
         in your browser on your CPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
-    <p><a href="https://andrejorsula.github.io/demos/">Browse all portfolio demos</a></p>
+    <p><a class="demo-home" href="/demos/">More demos</a></p>
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>
 
 <p class="fault" id="demo-fault" role="alert" hidden></p>
-<script type="module" src="./app.js"></script>
 </body>
 </html>

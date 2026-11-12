@@ -104,7 +104,9 @@ code, pre, output { font-family: var(--mono); }
 .nav .nav-cta { color: var(--text); border: 1px solid var(--line-strong); padding: 6px 14px; border-radius: 999px; }
 /* The demo kit's scheme toggle keeps the header at its height. */
 .nav .demo-theme-toggle { margin-block: -4px; }
-@media (max-width: 720px) { .nav nav a:not(.nav-cta) { display: none; } }
+@media (max-width: 720px) { .nav nav a:not(.nav-cta, .demo-home) { display: none; } }
+/* At 320 px the brand, the way back and the toggle share one row. */
+@media (max-width: 360px) { .nav { gap: 10px; } .brand { gap: 8px; font-size: 15px; } }
 
 /* ------------------------------------------------------------ hero */
 .hero {
