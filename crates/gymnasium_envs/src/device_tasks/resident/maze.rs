@@ -410,7 +410,11 @@ fn observe_recall(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 
 super::resident_task!(
     /// The beacon maze, resident on a CubeCL device (see the [module documentation](super)).
-    ResidentMazeBeacon, WgpuResidentMazeBeacon, CpuResidentMazeBeacon, MazeBeacon, "MazeBeacon",
+    ResidentMazeBeacon,
+    WgpuResidentMazeBeacon,
+    CpuResidentMazeBeacon,
+    MazeBeacon,
+    "MazeBeacon",
     kernels(maze_beacon_step, maze_beacon_classify, maze_beacon_pack),
     cube(spawn_beacon, advance_beacon, observe_beacon),
     discrete(3, VIEW, VIEW, 3)
@@ -419,7 +423,11 @@ super::resident_task!(
 super::resident_task!(
     /// The key-and-exit maze, resident on a CubeCL device (see the
     /// [module documentation](super)).
-    ResidentMazeKeys, WgpuResidentMazeKeys, CpuResidentMazeKeys, MazeKeys, "MazeKeys",
+    ResidentMazeKeys,
+    WgpuResidentMazeKeys,
+    CpuResidentMazeKeys,
+    MazeKeys,
+    "MazeKeys",
     kernels(maze_keys_step, maze_keys_classify, maze_keys_pack),
     cube(spawn_keys, advance_keys, observe_keys),
     discrete(3, VIEW, VIEW, 3)
@@ -428,7 +436,11 @@ super::resident_task!(
 super::resident_task!(
     /// The cue-recall maze, resident on a CubeCL device (see the
     /// [module documentation](super)).
-    ResidentMazeRecall, WgpuResidentMazeRecall, CpuResidentMazeRecall, MazeRecall, "MazeRecall",
+    ResidentMazeRecall,
+    WgpuResidentMazeRecall,
+    CpuResidentMazeRecall,
+    MazeRecall,
+    "MazeRecall",
     kernels(maze_recall_step, maze_recall_classify, maze_recall_pack),
     cube(spawn_recall, advance_recall, observe_recall),
     discrete(3, VIEW, VIEW, 3)

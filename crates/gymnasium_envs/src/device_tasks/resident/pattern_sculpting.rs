@@ -205,8 +205,16 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 super::resident_task!(
     /// The pattern-sculpting row, resident on a CubeCL device (see the
     /// [module documentation](super)).
-    ResidentPatternSculpting, WgpuResidentPatternSculpting, CpuResidentPatternSculpting, PatternSculpting, "PatternSculpting",
-    kernels(pattern_sculpting_step, pattern_sculpting_classify, pattern_sculpting_pack),
+    ResidentPatternSculpting,
+    WgpuResidentPatternSculpting,
+    CpuResidentPatternSculpting,
+    PatternSculpting,
+    "PatternSculpting",
+    kernels(
+        pattern_sculpting_step,
+        pattern_sculpting_classify,
+        pattern_sculpting_pack
+    ),
     cube(spawn, advance, observe),
     continuous(3, [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
 );

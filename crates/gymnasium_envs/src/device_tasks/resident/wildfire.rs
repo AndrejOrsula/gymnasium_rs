@@ -212,7 +212,11 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 
 super::resident_task!(
     /// The wildfire row, resident on a CubeCL device (see the [module documentation](super)).
-    ResidentWildfire, WgpuResidentWildfire, CpuResidentWildfire, Wildfire, "Wildfire",
+    ResidentWildfire,
+    WgpuResidentWildfire,
+    CpuResidentWildfire,
+    Wildfire,
+    "Wildfire",
     kernels(wildfire_step, wildfire_classify, wildfire_pack),
     cube(spawn, advance, observe),
     discrete(3, N, N, 5)

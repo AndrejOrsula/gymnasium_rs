@@ -224,7 +224,11 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 super::resident_task!(
     /// The echo-location row, resident on a CubeCL device (see the
     /// [module documentation](super)).
-    ResidentEchoLocate, WgpuResidentEchoLocate, CpuResidentEchoLocate, EchoLocate, "EchoLocate",
+    ResidentEchoLocate,
+    WgpuResidentEchoLocate,
+    CpuResidentEchoLocate,
+    EchoLocate,
+    "EchoLocate",
     kernels(echo_locate_step, echo_locate_classify, echo_locate_pack),
     cube(spawn, advance, observe),
     continuous(3, [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])

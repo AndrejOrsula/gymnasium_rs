@@ -70,11 +70,17 @@ macro_rules! cartpole_task {
 
 cartpole_task!(
     /// The smooth swing-up task; see [`CartpoleSwingupEnv`].
-    Swingup, CARTPOLE_SWINGUP_ID, "CartpoleSwingup", true
+    Swingup,
+    CARTPOLE_SWINGUP_ID,
+    "CartpoleSwingup",
+    true
 );
 cartpole_task!(
     /// The smooth balancing task; see [`CartpoleBalanceEnv`].
-    Balance, CARTPOLE_BALANCE_ID, "CartpoleBalance", false
+    Balance,
+    CARTPOLE_BALANCE_ID,
+    "CartpoleBalance",
+    false
 );
 
 /// DeepMind Control cartpole swing-up: action `Box([1])` in `[-1, 1]`, observation

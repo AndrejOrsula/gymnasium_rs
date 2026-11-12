@@ -127,8 +127,16 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 super::resident_task!(
     /// The hidden-physics lander, resident on a CubeCL device (see the
     /// [module documentation](super)).
-    ResidentHiddenLander, WgpuResidentHiddenLander, CpuResidentHiddenLander, HiddenLander, "HiddenLander",
-    kernels(hidden_lander_step, hidden_lander_classify, hidden_lander_pack),
+    ResidentHiddenLander,
+    WgpuResidentHiddenLander,
+    CpuResidentHiddenLander,
+    HiddenLander,
+    "HiddenLander",
+    kernels(
+        hidden_lander_step,
+        hidden_lander_classify,
+        hidden_lander_pack
+    ),
     cube(spawn, advance, observe),
     continuous(2, [-1.0, -1.0], [1.0, 1.0])
 );

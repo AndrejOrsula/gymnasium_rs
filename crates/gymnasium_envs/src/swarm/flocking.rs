@@ -527,9 +527,7 @@ mod tests {
         state.y[0] = 0.0;
         state.x[1] = 0.1;
         state.y[1] = 0.0;
-        for agent in 2..AGENTS {
-            state.x[agent] = 5.0;
-        }
+        state.x[2..].fill(5.0);
         let mut observation = vec![0.0; AGENTS * FEATURES];
         Flocking::write_observation(&params, &state, &mut observation);
         let row = &observation[..FEATURES];

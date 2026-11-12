@@ -521,18 +521,42 @@ task_params! {
 
 maze_row!(
     /// Marker type of the beacon maze.
-    MazeBeacon, Variant::Beacon, MAZE_BEACON_ID, "MazeBeacon", MazeBeaconParams,
-    MazeBeaconEnv, MazeBeaconConfig, MazeBeaconState, (Some(-0.1), Some(1.0)), 3_200
+    MazeBeacon,
+    Variant::Beacon,
+    MAZE_BEACON_ID,
+    "MazeBeacon",
+    MazeBeaconParams,
+    MazeBeaconEnv,
+    MazeBeaconConfig,
+    MazeBeaconState,
+    (Some(-0.1), Some(1.0)),
+    3_200
 );
 maze_row!(
     /// Marker type of the key-and-exit maze.
-    MazeKeys, Variant::Keys, MAZE_KEYS_ID, "MazeKeys", MazeKeysParams,
-    MazeKeysEnv, MazeKeysConfig, MazeKeysState, (Some(-0.1), Some(1.0)), 3_200
+    MazeKeys,
+    Variant::Keys,
+    MAZE_KEYS_ID,
+    "MazeKeys",
+    MazeKeysParams,
+    MazeKeysEnv,
+    MazeKeysConfig,
+    MazeKeysState,
+    (Some(-0.1), Some(1.0)),
+    3_200
 );
 maze_row!(
     /// Marker type of the cue-recall maze.
-    MazeRecall, Variant::Recall, MAZE_RECALL_ID, "MazeRecall", MazeRecallParams,
-    MazeRecallEnv, MazeRecallConfig, MazeRecallState, (Some(-2.1), Some(1.0)), 3_400
+    MazeRecall,
+    Variant::Recall,
+    MAZE_RECALL_ID,
+    "MazeRecall",
+    MazeRecallParams,
+    MazeRecallEnv,
+    MazeRecallConfig,
+    MazeRecallState,
+    (Some(-2.1), Some(1.0)),
+    3_400
 );
 
 /// Draw the scene of a MazeBeacon observation, or `None` for a malformed one.

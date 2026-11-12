@@ -168,7 +168,11 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 
 super::resident_task!(
     /// The shepherd row, resident on a CubeCL device (see the [module documentation](super)).
-    ResidentShepherd, WgpuResidentShepherd, CpuResidentShepherd, Shepherd, "Shepherd",
+    ResidentShepherd,
+    WgpuResidentShepherd,
+    CpuResidentShepherd,
+    Shepherd,
+    "Shepherd",
     kernels(shepherd_step, shepherd_classify, shepherd_pack),
     cube(spawn, advance, observe),
     continuous(2, [-1.0, -1.0], [1.0, 1.0])

@@ -259,8 +259,16 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 super::resident_task!(
     /// The fluid-herding row, resident on a CubeCL device (see the
     /// [module documentation](super)).
-    ResidentFluidHerding, WgpuResidentFluidHerding, CpuResidentFluidHerding, FluidHerding, "FluidHerding",
-    kernels(fluid_herding_step, fluid_herding_classify, fluid_herding_pack),
+    ResidentFluidHerding,
+    WgpuResidentFluidHerding,
+    CpuResidentFluidHerding,
+    FluidHerding,
+    "FluidHerding",
+    kernels(
+        fluid_herding_step,
+        fluid_herding_classify,
+        fluid_herding_pack
+    ),
     cube(spawn, advance, observe),
     continuous(4, [-1.0, -1.0, -1.0, -1.0], [1.0, 1.0, 1.0, 1.0])
 );

@@ -178,7 +178,11 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
 
 super::resident_task!(
     /// The cell-garden row, resident on a CubeCL device (see the [module documentation](super)).
-    ResidentCellGarden, WgpuResidentCellGarden, CpuResidentCellGarden, CellGarden, "CellGarden",
+    ResidentCellGarden,
+    WgpuResidentCellGarden,
+    CpuResidentCellGarden,
+    CellGarden,
+    "CellGarden",
     kernels(cell_garden_step, cell_garden_classify, cell_garden_pack),
     cube(spawn, advance, observe),
     discrete(3, N, N, 6)
