@@ -4,7 +4,7 @@
 registration APIs. build.rs stages it into OUT_DIR; src/generated.rs includes
 it. GYMNASIUM_PACKAGE_VERSION exposes the generation-time Python package pin.
 
-The files generated/pyo3_bindgen_commit.txt and gymnasium_package_version.txt
+The files generated/pyo3_bindgen_commit.txt and generated/gymnasium_package_version.txt
 own exact generator/package versions. Generation requires those exact inputs;
 pyproject.toml's wider runtime compatibility range is a separate contract.
 
