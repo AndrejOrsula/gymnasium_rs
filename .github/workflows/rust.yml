@@ -152,7 +152,7 @@ jobs:
       ## repository's crates and the detached site.
       - name: stable | Install cargo-machete
         if: ${{ matrix.toolchain == 'stable' }}
-        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with:
           tool: cargo-machete@0.9.2
       - name: stable | cargo machete (owned packages)
@@ -578,7 +578,7 @@ jobs:
       ## CVSS 4.0 records (e.g. RUSTSEC-2025-0138) and fail as a tool error
       ## instead of producing a real advisory outcome.
       - name: Install cargo-deny
-        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with:
           tool: cargo-deny@0.20.2
       # Keep the baseline and optional dependency graphs as separate locked

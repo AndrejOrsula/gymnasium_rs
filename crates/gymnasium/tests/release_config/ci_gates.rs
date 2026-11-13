@@ -514,7 +514,7 @@ fn deny_ci_checks_locked_default_and_all_feature_graphs() {
         .0;
 
     assert!(
-        deny.contains("uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283")
+        deny.contains("uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b")
             && deny.contains("tool: cargo-deny@0.20.2\n"),
         "cargo-deny should be one pinned, hash-checked release binary"
     );

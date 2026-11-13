@@ -169,7 +169,7 @@ jobs:
             --target wasm32-unknown-unknown --component clippy,rustfmt --no-self-update
       - &install-trunk
         name: Install pinned Trunk
-        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with:
           tool: trunk@${{ env.TRUNK_VERSION }}
       # Trunk downloads these by version alone. Verified copies on PATH match
