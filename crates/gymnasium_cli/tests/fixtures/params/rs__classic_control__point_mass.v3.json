@@ -1,0 +1,269 @@
+{
+  "schema": "gymnasium.params/3",
+  "id": "rs/classic_control/point_mass",
+  "options": [],
+  "variants": [
+    {
+      "options": {},
+      "fields": [
+        {
+          "name": "drag",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            100.0
+          ],
+          "default": 0.1,
+          "default_range": [
+            0.01,
+            0.5
+          ],
+          "doc": "linear drag coefficient"
+        },
+        {
+          "name": "action_cost",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            100.0
+          ],
+          "default": 0.05,
+          "default_range": [
+            0.01,
+            0.2
+          ],
+          "doc": "weight of the squared-thrust penalty in the reward; static because the published reward range is derived from it"
+        },
+        {
+          "name": "reset_radius_low",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            3.0
+          ],
+          "default": 1.5,
+          "default_range": [
+            0.5,
+            1.5
+          ],
+          "doc": "inner radius of the ring the initial position is drawn from"
+        },
+        {
+          "name": "reset_radius_high",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            3.0
+          ],
+          "default": 2.5,
+          "default_range": [
+            2.0,
+            3.0
+          ],
+          "doc": "outer radius of that ring"
+        },
+        {
+          "name": "arena_bound",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "log",
+          "domain": [
+            1e-6,
+            1000000.0
+          ],
+          "default": 3.0,
+          "default_range": [
+            3.0,
+            10.0
+          ],
+          "doc": "half-width of the square arena; also the observation-space position bound"
+        },
+        {
+          "name": "max_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "log",
+          "domain": [
+            1e-6,
+            1000000.0
+          ],
+          "default": 5.0,
+          "default_range": [
+            1.0,
+            10.0
+          ],
+          "doc": "per-component velocity clamp; also the observation-space velocity bound"
+        },
+        {
+          "name": "dt",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            1e-6,
+            1.0
+          ],
+          "default": 0.05,
+          "default_range": [
+            0.01,
+            0.1
+          ],
+          "doc": "integration step; published as the decision interval"
+        },
+        {
+          "name": "action_low_x",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            -1000000.0,
+            0.0
+          ],
+          "default": -1.0,
+          "default_range": [
+            -2.0,
+            -1.0
+          ],
+          "doc": "action-space lower bound for the x thrust"
+        },
+        {
+          "name": "action_low_y",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            -1000000.0,
+            0.0
+          ],
+          "default": -2.0,
+          "default_range": [
+            -3.0,
+            -2.0
+          ],
+          "doc": "action-space lower bound for the y thrust"
+        },
+        {
+          "name": "action_high_x",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1000000.0
+          ],
+          "default": 1.0,
+          "default_range": [
+            1.0,
+            2.0
+          ],
+          "doc": "action-space upper bound for the x thrust"
+        },
+        {
+          "name": "action_high_y",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1000000.0
+          ],
+          "default": 2.0,
+          "default_range": [
+            2.0,
+            3.0
+          ],
+          "doc": "action-space upper bound for the y thrust"
+        }
+      ],
+      "init_fields": [
+        {
+          "name": "init_x",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -3.0,
+            3.0
+          ],
+          "default": 0.0,
+          "default_range": [
+            -2.5,
+            2.5
+          ],
+          "doc": "initial x position"
+        },
+        {
+          "name": "init_y",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -3.0,
+            3.0
+          ],
+          "default": 0.0,
+          "default_range": [
+            -2.5,
+            2.5
+          ],
+          "doc": "initial y position"
+        },
+        {
+          "name": "init_vx",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -5.0,
+            5.0
+          ],
+          "default": 0.0,
+          "default_range": [
+            -5.0,
+            5.0
+          ],
+          "doc": "initial x velocity"
+        },
+        {
+          "name": "init_vy",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -5.0,
+            5.0
+          ],
+          "default": 0.0,
+          "default_range": [
+            -5.0,
+            5.0
+          ],
+          "doc": "initial y velocity"
+        }
+      ]
+    }
+  ]
+}

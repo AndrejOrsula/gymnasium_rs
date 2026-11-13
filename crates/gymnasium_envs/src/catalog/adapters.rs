@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv, WrappedEnv,
+    Env, EnvIdentity, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv,
+    WrappedEnv,
 };
 
 use crate::arcade::{
@@ -21,10 +22,10 @@ use crate::classic_control::pendulum_params::PendulumParams;
 use crate::classic_control::point_mass_params::PointMassParams;
 use crate::classic_control::{
     ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CLASSIC_CONTROL_RENDER_MODES, CartPoleEnv, ClassicConfig,
-    FLAPPY_ID, FlappyEnv, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarContinuousEnv,
-    MountainCarEnv, PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv, register_acrobot,
-    register_cart_pole, register_flappy, register_mountain_car, register_mountain_car_continuous,
-    register_pendulum, register_point_mass,
+    FLAPPY_ID, FlappyEnv, MOUNTAIN_CAR_ID, MountainCarContinuousEnv, MountainCarEnv, PENDULUM_ID,
+    POINT_MASS_ID, PendulumEnv, PointMassEnv, register_acrobot, register_cart_pole,
+    register_flappy, register_mountain_car, register_mountain_car_continuous, register_pendulum,
+    register_point_mass,
 };
 use crate::combinatorial::{Knapsack, KnapsackEnv, Tsp, TspEnv};
 use crate::device_tasks::{
@@ -37,9 +38,9 @@ use crate::masked::MaskedTask;
 use crate::swarm::{Flocking, FlockingEnv, SwarmTask, TargetTracking, TargetTrackingEnv};
 use crate::task_env::HostTask;
 use crate::toy_text::{
-    BLACKJACK_ID, BlackjackEnv, BlackjackParams, CLIFF_WALKING_ID, CliffWalkingEnv,
-    CliffWalkingParams, FROZEN_LAKE_ID, FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID,
-    GridWorldEnv, GridWorldParams, TAXI_ID, TaxiEnv, TaxiParams,
+    BLACKJACK_ID, BlackjackEnv, BlackjackParams, CliffWalkingEnv, CliffWalkingParams,
+    FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID, GridWorldEnv, GridWorldParams, TAXI_ID,
+    TaxiEnv, TaxiParams,
 };
 
 use super::erased::{
@@ -56,8 +57,7 @@ use crate::classic_control::{
 };
 #[cfg(feature = "rapier")]
 use crate::control_suite::{
-    ACROBOT_SWINGUP_ID, AcrobotSwingupEnv, AcrobotSwingupParams, FINGER_SPIN_ID, FingerSpinEnv,
-    FingerSpinParams,
+    AcrobotSwingupEnv, AcrobotSwingupParams, FINGER_SPIN_ID, FingerSpinEnv, FingerSpinParams,
 };
 use crate::control_suite::{
     CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleTask,
@@ -75,9 +75,8 @@ use crate::physics::{
 };
 #[cfg(feature = "rapier")]
 use crate::physics::{
-    LANDER_CONTINUOUS_ID, LANDER_ID, LanderContinuousEnv, LanderEnv, LanderParams, PUSHER_ID,
-    PusherEnv, PusherParams, REACHER_ID, ReacherEnv, ReacherParams, register_pusher,
-    register_reacher,
+    LANDER_ID, LanderContinuousEnv, LanderEnv, LanderParams, PUSHER_ID, PusherEnv, PusherParams,
+    REACHER_ID, ReacherEnv, ReacherParams, register_pusher, register_reacher,
 };
 #[cfg(feature = "rapier")]
 use crate::physics::{SWIMMER_ID, SwimmerEnv, SwimmerParams};
@@ -151,8 +150,8 @@ impl NativeEnvKind {
             Self::MountainCar => MOUNTAIN_CAR_ID,
             Self::Acrobot => ACROBOT_ID,
             Self::Flappy => FLAPPY_ID,
-            Self::FrozenLake => FROZEN_LAKE_ID,
-            Self::CliffWalking => CLIFF_WALKING_ID,
+            Self::FrozenLake => GRID_WORLD_ID,
+            Self::CliffWalking => GRID_WORLD_ID,
             Self::Taxi => TAXI_ID,
             Self::Blackjack => BLACKJACK_ID,
             Self::GridWorld => GRID_WORLD_ID,
@@ -163,13 +162,42 @@ impl NativeEnvKind {
             Self::BlockTower => crate::board_games::BLOCK_TOWER_ID,
             Self::Volleyball => crate::arcade::VOLLEYBALL_ID,
             Self::PaddleBall => crate::arcade::PADDLE_BALL_ID,
-            Self::MazeBeacon => crate::device_tasks::MAZE_BEACON_ID,
-            Self::MazeKeys => crate::device_tasks::MAZE_KEYS_ID,
-            Self::MazeRecall => crate::device_tasks::MAZE_RECALL_ID,
+            Self::MazeBeacon => crate::device_tasks::MAZE_ID,
+            Self::MazeKeys => crate::device_tasks::MAZE_ID,
+            Self::MazeRecall => crate::device_tasks::MAZE_ID,
             Self::Wildfire => crate::device_tasks::WILDFIRE_ID,
             Self::CellGarden => crate::device_tasks::CELL_GARDEN_ID,
             #[cfg(feature = "rapier")]
             Self::Lander => LANDER_ID,
+        }
+    }
+    /// Complete resolved options of this discrete kind.
+    #[must_use]
+    pub fn options(self) -> BTreeMap<String, String> {
+        match self {
+            Self::CartPole => super::options::options_for::<CartPoleEnv>(),
+            Self::MountainCar => super::options::options_for::<MountainCarEnv>(),
+            Self::Acrobot => super::options::options_for::<AcrobotEnv>(),
+            Self::Flappy => super::options::options_for::<FlappyEnv>(),
+            Self::FrozenLake => super::options::options_for::<FrozenLakeEnv>(),
+            Self::CliffWalking => super::options::options_for::<CliffWalkingEnv>(),
+            Self::Taxi => super::options::options_for::<TaxiEnv>(),
+            Self::Blackjack => super::options::options_for::<BlackjackEnv>(),
+            Self::GridWorld => super::options::options_for::<GridWorldEnv>(),
+            Self::FourInARow => super::options::options_for::<FourInARowEnv>(),
+            Self::Reversi => super::options::options_for::<ReversiEnv>(),
+            Self::Tsp => super::options::options_for::<TspEnv>(),
+            Self::Knapsack => super::options::options_for::<KnapsackEnv>(),
+            Self::BlockTower => super::options::options_for::<BlockTowerEnv>(),
+            Self::Volleyball => super::options::options_for::<VolleyballEnv>(),
+            Self::PaddleBall => super::options::options_for::<PaddleBallEnv>(),
+            Self::MazeBeacon => super::options::options_for::<MazeBeaconEnv>(),
+            Self::MazeKeys => super::options::options_for::<MazeKeysEnv>(),
+            Self::MazeRecall => super::options::options_for::<MazeRecallEnv>(),
+            Self::Wildfire => super::options::options_for::<WildfireEnv>(),
+            Self::CellGarden => super::options::options_for::<CellGardenEnv>(),
+            #[cfg(feature = "rapier")]
+            Self::Lander => super::options::options_for::<LanderEnv>(),
         }
     }
 }
@@ -177,17 +205,16 @@ impl NativeEnvKind {
 /// Scalar and vector construction of one row's host environment into its family's inner enums.
 ///
 /// Both factories are the generic host factories below instantiated for the row's environment
-/// type, so the only per-row construction fact is the type itself. They take the implementation
-/// ID the catalog resolved, never the config's requested ID, which may name a row or alias.
+/// type, so the only per-row construction fact is the type itself. They take the complete public identity the catalog resolved, rather than an unresolved config ID.
 pub(super) struct HostAdapter<S, V> {
-    make: fn(&Registry, &str, &NativeEnvConfig) -> GymnasiumResult<S>,
+    make: fn(&Registry, &EnvIdentity, &NativeEnvConfig) -> GymnasiumResult<S>,
     make_vector: HostVectorFactory<V>,
 }
 
-/// Vector construction of one row's host environment from the resolved implementation ID, the
+/// Vector construction of one row's host environment from the resolved public identity, the
 /// config, and the lane seeds.
 type HostVectorFactory<V> =
-    fn(&Registry, &str, &NativeVectorEnvConfig, Vec<Option<u64>>) -> GymnasiumResult<V>;
+    fn(&Registry, &EnvIdentity, &NativeVectorEnvConfig, Vec<Option<u64>>) -> GymnasiumResult<V>;
 
 /// Host batch construction of one row: the config, its lane seeds, and the registered episode
 /// limit.
@@ -224,20 +251,20 @@ impl<S, V> HostAdapter<S, V> {
     pub(super) fn make(
         &self,
         registry: &Registry,
-        implementation_id: &str,
+        identity: &EnvIdentity,
         cfg: &NativeEnvConfig,
     ) -> GymnasiumResult<S> {
-        (self.make)(registry, implementation_id, cfg)
+        (self.make)(registry, identity, cfg)
     }
 
     pub(super) fn make_vector(
         &self,
         registry: &Registry,
-        implementation_id: &str,
+        identity: &EnvIdentity,
         cfg: &NativeVectorEnvConfig,
         seeds: Vec<Option<u64>>,
     ) -> GymnasiumResult<V> {
-        (self.make_vector)(registry, implementation_id, cfg, seeds)
+        (self.make_vector)(registry, identity, cfg, seeds)
     }
 }
 
@@ -287,7 +314,7 @@ impl NativeFamilyAdapter {
 /// one roster row in `erased`; [`super::NativeEnvCatalog::new`] verifies that the
 /// registered registry contents and this table stay a one-to-one match.
 pub(super) struct NativeEnvRegistration {
-    id: &'static str,
+    identity: fn() -> EnvIdentity,
     register: fn(&mut Registry) -> GymnasiumResult<()>,
     adapter: NativeFamilyAdapter,
     batch_factory: Option<BatchFactory>,
@@ -368,31 +395,36 @@ pub(super) fn register_catalog_envs(registry: &mut Registry) -> GymnasiumResult<
     Ok(())
 }
 
-/// Canonical IDs owned by the registration table, in registration order.
-pub(super) fn registration_ids() -> impl Iterator<Item = &'static str> {
-    REGISTRATIONS.iter().map(|registration| registration.id)
+pub(super) fn registrations() -> impl Iterator<Item = &'static NativeEnvRegistration> {
+    REGISTRATIONS.iter()
 }
 
-pub(super) fn registration_for_id(id: &str) -> Option<&'static NativeEnvRegistration> {
+impl NativeEnvRegistration {
+    pub(super) fn identity(&self) -> EnvIdentity {
+        (self.identity)()
+    }
+}
+
+pub(super) fn registration_for_identity(
+    identity: &EnvIdentity,
+) -> Option<&'static NativeEnvRegistration> {
     REGISTRATIONS
         .iter()
-        .find(|registration| registration.id == id)
+        .find(|registration| (registration.identity)() == *identity)
 }
 
-pub(super) fn action_kind_for_id(id: &str) -> Option<NativeActionKind> {
-    registration_for_id(id).map(|registration| registration.adapter.action_kind())
+pub(super) fn batch_factory_for_identity(identity: &EnvIdentity) -> Option<BatchFactory> {
+    registration_for_identity(identity).and_then(|registration| registration.batch_factory)
 }
 
-pub(super) fn batch_factory_for_id(id: &str) -> Option<BatchFactory> {
-    registration_for_id(id).and_then(|registration| registration.batch_factory)
+pub(super) fn adapter_for_identity(identity: &EnvIdentity) -> Option<&'static DiscreteHostAdapter> {
+    registration_for_identity(identity).and_then(|registration| registration.adapter.discrete())
 }
 
-pub(super) fn adapter_for_id(id: &str) -> Option<&'static DiscreteHostAdapter> {
-    registration_for_id(id).and_then(|registration| registration.adapter.discrete())
-}
-
-pub(super) fn continuous_adapter_for_id(id: &str) -> Option<&'static ContinuousHostAdapter> {
-    registration_for_id(id).and_then(|registration| registration.adapter.continuous())
+pub(super) fn continuous_adapter_for_identity(
+    identity: &EnvIdentity,
+) -> Option<&'static ContinuousHostAdapter> {
+    registration_for_identity(identity).and_then(|registration| registration.adapter.continuous())
 }
 
 /// A scalar discrete domain `0..n`, the action space of every discrete row.
@@ -495,9 +527,9 @@ trait CatalogRow: HostRow {
     const BATCH_FACTORY: Option<BatchFactory>;
 }
 
-const fn host_row<E: CatalogRow>() -> NativeEnvRegistration {
+const fn host_row<E: CatalogRow + 'static>() -> NativeEnvRegistration {
     NativeEnvRegistration {
-        id: E::ID,
+        identity: || EnvIdentity::new(E::ID, super::options::options_for::<E>()),
         register: E::REGISTER,
         adapter: E::ADAPTER,
         batch_factory: E::BATCH_FACTORY,
@@ -575,7 +607,7 @@ impl CatalogRow for PendulumEnv {
 }
 
 impl CatalogRow for MountainCarContinuousEnv {
-    const ID: &'static str = MOUNTAIN_CAR_CONTINUOUS_ID;
+    const ID: &'static str = MOUNTAIN_CAR_ID;
     const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_mountain_car_continuous;
     const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
     const OBSERVATION_SCHEMA: NativeSpaceSchema =
@@ -608,7 +640,7 @@ impl CatalogRow for FlappyEnv {
 }
 
 impl CatalogRow for FrozenLakeEnv {
-    const ID: &'static str = FROZEN_LAKE_ID;
+    const ID: &'static str = GRID_WORLD_ID;
     const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
         crate::toy_text::frozen_lake::register;
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
@@ -619,7 +651,7 @@ impl CatalogRow for FrozenLakeEnv {
 }
 
 impl CatalogRow for CliffWalkingEnv {
-    const ID: &'static str = CLIFF_WALKING_ID;
+    const ID: &'static str = GRID_WORLD_ID;
     const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
         crate::toy_text::cliff_walking::register;
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
@@ -899,7 +931,7 @@ const ACROBOT_SUITE_OBSERVATION: NativeSpaceSchema =
 #[cfg(feature = "rapier")]
 articulated_row!(
     AcrobotSwingupEnv,
-    ACROBOT_SWINGUP_ID,
+    ACROBOT_ID,
     AcrobotSwingupParams,
     [1, 1.0],
     ACROBOT_SUITE_OBSERVATION,
@@ -1050,7 +1082,7 @@ impl CatalogRow for LanderEnv {
 
 #[cfg(feature = "rapier")]
 impl CatalogRow for LanderContinuousEnv {
-    const ID: &'static str = LANDER_CONTINUOUS_ID;
+    const ID: &'static str = LANDER_ID;
     const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_lander_continuous;
     const ACTION_SCHEMA: NativeSpaceSchema = per_element_box(&[2], &[(0.0, 1.0), (-1.0, 1.0)]);
     const OBSERVATION_SCHEMA: NativeSpaceSchema = <LanderEnv as CatalogRow>::OBSERVATION_SCHEMA;
@@ -1205,7 +1237,7 @@ where
 /// Build the registered scalar env, with its `TimeLimit` unless the config opts out.
 fn make_wrapped<E>(
     registry: &Registry,
-    implementation_id: &str,
+    identity: &EnvIdentity,
     cfg: &NativeEnvConfig,
     env_cfg: E::Config,
 ) -> GymnasiumResult<WrappedEnv<E>>
@@ -1213,10 +1245,10 @@ where
     E: Env + 'static,
 {
     if cfg.applies_time_limit() {
-        registry.make::<E>(implementation_id, env_cfg)
+        registry.make_with_identity::<E>(identity, env_cfg)
     } else {
         registry
-            .make_raw::<E>(implementation_id, env_cfg)
+            .make_raw_with_identity::<E>(identity, env_cfg)
             .map(WrappedEnv::new)
     }
 }
@@ -1225,7 +1257,7 @@ where
 /// its family's inner variant. Every row's scalar factory is this function.
 fn make_host<E>(
     registry: &Registry,
-    implementation_id: &str,
+    identity: &EnvIdentity,
     cfg: &NativeEnvConfig,
 ) -> GymnasiumResult<E::Scalar>
 where
@@ -1234,14 +1266,14 @@ where
 {
     let mut env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
     apply_param_overrides(&mut env_cfg, cfg.params())?;
-    make_wrapped::<E>(registry, implementation_id, cfg, env_cfg).map(E::wrap)
+    make_wrapped::<E>(registry, identity, cfg, env_cfg).map(E::wrap)
 }
 
 /// Vector counterpart of [`make_host`]: build one env of type `E` per seed and
 /// wrap them in a `SyncVectorEnv` held by the family's vector variant.
 fn make_host_vector<E>(
     registry: &Registry,
-    implementation_id: &str,
+    identity: &EnvIdentity,
     cfg: &NativeVectorEnvConfig,
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<E::Vector>
@@ -1262,14 +1294,14 @@ where
         move || {
             let mut env_cfg = E::Config::from_seed_render(seed, render_mode.clone());
             apply_param_overrides(&mut env_cfg, overrides)?;
-            registry.make::<E>(implementation_id, env_cfg)
+            registry.make_with_identity::<E>(identity, env_cfg)
         }
     });
     let envs = SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode())?;
     super::erased::CatalogVector::new(
         envs,
         cfg.vectorization_mode(),
-        registry.spec(implementation_id)?.clone(),
+        registry.spec_with_identity(identity)?.clone(),
     )
     .map(E::wrap_vector)
 }

@@ -1,6 +1,6 @@
 $ gymnasium params rs/classic_control/mountain_car
 # option action=continuous|discrete default=continuous
-# variant action=continuous -> rs/classic_control/mountain_car_continuous
+# variant action=continuous
 power=loguniform(0.0005, 0.005)
 gravity=uniform(0.001, 0.005)
 goal_position=uniform(0.3, 0.55)
@@ -9,7 +9,7 @@ reset_low=uniform(-0.7, -0.55)
 reset_high=uniform(-0.5, -0.3)
 $ gymnasium params rs/classic_control/mountain_car --all
 # option action=continuous|discrete default=continuous
-# variant action=continuous -> rs/classic_control/mountain_car_continuous
+# variant action=continuous
 power=loguniform(0.0005, 0.005)
 gravity=uniform(0.001, 0.005)
 goal_position=uniform(0.3, 0.55)

@@ -1,8 +1,7 @@
 #![cfg(feature = "ndarray")]
 
 //! Catalog rows with named options: every legal combination resolves once, at the catalog
-//! boundary, to one existing implementation; an unlisted combination is refused; retired IDs
-//! stay deprecated aliases of their combination.
+//! boundary, to one existing implementation; an unlisted combination and unknown IDs are refused.
 
 use std::collections::BTreeMap;
 
@@ -14,19 +13,13 @@ use gymnasium_envs::{NativeActionKind, NativeEnvCatalog, NativeEnvConfig, Native
 struct Combination {
     row: &'static str,
     options: &'static [(&'static str, &'static str)],
-    implementation: &'static str,
 }
 
 const fn combination(
     row: &'static str,
     options: &'static [(&'static str, &'static str)],
-    implementation: &'static str,
 ) -> Combination {
-    Combination {
-        row,
-        options,
-        implementation,
-    }
+    Combination { row, options }
 }
 
 /// Combinations whose implementations build without the physics features.
@@ -34,123 +27,35 @@ const COMBINATIONS: &[Combination] = &[
     combination(
         "rs/classic_control/cart_pole",
         &[("action", "continuous"), ("task", "balance")],
-        "rs/control_suite/cartpole_balance",
     ),
     combination(
         "rs/classic_control/cart_pole",
         &[("action", "continuous"), ("task", "swingup")],
-        "rs/control_suite/cartpole_swingup",
     ),
     combination(
         "rs/classic_control/cart_pole",
         &[("action", "discrete"), ("task", "balance")],
-        "rs/classic_control/cart_pole",
     ),
-    combination(
-        "rs/classic_control/acrobot",
-        &[("action", "discrete")],
-        "rs/classic_control/acrobot",
-    ),
+    combination("rs/classic_control/acrobot", &[("action", "discrete")]),
     combination(
         "rs/classic_control/mountain_car",
         &[("action", "continuous")],
-        "rs/classic_control/mountain_car_continuous",
     ),
-    combination(
-        "rs/classic_control/mountain_car",
-        &[("action", "discrete")],
-        "rs/classic_control/mountain_car",
-    ),
-    combination("rs/maze/maze", &[("task", "beacon")], "rs/maze/beacon"),
-    combination("rs/maze/maze", &[("task", "keys")], "rs/maze/keys"),
-    combination("rs/maze/maze", &[("task", "recall")], "rs/maze/recall"),
-    combination(
-        "rs/toy_text/grid_world",
-        &[("map", "grid_world")],
-        "rs/toy_text/grid_world",
-    ),
-    combination(
-        "rs/toy_text/grid_world",
-        &[("map", "frozen_lake")],
-        "rs/toy_text/frozen_lake",
-    ),
-    combination(
-        "rs/toy_text/grid_world",
-        &[("map", "cliff_walking")],
-        "rs/toy_text/cliff_walking",
-    ),
+    combination("rs/classic_control/mountain_car", &[("action", "discrete")]),
+    combination("rs/maze/maze", &[("task", "beacon")]),
+    combination("rs/maze/maze", &[("task", "keys")]),
+    combination("rs/maze/maze", &[("task", "recall")]),
+    combination("rs/toy_text/grid_world", &[("map", "grid_world")]),
+    combination("rs/toy_text/grid_world", &[("map", "frozen_lake")]),
+    combination("rs/toy_text/grid_world", &[("map", "cliff_walking")]),
 ];
 
 /// Combinations whose implementations need the `rapier` feature.
 #[cfg(feature = "rapier")]
 const RAPIER_COMBINATIONS: &[Combination] = &[
-    combination(
-        "rs/classic_control/acrobot",
-        &[("action", "continuous")],
-        "rs/control_suite/acrobot_swingup",
-    ),
-    combination(
-        "rs/physics/lander",
-        &[("action", "continuous")],
-        "rs/physics/lander_continuous",
-    ),
-    combination(
-        "rs/physics/lander",
-        &[("action", "discrete")],
-        "rs/physics/lander",
-    ),
-];
-
-/// Option assignments as `(name, value)` pairs.
-type Assignments = &'static [(&'static str, &'static str)];
-
-/// A retired ID, the row it now belongs to, and the combination it is a deprecated alias of.
-type Retired = (&'static str, &'static str, Assignments);
-
-/// Retired IDs and the combination each is a deprecated alias of.
-const RETIRED: &[Retired] = &[
-    (
-        "rs/control_suite/cartpole_balance",
-        "rs/classic_control/cart_pole",
-        &[("action", "continuous"), ("task", "balance")],
-    ),
-    (
-        "rs/control_suite/cartpole_swingup",
-        "rs/classic_control/cart_pole",
-        &[("action", "continuous"), ("task", "swingup")],
-    ),
-    (
-        "rs/classic_control/mountain_car_continuous",
-        "rs/classic_control/mountain_car",
-        &[("action", "continuous")],
-    ),
-    ("rs/maze/beacon", "rs/maze/maze", &[("task", "beacon")]),
-    ("rs/maze/keys", "rs/maze/maze", &[("task", "keys")]),
-    ("rs/maze/recall", "rs/maze/maze", &[("task", "recall")]),
-    (
-        "rs/toy_text/frozen_lake",
-        "rs/toy_text/grid_world",
-        &[("map", "frozen_lake")],
-    ),
-    (
-        "rs/toy_text/cliff_walking",
-        "rs/toy_text/grid_world",
-        &[("map", "cliff_walking")],
-    ),
-];
-
-#[cfg(feature = "rapier")]
-const RAPIER_RETIRED: &[Retired] = &[
-    (
-        "rs/control_suite/acrobot_swingup",
-        "rs/classic_control/acrobot",
-        &[("action", "continuous")],
-    ),
-    (
-        "rs/physics/lander_continuous",
-        "rs/physics/lander",
-        &[("action", "continuous")],
-    ),
+    combination("rs/classic_control/acrobot", &[("action", "continuous")]),
+    combination("rs/physics/lander", &[("action", "continuous")]),
+    combination("rs/physics/lander", &[("action", "discrete")]),
 ];
 
 fn option_map(options: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -164,13 +69,6 @@ fn combinations() -> Vec<&'static Combination> {
     let all = COMBINATIONS.iter();
     #[cfg(feature = "rapier")]
     let all = all.chain(RAPIER_COMBINATIONS);
-    all.collect()
-}
-
-fn retired() -> Vec<Retired> {
-    let all = RETIRED.iter().copied();
-    #[cfg(feature = "rapier")]
-    let all = all.chain(RAPIER_RETIRED.iter().copied());
     all.collect()
 }
 
@@ -200,9 +98,6 @@ fn public_ids_list_merged_rows_and_never_a_retired_id() {
     }
     assert!(ids.contains(&"rs/maze/maze"));
     assert!(ids.contains(&"rs/toy_text/grid_world"));
-    for (retired, _, _) in retired() {
-        assert!(!ids.contains(&retired), "{retired} is retired but listed");
-    }
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     sorted.dedup();
@@ -219,14 +114,17 @@ fn every_declared_combination_resolves_to_its_implementation() {
             .unwrap_or_else(|error| panic!("{} {requested:?}: {error}", combination.row));
         assert_eq!(variant.row_id(), combination.row);
         assert_eq!(variant.options(), &requested);
-        assert_eq!(variant.implementation_id(), combination.implementation);
 
         let descriptor = catalog
             .descriptor_with_options(combination.row, &requested)
             .unwrap();
-        assert_eq!(descriptor.id(), combination.implementation);
+        assert_eq!(descriptor.id(), combination.row);
+        assert_eq!(descriptor.options(), &requested);
         // A combination's descriptor is its implementation's, byte for byte.
-        let retired_or_self = catalog.registry().spec(combination.implementation).unwrap();
+        let retired_or_self = catalog
+            .registry()
+            .spec_with_identity(variant.identity())
+            .unwrap();
         assert_eq!(descriptor.spec(), retired_or_self);
     }
 }
@@ -247,7 +145,7 @@ fn every_variant_listed_by_the_catalog_is_an_independently_pinned_combination() 
         if catalog.options(id).unwrap().is_empty() {
             assert_eq!(variants.len(), 1, "{id}");
             assert!(variants[0].options().is_empty());
-            assert_eq!(variants[0].implementation_id(), id);
+            assert_eq!(variants[0].row_id(), id);
             continue;
         }
         for variant in variants {
@@ -256,8 +154,7 @@ fn every_variant_listed_by_the_catalog_is_an_independently_pinned_combination() 
                 expected
                     .iter()
                     .any(|combination| combination.row == variant.row_id()
-                        && option_map(combination.options) == *variant.options()
-                        && combination.implementation == variant.implementation_id()),
+                        && option_map(combination.options) == *variant.options()),
                 "unpinned variant {variant:?}"
             );
         }
@@ -291,15 +188,12 @@ fn omitted_options_take_their_declared_defaults() {
         swingup.options(),
         &option_map(&[("action", "continuous"), ("task", "swingup")])
     );
-    assert_eq!(
-        swingup.implementation_id(),
-        "rs/control_suite/cartpole_swingup"
-    );
+    assert_eq!(swingup.row_id(), "rs/classic_control/cart_pole");
 
     let default = catalog
         .resolve("rs/toy_text/grid_world", &BTreeMap::new())
         .unwrap();
-    assert_eq!(default.implementation_id(), "rs/toy_text/grid_world");
+    assert_eq!(default.row_id(), "rs/toy_text/grid_world");
     assert_eq!(default.options(), &option_map(&[("map", "grid_world")]));
 }
 
@@ -309,13 +203,13 @@ fn a_row_descriptor_is_its_default_combination() {
     for (row, implementation) in [
         (
             "rs/classic_control/cart_pole",
-            "rs/control_suite/cartpole_balance",
+            "rs/classic_control/cart_pole",
         ),
         (
             "rs/classic_control/mountain_car",
-            "rs/classic_control/mountain_car_continuous",
+            "rs/classic_control/mountain_car",
         ),
-        ("rs/maze/maze", "rs/maze/beacon"),
+        ("rs/maze/maze", "rs/maze/maze"),
         ("rs/toy_text/grid_world", "rs/toy_text/grid_world"),
     ] {
         let descriptor = catalog.descriptor(row).unwrap();
@@ -406,56 +300,6 @@ fn an_unknown_option_or_value_is_refused_naming_the_legal_ones() {
 }
 
 #[test]
-fn retired_ids_are_unlisted_aliases_that_resolve_and_construct() {
-    let catalog = NativeEnvCatalog::new().unwrap();
-    let deprecated = catalog.deprecated_aliases();
-    assert_eq!(deprecated.len(), retired().len());
-    for (retired_id, row, options) in retired() {
-        let variant = catalog.resolve(retired_id, &BTreeMap::new()).unwrap();
-        assert_eq!(variant.row_id(), row, "{retired_id}");
-        assert_eq!(variant.options(), &option_map(options), "{retired_id}");
-        assert_eq!(variant.implementation_id(), retired_id);
-        assert_eq!(catalog.canonical_id(retired_id).unwrap(), row);
-        assert_eq!(catalog.descriptor(retired_id).unwrap().id(), retired_id);
-        assert!(
-            deprecated
-                .iter()
-                .any(|(alias, listed)| *alias == retired_id && *listed == variant),
-            "{retired_id} is not reported as a deprecated alias"
-        );
-
-        let mut env = catalog
-            .make_family(NativeEnvConfig::new(retired_id).with_seed(3))
-            .unwrap_or_else(|error| panic!("{retired_id}: {error}"));
-        assert_eq!(env.env_id(), retired_id);
-        env.reset().unwrap();
-        env.close().unwrap();
-    }
-}
-
-#[test]
-fn a_retired_id_with_an_option_resolves_from_its_combination() {
-    let catalog = NativeEnvCatalog::new().unwrap();
-    let balance = catalog
-        .resolve(
-            "rs/control_suite/cartpole_swingup",
-            &option_map(&[("task", "balance")]),
-        )
-        .unwrap();
-    assert_eq!(
-        balance.implementation_id(),
-        "rs/control_suite/cartpole_balance"
-    );
-    let refused = catalog
-        .resolve(
-            "rs/control_suite/cartpole_swingup",
-            &option_map(&[("action", "discrete")]),
-        )
-        .unwrap_err();
-    assert!(matches!(refused, GymnasiumError::ValueError(_)));
-}
-
-#[test]
 fn discrete_forms_construct_through_the_action_option() {
     let catalog = NativeEnvCatalog::new().unwrap();
     for (row, implementation) in [
@@ -516,7 +360,7 @@ fn every_maze_task_routes_to_its_resident_twin_task() {
         let variant = catalog
             .resolve("rs/maze/maze", &option_map(&[("task", task)]))
             .unwrap();
-        assert_eq!(variant.implementation_id(), resident_task_id);
+        assert_eq!(variant.row_id(), resident_task_id);
     }
 }
 

@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/physics/half_cheetah",
+  "options": {},
   "fields": [
     {
       "name": "forward_reward_weight",

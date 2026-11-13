@@ -146,8 +146,8 @@ pub use mountain_car::{
     MountainCarState, register as register_mountain_car,
 };
 pub use mountain_car_continuous::{
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
-    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+    MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarContinuousState,
     register as register_mountain_car_continuous,
 };
 pub use pendulum::{
@@ -162,7 +162,7 @@ pub use quadrotor_2d::{
     QUADROTOR_2D_ID, QUADROTOR_2D_MAX_EPISODE_STEPS, Quadrotor2DConfig, Quadrotor2DEnv,
     Quadrotor2DParams, Quadrotor2DState,
 };
-pub use scene::{scene_from_obs, scene_from_obs_with_params};
+pub use scene::{scene_from_identity, scene_from_obs, scene_from_obs_with_params};
 
 pub type Observation = Array<f32, IxDyn>;
 pub type DiscreteAction = Array<usize, IxDyn>;

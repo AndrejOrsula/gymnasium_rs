@@ -1,12 +1,12 @@
-//! `gymnasium.params/1` and `gymnasium.params/2`: one native row's parameter and level schema as
-//! JSON.
+//! `gymnasium.params/1` and `gymnasium.params/3`: one native row's parameter and level schema
+//! as JSON.
 //!
 //! The document is emission only. [`ParamField`] holds `&'static` data and cannot be
 //! deserialized, so consumers (atune's `SpaceSchema` import, Oniro's `[train.env_params]`
 //! validation) decode it with their own types. Its shape is therefore fixed here, by private
 //! `Serialize` structs, rather than by `gymnasium_core`'s optional derives:
 //!
-//! - Keys appear in declaration order: the document's `schema`, `id`, `fields`, `init_fields`;
+//! - Keys appear in declaration order: the document's `schema`, `id`, `options`, `fields`, `init_fields`;
 //!   each field's `name`, `aliases`, `kind`, `mutability`, `scale`, `domain`, `default`,
 //!   `default_range`, `doc`. Struct serialization fixes that order whatever `serde_json`'s map
 //!   features are, and `to_string_pretty` indents by two spaces; the document ends in a newline.
@@ -22,14 +22,19 @@
 //!   [`INIT_PREFIX`] fields in level-schema order. A level schema's other fields must be
 //!   parameter fields unchanged, so `fields` already carries them.
 //!
-//! `gymnasium.params/1` names the public row and describes its default combination, so its
-//! bytes are unchanged for every row whose default implementation did not change.
-//! `gymnasium.params/2` adds the row's options beside it: keys `schema`, `id`, `options` (each
+//! `gymnasium.params/1` names the public row and describes its default combination.
+//! Its additive `options` map records the complete resolved defaults; field schemas retain
+//! their existing meaning.
+//! `gymnasium.params/3` adds the row's options beside it: keys `schema`, `id`, `options` (each
 //! `name`, `values`, `default`, in declaration order) and `variants`, one per legal combination
 //! this build registers, default first, each with `options` (the full name-to-value map, in name
-//! order), `implementation` (the registered implementation ID), `fields` and `init_fields` under
+//! order), `fields` and `init_fields` under
 //! the `/1` field rules. A row without options has an empty `options` list and one variant with
 //! an empty map.
+//!
+//! Version 3 drops version 2's per-variant implementation ID: a variant is the row ID plus its
+//! options. Version 2 is retained only at its pinned historical revisions; it is never
+//! relabeled as version 3.
 //!
 //! The specification and a fixture per native row are checked in; no `params --json` flag
 //! reaches this outside tests yet.
@@ -47,18 +52,19 @@ use crate::{CliError, CliResult};
 pub(crate) const SCHEMA_ID: &str = "gymnasium.params/1";
 
 /// The options-aware document, published beside [`SCHEMA_ID`].
-pub(crate) const SCHEMA_ID_V2: &str = "gymnasium.params/2";
+pub(crate) const SCHEMA_ID_V3: &str = "gymnasium.params/3";
 
 #[derive(Debug, Serialize)]
 struct Document<'id> {
     schema: &'static str,
     id: &'id str,
+    options: BTreeMap<String, String>,
     fields: Vec<Field>,
     init_fields: Vec<Field>,
 }
 
 #[derive(Debug, Serialize)]
-struct DocumentV2<'id> {
+struct DocumentV3<'id> {
     schema: &'static str,
     id: &'id str,
     options: Vec<OptionEntry>,
@@ -75,7 +81,6 @@ struct OptionEntry {
 #[derive(Debug, Serialize)]
 struct Variant {
     options: BTreeMap<String, String>,
-    implementation: String,
     fields: Vec<Field>,
     init_fields: Vec<Field>,
 }
@@ -176,6 +181,7 @@ pub(crate) fn render_document(
     pretty(&Document {
         schema: SCHEMA_ID,
         id,
+        options: BTreeMap::new(),
         fields,
         init_fields,
     })
@@ -186,11 +192,19 @@ pub(crate) fn render_document(
 pub(crate) fn native_document(catalog: &NativeEnvCatalog, id: &str) -> CliResult<String> {
     let descriptor = catalog.descriptor(id)?;
     let (params, level) = implementation_schemas(&descriptor)?;
-    render_document(&catalog_row_id(catalog, id)?, params, level)
+    let row = catalog_row_id(catalog, id)?;
+    let [fields, init_fields] = field_lists(&row, params, level)?;
+    pretty(&Document {
+        schema: SCHEMA_ID,
+        id: &row,
+        options: descriptor.options().clone(),
+        fields,
+        init_fields,
+    })
 }
 
-/// Render the `gymnasium.params/2` document of the native row `id` (canonical or alias).
-pub(crate) fn native_document_v2(catalog: &NativeEnvCatalog, id: &str) -> CliResult<String> {
+/// Render the `gymnasium.params/3` document of the native row `id` (canonical or alias).
+pub(crate) fn native_document_v3(catalog: &NativeEnvCatalog, id: &str) -> CliResult<String> {
     let row = catalog_row_id(catalog, id)?;
     let options = catalog
         .options(&row)?
@@ -208,14 +222,13 @@ pub(crate) fn native_document_v2(catalog: &NativeEnvCatalog, id: &str) -> CliRes
             let [fields, init_fields] = field_lists(descriptor.id(), params, level)?;
             Ok(Variant {
                 options,
-                implementation: descriptor.id().to_owned(),
                 fields,
                 init_fields,
             })
         })
         .collect::<CliResult<_>>()?;
-    pretty(&DocumentV2 {
-        schema: SCHEMA_ID_V2,
+    pretty(&DocumentV3 {
+        schema: SCHEMA_ID_V3,
         id: &row,
         options,
         variants,
@@ -256,7 +269,7 @@ fn implementation_schemas(
     descriptor: &NativeEnvDescriptor<'_>,
 ) -> CliResult<(ParamSchema, ParamSchema)> {
     let params = descriptor.params_schema();
-    let Some((owner_params, level)) = owner_schemas(descriptor.id()) else {
+    let Some((owner_params, level)) = owner_schemas(descriptor.id(), descriptor.options()) else {
         return Err(CliError::unsupported(format!(
             "no level schema owner is known for native implementation '{}'",
             descriptor.id()
@@ -276,7 +289,10 @@ fn implementation_schemas(
 }
 
 /// The parameter and level schemas of the parameter owner behind a canonical native ID.
-fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
+fn owner_schemas(
+    id: &str,
+    options: &BTreeMap<String, String>,
+) -> Option<(ParamSchema, ParamSchema)> {
     use envs::classic_control::acrobot_params::AcrobotParams;
     use envs::classic_control::cart_pole_params::CartPoleParams;
     use envs::classic_control::flappy_params::FlappyParams;
@@ -289,24 +305,53 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         (P::schema(), P::level_schema())
     }
 
+    let value = |name: &str| options.get(name).map(String::as_str);
+    match id {
+        envs::CART_POLE_ID => {
+            return Some(if value("action") == Some("discrete") {
+                owner::<CartPoleParams>()
+            } else {
+                owner::<envs::CartpoleSwingupParams>()
+            });
+        }
+        envs::ACROBOT_ID => {
+            #[cfg(feature = "rapier")]
+            if value("action") == Some("continuous") {
+                return Some(owner::<envs::AcrobotSwingupParams>());
+            }
+            return Some(owner::<AcrobotParams>());
+        }
+        envs::MOUNTAIN_CAR_ID => {
+            return Some(if value("action") == Some("discrete") {
+                owner::<MountainCarParams>()
+            } else {
+                owner::<MountainCarContinuousParams>()
+            });
+        }
+        envs::GRID_WORLD_ID => {
+            return Some(match value("map") {
+                Some("frozen_lake") => owner::<envs::FrozenLakeParams>(),
+                Some("cliff_walking") => owner::<envs::CliffWalkingParams>(),
+                _ => owner::<envs::GridWorldParams>(),
+            });
+        }
+        envs::MAZE_ID => {
+            return Some(match value("task") {
+                Some("keys") => owner::<envs::MazeKeysParams>(),
+                Some("recall") => owner::<envs::MazeRecallParams>(),
+                _ => owner::<envs::MazeBeaconParams>(),
+            });
+        }
+        _ => {}
+    }
     Some(match id {
-        envs::ACROBOT_ID => owner::<AcrobotParams>(),
-        envs::CART_POLE_ID => owner::<CartPoleParams>(),
         envs::BALL_BEAM_ID => owner::<envs::BallBeamParams>(),
         envs::FURUTA_PENDULUM_ID => owner::<envs::FurutaPendulumParams>(),
         envs::QUADROTOR_2D_ID => owner::<envs::Quadrotor2DParams>(),
-        envs::CARTPOLE_SWINGUP_ID | envs::CARTPOLE_BALANCE_ID => {
-            owner::<envs::CartpoleSwingupParams>()
-        }
         envs::FLAPPY_ID => owner::<FlappyParams>(),
-        envs::MOUNTAIN_CAR_ID => owner::<MountainCarParams>(),
-        envs::MOUNTAIN_CAR_CONTINUOUS_ID => owner::<MountainCarContinuousParams>(),
         envs::PENDULUM_ID => owner::<PendulumParams>(),
         envs::POINT_MASS_ID => owner::<PointMassParams>(),
         envs::BLACKJACK_ID => owner::<envs::BlackjackParams>(),
-        envs::CLIFF_WALKING_ID => owner::<envs::CliffWalkingParams>(),
-        envs::FROZEN_LAKE_ID => owner::<envs::FrozenLakeParams>(),
-        envs::GRID_WORLD_ID => owner::<envs::GridWorldParams>(),
         envs::TAXI_ID => owner::<envs::TaxiParams>(),
         envs::FOUR_IN_A_ROW_ID => owner::<envs::FourInARowParams>(),
         envs::REVERSI_ID => owner::<envs::ReversiParams>(),
@@ -318,9 +363,6 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::VOLLEYBALL_ID => owner::<envs::VolleyballParams>(),
         envs::AIR_HOCKEY_ID => owner::<envs::AirHockeyParams>(),
         envs::PADDLE_BALL_ID => owner::<envs::PaddleBallParams>(),
-        envs::MAZE_BEACON_ID => owner::<envs::MazeBeaconParams>(),
-        envs::MAZE_KEYS_ID => owner::<envs::MazeKeysParams>(),
-        envs::MAZE_RECALL_ID => owner::<envs::MazeRecallParams>(),
         envs::FLUID_HERDING_ID => owner::<envs::FluidHerdingParams>(),
         envs::WILDFIRE_ID => owner::<envs::WildfireParams>(),
         envs::PATTERN_SCULPTING_ID => owner::<envs::PatternSculptingParams>(),
@@ -329,7 +371,7 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::SHEPHERD_ID => owner::<envs::ShepherdParams>(),
         envs::HIDDEN_LANDER_ID => owner::<envs::HiddenLanderParams>(),
         #[cfg(feature = "rapier")]
-        envs::LANDER_ID | envs::LANDER_CONTINUOUS_ID => owner::<envs::LanderParams>(),
+        envs::LANDER_ID => owner::<envs::LanderParams>(),
         #[cfg(feature = "rapier")]
         envs::PUSHER_ID => owner::<envs::PusherParams>(),
         #[cfg(feature = "rapier")]
@@ -344,8 +386,6 @@ fn owner_schemas(id: &str) -> Option<(ParamSchema, ParamSchema)> {
         envs::FINGER_SPIN_ID => owner::<envs::FingerSpinParams>(),
         #[cfg(feature = "rapier")]
         envs::SWIMMER_ID => owner::<envs::SwimmerParams>(),
-        #[cfg(feature = "rapier")]
-        envs::ACROBOT_SWINGUP_ID => owner::<envs::AcrobotSwingupParams>(),
         #[cfg(feature = "rapier3d")]
         envs::ANT_ID => owner::<envs::AntParams>(),
         #[cfg(feature = "rapier3d")]
@@ -369,7 +409,7 @@ mod tests {
     }
 
     /// The fixture file of a native ID: `/` becomes `__`, so an ID must not itself contain `__`.
-    /// `extension` is `json` for `gymnasium.params/1` and `v2.json` for `gymnasium.params/2`.
+    /// `extension` is `json` for `gymnasium.params/1` and `v3.json` for `gymnasium.params/3`.
     fn fixture_file_name(id: &str, extension: &str) -> String {
         assert!(
             !id.contains("__"),
@@ -383,7 +423,7 @@ mod tests {
 
     /// Every native row's documents are regenerated from its live schemas and compared byte for
     /// byte with `tests/fixtures/params/<id with '/' as "__">.json` (`gymnasium.params/1`) and
-    /// `<...>.v2.json` (`gymnasium.params/2`).
+    /// `<...>.v3.json` (`gymnasium.params/3`).
     ///
     /// Without the `rapier` and `rapier3d` features the catalog lacks the physics rows, so a
     /// fixture without a catalog row can only be judged stale by a `rapier3d` build.
@@ -392,11 +432,19 @@ mod tests {
         let directory = fixture_directory();
         let bless = std::env::var_os(BLESS_PARAMS_FIXTURES).is_some();
         let catalog = NativeEnvCatalog::new().expect("native catalog");
+        if bless {
+            for entry in std::fs::read_dir(&directory).expect("fixture directory") {
+                let path = entry.expect("fixture entry").path();
+                if path.to_string_lossy().ends_with(".v2.json") {
+                    std::fs::remove_file(path).expect("remove superseded generated v2 fixture");
+                }
+            }
+        }
         let mut expected = BTreeSet::new();
         let mut mismatched = Vec::new();
         for id in catalog.all_ids() {
             let documents: [(&str, RenderDocument); 2] =
-                [("json", native_document), ("v2.json", native_document_v2)];
+                [("json", native_document), ("v3.json", native_document_v3)];
             for (extension, render) in documents {
                 let name = fixture_file_name(id, extension);
                 let actual = render(&catalog, id).unwrap_or_else(|error| {
@@ -415,7 +463,7 @@ mod tests {
         }
         assert!(
             mismatched.is_empty(),
-            "the {SCHEMA_ID} or {SCHEMA_ID_V2} document differs from its fixture for: {}\nIf the change is \
+            "the {SCHEMA_ID} or {SCHEMA_ID_V3} document differs from its fixture for: {}\nIf the change is \
              intentional, rerun with {BLESS_PARAMS_FIXTURES}=1 and review the fixture diff under \
              tests/fixtures/params/ as a schema contract change.",
             mismatched.join(", ")
@@ -479,6 +527,7 @@ mod tests {
         let expected = r#"{
   "schema": "gymnasium.params/1",
   "id": "rs/test/env",
+  "options": {},
   "fields": [
     {
       "name": "gravity",

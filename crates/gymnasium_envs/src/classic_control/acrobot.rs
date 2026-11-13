@@ -165,6 +165,10 @@ impl AcrobotEnv {
     /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(ACROBOT_ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_max_episode_steps(ACROBOT_MAX_EPISODE_STEPS)?
             // Gymnasium's registered `reward_threshold` for the same task.
             .with_reward_threshold(-100.0)?

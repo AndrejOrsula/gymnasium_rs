@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gymnasium::Scene;
-use gymnasium::envs::CART_POLE_ID;
+use gymnasium::envs::CartPoleEnv;
 use ratatui_core::style::Color;
 
 use super::super::{RunnerMode, RunnerState, TerminalApp};
@@ -98,8 +98,12 @@ impl ProducerEnvironment for MockEnvironment {
 }
 
 fn fixture_scene(offset: f32) -> Scene {
-    gymnasium::envs::scene_from_obs(CART_POLE_ID, &[offset, 0.02, -0.03, 0.04])
-        .expect("valid CartPole fixture observation")
+    gymnasium::envs::scene_from_identity(
+        CartPoleEnv::spec().unwrap().identity(),
+        &[offset, 0.02, -0.03, 0.04],
+        None,
+    )
+    .expect("valid CartPole fixture observation")
 }
 
 fn mock_factory(

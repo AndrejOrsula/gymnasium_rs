@@ -164,7 +164,7 @@ fn later_semantic_lander_lane_is_rejected_atomically() {
 #[test]
 fn later_semantic_continuous_lander_lane_is_rejected_atomically() {
     reject_continuous_reset(
-        "rs/physics/lander_continuous",
+        "rs/physics/lander",
         &[("gravity", 10.0)],
         &[0.2, 4.0, 0.1, 0.0, 0.0, 0.0],
         &[("gravity", 12.0)],

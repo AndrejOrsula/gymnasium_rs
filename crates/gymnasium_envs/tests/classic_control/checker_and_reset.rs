@@ -6,10 +6,9 @@
 use gymnasium_core::{CheckOptions, Env, EnvExt, ResetOptions, SyncVectorEnv, VectorAutoResetMode};
 use gymnasium_envs::{
     ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv, FlappyConfig,
-    FlappyEnv, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig,
-    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog,
-    NativeEnvConfig, PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig,
-    PointMassEnv,
+    FlappyEnv, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog, NativeEnvConfig, PENDULUM_ID,
+    POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
 };
 
 use crate::support;
@@ -194,14 +193,14 @@ fn erased_continuous_reset_with_matches_concrete_variants() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let options = ResetOptions::new().with_seed(42);
 
-    for env_id in [PENDULUM_ID, MOUNTAIN_CAR_CONTINUOUS_ID, POINT_MASS_ID] {
+    for env_id in [PENDULUM_ID, MOUNTAIN_CAR_ID, POINT_MASS_ID] {
         let expected = match env_id {
             PENDULUM_ID => {
                 let mut env = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
                 support::assert_reset_info_rejected(env.reset_with(support::reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }
-            MOUNTAIN_CAR_CONTINUOUS_ID => {
+            MOUNTAIN_CAR_ID => {
                 let mut env = MountainCarContinuousEnv::new(
                     MountainCarContinuousConfig::default().with_seed(7),
                 )

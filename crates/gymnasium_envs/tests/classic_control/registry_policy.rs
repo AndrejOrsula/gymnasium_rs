@@ -10,12 +10,11 @@ use gymnasium_envs::classic_control;
 use gymnasium_envs::{
     ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, CART_POLE_ID,
     CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState, ContinuousAction,
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
-    MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarContinuousConfig,
-    MountainCarContinuousEnv, MountainCarEnv, MountainCarState, NativeEnvCatalog, NativeEnvConfig,
-    NativeVectorEnvConfig, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, POINT_MASS_ID,
-    POINT_MASS_MAX_EPISODE_STEPS, PendulumConfig, PendulumEnv, PendulumState, PointMassConfig,
-    PointMassEnv,
+    MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
+    MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv,
+    MountainCarState, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig, PENDULUM_ID,
+    PENDULUM_MAX_EPISODE_STEPS, POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PendulumConfig,
+    PendulumEnv, PendulumState, PointMassConfig, PointMassEnv,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -83,7 +82,7 @@ fn mountain_car_continuous_reward_metadata_contains_f32_endpoint_costs() {
     ] {
         let mut env = catalog
             .make_continuous(
-                NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID).with_params_map(BTreeMap::from([
+                NativeEnvConfig::new(MOUNTAIN_CAR_ID).with_params_map(BTreeMap::from([
                     ("min_action".to_string(), InfoValue::F64(low)),
                     ("max_action".to_string(), InfoValue::F64(high)),
                 ])),
@@ -186,7 +185,7 @@ fn continuous_vector_reward_metadata_contains_lane_endpoint_costs() {
             vec![123.4_f32],
         ),
         (
-            MOUNTAIN_CAR_CONTINUOUS_ID,
+            MOUNTAIN_CAR_ID,
             "min_action",
             -1.1,
             vec![-0.5, 0.0],
@@ -348,22 +347,30 @@ fn registry_specs_register_aliases_and_time_limits() {
     assert!(registry.contains("rs/classic_control/cartpole"));
     assert!(registry.contains(MOUNTAIN_CAR_ID));
     assert!(registry.contains("rs/classic_control/mountaincar"));
-    assert!(registry.contains(MOUNTAIN_CAR_CONTINUOUS_ID));
     assert!(registry.contains("rs/classic_control/mountaincarcontinuous"));
-    assert!(registry.contains(ACROBOT_ID));
+    assert_eq!(registry.contains(ACROBOT_ID), cfg!(feature = "rapier"));
     assert!(registry.contains(PENDULUM_ID));
     assert!(registry.contains(POINT_MASS_ID));
     assert!(registry.contains("rs/classic_control/pointmass"));
     assert_eq!(
-        registry.spec(ACROBOT_ID).unwrap().max_episode_steps(),
+        registry
+            .spec_with_identity(AcrobotEnv::spec().unwrap().identity())
+            .unwrap()
+            .max_episode_steps(),
         Some(ACROBOT_MAX_EPISODE_STEPS),
     );
     assert_eq!(
-        registry.spec(CART_POLE_ID).unwrap().max_episode_steps(),
+        registry
+            .spec_with_identity(CartPoleEnv::spec().unwrap().identity())
+            .unwrap()
+            .max_episode_steps(),
         Some(CART_POLE_MAX_EPISODE_STEPS),
     );
     assert_eq!(
-        registry.spec(MOUNTAIN_CAR_ID).unwrap().max_episode_steps(),
+        registry
+            .spec_with_identity(MountainCarEnv::spec().unwrap().identity())
+            .unwrap()
+            .max_episode_steps(),
         Some(MOUNTAIN_CAR_MAX_EPISODE_STEPS),
     );
     assert_eq!(
@@ -371,34 +378,30 @@ fn registry_specs_register_aliases_and_time_limits() {
         Some(PENDULUM_MAX_EPISODE_STEPS),
     );
     assert_eq!(
-        registry
-            .spec(MOUNTAIN_CAR_CONTINUOUS_ID)
-            .unwrap()
-            .max_episode_steps(),
+        registry.spec(MOUNTAIN_CAR_ID).unwrap().max_episode_steps(),
         Some(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS),
     );
     assert_eq!(
         registry.spec(POINT_MASS_ID).unwrap().max_episode_steps(),
         Some(POINT_MASS_MAX_EPISODE_STEPS),
     );
-    for env_id in [
-        ACROBOT_ID,
-        CART_POLE_ID,
-        MOUNTAIN_CAR_ID,
-        MOUNTAIN_CAR_CONTINUOUS_ID,
-        PENDULUM_ID,
-        POINT_MASS_ID,
-    ] {
-        let spec = registry.spec(env_id).unwrap();
+    for identity in registry.identities() {
+        let spec = registry.spec_with_identity(identity).unwrap();
         assert_eq!(spec.action_repeat(), Some(NonZeroU32::MIN));
         assert_eq!(spec.reward_semantics(), Some(RewardSemantics::Event));
     }
     assert_eq!(
-        registry.spec(CART_POLE_ID).unwrap().decision_interval(),
+        registry
+            .spec_with_identity(CartPoleEnv::spec().unwrap().identity())
+            .unwrap()
+            .decision_interval(),
         Some(Duration::from_millis(20)),
     );
     assert_eq!(
-        registry.spec(ACROBOT_ID).unwrap().decision_interval(),
+        registry
+            .spec_with_identity(AcrobotEnv::spec().unwrap().identity())
+            .unwrap()
+            .decision_interval(),
         Some(Duration::from_millis(200)),
     );
     assert_eq!(
@@ -410,20 +413,20 @@ fn registry_specs_register_aliases_and_time_limits() {
         Some(Duration::from_millis(50)),
     );
     assert_eq!(
-        registry.spec(MOUNTAIN_CAR_ID).unwrap().decision_interval(),
-        None,
-    );
-    assert_eq!(
         registry
-            .spec(MOUNTAIN_CAR_CONTINUOUS_ID)
+            .spec_with_identity(MountainCarEnv::spec().unwrap().identity())
             .unwrap()
             .decision_interval(),
         None,
     );
+    assert_eq!(
+        registry.spec(MOUNTAIN_CAR_ID).unwrap().decision_interval(),
+        None,
+    );
 
     let mut env = registry
-        .make::<MountainCarEnv>(
-            MOUNTAIN_CAR_ID,
+        .make_with_identity::<MountainCarEnv>(
+            MountainCarEnv::spec().unwrap().identity(),
             MountainCarConfig::default().with_initial_state(MountainCarState::new(-0.5, 0.0)),
         )
         .unwrap();

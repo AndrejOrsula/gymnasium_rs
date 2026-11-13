@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/physics/reacher",
+  "options": {},
   "fields": [
     {
       "name": "goal_radius",

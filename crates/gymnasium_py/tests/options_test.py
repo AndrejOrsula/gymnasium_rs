@@ -3,6 +3,9 @@ Gymnasium registration's default-combination limits."""
 
 from __future__ import annotations
 
+import copy
+import pickle
+
 import gymnasium as gym
 import pytest
 
@@ -38,7 +41,11 @@ def test_available_ids_are_public_rows_and_retired_ids_are_unlisted() -> None:
 
 def test_an_option_keyword_selects_the_combination() -> None:
     default = gymnasium_rs.make("rs/classic_control/cart_pole")
-    assert default.unwrapped._inner.env_id == "rs/control_suite/cartpole_balance"
+    assert default.unwrapped._inner.env_id == "rs/classic_control/cart_pole"
+    assert default.spec.id == "rs/classic_control/cart_pole"
+    assert default.spec.options == {"action": "continuous", "task": "balance"}
+    assert default.options == {"action": "continuous", "task": "balance"}
+    assert default.metadata["gymnasium_rs_options"] == default.options
     assert isinstance(default.action_space, gym.spaces.Box)
 
     discrete = gymnasium_rs.make("rs/classic_control/cart_pole", action="discrete")
@@ -47,10 +54,11 @@ def test_an_option_keyword_selects_the_combination() -> None:
 
     # Options and parameters mix freely as keyword arguments.
     cliff = gymnasium_rs.make("rs/toy_text/grid_world", map="cliff_walking", seed=3)
-    assert cliff.unwrapped._inner.env_id == "rs/toy_text/cliff_walking"
+    assert cliff.unwrapped._inner.env_id == "rs/toy_text/grid_world"
+    assert cliff.options == {"map": "cliff_walking"}
 
     vector = gymnasium_rs.make_vec("rs/maze/maze", num_envs=2, task="keys")
-    assert vector._inner.env_id == "rs/maze/keys"
+    assert vector._inner.env_id == "rs/maze/maze"
     vector.close()
 
 
@@ -78,18 +86,23 @@ def test_unknown_values_and_unlisted_combinations_are_value_errors() -> None:
         )
 
 
-def test_retired_ids_construct_their_own_combination() -> None:
-    env = gymnasium_rs.make("rs/toy_text/frozen_lake")
-    assert env.unwrapped._inner.env_id == "rs/toy_text/frozen_lake"
-    # A requested option overrides only that option of the retired combination.
-    balance = gymnasium_rs.make("rs/control_suite/cartpole_swingup", task="balance")
-    assert balance.unwrapped._inner.env_id == "rs/control_suite/cartpole_balance"
+@pytest.mark.parametrize("retired", _RETIRED)
+def test_retired_ids_are_unknown(retired: str) -> None:
+    for construct in (
+        lambda: gymnasium_rs.make(retired),
+        lambda: gymnasium_rs.make_vec(retired, num_envs=2),
+        lambda: gymnasium_rs._sys._option_names(retired),
+        lambda: gymnasium_rs.NativeEnv(retired),
+        lambda: gymnasium_rs.NativeVectorEnv(retired, num_envs=2),
+    ):
+        with pytest.raises(ValueError, match="not found in registry"):
+            construct()
 
 
 def test_gym_make_runs_matching_combinations_and_refuses_other_limits() -> None:
     public = gymnasium_rs._native_id_to_public_id("rs/classic_control/cart_pole")
     swingup = gym.make(public, task="swingup")
-    assert swingup.unwrapped._inner.env_id == "rs/control_suite/cartpole_swingup"
+    assert swingup.unwrapped._inner.env_id == "rs/classic_control/cart_pole"
     assert swingup.spec.max_episode_steps == 1000
     swingup.close()
 
@@ -99,5 +112,45 @@ def test_gym_make_runs_matching_combinations_and_refuses_other_limits() -> None:
 
 def test_option_names_follow_the_row() -> None:
     assert gymnasium_rs._sys._option_names("rs/toy_text/grid_world") == ["map"]
-    assert gymnasium_rs._sys._option_names("rs/toy_text/frozen_lake") == ["map"]
     assert gymnasium_rs._sys._option_names("rs/classic_control/pendulum") == []
+
+
+def test_nondefault_python_spec_recreates_its_identity() -> None:
+    env = gymnasium_rs.make(
+        "rs/toy_text/grid_world", map="frozen_lake", slippery_rate=0.0
+    )
+    rebuilt = env.spec.make(disable_env_checker=True)
+    try:
+        assert rebuilt.unwrapped.spec.id == "rs/toy_text/grid_world"
+        assert rebuilt.unwrapped.options == {"map": "frozen_lake"}
+        assert rebuilt.unwrapped.params["slippery_rate"] == 0.0
+    finally:
+        rebuilt.close()
+        env.close()
+
+
+@pytest.mark.parametrize("map_name", ["grid_world", "frozen_lake"])
+def test_spec_recreation_parameter_override_wins(map_name: str) -> None:
+    parameter = "slippery_rate" if map_name == "frozen_lake" else "step_cost"
+    initial, override = (0.0, 0.5) if map_name == "frozen_lake" else (-0.1, -0.2)
+    env = gymnasium_rs.make(
+        "rs/toy_text/grid_world", map=map_name, **{parameter: initial}
+    )
+    try:
+        for spec in (
+            env.spec,
+            copy.copy(env.spec),
+            pickle.loads(pickle.dumps(env.spec)),
+        ):
+            rebuilt = spec.make(**{parameter: override})
+            same = spec.make()
+            try:
+                assert rebuilt.unwrapped.options == {"map": map_name}
+                assert rebuilt.unwrapped.params[parameter] == override
+                assert same.unwrapped.options == {"map": map_name}
+                assert same.unwrapped.params[parameter] == initial
+            finally:
+                rebuilt.close()
+                same.close()
+    finally:
+        env.close()

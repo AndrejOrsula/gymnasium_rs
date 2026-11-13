@@ -262,23 +262,6 @@ fn host_variants(catalog: &NativeEnvCatalog) -> Vec<(NativeEnvVariant, NativeEnv
         .collect()
 }
 
-/// The descriptor of one implementation, found through the row variant that builds it, so an
-/// implementation whose ID is also a row ID (a merged row's discrete form) is still addressed.
-fn implementation_descriptor<'catalog>(
-    catalog: &'catalog NativeEnvCatalog,
-    implementation: &str,
-) -> NativeEnvDescriptor<'catalog> {
-    let variant = catalog
-        .variants(implementation)
-        .unwrap()
-        .into_iter()
-        .find(|variant| variant.implementation_id() == implementation)
-        .unwrap_or_else(|| panic!("no row variant builds {implementation}"));
-    catalog
-        .descriptor_with_options(variant.row_id(), variant.options())
-        .unwrap()
-}
-
 fn assert_scalar_render_conformance(
     catalog: &NativeEnvCatalog,
     variant: &NativeEnvVariant,
@@ -680,9 +663,9 @@ fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
 #[test]
 fn added_catalog_rows_publish_independently_pinned_space_schemas() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    for (id, action_n, observation_shape, observation_bounds) in [
+    for ((id, options), action_n, observation_shape, observation_bounds) in [
         (
-            "rs/toy_text/frozen_lake",
+            ("rs/toy_text/grid_world", &[("map", "frozen_lake")][..]),
             4,
             &[16][..],
             NativeBoxBounds::Identical {
@@ -691,7 +674,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/toy_text/cliff_walking",
+            ("rs/toy_text/grid_world", &[("map", "cliff_walking")][..]),
             4,
             &[1][..],
             NativeBoxBounds::Identical {
@@ -700,7 +683,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/toy_text/taxi",
+            ("rs/toy_text/taxi", &[][..]),
             6,
             &[4][..],
             NativeBoxBounds::Independent {
@@ -708,7 +691,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/toy_text/blackjack",
+            ("rs/toy_text/blackjack", &[][..]),
             2,
             &[3][..],
             NativeBoxBounds::Independent {
@@ -716,7 +699,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/toy_text/grid_world",
+            ("rs/toy_text/grid_world", &[][..]),
             4,
             &[5, 5, 5][..],
             NativeBoxBounds::Identical {
@@ -725,7 +708,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/arcade/volleyball",
+            ("rs/arcade/volleyball", &[][..]),
             6,
             &[12][..],
             NativeBoxBounds::Identical {
@@ -734,7 +717,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/arcade/paddle_ball",
+            ("rs/arcade/paddle_ball", &[][..]),
             3,
             &[11][..],
             NativeBoxBounds::Identical {
@@ -743,7 +726,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/maze/beacon",
+            ("rs/maze/maze", &[("task", "beacon")][..]),
             3,
             &[3, 32, 32][..],
             NativeBoxBounds::Identical {
@@ -752,7 +735,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/maze/keys",
+            ("rs/maze/maze", &[("task", "keys")][..]),
             3,
             &[3, 32, 32][..],
             NativeBoxBounds::Identical {
@@ -761,7 +744,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/maze/recall",
+            ("rs/maze/maze", &[("task", "recall")][..]),
             3,
             &[3, 32, 32][..],
             NativeBoxBounds::Identical {
@@ -770,7 +753,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/fields/wildfire",
+            ("rs/fields/wildfire", &[][..]),
             5,
             &[3, 32, 32][..],
             NativeBoxBounds::Identical {
@@ -779,7 +762,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/fields/cell_garden",
+            ("rs/fields/cell_garden", &[][..]),
             6,
             &[3, 32, 32][..],
             NativeBoxBounds::Identical {
@@ -788,7 +771,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/board_games/block_tower",
+            ("rs/board_games/block_tower", &[][..]),
             108,
             &[505][..],
             NativeBoxBounds::Identical {
@@ -797,7 +780,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/board_games/four_in_a_row",
+            ("rs/board_games/four_in_a_row", &[][..]),
             7,
             &[91][..],
             NativeBoxBounds::Identical {
@@ -806,7 +789,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/board_games/reversi",
+            ("rs/board_games/reversi", &[][..]),
             65,
             &[193][..],
             NativeBoxBounds::Identical {
@@ -815,7 +798,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/combinatorial/tsp",
+            ("rs/combinatorial/tsp", &[][..]),
             20,
             &[100][..],
             NativeBoxBounds::Identical {
@@ -824,7 +807,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
         (
-            "rs/combinatorial/knapsack",
+            ("rs/combinatorial/knapsack", &[][..]),
             30,
             &[122][..],
             NativeBoxBounds::Identical {
@@ -833,7 +816,11 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             },
         ),
     ] {
-        let descriptor = catalog.descriptor(id).unwrap();
+        let options = options
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let descriptor = catalog.descriptor_with_options(id, &options).unwrap();
         assert_discrete_schema(
             descriptor.action_schema(),
             action_n,
@@ -1014,7 +1001,7 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
             lander_bounds,
             "Lander observation",
         );
-        let lander_continuous = catalog.descriptor("rs/physics/lander_continuous").unwrap();
+        let lander_continuous = catalog.descriptor("rs/physics/lander").unwrap();
         assert_box_schema_bounds(
             lander_continuous.action_schema(),
             &[2],
@@ -1284,7 +1271,7 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
 
     let mut mountain_car_continuous = catalog
         .make_continuous(
-            NativeEnvConfig::new("rs/classic_control/mountain_car_continuous").with_params_map(
+            NativeEnvConfig::new("rs/classic_control/mountain_car").with_params_map(
                 BTreeMap::from([
                     ("min_position".to_string(), InfoValue::F64(-2.0)),
                     ("max_position".to_string(), InfoValue::F64(1.0)),
@@ -1300,7 +1287,7 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
     assert_eq!(mountain_car_continuous.render_fps(), Some(30));
     assert_eq!(mountain_car_continuous.spec().decision_interval(), None);
     let expected_mountain_car_continuous_spec = catalog
-        .descriptor("rs/classic_control/mountain_car_continuous")
+        .descriptor("rs/classic_control/mountain_car")
         .unwrap()
         .spec()
         .clone()
@@ -1437,16 +1424,21 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
         assert_eq!(capabilities.execution_vector(), NativeCapability::Supported);
 
         // A host row advertises a resident twin only when one is actually shipped.
+        let discrete = descriptor
+            .options()
+            .get("action")
+            .is_some_and(|value| value == "discrete");
         let has_resident_twin = matches!(
             descriptor.id(),
-            "rs/classic_control/cart_pole"
-                | "rs/classic_control/mountain_car"
-                | "rs/classic_control/acrobot"
-                | "rs/classic_control/flappy"
+            "rs/classic_control/flappy"
                 | "rs/classic_control/pendulum"
-                | "rs/classic_control/mountain_car_continuous"
                 | "rs/classic_control/point_mass"
-        );
+                | "rs/classic_control/mountain_car"
+        ) || (discrete
+            && matches!(
+                descriptor.id(),
+                "rs/classic_control/cart_pole" | "rs/classic_control/acrobot"
+            ));
         if has_resident_twin {
             #[cfg(feature = "cubecl-wgpu")]
             assert_eq!(
@@ -1594,7 +1586,7 @@ fn resident_environments_are_discoverable_twins_of_host_rows() {
         (
             "rs/classic_control/mountain_car",
             &[],
-            "rs/classic_control/mountain_car_continuous",
+            "rs/classic_control/mountain_car",
         ),
         (
             "rs/classic_control/point_mass",
@@ -1686,9 +1678,15 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
+type PinnedIdentity<'a> = (&'a str, &'a [(&'a str, &'a str)]);
+type PinnedParams<'a> = (PinnedIdentity<'a>, &'a [PinnedField]);
+
+const EXPECTED_PARAM_SCHEMAS: [PinnedParams<'static>; 37] = [
     (
-        "rs/control_suite/cartpole_balance",
+        (
+            "rs/classic_control/cart_pole",
+            &[("action", "continuous"), ("task", "balance")],
+        ),
         &[
             ("gravity", "f64", "dynamic"),
             ("mass_cart", "f64", "dynamic"),
@@ -1701,7 +1699,10 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/control_suite/cartpole_swingup",
+        (
+            "rs/classic_control/cart_pole",
+            &[("action", "continuous"), ("task", "swingup")],
+        ),
         &[
             ("gravity", "f64", "dynamic"),
             ("mass_cart", "f64", "dynamic"),
@@ -1714,7 +1715,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/acrobot",
+        ("rs/classic_control/acrobot", &[("action", "discrete")]),
         &[
             ("link_length_1", "f64", "dynamic"),
             ("link_mass_1", "f64", "dynamic"),
@@ -1731,7 +1732,10 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/cart_pole",
+        (
+            "rs/classic_control/cart_pole",
+            &[("action", "discrete"), ("task", "balance")],
+        ),
         &[
             ("gravity", "f64", "dynamic"),
             ("mass_cart", "f64", "dynamic"),
@@ -1747,7 +1751,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/mountain_car",
+        ("rs/classic_control/mountain_car", &[("action", "discrete")]),
         &[
             ("force", "f64", "dynamic"),
             ("gravity", "f64", "dynamic"),
@@ -1761,7 +1765,10 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/mountain_car_continuous",
+        (
+            "rs/classic_control/mountain_car",
+            &[("action", "continuous")],
+        ),
         &[
             ("power", "f64", "dynamic"),
             ("gravity", "f64", "dynamic"),
@@ -1777,7 +1784,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/pendulum",
+        ("rs/classic_control/pendulum", &[]),
         &[
             ("gravity", "f64", "dynamic"),
             ("mass", "f64", "dynamic"),
@@ -1790,7 +1797,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/point_mass",
+        ("rs/classic_control/point_mass", &[]),
         &[
             ("drag", "f64", "dynamic"),
             ("action_cost", "f64", "static"),
@@ -1806,7 +1813,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/flappy",
+        ("rs/classic_control/flappy", &[]),
         &[
             ("gravity", "f64", "dynamic"),
             ("flap_velocity", "f64", "dynamic"),
@@ -1817,7 +1824,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/ball_beam",
+        ("rs/classic_control/ball_beam", &[]),
         &[
             ("gravity", "f64", "dynamic"),
             ("ball_mass", "f64", "dynamic"),
@@ -1834,7 +1841,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/furuta_pendulum",
+        ("rs/classic_control/furuta_pendulum", &[]),
         &[
             ("gravity", "f64", "dynamic"),
             ("arm_mass", "f64", "dynamic"),
@@ -1854,7 +1861,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/classic_control/quadrotor_2d",
+        ("rs/classic_control/quadrotor_2d", &[]),
         &[
             ("gravity", "f64", "dynamic"),
             ("mass", "f64", "dynamic"),
@@ -1872,18 +1879,18 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/toy_text/frozen_lake",
+        ("rs/toy_text/grid_world", &[("map", "frozen_lake")]),
         &[("slippery_rate", "f64", "dynamic")],
     ),
     (
-        "rs/toy_text/cliff_walking",
+        ("rs/toy_text/grid_world", &[("map", "cliff_walking")]),
         &[
             ("step_reward", "f64", "dynamic"),
             ("cliff_reward", "f64", "dynamic"),
         ],
     ),
     (
-        "rs/toy_text/taxi",
+        ("rs/toy_text/taxi", &[]),
         &[
             ("step_reward", "f64", "dynamic"),
             ("illegal_reward", "f64", "dynamic"),
@@ -1891,18 +1898,18 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/toy_text/blackjack",
+        ("rs/toy_text/blackjack", &[]),
         &[("natural", "bool", "dynamic"), ("sab", "bool", "dynamic")],
     ),
     (
-        "rs/toy_text/grid_world",
+        ("rs/toy_text/grid_world", &[("map", "grid_world")]),
         &[
             ("slipperiness", "f64", "dynamic"),
             ("step_cost", "f64", "dynamic"),
         ],
     ),
     (
-        "rs/board_games/four_in_a_row",
+        ("rs/board_games/four_in_a_row", &[]),
         &[
             ("opponent_depth", "i64", "dynamic"),
             ("opponent_noise", "f64", "dynamic"),
@@ -1911,7 +1918,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/board_games/block_tower",
+        ("rs/board_games/block_tower", &[]),
         &[
             ("versus", "bool", "dynamic"),
             ("opponent_noise", "f64", "dynamic"),
@@ -1922,7 +1929,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/board_games/reversi",
+        ("rs/board_games/reversi", &[]),
         &[
             ("opponent_depth", "i64", "dynamic"),
             ("opponent_noise", "f64", "dynamic"),
@@ -1931,18 +1938,18 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/combinatorial/tsp",
+        ("rs/combinatorial/tsp", &[]),
         &[("illegal_penalty", "f64", "dynamic")],
     ),
     (
-        "rs/combinatorial/knapsack",
+        ("rs/combinatorial/knapsack", &[]),
         &[
             ("capacity", "f64", "dynamic"),
             ("illegal_reward", "f64", "dynamic"),
         ],
     ),
     (
-        "rs/swarm/flocking",
+        ("rs/swarm/flocking", &[]),
         &[
             ("arena_size", "f64", "static"),
             ("sensing_radius", "f64", "static"),
@@ -1957,7 +1964,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/swarm/target_tracking",
+        ("rs/swarm/target_tracking", &[]),
         &[
             ("arena_size", "f64", "static"),
             ("tracking_radius", "f64", "dynamic"),
@@ -1972,7 +1979,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/arcade/volleyball",
+        ("rs/arcade/volleyball", &[]),
         &[
             ("lives", "i64", "dynamic"),
             ("survival_bonus", "f64", "dynamic"),
@@ -1980,7 +1987,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/arcade/air_hockey",
+        ("rs/arcade/air_hockey", &[]),
         &[
             ("points_to_win", "i64", "dynamic"),
             ("goal_half_width", "f64", "dynamic"),
@@ -1997,7 +2004,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/arcade/paddle_ball",
+        ("rs/arcade/paddle_ball", &[]),
         &[
             ("points_to_win", "i64", "dynamic"),
             ("paddle_half_height", "f64", "dynamic"),
@@ -2011,7 +2018,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/maze/beacon",
+        ("rs/maze/maze", &[("task", "beacon")]),
         &[
             ("step_cost", "f64", "dynamic"),
             ("forward_speed", "f64", "dynamic"),
@@ -2019,7 +2026,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/maze/keys",
+        ("rs/maze/maze", &[("task", "keys")]),
         &[
             ("step_cost", "f64", "dynamic"),
             ("forward_speed", "f64", "dynamic"),
@@ -2028,7 +2035,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/maze/recall",
+        ("rs/maze/maze", &[("task", "recall")]),
         &[
             ("step_cost", "f64", "dynamic"),
             ("forward_speed", "f64", "dynamic"),
@@ -2037,7 +2044,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/fields/wildfire",
+        ("rs/fields/wildfire", &[]),
         &[
             ("spread_rate", "f64", "dynamic"),
             ("wind_strength", "f64", "dynamic"),
@@ -2047,7 +2054,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/fields/cell_garden",
+        ("rs/fields/cell_garden", &[]),
         &[
             ("tick_every", "i64", "dynamic"),
             ("weed_rate", "f64", "dynamic"),
@@ -2055,7 +2062,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/fields/fluid_herding",
+        ("rs/fields/fluid_herding", &[]),
         &[
             ("jet_speed", "f64", "dynamic"),
             ("push", "f64", "dynamic"),
@@ -2065,7 +2072,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/fields/pattern_sculpting",
+        ("rs/fields/pattern_sculpting", &[]),
         &[
             ("feed", "f64", "dynamic"),
             ("kill", "f64", "dynamic"),
@@ -2074,7 +2081,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/fields/echo_locate",
+        ("rs/fields/echo_locate", &[]),
         &[
             ("wave_speed", "f64", "dynamic"),
             ("absorb", "f64", "dynamic"),
@@ -2086,7 +2093,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/swarm/shepherd",
+        ("rs/swarm/shepherd", &[]),
         &[
             ("dog_speed", "f64", "dynamic"),
             ("flee_radius", "f64", "dynamic"),
@@ -2099,7 +2106,7 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
         ],
     ),
     (
-        "rs/meta/hidden_lander",
+        ("rs/meta/hidden_lander", &[]),
         &[
             ("gravity_low", "f64", "dynamic"),
             ("gravity_high", "f64", "dynamic"),
@@ -2112,9 +2119,9 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 37] = [
 ];
 
 #[cfg(feature = "rapier")]
-const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
+const EXPECTED_RAPIER_PARAM_SCHEMAS: [PinnedParams<'static>; 10] = [
     (
-        "rs/physics/swimmer",
+        ("rs/physics/swimmer", &[]),
         &[
             ("forward_reward_weight", "f64", "dynamic"),
             ("ctrl_cost_weight", "f64", "dynamic"),
@@ -2122,11 +2129,11 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
         ],
     ),
     (
-        "rs/control_suite/acrobot_swingup",
+        ("rs/classic_control/acrobot", &[("action", "continuous")]),
         &[("reward_margin", "f64", "dynamic")],
     ),
     (
-        "rs/physics/half_cheetah",
+        ("rs/physics/half_cheetah", &[]),
         &[
             ("forward_reward_weight", "f64", "dynamic"),
             ("ctrl_cost_weight", "f64", "dynamic"),
@@ -2134,7 +2141,7 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
         ],
     ),
     (
-        "rs/physics/hopper",
+        ("rs/physics/hopper", &[]),
         &[
             ("forward_reward_weight", "f64", "dynamic"),
             ("ctrl_cost_weight", "f64", "dynamic"),
@@ -2147,7 +2154,7 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
         ],
     ),
     (
-        "rs/physics/walker2d",
+        ("rs/physics/walker2d", &[]),
         &[
             ("forward_reward_weight", "f64", "dynamic"),
             ("ctrl_cost_weight", "f64", "dynamic"),
@@ -2160,14 +2167,14 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
         ],
     ),
     (
-        "rs/control_suite/finger_spin",
+        ("rs/control_suite/finger_spin", &[]),
         &[
             ("spin_velocity", "f64", "dynamic"),
             ("spinner_damping", "f64", "static"),
         ],
     ),
     (
-        "rs/physics/lander",
+        ("rs/physics/lander", &[("action", "discrete")]),
         &[
             ("gravity", "f64", "dynamic"),
             ("main_thrust", "f64", "dynamic"),
@@ -2176,7 +2183,7 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
         ],
     ),
     (
-        "rs/physics/lander_continuous",
+        ("rs/physics/lander", &[("action", "continuous")]),
         &[
             ("gravity", "f64", "dynamic"),
             ("main_thrust", "f64", "dynamic"),
@@ -2185,7 +2192,7 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
         ],
     ),
     (
-        "rs/physics/reacher",
+        ("rs/physics/reacher", &[]),
         &[
             ("goal_radius", "f64", "dynamic"),
             ("max_torque", "f64", "dynamic"),
@@ -2193,7 +2200,7 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
         ],
     ),
     (
-        "rs/physics/pusher",
+        ("rs/physics/pusher", &[]),
         &[
             ("pusher_mass", "f64", "dynamic"),
             ("puck_mass", "f64", "dynamic"),
@@ -2205,9 +2212,9 @@ const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 10] = [
 ];
 
 #[cfg(feature = "rapier3d")]
-const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [(&str, &[PinnedField]); 2] = [
+const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [PinnedParams<'static>; 2] = [
     (
-        "rs/physics/ant",
+        ("rs/physics/ant", &[]),
         &[
             ("forward_reward_weight", "f64", "dynamic"),
             ("ctrl_cost_weight", "f64", "dynamic"),
@@ -2219,7 +2226,7 @@ const EXPECTED_RAPIER3D_PARAM_SCHEMAS: [(&str, &[PinnedField]); 2] = [
         ],
     ),
     (
-        "rs/physics/humanoid",
+        ("rs/physics/humanoid", &[]),
         &[
             ("forward_reward_weight", "f64", "dynamic"),
             ("ctrl_cost_weight", "f64", "dynamic"),
@@ -2246,8 +2253,12 @@ fn every_catalog_row_publishes_its_pinned_parameter_schema() {
         .into_iter()
         .chain(EXPECTED_RAPIER3D_PARAM_SCHEMAS)
         .collect::<Vec<_>>();
-    for &(id, expected) in &expected_schemas {
-        let descriptor = implementation_descriptor(&catalog, id);
+    for &((id, options), expected) in &expected_schemas {
+        let options = options
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        let descriptor = catalog.descriptor_with_options(id, &options).unwrap();
         let schema = descriptor.params_schema();
         let actual: Vec<PinnedField> = schema
             .fields()
@@ -2265,11 +2276,12 @@ fn every_catalog_row_publishes_its_pinned_parameter_schema() {
 
     // Every registered implementation is pinned, including one whose row is not listed
     // in this build (acrobot's discrete form without `rapier`).
-    let known: Vec<&str> = expected_schemas.iter().map(|(id, _)| *id).collect();
-    let implementations = catalog.registry().ids();
-    for id in &implementations {
+    let known: Vec<&str> = expected_schemas.iter().map(|((id, _), _)| *id).collect();
+    let implementations = catalog.registry().identities();
+    for identity in &implementations {
+        let id = identity.id();
         assert!(
-            known.contains(id),
+            known.contains(&id),
             "{id} is a catalog implementation with no pinned parameter schema"
         );
     }

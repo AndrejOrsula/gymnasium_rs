@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import copy
+from functools import partial
 from threading import RLock
 
 import gymnasium as gym
@@ -120,13 +122,45 @@ if "_REGISTRATION_LEDGER" not in globals():
 _REGISTRY_MISSING = object()
 
 
+class _NativeEnvSpec(gym.envs.registration.EnvSpec):
+    """Report native identity while adapting Gymnasium's single-slash input syntax."""
+
+    def make(self, **kwargs):
+        registered = copy(self)
+        registered.id = _native_id_to_public_id(self.id)
+        # Saved parameters are defaults for recreation. Explicit keywords win,
+        # while RustEnv still rejects duplicates supplied twice by the caller.
+        registered.kwargs = dict(self.kwargs)
+        registered.kwargs["params"] = {
+            name: value
+            for name, value in (self.kwargs.get("params") or {}).items()
+            if name not in kwargs
+        }
+        return gym.make(registered, **kwargs)
+
+
+def _identity_spec(inner):
+    spec = _NativeEnvSpec(
+        id=_native_id_to_public_id(inner.env_id),
+        entry_point=partial(RustEnv, inner.env_id, _time_limit=False),
+        max_episode_steps=_sys._max_episode_steps(inner.env_id, inner.options),
+        kwargs={
+            "params": inner.params,
+            "render_mode": inner.render_mode,
+            **inner.options,
+        },
+    )
+    spec.id = inner.env_id
+    spec.options = dict(inner.options)
+    return spec
+
+
 class RustEnv(gym.Env):
     """Thin Gymnasium Env wrapper around a Rust-native environment.
 
     A keyword argument named by one of the row's declared options (``action``,
     ``task``, ``map``) selects that option's value; every other keyword
-    argument is a parameter. ``env_id`` of the result names the resolved
-    implementation.
+    argument is a parameter. ``env_id`` of the result names the public row; metadata records its complete resolved options.
     """
 
     def __init__(
@@ -154,7 +188,22 @@ class RustEnv(gym.Env):
         self.render_mode = self._inner.render_mode
         self.action_space = self._inner.action_space
         self.observation_space = self._inner.observation_space
-        self.spec = None
+        self.spec = _identity_spec(self._inner)
+
+    @property
+    def spec(self):
+        return self._spec
+
+    @spec.setter
+    def spec(self, value):
+        if value is not None:
+            value = copy(value)
+            value.__class__ = _NativeEnvSpec
+            value.id = self._inner.env_id
+            value.options = dict(self._inner.options)
+            value.entry_point = partial(RustEnv, self._inner.env_id, _time_limit=False)
+            value.kwargs = {**value.kwargs, **value.options}
+        self._spec = value
 
     @property
     def unwrapped(self) -> "RustEnv":
@@ -165,6 +214,11 @@ class RustEnv(gym.Env):
         """Current parameter values, keyed by canonical schema name."""
 
         return self._inner.params
+
+    @property
+    def options(self) -> dict[str, str]:
+        """Complete resolved catalog option values."""
+        return self._inner.options
 
     def params_schema(self) -> list[dict]:
         """The published parameter schema, in schema order."""
@@ -209,7 +263,7 @@ class RustEnv(gym.Env):
         self._inner.close()
 
     def __repr__(self) -> str:
-        return f"RustEnv(id={self._inner.env_id!r})"
+        return f"RustEnv(id={self._inner.env_id!r}, options={self.options!r})"
 
 
 class RustVectorEnv(gym.vector.VectorEnv):
@@ -256,7 +310,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
         self.single_observation_space = self._inner.single_observation_space
         self.action_space = self._inner.action_space
         self.observation_space = self._inner.observation_space
-        self.spec = None
+        self.spec = _identity_spec(self._inner)
         self.closed = False
 
     @property
@@ -288,6 +342,11 @@ class RustVectorEnv(gym.vector.VectorEnv):
         """Per-lane parameter values, in lane order."""
 
         return self._inner.params
+
+    @property
+    def options(self) -> dict[str, str]:
+        """Complete resolved catalog option values."""
+        return self._inner.options
 
     def params_schema(self) -> list[dict]:
         """The published parameter schema, in schema order."""
@@ -342,7 +401,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
         self.closed = True
 
     def __repr__(self) -> str:
-        return f"RustVectorEnv(id={self._inner.env_id!r}, num_envs={self.num_envs})"
+        return f"RustVectorEnv(id={self._inner.env_id!r}, options={self.options!r}, num_envs={self.num_envs})"
 
 
 def _split_options(env_id: str, kwargs: dict) -> tuple[dict | None, dict]:

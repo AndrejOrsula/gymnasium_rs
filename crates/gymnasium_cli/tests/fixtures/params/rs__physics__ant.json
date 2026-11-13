@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/physics/ant",
+  "options": {},
   "fields": [
     {
       "name": "forward_reward_weight",

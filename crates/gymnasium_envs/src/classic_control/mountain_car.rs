@@ -167,6 +167,10 @@ impl MountainCarEnv {
     /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(MOUNTAIN_CAR_ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_alias("rs/classic_control/mountaincar")?
             .with_max_episode_steps(MOUNTAIN_CAR_MAX_EPISODE_STEPS)?
             // Gymnasium's registered `reward_threshold` for the same task.

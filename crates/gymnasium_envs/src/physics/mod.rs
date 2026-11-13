@@ -37,8 +37,8 @@ pub use gym_spatial::{
     HumanoidParams, HumanoidState,
 };
 pub use lander::{
-    LANDER_CONTINUOUS_ID, LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,
-    LanderEnv, LanderParams, LanderState, register_lander, register_lander_continuous,
+    LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderParams,
+    LanderState, register_lander, register_lander_continuous,
 };
 pub use pusher::{
     PUSHER_ID, PusherConfig, PusherEnv, PusherParams, PusherState, register as register_pusher,

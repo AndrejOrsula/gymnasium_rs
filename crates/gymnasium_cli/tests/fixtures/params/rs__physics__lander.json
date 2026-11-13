@@ -1,6 +1,9 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/physics/lander",
+  "options": {
+    "action": "continuous"
+  },
   "fields": [
     {
       "name": "gravity",

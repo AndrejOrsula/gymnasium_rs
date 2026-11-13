@@ -9,11 +9,9 @@ pub mod taxi_features;
 
 pub use blackjack::{BLACKJACK_ID, BlackjackConfig, BlackjackEnv, BlackjackParams, BlackjackState};
 pub use cliff_walking::{
-    CLIFF_WALKING_ID, CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState,
+    CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState,
 };
-pub use frozen_lake::{
-    FROZEN_LAKE_ID, FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState,
-};
+pub use frozen_lake::{FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState};
 pub use grid_world::{
     GRID_WORLD_ID, GridWorldConfig, GridWorldEnv, GridWorldParams, GridWorldState,
 };

@@ -213,6 +213,10 @@ impl GridWorldEnv {
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(GRID_WORLD_ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_max_episode_steps(GRID_WORLD_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(100))?
             .with_reward_range(Some(-1.0), Some(1.0))

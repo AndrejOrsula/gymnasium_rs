@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/physics/humanoid",
+  "options": {},
   "fields": [
     {
       "name": "forward_reward_weight",

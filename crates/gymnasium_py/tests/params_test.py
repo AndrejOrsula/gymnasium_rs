@@ -23,7 +23,7 @@ CART_POLE = "rs/classic_control/cart_pole"
 PENDULUM = "rs/classic_control/pendulum"
 # The `mountain_car` row's default combination is the continuous implementation.
 MOUNTAIN_CAR = "rs/classic_control/mountain_car"
-MOUNTAIN_CAR_CONTINUOUS = "rs/classic_control/mountain_car_continuous"
+MOUNTAIN_CAR_CONTINUOUS = "rs/classic_control/mountain_car"
 
 
 @pytest.mark.parametrize(

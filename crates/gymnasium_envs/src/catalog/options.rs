@@ -5,13 +5,13 @@
 //! The registry holds implementations; this table holds the rows users name. A row without
 //! options is its own implementation. A row with options lists every legal combination and the
 //! existing implementation it resolves to, so each combination keeps that implementation's fixed
-//! descriptor. An implementation ID that is not itself a public row is a retired ID: a deprecated
-//! alias of its combination that still resolves and constructs but is not listed.
+//! descriptor. Registrations are keyed by public identity, never an implementation ID.
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Registry};
+use gymnasium_core::{EnvIdentity, GymnasiumError, GymnasiumResult};
 
 use super::NativeEnvCatalog;
 
@@ -26,7 +26,7 @@ macro_rules! row_option_builders {
         /// [`NativeEnvCatalog::resolve`](crate::catalog::NativeEnvCatalog::resolve): omitted
         /// options take the row's defaults, and an undeclared name, an illegal value or an
         /// unlisted combination is refused before any environment is built. What is built,
-        /// recorded or reported names the resolved implementation's ID. This replaces the
+        /// recorded or reported carries the public row ID and resolved options. This replaces the
         /// previous map.
         #[must_use]
         pub fn with_options(
@@ -103,50 +103,74 @@ impl NativeEnvOption {
 /// Only the catalog creates one, so holding a variant means the combination is legal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeEnvVariant {
-    row_id: String,
-    options: BTreeMap<String, String>,
-    implementation_id: String,
+    identity: EnvIdentity,
 }
 
 impl NativeEnvVariant {
-    /// Public row ID, as listed by [`NativeEnvCatalog::ids`].
+    /// Public row ID.
     #[must_use]
     pub fn row_id(&self) -> &str {
-        &self.row_id
+        self.identity.id()
     }
 
-    /// Every declared option of the row with its resolved value; empty for a row without options.
+    /// Every declared option, with defaults filled in.
     #[must_use]
     pub const fn options(&self) -> &BTreeMap<String, String> {
-        &self.options
+        self.identity.options()
     }
 
-    /// Registered implementation ID: the spec and descriptor ID of what this variant builds.
+    /// Public identity shared by specs, descriptors and recordings.
     #[must_use]
-    pub fn implementation_id(&self) -> &str {
-        &self.implementation_id
+    pub const fn identity(&self) -> &EnvIdentity {
+        &self.identity
     }
 }
 
 /// One legal combination of a row's options, values in the row's option order.
 struct Combination {
     values: &'static [&'static str],
-    implementation: &'static str,
+    type_id: fn() -> Option<TypeId>,
     /// Cargo feature without which the implementation is not compiled.
     feature: Option<&'static str>,
 }
 
-const fn combination(
+const fn combination<E: 'static>(
     values: &'static [&'static str],
-    implementation: &'static str,
     feature: Option<&'static str>,
 ) -> Combination {
     Combination {
         values,
-        implementation,
+        type_id: || Some(TypeId::of::<E>()),
         feature,
     }
 }
+
+#[cfg(feature = "rapier")]
+const ACROBOT_CONTINUOUS: Combination =
+    combination::<crate::AcrobotSwingupEnv>(&["continuous"], RAPIER);
+#[cfg(not(feature = "rapier"))]
+const ACROBOT_CONTINUOUS: Combination = Combination {
+    values: &["continuous"],
+    type_id: || None,
+    feature: RAPIER,
+};
+#[cfg(feature = "rapier")]
+const LANDER_CONTINUOUS: Combination =
+    combination::<crate::LanderContinuousEnv>(&["continuous"], RAPIER);
+#[cfg(not(feature = "rapier"))]
+const LANDER_CONTINUOUS: Combination = Combination {
+    values: &["continuous"],
+    type_id: || None,
+    feature: RAPIER,
+};
+#[cfg(feature = "rapier")]
+const LANDER_DISCRETE: Combination = combination::<crate::LanderEnv>(&["discrete"], RAPIER);
+#[cfg(not(feature = "rapier"))]
+const LANDER_DISCRETE: Combination = Combination {
+    values: &["discrete"],
+    type_id: || None,
+    feature: RAPIER,
+};
 
 /// A public row with options. The first combination is the default one and must equal the
 /// options' defaults; `option_table_is_closed` in this module's tests checks that and that every
@@ -170,62 +194,43 @@ const OPTION_ROWS: &[OptionRow] = &[
             NativeEnvOption::new("task", &["balance", "swingup"], "balance"),
         ],
         combinations: &[
-            combination(
-                &["continuous", "balance"],
-                crate::control_suite::CARTPOLE_BALANCE_ID,
-                None,
-            ),
-            combination(
-                &["continuous", "swingup"],
-                crate::control_suite::CARTPOLE_SWINGUP_ID,
-                None,
-            ),
-            combination(
-                &["discrete", "balance"],
-                crate::classic_control::CART_POLE_ID,
-                None,
-            ),
+            combination::<crate::CartpoleBalanceEnv>(&["continuous", "balance"], None),
+            combination::<crate::CartpoleSwingupEnv>(&["continuous", "swingup"], None),
+            combination::<crate::CartPoleEnv>(&["discrete", "balance"], None),
         ],
     },
     OptionRow {
         id: crate::classic_control::ACROBOT_ID,
         options: &[ACTION_CONTINUOUS_DISCRETE],
         combinations: &[
-            combination(&["continuous"], "rs/control_suite/acrobot_swingup", RAPIER),
-            combination(&["discrete"], crate::classic_control::ACROBOT_ID, None),
+            ACROBOT_CONTINUOUS,
+            combination::<crate::AcrobotEnv>(&["discrete"], None),
         ],
     },
     OptionRow {
         id: crate::classic_control::MOUNTAIN_CAR_ID,
         options: &[ACTION_CONTINUOUS_DISCRETE],
         combinations: &[
-            combination(
-                &["continuous"],
-                crate::classic_control::MOUNTAIN_CAR_CONTINUOUS_ID,
-                None,
-            ),
-            combination(&["discrete"], crate::classic_control::MOUNTAIN_CAR_ID, None),
+            combination::<crate::MountainCarContinuousEnv>(&["continuous"], None),
+            combination::<crate::MountainCarEnv>(&["discrete"], None),
         ],
     },
     OptionRow {
         id: "rs/physics/lander",
         options: &[ACTION_CONTINUOUS_DISCRETE],
-        combinations: &[
-            combination(&["continuous"], "rs/physics/lander_continuous", RAPIER),
-            combination(&["discrete"], "rs/physics/lander", RAPIER),
-        ],
+        combinations: &[LANDER_CONTINUOUS, LANDER_DISCRETE],
     },
     OptionRow {
-        id: "rs/maze/maze",
+        id: crate::device_tasks::MAZE_ID,
         options: &[NativeEnvOption::new(
             "task",
             &["beacon", "keys", "recall"],
             "beacon",
         )],
         combinations: &[
-            combination(&["beacon"], crate::device_tasks::MAZE_BEACON_ID, None),
-            combination(&["keys"], crate::device_tasks::MAZE_KEYS_ID, None),
-            combination(&["recall"], crate::device_tasks::MAZE_RECALL_ID, None),
+            combination::<crate::MazeBeaconEnv>(&["beacon"], None),
+            combination::<crate::MazeKeysEnv>(&["keys"], None),
+            combination::<crate::MazeRecallEnv>(&["recall"], None),
         ],
     },
     OptionRow {
@@ -236,12 +241,56 @@ const OPTION_ROWS: &[OptionRow] = &[
             "grid_world",
         )],
         combinations: &[
-            combination(&["grid_world"], crate::toy_text::GRID_WORLD_ID, None),
-            combination(&["frozen_lake"], crate::toy_text::FROZEN_LAKE_ID, None),
-            combination(&["cliff_walking"], crate::toy_text::CLIFF_WALKING_ID, None),
+            combination::<crate::GridWorldEnv>(&["grid_world"], None),
+            combination::<crate::FrozenLakeEnv>(&["frozen_lake"], None),
+            combination::<crate::CliffWalkingEnv>(&["cliff_walking"], None),
         ],
     },
 ];
+
+/// Concrete specs and catalog resolution obtain their options from this same table.
+pub(crate) fn options_for<E: 'static>() -> BTreeMap<String, String> {
+    OPTION_ROWS
+        .iter()
+        .find_map(|row| {
+            row.combinations
+                .iter()
+                .find(|combination| (combination.type_id)() == Some(TypeId::of::<E>()))
+                .map(|combination| row.variant(combination).options().clone())
+        })
+        .unwrap_or_default()
+}
+
+/// Each concrete spec declares default status from the option table, independent of features.
+pub(crate) fn is_default_for<E: 'static>() -> bool {
+    OPTION_ROWS
+        .iter()
+        .find(|row| {
+            row.combinations
+                .iter()
+                .any(|combination| (combination.type_id)() == Some(TypeId::of::<E>()))
+        })
+        .is_none_or(|row| (row.default_combination().type_id)() == Some(TypeId::of::<E>()))
+}
+
+/// The complete option values `requested` selects on row `id`, read from the option table alone.
+///
+/// Drawing needs only this, and it must not build a [`NativeEnvCatalog`]: the catalog registers
+/// every environment's constructor, which a consumer that only draws would then have to link.
+/// An ID without options resolves to no options; [`None`] is an undeclared name, an illegal
+/// value or an unlisted combination.
+pub(crate) fn resolved_options(
+    id: &str,
+    requested: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    let Some(row) = option_row(id) else {
+        return requested.is_empty().then(BTreeMap::new);
+    };
+    let combination = row
+        .resolve(row.default_combination().values, requested)
+        .ok()?;
+    Some(row.variant(combination).options().clone())
+}
 
 impl OptionRow {
     const fn default_combination(&self) -> &Combination {
@@ -250,19 +299,18 @@ impl OptionRow {
 
     fn variant(&self, combination: &Combination) -> NativeEnvVariant {
         NativeEnvVariant {
-            row_id: self.id.to_owned(),
-            options: self
-                .options
-                .iter()
-                .zip(combination.values)
-                .map(|(option, value)| (option.name.to_owned(), (*value).to_owned()))
-                .collect(),
-            implementation_id: combination.implementation.to_owned(),
+            identity: EnvIdentity::new(
+                self.id,
+                self.options
+                    .iter()
+                    .zip(combination.values)
+                    .map(|(option, value)| (option.name.to_owned(), (*value).to_owned()))
+                    .collect(),
+            ),
         }
     }
 
-    /// Resolve requested option values over `base` (the row's defaults or a retired ID's
-    /// combination), refusing an undeclared name, an illegal value or an unlisted combination.
+    /// Resolve requested option values over the row defaults, refusing an undeclared name, an illegal value or an unlisted combination.
     fn resolve(
         &self,
         base: &[&'static str],
@@ -328,52 +376,17 @@ fn option_row(id: &str) -> Option<&'static OptionRow> {
     OPTION_ROWS.iter().find(|row| row.id == id)
 }
 
-/// The option row and combination that build `implementation`, when one does.
-fn combination_for_implementation(
-    implementation: &str,
-) -> Option<(&'static OptionRow, &'static Combination)> {
-    OPTION_ROWS.iter().find_map(|row| {
-        row.combinations
-            .iter()
-            .find(|combination| combination.implementation == implementation)
-            .map(|combination| (row, combination))
-    })
-}
-
-/// The public row a registered implementation belongs to, if that row is listed in this build.
-///
-/// A row with options is listed only when its default implementation is registered, so a row's
-/// default resolves the same way under every feature set: without the feature, the row is
-/// unlisted and its default is refused naming the feature, rather than silently changing.
-fn public_row_of<'id>(registry: &Registry, implementation: &'id str) -> Option<&'id str> {
-    match combination_for_implementation(implementation) {
-        Some((row, _)) => registry
-            .contains(row.default_combination().implementation)
-            .then_some(row.id),
-        None => Some(implementation),
-    }
-}
-
 impl NativeEnvCatalog {
-    /// Public row IDs this catalog can construct on the host, in registration order.
+    /// Public row IDs this catalog can construct on the host, sorted by public ID.
     ///
     /// Each row is listed once, under its public ID, and only when its default combination is
-    /// compiled. Retired IDs (deprecated aliases of a combination) are not listed, and
-    /// resident-only rows are excluded on purpose: every existing consumer of this list treats an
+    /// compiled. Resident-only rows are excluded on purpose: every existing consumer of this list treats an
     /// ID as constructible, and quietly widening it would turn a discovery change into a runtime
     /// failure at each of those call sites. Read [`Self::resident_only_ids`] or
     /// [`Self::all_ids`] to see them.
     #[must_use]
     pub fn ids(&self) -> Vec<&str> {
-        let mut ids: Vec<&str> = Vec::new();
-        for implementation in self.registry.ids() {
-            if let Some(row) = public_row_of(&self.registry, implementation)
-                && !ids.contains(&row)
-            {
-                ids.push(row);
-            }
-        }
-        ids
+        self.registry.ids()
     }
 
     /// The options a row declares, in declaration order; empty for a row without options,
@@ -381,8 +394,7 @@ impl NativeEnvCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a row, a retired ID,
-    /// a resident-only ID, nor a registered alias.
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a row, a resident-only ID, nor a registered alias.
     pub fn options(&self, id_or_alias: &str) -> GymnasiumResult<&'static [NativeEnvOption]> {
         if self.resident_only_ids().contains(&id_or_alias) {
             return Ok(&[]);
@@ -393,10 +405,9 @@ impl NativeEnvCatalog {
         })
     }
 
-    /// Resolve a row (or alias, or retired ID) and requested option values to one variant.
+    /// Resolve a row (or ordinary registered alias) and requested option values to one variant.
     ///
-    /// Omitted options take the row's defaults; a retired ID starts from its own combination,
-    /// so a requested option overrides only that option. Resolution happens here once; every
+    /// Omitted options take the row's defaults. Resolution happens here once; every
     /// construction door and descriptor lookup goes through it.
     ///
     /// # Errors
@@ -419,23 +430,24 @@ impl NativeEnvCatalog {
                     )));
                 }
                 Ok(NativeEnvVariant {
-                    row_id: id.to_owned(),
-                    options: BTreeMap::new(),
-                    implementation_id: id.to_owned(),
+                    identity: EnvIdentity::new(id, BTreeMap::new()),
                 })
             }
             RowRef::Options { row, base } => {
                 let combination = row.resolve(base, options)?;
-                if !self.registry.contains(combination.implementation) {
+                if self
+                    .registry
+                    .spec_with_identity(row.variant(combination).identity())
+                    .is_err()
+                {
                     let feature = combination.feature.map_or_else(
                         || "a Cargo feature this build lacks".to_owned(),
                         |feature| format!("the `{feature}` Cargo feature"),
                     );
                     return Err(GymnasiumError::ValueError(format!(
-                        "Environment '{}' with {} resolves to '{}', which needs {feature}",
+                        "Environment '{}' with {} needs {feature}",
                         row.id,
-                        row.describe(combination.values),
-                        combination.implementation
+                        row.describe(combination.values)
                     )));
                 }
                 Ok(row.variant(combination))
@@ -457,7 +469,11 @@ impl NativeEnvCatalog {
             RowRef::Options { row, .. } => Ok(row
                 .combinations
                 .iter()
-                .filter(|combination| self.registry.contains(combination.implementation))
+                .filter(|combination| {
+                    self.registry
+                        .spec_with_identity(row.variant(combination).identity())
+                        .is_ok()
+                })
                 .map(|combination| row.variant(combination))
                 .collect()),
         }
@@ -481,27 +497,7 @@ impl NativeEnvCatalog {
             .collect()
     }
 
-    /// Retired IDs this build registers, each with the combination it is a deprecated alias of.
-    ///
-    /// They resolve and construct exactly like that combination but are absent from
-    /// [`Self::ids`]; they will be removed once their consumers migrate.
-    #[must_use]
-    pub fn deprecated_aliases(&self) -> Vec<(&'static str, NativeEnvVariant)> {
-        OPTION_ROWS
-            .iter()
-            .flat_map(|row| {
-                row.combinations
-                    .iter()
-                    .filter(|combination| {
-                        combination.implementation != row.id
-                            && self.registry.contains(combination.implementation)
-                    })
-                    .map(|combination| (combination.implementation, row.variant(combination)))
-            })
-            .collect()
-    }
-
-    /// The public row an ID, alias or retired ID names.
+    /// The public row an ID or ordinary registered alias names.
     ///
     /// # Errors
     ///
@@ -530,13 +526,7 @@ impl NativeEnvCatalog {
                 base: row.default_combination().values,
             });
         }
-        Ok(match combination_for_implementation(id) {
-            Some((row, combination)) => RowRef::Options {
-                row,
-                base: combination.values,
-            },
-            None => RowRef::Plain(id),
-        })
+        Ok(RowRef::Plain(id))
     }
 }
 
@@ -584,11 +574,13 @@ mod tests {
                     row.id
                 );
                 assert!(
-                    !implementations.contains(&combination.implementation),
-                    "{} is listed twice",
-                    combination.implementation
+                    (combination.type_id)().is_none_or(|key| !implementations.contains(&key)),
+                    "{} has a repeated implementation",
+                    row.id
                 );
-                implementations.push(combination.implementation);
+                if let Some(key) = (combination.type_id)() {
+                    implementations.push(key);
+                }
             }
         }
     }

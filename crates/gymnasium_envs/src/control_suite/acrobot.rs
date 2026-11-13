@@ -7,6 +7,7 @@
 //! reward is `tolerance(|tip - target|, (0, 0.2), margin)` with the Gaussian fall-off (`margin =
 //! 1`). The task never terminates; 1,000 steps of 0.01 s.
 
+use crate::classic_control::ACROBOT_ID;
 use rand::RngExt;
 use rand::rngs::StdRng;
 
@@ -16,9 +17,6 @@ use crate::physics::chain_models::{self, ACROBOT_TARGET, ACROBOT_TARGET_RADIUS, 
 use crate::physics::locomotion::{
     Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, task_params, task_state,
 };
-
-/// Registration ID of the suite's smooth acrobot swing-up task.
-pub const ACROBOT_SWINGUP_ID: &str = "rs/control_suite/acrobot_swingup";
 
 task_params! {
     /// Acrobot swing-up reward parameters.
@@ -149,7 +147,7 @@ macro_rules! acrobot_task {
 acrobot_task!(
     AcrobotSwingup,
     AcrobotSwingupParams,
-    ACROBOT_SWINGUP_ID,
+    ACROBOT_ID,
     "AcrobotSwingup",
     |params| (ACROBOT_TARGET_RADIUS, params.reward_margin)
 );

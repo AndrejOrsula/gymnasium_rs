@@ -177,7 +177,7 @@ fn unknown_native_env_state_error() -> PyErr {
 pub(crate) struct PyNativeEnv {
     env_id: String,
     // The ID and row options construction asked for; a seeded reset rebuilds from these, because
-    // the implementation ID alone can name a different combination of a row that shares its ID.
+    // the row ID alone names its default, which may differ from the selected combination.
     requested_id: String,
     options: BTreeMap<String, String>,
     render_mode: RenderMode,
@@ -194,8 +194,8 @@ pub(crate) struct PyNativeEnv {
 impl PyNativeEnv {
     /// `time_limit=False` omits the registered `TimeLimit` so the caller can apply its own, as
     /// the Gymnasium registration does through `gym.make`. `options` selects one combination of
-    /// the row's declared options (`name -> value`); `env_id` then names the resolved
-    /// implementation.
+    /// the row's declared options (`name -> value`); `env_id` then names the public
+    /// row.
     #[new]
     #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None, options=None, time_limit=true))]
     #[cfg(feature = "envs")]
@@ -249,6 +249,11 @@ impl PyNativeEnv {
     ) -> PyResult<Self> {
         let _ = (env_id, seed, render_mode, params, options, time_limit);
         Err(unavailable::envs_unavailable_error())
+    }
+
+    #[getter]
+    fn options(&self) -> BTreeMap<String, String> {
+        self.spec.options().clone()
     }
 
     #[getter]

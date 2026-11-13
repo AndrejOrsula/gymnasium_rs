@@ -38,6 +38,7 @@ use gymnasium::EnvCheckMode;
 use gymnasium::EnvConfig;
 use gymnasium::EnvExt;
 use gymnasium::EnvFactory;
+use gymnasium::EnvIdentity;
 use gymnasium::EnvLifecycleState;
 use gymnasium::EnvParams;
 use gymnasium::EnvSource;

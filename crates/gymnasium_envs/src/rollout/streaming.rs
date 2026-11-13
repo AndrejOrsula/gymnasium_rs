@@ -281,6 +281,7 @@ impl NativeRolloutRecorder<'_> {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
             environment_id = tracing::field::Empty,
+            environment_options = tracing::field::Empty,
             execution = "scalar",
             requested_steps = cfg.steps(),
             seed = cfg.seed(),
@@ -301,6 +302,10 @@ impl NativeRolloutRecorder<'_> {
             .map_err(|error| progress.abort_error(error))?;
         let registered_spec = descriptor.spec().clone();
         span.record("environment_id", registered_spec.id());
+        span.record(
+            "environment_options",
+            tracing::field::debug(registered_spec.options()),
+        );
         require_streaming(
             descriptor.capabilities().streaming_recording_scalar(),
             registered_spec.id(),
@@ -532,6 +537,7 @@ impl NativeRolloutRecorder<'_> {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
             environment_id = tracing::field::Empty,
+            environment_options = tracing::field::Empty,
             execution = "vector",
             requested_steps = cfg.steps(),
             num_envs = cfg.num_envs(),
@@ -559,6 +565,10 @@ impl NativeRolloutRecorder<'_> {
             .map_err(|error| progress.abort_error(error))?;
         let registered_spec = descriptor.spec().clone();
         span.record("environment_id", registered_spec.id());
+        span.record(
+            "environment_options",
+            tracing::field::debug(registered_spec.options()),
+        );
         require_streaming(
             descriptor.capabilities().streaming_recording_vector(),
             registered_spec.id(),

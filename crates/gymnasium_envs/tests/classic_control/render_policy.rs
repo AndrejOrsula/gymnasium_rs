@@ -8,10 +8,9 @@ use gymnasium_core::{
 };
 use gymnasium_envs::{
     ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv, FLAPPY_ID,
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
-    MountainCarContinuousEnv, MountainCarEnv, NativeActionKind, NativeEnvCatalog, NativeEnvConfig,
-    NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv,
-    PointMassConfig, PointMassEnv,
+    MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
+    MountainCarEnv, NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
+    PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
 };
 
 use crate::support::assert_opaque_render_lifecycle_error;
@@ -222,13 +221,13 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             .expect("every host variant has a descriptor");
 
         let env_id = descriptor.id();
-        let (expected_width, expected_height) = match env_id {
+        let (expected_width, expected_height) = match render_key(&variant) {
             CART_POLE_ID
             | MOUNTAIN_CAR_ID
-            | MOUNTAIN_CAR_CONTINUOUS_ID
+            | "mountain_car_continuous"
             | "rs/classic_control/ball_beam"
             | "rs/physics/lander"
-            | "rs/physics/lander_continuous" => (600, 400),
+            | "lander_continuous" => (600, 400),
             // The default 4 m x 3 m arena at a fixed 450-pixel height.
             "rs/classic_control/quadrotor_2d" => (600, 450),
             "rs/physics/half_cheetah"
@@ -237,18 +236,18 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             | "rs/physics/ant"
             | "rs/physics/humanoid"
             | "rs/physics/swimmer" => (480, 480),
-            "rs/control_suite/cartpole_swingup"
+            "cartpole_swingup"
             | "rs/control_suite/finger_spin"
-            | "rs/control_suite/cartpole_balance"
-            | "rs/control_suite/acrobot_swingup" => (320, 240),
+            | "cartpole_balance"
+            | "acrobot_swingup" => (320, 240),
             PENDULUM_ID
             | ACROBOT_ID
             | "rs/classic_control/furuta_pendulum"
             | "rs/toy_text/grid_world"
             | "rs/physics/reacher"
             | "rs/physics/pusher" => (500, 500),
-            POINT_MASS_ID | FLAPPY_ID | "rs/toy_text/frozen_lake" => (400, 400),
-            "rs/toy_text/cliff_walking" => (1200, 400),
+            POINT_MASS_ID | FLAPPY_ID | "frozen_lake" => (400, 400),
+            "cliff_walking" => (1200, 400),
             "rs/toy_text/taxi" => (550, 350),
             "rs/toy_text/blackjack" => (600, 500),
             "rs/board_games/four_in_a_row" => (490, 420),
@@ -257,9 +256,9 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             "rs/board_games/block_tower" => (480, 640),
             "rs/arcade/volleyball" | "rs/arcade/air_hockey" => (800, 400),
             "rs/arcade/paddle_ball" => (640, 480),
-            "rs/maze/beacon"
-            | "rs/maze/keys"
-            | "rs/maze/recall"
+            "maze_beacon"
+            | "maze_keys"
+            | "maze_recall"
             | "rs/fields/fluid_herding"
             | "rs/fields/wildfire"
             | "rs/fields/pattern_sculpting"
@@ -311,10 +310,10 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             "{env_id} is blank"
         );
         if matches!(
-            env_id,
+            render_key(&variant),
             CART_POLE_ID
                 | MOUNTAIN_CAR_ID
-                | MOUNTAIN_CAR_CONTINUOUS_ID
+                | "mountain_car_continuous"
                 | PENDULUM_ID
                 | ACROBOT_ID
                 | POINT_MASS_ID
@@ -541,31 +540,31 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
         match env_id {
             CART_POLE_ID => "CartPole x=",
             MOUNTAIN_CAR_ID => "MountainCar position=",
-            MOUNTAIN_CAR_CONTINUOUS_ID => "MountainCarContinuous position=",
+            "mountain_car_continuous" => "MountainCarContinuous position=",
             PENDULUM_ID => "Pendulum theta=",
             POINT_MASS_ID => "PointMass x=",
             ACROBOT_ID => "Acrobot theta1=",
             FLAPPY_ID => "Flappy bird_y=",
-            "rs/toy_text/frozen_lake" => "FrozenLake\n",
-            "rs/toy_text/cliff_walking" => "CliffWalking\n",
+            "frozen_lake" => "FrozenLake\n",
+            "cliff_walking" => "CliffWalking\n",
             "rs/toy_text/taxi" => "+---------+\n",
             "rs/toy_text/blackjack" => "Blackjack player=",
             "rs/toy_text/grid_world" => "GridWorld\n",
             "rs/classic_control/ball_beam" => "BallBeam r=",
             "rs/classic_control/furuta_pendulum" => "FurutaPendulum theta=",
             "rs/classic_control/quadrotor_2d" => "Quadrotor2D x=",
-            "rs/control_suite/cartpole_swingup" => "CartpoleSwingup x=",
+            "cartpole_swingup" => "CartpoleSwingup x=",
             "rs/physics/half_cheetah" => "HalfCheetah x=",
             "rs/physics/hopper" => "Hopper x=",
             "rs/physics/walker2d" => "Walker2d x=",
             "rs/physics/ant" => "Ant x=",
             "rs/physics/humanoid" => "Humanoid x=",
             "rs/control_suite/finger_spin" => "FingerSpin proximal=",
-            "rs/control_suite/cartpole_balance" => "CartpoleBalance x=",
-            "rs/control_suite/acrobot_swingup" => "AcrobotSwingup shoulder=",
+            "cartpole_balance" => "CartpoleBalance x=",
+            "acrobot_swingup" => "AcrobotSwingup shoulder=",
             "rs/physics/swimmer" => "Swimmer slider1=",
             "rs/physics/lander" => "Lander x=",
-            "rs/physics/lander_continuous" => "LanderContinuous x=",
+            "lander_continuous" => "LanderContinuous x=",
             "rs/physics/reacher" => "Reacher shoulder=",
             "rs/physics/pusher" => "Pusher pusher=",
             "rs/board_games/four_in_a_row" => "FourInARow (X agent, O opponent)\n",
@@ -576,9 +575,9 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/arcade/volleyball" => "Volleyball  lives 5 (agent) : 5 (opponent)",
             "rs/arcade/air_hockey" => "AirHockey  score 0 (agent) : 0 (opponent)",
             "rs/arcade/paddle_ball" => "PaddleBall  score 0 (agent) : 0 (opponent)",
-            "rs/maze/beacon" => "MazeBeacon  step 0  at (",
-            "rs/maze/keys" => "MazeKeys  step 0  at (",
-            "rs/maze/recall" => "MazeRecall  step 0  at (",
+            "maze_beacon" => "MazeBeacon  step 0  at (",
+            "maze_keys" => "MazeKeys  step 0  at (",
+            "maze_recall" => "MazeRecall  step 0  at (",
             "rs/fields/fluid_herding" => "FluidHerding  step 0  jet (",
             "rs/fields/wildfire" => "Wildfire  step 0  crew (",
             "rs/fields/pattern_sculpting" => "PatternSculpting  step 0  target ",
@@ -599,11 +598,11 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "{env_id} must render its own labelled text, got {text:?}"
         );
         match env_id {
-            "rs/toy_text/frozen_lake" | "rs/toy_text/grid_world" => assert!(
+            "frozen_lake" | "rs/toy_text/grid_world" => assert!(
                 text.contains('@'),
                 "{env_id} render must mark the agent position, got {text:?}"
             ),
-            "rs/toy_text/cliff_walking" => assert!(
+            "cliff_walking" => assert!(
                 text.contains('A'),
                 "{env_id} render must mark the agent position, got {text:?}"
             ),
@@ -635,8 +634,8 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             )
             .unwrap();
         env.reset().unwrap();
-        assert_eq!(env.env_id(), variant.implementation_id());
-        assert_labelled(variant.implementation_id(), &env.render_text().unwrap());
+        assert_eq!(env.env_id(), variant.row_id());
+        assert_labelled(render_key(&variant), &env.render_text().unwrap());
         env.close().unwrap();
     }
 }
@@ -698,5 +697,33 @@ fn declared_render_modes_construct_for_every_catalog_environment_family() {
             declared.contains(&RenderMode::Image),
             "{env_id} must advertise host RGB rendering"
         );
+    }
+}
+
+/// Independent expected renderer for a public identity; never used to construct an environment.
+fn render_key(variant: &gymnasium_envs::NativeEnvVariant) -> &str {
+    let value = |name: &str| variant.options().get(name).map(String::as_str);
+    match variant.row_id() {
+        CART_POLE_ID if value("action") == Some("continuous") => {
+            if value("task") == Some("swingup") {
+                "cartpole_swingup"
+            } else {
+                "cartpole_balance"
+            }
+        }
+        ACROBOT_ID if value("action") == Some("continuous") => "acrobot_swingup",
+        MOUNTAIN_CAR_ID if value("action") == Some("continuous") => "mountain_car_continuous",
+        "rs/physics/lander" if value("action") == Some("continuous") => "lander_continuous",
+        "rs/toy_text/grid_world" => match value("map") {
+            Some("frozen_lake") => "frozen_lake",
+            Some("cliff_walking") => "cliff_walking",
+            _ => variant.row_id(),
+        },
+        "rs/maze/maze" => match value("task") {
+            Some("keys") => "maze_keys",
+            Some("recall") => "maze_recall",
+            _ => "maze_beacon",
+        },
+        _ => variant.row_id(),
     }
 }

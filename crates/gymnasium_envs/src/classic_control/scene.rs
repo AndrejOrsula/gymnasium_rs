@@ -19,6 +19,7 @@
 //! Colors are straight RGBA bytes.
 
 use gymnasium_core::{EnvParams, Scene};
+use std::collections::BTreeMap;
 
 use super::acrobot::AcrobotState;
 use super::cart_pole::CartPoleState;
@@ -40,6 +41,13 @@ use crate::toy_text::grid_world::{GridWorldConfig, GridWorldEnv};
 /// it does not determine the state.
 #[must_use]
 pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
+    if env.starts_with("rs/") {
+        return scene_from_identity(
+            &gymnasium_core::EnvIdentity::new(env, BTreeMap::new()),
+            obs,
+            None,
+        );
+    }
     draw_named(env, obs, None)
 }
 
@@ -54,7 +62,51 @@ pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
 /// parameters.
 #[must_use]
 pub fn scene_from_obs_with_params(env: &str, obs: &[f32], params: &[f64]) -> Option<Scene> {
+    if env.starts_with("rs/") {
+        return scene_from_identity(
+            &gymnasium_core::EnvIdentity::new(env, BTreeMap::new()),
+            obs,
+            Some(params),
+        );
+    }
     draw_named(env, obs, Some(params))
+}
+
+/// Draw a catalog row with its resolved option combination and optional parameter values.
+/// Unknown IDs and illegal options return [`None`], as does an incompatible observation.
+/// Options are resolved from the option table without building a catalog, so a consumer that
+/// only draws does not link every environment's constructor (the browser trainer's size bound).
+#[must_use]
+pub fn scene_from_identity(
+    identity: &gymnasium_core::EnvIdentity,
+    obs: &[f32],
+    params: Option<&[f64]>,
+) -> Option<Scene> {
+    let options = crate::catalog::options::resolved_options(identity.id(), identity.options())?;
+    let value = |name: &str| options.get(name).map(String::as_str);
+    let name = match identity.id() {
+        "rs/classic_control/cart_pole" if value("action") == Some("continuous") => {
+            "ControlSuiteCartpoleBalance"
+        }
+        "rs/classic_control/acrobot" if value("action") == Some("continuous") => {
+            "ControlSuiteAcrobotSwingup"
+        }
+        "rs/classic_control/mountain_car" if value("action") == Some("continuous") => {
+            "MountainCarContinuous"
+        }
+        "rs/maze/maze" => match value("task") {
+            Some("keys") => "MazeKeys",
+            Some("recall") => "MazeRecall",
+            _ => "MazeBeacon",
+        },
+        "rs/toy_text/grid_world" => match value("map") {
+            Some("frozen_lake") => "FrozenLake",
+            Some("cliff_walking") => "CliffWalking",
+            _ => "GridWorld",
+        },
+        id => id,
+    };
+    draw_named(name, obs, params)
 }
 
 fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
@@ -338,13 +390,53 @@ mod tests {
     }
 
     #[test]
+    fn an_illegal_option_selection_draws_nothing() {
+        let draw = |id: &str, options: &[(&str, &str)]| {
+            scene_from_identity(
+                &gymnasium_core::EnvIdentity::new(
+                    id,
+                    options
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                        .collect(),
+                ),
+                &[0.0, 0.0, 0.0, 0.0],
+                None,
+            )
+        };
+        assert!(draw("rs/classic_control/cart_pole", &[("action", "discrete")]).is_some());
+        // An illegal value, an undeclared name and an unlisted combination.
+        assert!(draw("rs/classic_control/cart_pole", &[("action", "sideways")]).is_none());
+        assert!(draw("rs/classic_control/cart_pole", &[("map", "frozen_lake")]).is_none());
+        assert!(
+            draw(
+                "rs/classic_control/cart_pole",
+                &[("action", "discrete"), ("task", "swingup")]
+            )
+            .is_none()
+        );
+        // A row without options takes none.
+        assert!(draw("rs/classic_control/point_mass", &[("action", "discrete")]).is_none());
+    }
+
+    #[test]
     fn scene_cartpole() {
         // Plausible near-reset state: cart near center, pole slightly tilted.
         let scene = scene_from_obs("cartpole", &[0.1, 0.0, 0.05, 0.0]).expect("cartpole scene");
         assert_scene_sane(&scene);
         assert_eq!(scene.aspect_ratio, 2.0);
         // Registry id form must resolve to the same env.
-        assert!(scene_from_obs("rs/classic_control/cart_pole", &[0.0, 0.0, 0.0, 0.0]).is_some());
+        assert!(
+            scene_from_identity(
+                &gymnasium_core::EnvIdentity::new(
+                    "rs/classic_control/cart_pole",
+                    BTreeMap::from([("action".into(), "discrete".into())])
+                ),
+                &[0.0, 0.0, 0.0, 0.0],
+                None
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -436,14 +528,28 @@ mod tests {
         let frozen_lake: [f32; 16] =
             std::array::from_fn(|index| if index == 0 { 1.0 } else { 0.0 });
         assert_eq!(
-            scene_from_obs("rs/toy_text/frozen_lake", &frozen_lake),
+            scene_from_identity(
+                &gymnasium_core::EnvIdentity::new(
+                    "rs/toy_text/grid_world",
+                    BTreeMap::from([("map".into(), "frozen_lake".into())])
+                ),
+                &frozen_lake,
+                None
+            ),
             crate::toy_text::frozen_lake::scene_from_observation(&frozen_lake, None)
         );
         assert!(scene_from_obs("FrozenLake-v1", &frozen_lake).is_some());
         assert!(scene_from_obs("frozen_lake", &frozen_lake[..15]).is_none());
 
         assert_eq!(
-            scene_from_obs("rs/toy_text/cliff_walking", &[0.0]),
+            scene_from_identity(
+                &gymnasium_core::EnvIdentity::new(
+                    "rs/toy_text/grid_world",
+                    BTreeMap::from([("map".into(), "cliff_walking".into())])
+                ),
+                &[0.0],
+                None
+            ),
             crate::toy_text::cliff_walking::scene_from_observation(&[0.0], None)
         );
         assert!(scene_from_obs("CliffWalking-v0", &[0.0]).is_some());
@@ -528,15 +634,22 @@ mod tests {
         let suite = crate::control_suite::cartpole::scene_from_observation(&cartpole, None);
         assert!(suite.is_some());
         assert_eq!(
-            scene_from_obs("rs/control_suite/cartpole_swingup", &cartpole),
+            scene_from_obs("rs/classic_control/cart_pole", &cartpole),
             suite
         );
         assert_eq!(
-            scene_from_obs("rs/ControlSuiteCartpoleSwingup-v0", &cartpole),
+            scene_from_identity(
+                &gymnasium_core::EnvIdentity::new(
+                    "rs/classic_control/cart_pole",
+                    BTreeMap::from([("task".into(), "swingup".into())])
+                ),
+                &cartpole,
+                None
+            ),
             suite
         );
         assert_eq!(
-            scene_from_obs("rs/control_suite/cartpole_balance", &cartpole),
+            scene_from_obs("rs/classic_control/cart_pole", &cartpole),
             suite
         );
     }
@@ -565,7 +678,7 @@ mod tests {
         );
         assert!(scene_from_obs("rs/physics/swimmer", &[0.0; 8]).is_some());
         let acrobot = [0.0, 0.0, 1.0, 1.0, 0.0, 0.0];
-        assert!(scene_from_obs("rs/control_suite/acrobot_swingup", &acrobot).is_some());
+        assert!(scene_from_obs("rs/classic_control/acrobot", &acrobot).is_some());
         let finger = [0.0, 0.0, 0.0, 0.13, 0.0, 0.0, 0.0, 0.0, 0.0];
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger).is_some());
         assert!(scene_from_obs("rs/control_suite/finger_spin", &finger[..8]).is_none());
@@ -650,19 +763,19 @@ mod tests {
                 crate::arcade::paddle_ball::scene_from_observation,
             ),
             (
-                "rs/maze/beacon",
+                "rs/maze/maze",
                 "MazeBeacon-v0",
                 first_observation::<crate::device_tasks::MazeBeaconEnv>(),
                 crate::device_tasks::maze::beacon_scene_from_observation,
             ),
             (
-                "rs/maze/keys",
+                "rs/maze/maze",
                 "MazeKeys-v0",
                 first_observation::<crate::device_tasks::MazeKeysEnv>(),
                 crate::device_tasks::maze::keys_scene_from_observation,
             ),
             (
-                "rs/maze/recall",
+                "rs/maze/maze",
                 "MazeRecall-v0",
                 first_observation::<crate::device_tasks::MazeRecallEnv>(),
                 crate::device_tasks::maze::recall_scene_from_observation,
@@ -739,7 +852,7 @@ mod tests {
         assert!(scene_from_obs_with_params("lander", &lander, &[]).is_none());
 
         assert_eq!(
-            scene_from_obs("rs/physics/lander_continuous", &lander),
+            scene_from_obs("rs/physics/lander", &lander),
             crate::physics::lander::scene_from_observation(&lander, None)
         );
         assert!(scene_from_obs("LanderContinuous-v0", &lander).is_some());
@@ -769,7 +882,17 @@ mod tests {
         assert!(scene_from_obs("CartPole-v1", &obs).is_some());
         assert!(scene_from_obs("CartPole-v0", &obs).is_some());
         // Registry path form (no version suffix) must still resolve.
-        assert!(scene_from_obs("rs/classic_control/cart_pole", &obs).is_some());
+        assert!(
+            scene_from_identity(
+                &gymnasium_core::EnvIdentity::new(
+                    "rs/classic_control/cart_pole",
+                    BTreeMap::from([("action".into(), "discrete".into())])
+                ),
+                &obs,
+                None
+            )
+            .is_some()
+        );
         // A genuinely-unknown env id must still correctly return None.
         assert!(scene_from_obs("NotARealEnv-v1", &obs).is_none());
     }

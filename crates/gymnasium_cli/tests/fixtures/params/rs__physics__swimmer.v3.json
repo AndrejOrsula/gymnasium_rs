@@ -1,0 +1,64 @@
+{
+  "schema": "gymnasium.params/3",
+  "id": "rs/physics/swimmer",
+  "options": [],
+  "variants": [
+    {
+      "options": {},
+      "fields": [
+        {
+          "name": "forward_reward_weight",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            10.0
+          ],
+          "default": 1.0,
+          "default_range": [
+            0.5,
+            2.0
+          ],
+          "doc": "weight of the forward-velocity reward"
+        },
+        {
+          "name": "ctrl_cost_weight",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.0001,
+          "default_range": [
+            0.0,
+            0.001
+          ],
+          "doc": "weight of the squared-action cost"
+        },
+        {
+          "name": "reset_noise_scale",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            0.5
+          ],
+          "default": 0.1,
+          "default_range": [
+            0.0,
+            0.2
+          ],
+          "doc": "half-width of the uniform reset noise"
+        }
+      ],
+      "init_fields": []
+    }
+  ]
+}

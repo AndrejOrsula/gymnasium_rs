@@ -239,5 +239,5 @@
   record: Err(ValueError("Failed to preflight JSON trajectory record at byte 37: expected a JSON object in an episode record, found an array"))
   stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 37 on line 2: expected a JSON object in an episode record, found an array"))
 #80 [default] "{\"type\":\"metadata\",\"payload\":[1]}"
-  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: integer `1`, expected a string at line 1 column 31"))
-  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: integer `1`, expected a string at line 1 column 31"))
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: sequence, expected struct DatasetMetadata at line 1 column 29"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: sequence, expected struct DatasetMetadata at line 1 column 29"))

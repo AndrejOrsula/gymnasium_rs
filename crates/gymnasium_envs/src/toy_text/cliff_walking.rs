@@ -3,6 +3,7 @@
 //! Observations are a one-element `f32` Box containing the row-major cell index. This is an
 //! explicit native encoding; it differs from Gymnasium's `Discrete(48)` observation.
 
+use super::GRID_WORLD_ID;
 use std::time::Duration;
 
 use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
@@ -20,7 +21,6 @@ use crate::classic_control::{
     DiscreteAction, Observation, RenderSize, impl_classic_config, impl_classic_parameterized,
 };
 
-pub const CLIFF_WALKING_ID: &str = "rs/toy_text/cliff_walking";
 pub const CLIFF_WALKING_MAX_EPISODE_STEPS: u64 = 200;
 pub const CLIFF_WALKING_RENDER_FPS: u32 = 4;
 pub const CLIFF_WALKING_CELLS: usize = 48;
@@ -267,7 +267,11 @@ impl CliffWalkingEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(CLIFF_WALKING_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(GRID_WORLD_ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_max_episode_steps(CLIFF_WALKING_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(250))?
             .with_reward_range(Some(-1000.0), Some(0.0))
@@ -489,7 +493,7 @@ impl LaneDynamics for CliffWalkingEnv {
     }
 }
 
-/// Registers [`CliffWalkingEnv`] under [`CLIFF_WALKING_ID`] in `registry`.
+/// Registers [`CliffWalkingEnv`] under [`GRID_WORLD_ID`] in `registry`.
 ///
 /// # Errors
 ///

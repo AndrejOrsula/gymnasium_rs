@@ -97,6 +97,21 @@ const fn is_format_character(character: char) -> bool {
     )
 }
 
+/// A resolved option map as `name=value` pairs in name order, comma-separated; `none` for a row
+/// without options. The one text form of options in CLI output.
+#[cfg(any(feature = "envs", feature = "arrow"))]
+#[must_use]
+pub(super) fn option_text(options: &std::collections::BTreeMap<String, String>) -> String {
+    if options.is_empty() {
+        return "none".to_owned();
+    }
+    options
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Formats the human-readable summary shared by Arrow dataset inspection and watch mode.
 #[cfg(feature = "arrow")]
 #[must_use]
@@ -110,6 +125,13 @@ pub(super) fn format_arrow_summary(path: &Path, summary: &ArrowIpcSummary) -> St
     let env_id = metadata
         .get("gymnasium_rs.env_id")
         .map_or("<missing>", String::as_str);
+    let env_options = metadata
+        .get("gymnasium_rs.dataset_metadata")
+        .and_then(|encoded| serde_json::from_str::<DatasetMetadata>(encoded).ok())
+        .map_or_else(
+            || "none".to_owned(),
+            |complete| option_text(complete.options()),
+        );
     let dataset_name = metadata
         .get("gymnasium_rs.dataset_name")
         .map_or("<missing>", String::as_str);
@@ -123,6 +145,11 @@ pub(super) fn format_arrow_summary(path: &Path, summary: &ArrowIpcSummary) -> St
     let _ = writeln!(&mut rendered, "format: arrow_ipc");
     let _ = writeln!(&mut rendered, "schema: {}", escape_terminal_text(schema));
     let _ = writeln!(&mut rendered, "env_id: {}", escape_terminal_text(env_id));
+    let _ = writeln!(
+        &mut rendered,
+        "options: {}",
+        escape_terminal_text(&env_options)
+    );
     let _ = writeln!(
         &mut rendered,
         "dataset_name: {}",

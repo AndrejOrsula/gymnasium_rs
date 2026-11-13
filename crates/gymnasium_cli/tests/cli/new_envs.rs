@@ -12,12 +12,12 @@ fn toy_text_rows_are_listed_discoverable_and_runnable() {
         (
             "rs/toy_text/grid_world",
             &["map=frozen_lake"],
-            "rs/toy_text/frozen_lake",
+            "rs/toy_text/grid_world",
         ),
         (
             "rs/toy_text/grid_world",
             &["map=cliff_walking"],
-            "rs/toy_text/cliff_walking",
+            "rs/toy_text/grid_world",
         ),
     ]);
 }
@@ -61,9 +61,9 @@ fn arcade_rows_are_listed_discoverable_and_runnable() {
 #[cfg(feature = "envs")]
 fn device_task_rows_are_listed_discoverable_and_runnable() {
     smoke_variants(&[
-        ("rs/maze/maze", &[], "rs/maze/beacon"),
-        ("rs/maze/maze", &["task=keys"], "rs/maze/keys"),
-        ("rs/maze/maze", &["task=recall"], "rs/maze/recall"),
+        ("rs/maze/maze", &[], "rs/maze/maze"),
+        ("rs/maze/maze", &["task=keys"], "rs/maze/maze"),
+        ("rs/maze/maze", &["task=recall"], "rs/maze/maze"),
     ]);
     smoke_new_envs(&[
         "rs/fields/fluid_herding",
@@ -80,7 +80,7 @@ fn device_task_rows_are_listed_discoverable_and_runnable() {
 #[cfg(feature = "rapier")]
 fn rapier_envs_are_listed_discoverable_and_runnable() {
     smoke_variants(&[
-        ("rs/physics/lander", &[], "rs/physics/lander_continuous"),
+        ("rs/physics/lander", &[], "rs/physics/lander"),
         (
             "rs/physics/lander",
             &["action=discrete"],
@@ -97,12 +97,12 @@ fn control_suite_cartpole_is_listed_discoverable_and_runnable() {
         (
             "rs/classic_control/cart_pole",
             &[],
-            "rs/control_suite/cartpole_balance",
+            "rs/classic_control/cart_pole",
         ),
         (
             "rs/classic_control/cart_pole",
             &["task=swingup"],
-            "rs/control_suite/cartpole_swingup",
+            "rs/classic_control/cart_pole",
         ),
     ]);
 }
@@ -126,7 +126,7 @@ fn analytic_chain_and_more_control_suite_rows_are_listed_discoverable_and_runnab
     smoke_variants(&[(
         "rs/classic_control/acrobot",
         &[],
-        "rs/control_suite/acrobot_swingup",
+        "rs/classic_control/acrobot",
     )]);
 }
 
@@ -153,7 +153,9 @@ fn smoke_variants(variants: &[(&str, &[&str], &str)]) {
 
     for &(id, options, implementation) in variants {
         assert!(
-            listed.lines().any(|line| line == id),
+            listed
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(id)),
             "{id} missing from list: {listed}"
         );
         let option_args: Vec<&str> = options

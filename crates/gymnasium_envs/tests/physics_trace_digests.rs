@@ -198,7 +198,7 @@ fn swimmer_trace_digest_is_pinned() {
 #[test]
 fn acrobot_swingup_trace_digest_is_pinned() {
     assert_eq!(
-        continuous_digest_n("rs/control_suite/acrobot_swingup", 1),
+        continuous_digest_n("rs/classic_control/acrobot", 1),
         "ff954df04b25f9b1"
     );
 }

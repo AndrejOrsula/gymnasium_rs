@@ -5,7 +5,7 @@
 //!
 //! # Rows
 //!
-//! - `rs/maze/beacon`, `rs/maze/keys`, `rs/maze/recall` ([`maze`]): first-person navigation of
+//! - `rs/maze/maze` with `task=beacon`, `keys` or `recall` ([`maze`]): first-person navigation of
 //!   a procedural maze generated from the episode key, observed as a raycast `[3, 32, 32]` image:
 //!   reach a glowing goal; collect a key and then the exit; or remember a colour cue shown at the
 //!   start to pick the matching one of two goals.
@@ -63,9 +63,9 @@ pub use hidden_lander::{
     HiddenLanderState,
 };
 pub use maze::{
-    MAZE_BEACON_ID, MAZE_KEYS_ID, MAZE_RECALL_ID, MazeBeacon, MazeBeaconConfig, MazeBeaconEnv,
-    MazeBeaconParams, MazeBeaconState, MazeKeys, MazeKeysConfig, MazeKeysEnv, MazeKeysParams,
-    MazeKeysState, MazeRecall, MazeRecallConfig, MazeRecallEnv, MazeRecallParams, MazeRecallState,
+    MAZE_ID, MazeBeacon, MazeBeaconConfig, MazeBeaconEnv, MazeBeaconParams, MazeBeaconState,
+    MazeKeys, MazeKeysConfig, MazeKeysEnv, MazeKeysParams, MazeKeysState, MazeRecall,
+    MazeRecallConfig, MazeRecallEnv, MazeRecallParams, MazeRecallState,
 };
 pub use pattern_sculpting::{
     PATTERN_SCULPTING_ID, PatternSculpting, PatternSculptingConfig, PatternSculptingEnv,

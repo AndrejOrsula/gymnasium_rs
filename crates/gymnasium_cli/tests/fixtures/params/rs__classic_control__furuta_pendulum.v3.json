@@ -1,0 +1,268 @@
+{
+  "schema": "gymnasium.params/3",
+  "id": "rs/classic_control/furuta_pendulum",
+  "options": [],
+  "variants": [
+    {
+      "options": {},
+      "fields": [
+        {
+          "name": "gravity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.0,
+            20.0
+          ],
+          "default": 9.81,
+          "default_range": [
+            5.0,
+            15.0
+          ],
+          "doc": "gravitational acceleration"
+        },
+        {
+          "name": "arm_mass",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.02,
+            0.5
+          ],
+          "default": 0.095,
+          "default_range": [
+            0.05,
+            0.2
+          ],
+          "doc": "mass of the rotary arm, a uniform rod turning about one end"
+        },
+        {
+          "name": "arm_length",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.03,
+            0.3
+          ],
+          "default": 0.085,
+          "default_range": [
+            0.06,
+            0.12
+          ],
+          "doc": "distance from the motor axis to the pendulum hinge"
+        },
+        {
+          "name": "pendulum_mass",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.005,
+            0.2
+          ],
+          "default": 0.024,
+          "default_range": [
+            0.015,
+            0.05
+          ],
+          "doc": "pendulum mass, a uniform rod hinged at one end"
+        },
+        {
+          "name": "pendulum_length",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.05,
+            0.5
+          ],
+          "default": 0.129,
+          "default_range": [
+            0.09,
+            0.18
+          ],
+          "doc": "full pendulum length"
+        },
+        {
+          "name": "arm_damping",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            0.01
+          ],
+          "default": 0.0005,
+          "default_range": [
+            0.0,
+            0.001
+          ],
+          "doc": "viscous friction on the motor axis"
+        },
+        {
+          "name": "pendulum_damping",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            0.001
+          ],
+          "default": 0.00005,
+          "default_range": [
+            0.0,
+            0.0001
+          ],
+          "doc": "viscous friction at the pendulum hinge"
+        },
+        {
+          "name": "motor_resistance",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.0,
+            20.0
+          ],
+          "default": 8.4,
+          "default_range": [
+            6.0,
+            11.0
+          ],
+          "doc": "motor terminal resistance"
+        },
+        {
+          "name": "motor_constant",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.001,
+            0.2
+          ],
+          "default": 0.042,
+          "default_range": [
+            0.03,
+            0.06
+          ],
+          "doc": "motor torque and back-EMF constant"
+        },
+        {
+          "name": "max_voltage",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.5,
+            15.0
+          ],
+          "default": 6.0,
+          "default_range": [
+            4.0,
+            10.0
+          ],
+          "doc": "motor voltage applied by unit actions"
+        },
+        {
+          "name": "arm_angle_limit",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.5,
+            3.0
+          ],
+          "default": 2.0,
+          "default_range": [
+            1.5,
+            2.5
+          ],
+          "doc": "largest absolute arm angle before the episode terminates"
+        },
+        {
+          "name": "reset_perturbation",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            0.2
+          ],
+          "default": 0.05,
+          "default_range": [
+            0.01,
+            0.1
+          ],
+          "doc": "half-width of the small reset perturbations around hanging rest"
+        },
+        {
+          "name": "dt",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.02,
+            0.02
+          ],
+          "default": 0.02,
+          "default_range": [
+            0.02,
+            0.02
+          ],
+          "doc": "fixed integration and decision interval"
+        },
+        {
+          "name": "max_arm_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            5.0,
+            60.0
+          ],
+          "default": 30.0,
+          "default_range": [
+            20.0,
+            40.0
+          ],
+          "doc": "arm angular-velocity clamp and observation-space bound"
+        },
+        {
+          "name": "max_pendulum_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            10.0,
+            80.0
+          ],
+          "default": 40.0,
+          "default_range": [
+            30.0,
+            60.0
+          ],
+          "doc": "pendulum angular-velocity clamp and observation-space bound"
+        }
+      ],
+      "init_fields": []
+    }
+  ]
+}

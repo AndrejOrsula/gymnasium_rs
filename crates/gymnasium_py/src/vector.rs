@@ -57,7 +57,7 @@ pub(crate) struct PyNativeVectorEnv {
 #[pymethods]
 impl PyNativeVectorEnv {
     /// `options` selects one combination of the row's declared options (`name -> value`) for
-    /// every lane; `env_id` then names the resolved implementation.
+    /// every lane; `env_id` then names the public row.
     #[new]
     #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step", params=None, options=None, vectorization_mode="sync"))]
     #[cfg(feature = "envs")]
@@ -135,6 +135,11 @@ impl PyNativeVectorEnv {
             vectorization_mode,
         );
         Err(unavailable::envs_unavailable_error())
+    }
+
+    #[getter]
+    fn options(&self) -> std::collections::BTreeMap<String, String> {
+        self.spec.options().clone()
     }
 
     #[getter]

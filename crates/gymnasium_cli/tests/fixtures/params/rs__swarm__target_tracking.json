@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/swarm/target_tracking",
+  "options": {},
   "fields": [
     {
       "name": "arena_size",

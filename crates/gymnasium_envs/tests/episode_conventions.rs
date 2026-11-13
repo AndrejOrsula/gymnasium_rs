@@ -24,7 +24,6 @@ const REFERENCE_ROWS: &[&str] = &[
     "rs/classic_control/acrobot",
     "rs/classic_control/cart_pole",
     "rs/classic_control/mountain_car",
-    "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/pendulum",
 ];
 
@@ -37,21 +36,22 @@ fn is_reference(id: &str) -> bool {
 }
 
 /// Native rows whose random play terminates quickly enough to check absorption here.
-const MUST_ABSORB: &[&str] = &[
-    "rs/board_games/block_tower",
-    "rs/board_games/four_in_a_row",
-    "rs/board_games/reversi",
-    "rs/classic_control/ball_beam",
-    "rs/classic_control/flappy",
-    "rs/classic_control/furuta_pendulum",
-    "rs/classic_control/quadrotor_2d",
-    "rs/combinatorial/knapsack",
-    "rs/combinatorial/tsp",
-    "rs/fields/wildfire",
-    "rs/meta/hidden_lander",
-    "rs/toy_text/blackjack",
-    "rs/toy_text/frozen_lake",
-    "rs/toy_text/grid_world",
+type RequiredIdentity = (&'static str, &'static [(&'static str, &'static str)]);
+const MUST_ABSORB: &[RequiredIdentity] = &[
+    ("rs/board_games/block_tower", &[]),
+    ("rs/board_games/four_in_a_row", &[]),
+    ("rs/board_games/reversi", &[]),
+    ("rs/classic_control/ball_beam", &[]),
+    ("rs/classic_control/flappy", &[]),
+    ("rs/classic_control/furuta_pendulum", &[]),
+    ("rs/classic_control/quadrotor_2d", &[]),
+    ("rs/combinatorial/knapsack", &[]),
+    ("rs/combinatorial/tsp", &[]),
+    ("rs/fields/wildfire", &[]),
+    ("rs/meta/hidden_lander", &[]),
+    ("rs/toy_text/blackjack", &[]),
+    ("rs/toy_text/grid_world", &[("map", "grid_world")]),
+    ("rs/toy_text/grid_world", &[("map", "frozen_lake")]),
 ];
 
 fn values(observation: &Observation) -> Vec<f32> {
@@ -144,13 +144,22 @@ fn native_terminal_states_absorb() {
                     "{id}: extra step {extra} moved the terminal state"
                 );
             }
-            checked.insert(id.clone());
+            checked.insert(descriptor.identity().clone());
             break;
         }
     }
     let missing: Vec<_> = MUST_ABSORB
         .iter()
-        .filter(|id| !checked.contains(**id))
+        .filter(|(id, options)| {
+            let identity = gymnasium_core::EnvIdentity::new(
+                *id,
+                options
+                    .iter()
+                    .map(|(name, value)| ((*name).into(), (*value).into()))
+                    .collect(),
+            );
+            !checked.contains(&identity)
+        })
         .collect();
     assert!(
         missing.is_empty(),

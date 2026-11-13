@@ -754,7 +754,7 @@ mod tests {
             .into_iter()
             .flat_map(|id| catalog.variants(id).unwrap());
         for variant in variants {
-            let id = variant.implementation_id();
+            let id = variant.row_id();
             let cfg = || {
                 NativeEnvConfig::new(variant.row_id())
                     .with_options(variant.options().clone())

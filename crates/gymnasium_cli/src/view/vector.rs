@@ -141,7 +141,7 @@ impl VectorLiveApp {
             .enumerate()
             .map(|(index, ((observation, visual), seed))| VectorWorker {
                 index,
-                title: support::tile_title(&env_id, index),
+                title: support::tile_title(env.spec().identity(), index),
                 observation,
                 rng: StdRng::seed_from_u64(seed),
                 progress: EpisodeProgress::new(),

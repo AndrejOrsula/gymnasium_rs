@@ -276,7 +276,7 @@
   case short vector: checked: Err(ValueError("parameter vector has 8 values but schema declares 9 fields [\"force\", \"gravity\", \"goal_position\", \"goal_velocity\", \"reset_low\", \"reset_high\", \"min_position\", \"max_position\", \"max_speed\"]"))
   case long vector: checked: Err(ValueError("parameter vector has 10 values but schema declares 9 fields [\"force\", \"gravity\", \"goal_position\", \"goal_velocity\", \"reset_low\", \"reset_high\", \"min_position\", \"max_position\", \"max_speed\"]"))
   sweep: cases=2048 validate_errors=1341 checked_errors=1544 distinct_validate_errors=246 fnv1a=0x36ef23a081582176
-== MountainCarContinuousParams (rs/classic_control/mountain_car_continuous) ==
+== MountainCarContinuousParams (rs/classic_control/mountain_car) ==
   params: 11 fields
     [0] ParamField { name: "power", aliases: [], kind: F64, mutability: Dynamic, scale: Log, domain: (1e-9, 1.0), default: 0.0015, default_range: (0.0005, 0.005), doc: "engine power per unit of applied force" }
     [1] ParamField { name: "gravity", aliases: [], kind: F64, mutability: Dynamic, scale: Linear, domain: (0.0, 1.0), default: 0.0025, default_range: (0.001, 0.005), doc: "hill gravity coefficient" }

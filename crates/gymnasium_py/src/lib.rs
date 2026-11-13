@@ -80,7 +80,7 @@ fn available_env_ids() -> PyResult<Vec<String>> {
     Ok(Vec::new())
 }
 
-/// The names of the options a native row (or a retired ID's row) declares, in declaration
+/// The names of the options a public native row declares, in declaration
 /// order; empty for a row without options. The Python wrappers route a keyword argument with one
 /// of these names to `options` rather than `params`.
 #[pyfunction]

@@ -39,6 +39,31 @@ pub fn environment_ids() -> Vec<String> {
         .collect()
 }
 
+/// Public row IDs and complete default option combinations, in page order.
+///
+/// # Errors
+/// Returns catalog construction or lookup errors.
+#[wasm_bindgen(js_name = environmentCatalog)]
+pub fn environment_catalog() -> Result<String, JsError> {
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(|error| js_error(&error))?;
+    let mut out = String::from("[");
+    for (index, (short, id)) in ENVIRONMENTS.iter().enumerate() {
+        let descriptor = catalog.descriptor(id).map_err(|error| js_error(&error))?;
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        crate::wire::json_string(&mut out, short);
+        out.push_str(",\"id\":");
+        crate::wire::json_string(&mut out, descriptor.id());
+        out.push_str(",\"options\":");
+        out.push_str(&crate::wire::options_json(descriptor.options()));
+        out.push('}');
+    }
+    out.push(']');
+    Ok(out)
+}
+
 /// Maximum lane count accepted by [`WebSwarm::new`] for `env`.
 ///
 /// # Errors
@@ -418,6 +443,10 @@ impl WebSwarm {
     pub fn env_id(&self) -> String {
         self.swarm().env_id().to_owned()
     }
+    /// Complete resolved options beside [`Self::env_id`].
+    pub fn env_options(&self) -> String {
+        crate::wire::options_json(self.swarm().identity().options())
+    }
 
     /// Declared real-time rate, or 0 when the environment declares none.
     #[wasm_bindgen(js_name = renderFps)]
@@ -700,5 +729,40 @@ mod tests {
         }
         assert_eq!(super::parse_seed64("0"), Ok(0));
         assert_eq!(super::parse_seed64("18446744073709551615"), Ok(u64::MAX));
+    }
+}
+
+#[cfg(test)]
+mod catalog_identity_tests {
+    #[test]
+    fn catalog_data_carries_public_ids_and_complete_default_options() {
+        let data: serde_json::Value =
+            serde_json::from_str(&super::environment_catalog().unwrap()).unwrap();
+        for (name, id, options) in [
+            (
+                "cartpole",
+                "rs/classic_control/cart_pole",
+                serde_json::json!({"action":"continuous", "task":"balance"}),
+            ),
+            (
+                "mountaincar",
+                "rs/classic_control/mountain_car",
+                serde_json::json!({"action":"continuous"}),
+            ),
+            (
+                "gridworld",
+                "rs/toy_text/grid_world",
+                serde_json::json!({"map":"grid_world"}),
+            ),
+        ] {
+            let row = data
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap();
+            assert_eq!(row["id"], id);
+            assert_eq!(row["options"], options);
+        }
     }
 }

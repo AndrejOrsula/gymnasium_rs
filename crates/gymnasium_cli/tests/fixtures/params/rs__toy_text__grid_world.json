@@ -1,6 +1,9 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/toy_text/grid_world",
+  "options": {
+    "map": "grid_world"
+  },
   "fields": [
     {
       "name": "slipperiness",

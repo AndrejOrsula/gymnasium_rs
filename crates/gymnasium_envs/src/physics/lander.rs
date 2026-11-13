@@ -30,10 +30,8 @@ use crate::classic_control::{RenderSize, finish_spec, render_frame, seeded_rng};
 
 use super::world::PhysicsWorld;
 
-/// Registry ID for the discrete lander task.
+/// Public lander row ID; select the discrete task with `action=discrete`.
 pub const LANDER_ID: &str = "rs/physics/lander";
-/// Registry ID for the continuous lander task.
-pub const LANDER_CONTINUOUS_ID: &str = "rs/physics/lander_continuous";
 /// Maximum decisions in one lander episode.
 pub const LANDER_MAX_EPISODE_STEPS: u64 = 600;
 
@@ -658,7 +656,12 @@ impl LanderEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        lander_spec(LANDER_ID, Self::type_name())
+        lander_spec(LANDER_ID, Self::type_name()).map(|spec| {
+            spec.with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
+        })
     }
     fn type_name() -> &'static str {
         std::any::type_name::<Self>()
@@ -698,7 +701,12 @@ impl LanderContinuousEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        lander_spec(LANDER_CONTINUOUS_ID, Self::type_name())
+        lander_spec(LANDER_ID, Self::type_name()).map(|spec| {
+            spec.with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
+        })
     }
     fn type_name() -> &'static str {
         std::any::type_name::<Self>()
@@ -1132,7 +1140,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<LanderEnv>(LanderEnv::spec()?)
 }
-/// Registers [`LanderContinuousEnv`] under [`LANDER_CONTINUOUS_ID`] in `registry`.
+/// Registers [`LanderContinuousEnv`] under [`LANDER_ID`] in `registry`.
 ///
 /// # Errors
 ///

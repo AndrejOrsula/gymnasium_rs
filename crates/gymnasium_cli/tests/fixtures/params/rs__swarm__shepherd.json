@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/swarm/shepherd",
+  "options": {},
   "fields": [
     {
       "name": "dog_speed",

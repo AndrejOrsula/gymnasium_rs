@@ -34,8 +34,6 @@ pub(super) struct Resident {
     /// next step and ignore their action there.
     pub(super) ended: Vec<bool>,
     pub(super) render_fps: Option<u32>,
-    /// The implementation's descriptor ID, which keys its scene.
-    pub(super) scene_id: String,
 }
 
 enum ResidentBatchState {
@@ -187,7 +185,6 @@ impl Swarm {
             stale: false,
             ended: vec![false; lanes],
             render_fps: descriptor.capabilities().render_fps(),
-            scene_id: descriptor.id().to_owned(),
         };
         let swarm = Self::assemble(
             short_name,

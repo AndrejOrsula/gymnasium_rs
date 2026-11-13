@@ -52,7 +52,7 @@ _LOCOMOTION_INFO_KEYS = {
         "reward_ctrl",
         "forward_reward",
     },
-    "rs/control_suite/acrobot_swingup": {"to_target"},
+    "rs/classic_control/acrobot": {"to_target"},
 }
 
 
@@ -96,9 +96,9 @@ _DECISION_INFO_KEYS = {
     ),
     "rs/arcade/air_hockey": ({"score", "opponent_score", "touched"}, set()),
     "rs/arcade/paddle_ball": ({"score", "opponent_score", "hit"}, set()),
-    "rs/maze/beacon": ({"key", "tile_x", "tile_y"}, set()),
-    "rs/maze/keys": ({"has_key", "key", "tile_x", "tile_y"}, set()),
-    "rs/maze/recall": ({"cue", "cue_steps_left", "key", "tile_x", "tile_y"}, set()),
+    "maze_beacon": ({"key", "tile_x", "tile_y"}, set()),
+    "maze_keys": ({"has_key", "key", "tile_x", "tile_y"}, set()),
+    "maze_recall": ({"cue", "cue_steps_left", "key", "tile_x", "tile_y"}, set()),
     "rs/fields/fluid_herding": ({"key", "target_fraction"}, set()),
     "rs/fields/wildfire": ({"burning", "ignited", "key"}, set()),
     "rs/fields/pattern_sculpting": ({"key", "score", "shape"}, set()),
@@ -130,8 +130,8 @@ def _catalog_combinations() -> list[tuple[str, dict]]:
     ]
 
 
-def _assert_decision_info(env_id: str, keys: set, *, step: bool) -> None:
-    required, optional = _DECISION_INFO_KEYS[env_id]
+def _assert_decision_info(info_key: str, keys: set, *, step: bool) -> None:
+    required, optional = _DECISION_INFO_KEYS[info_key]
     assert required <= keys <= (required | optional if step else required), (
         env_id,
         keys,
@@ -492,7 +492,6 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
 
     lander_ids = {
         "rs/physics/lander",
-        "rs/physics/lander_continuous",
     }
     pusher_id = "rs/physics/pusher"
 
@@ -500,6 +499,14 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
     for row_id, options in _catalog_combinations():
         env = gymnasium_rs.make(row_id, seed=101, **options)
         env_id = env.unwrapped._inner.env_id
+        info_key = (
+            ("maze_" + env.options["task"]) if env_id == "rs/maze/maze" else env_id
+        )
+        if (
+            env_id == "rs/classic_control/acrobot"
+            and env.options["action"] == "discrete"
+        ):
+            info_key = "acrobot_discrete"
         is_lander = env_id in lander_ids
         try:
             assert isinstance(env.action_space, (gym.spaces.Box, gym.spaces.Discrete))
@@ -509,8 +516,8 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             assert isinstance(observation, np.ndarray)
             assert observation.shape == env.observation_space.shape
             assert observation.dtype == np.float32
-            if env_id in _DECISION_INFO_KEYS:
-                _assert_decision_info(env_id, set(info), step=False)
+            if info_key in _DECISION_INFO_KEYS:
+                _assert_decision_info(info_key, set(info), step=False)
             else:
                 assert info == {}
 
@@ -557,11 +564,11 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
                 assert set(info) == {"is_success"}
                 assert isinstance(info["is_success"], bool)
                 assert terminated is info["is_success"]
-            elif env_id in _LOCOMOTION_INFO_KEYS:
-                assert set(info) == _LOCOMOTION_INFO_KEYS[env_id]
+            elif info_key in _LOCOMOTION_INFO_KEYS:
+                assert set(info) == _LOCOMOTION_INFO_KEYS[info_key]
                 assert all(isinstance(value, float) for value in info.values())
-            elif env_id in _DECISION_INFO_KEYS:
-                _assert_decision_info(env_id, set(info), step=True)
+            elif info_key in _DECISION_INFO_KEYS:
+                _assert_decision_info(info_key, set(info), step=True)
                 mask = info.get("action_mask")
                 if mask is not None:
                     assert len(mask) == env.action_space.n
@@ -592,9 +599,9 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             assert isinstance(observations, np.ndarray)
             assert observations.shape == envs.observation_space.shape
             assert observations.dtype == np.float32
-            if env_id in _DECISION_INFO_KEYS:
+            if info_key in _DECISION_INFO_KEYS:
                 keys = {key for key in infos if not key.startswith("_")}
-                _assert_decision_info(env_id, keys, step=False)
+                _assert_decision_info(info_key, keys, step=False)
                 assert all(np.all(infos[f"_{key}"]) for key in keys)
             else:
                 assert infos == {}
@@ -693,17 +700,17 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
                 assert infos["_is_success"].dtype == np.bool_
                 assert np.all(infos["_is_success"])
                 np.testing.assert_array_equal(infos["is_success"], terminations)
-            elif env_id in _LOCOMOTION_INFO_KEYS:
-                keys = _LOCOMOTION_INFO_KEYS[env_id]
+            elif info_key in _LOCOMOTION_INFO_KEYS:
+                keys = _LOCOMOTION_INFO_KEYS[info_key]
                 assert set(infos) == keys | {f"_{key}" for key in keys}
                 for key in keys:
                     assert infos[key].shape == (envs.num_envs,)
                     assert infos[f"_{key}"].dtype == np.bool_
                     assert np.all(infos[f"_{key}"])
-            elif env_id in _DECISION_INFO_KEYS:
+            elif info_key in _DECISION_INFO_KEYS:
                 keys = {key for key in infos if not key.startswith("_")}
                 # Under next-step autoreset a lane's terminal-only keys may be absent.
-                required, optional = _DECISION_INFO_KEYS[env_id]
+                required, optional = _DECISION_INFO_KEYS[info_key]
                 assert keys <= required | optional, (env_id, keys)
                 for key in keys:
                     assert infos[key].shape == (envs.num_envs,)

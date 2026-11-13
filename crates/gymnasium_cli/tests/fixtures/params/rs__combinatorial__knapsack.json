@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/combinatorial/knapsack",
+  "options": {},
   "fields": [
     {
       "name": "capacity",

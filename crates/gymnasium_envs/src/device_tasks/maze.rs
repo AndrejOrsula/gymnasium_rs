@@ -11,10 +11,10 @@
 //! The observation is a 66° field-of-view raycast (one ray per column, the classic DDA wall
 //! march), fogged by distance; the walls around a special cell glow in its colour.
 //!
-//! - `rs/maze/beacon`: reach the green cell (`+1`, terminal).
-//! - `rs/maze/keys`: pass the yellow key cell (`key_reward`), then reach the exit, red while
+//! - `rs/maze/maze` with `task=beacon`: reach the green cell (`+1`, terminal).
+//! - `rs/maze/maze` with `task=keys`: pass the yellow key cell (`key_reward`), then reach the exit, red while
 //!   locked and green once the key is held (`+1`, terminal; the locked exit does nothing).
-//! - `rs/maze/recall`: for the first 8 steps a red or blue bar fills the view's top rows; two white
+//! - `rs/maze/maze` with `task=recall`: for the first 8 steps a red or blue bar fills the view's top rows; two white
 //!   cells then look alike, and the one the cue named pays `+1` while the other pays
 //!   `-wrong_penalty`, both terminal.
 //!
@@ -31,12 +31,8 @@ use super::{
 use crate::task_env::DiscreteActions;
 use crate::task_params::task_params;
 
-/// Registration ID of the beacon maze.
-pub const MAZE_BEACON_ID: &str = "rs/maze/beacon";
-/// Registration ID of the key-and-exit maze.
-pub const MAZE_KEYS_ID: &str = "rs/maze/keys";
-/// Registration ID of the cue-recall maze.
-pub const MAZE_RECALL_ID: &str = "rs/maze/recall";
+/// Public maze row ID; select the task with `task=beacon`, `keys`, or `recall`.
+pub const MAZE_ID: &str = "rs/maze/maze";
 
 /// Cells per maze side.
 pub const CELLS: i32 = 8;
@@ -523,7 +519,7 @@ maze_row!(
     /// Marker type of the beacon maze.
     MazeBeacon,
     Variant::Beacon,
-    MAZE_BEACON_ID,
+    MAZE_ID,
     "MazeBeacon",
     MazeBeaconParams,
     MazeBeaconEnv,
@@ -536,7 +532,7 @@ maze_row!(
     /// Marker type of the key-and-exit maze.
     MazeKeys,
     Variant::Keys,
-    MAZE_KEYS_ID,
+    MAZE_ID,
     "MazeKeys",
     MazeKeysParams,
     MazeKeysEnv,
@@ -549,7 +545,7 @@ maze_row!(
     /// Marker type of the cue-recall maze.
     MazeRecall,
     Variant::Recall,
-    MAZE_RECALL_ID,
+    MAZE_ID,
     "MazeRecall",
     MazeRecallParams,
     MazeRecallEnv,

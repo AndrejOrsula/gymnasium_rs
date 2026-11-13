@@ -1,0 +1,217 @@
+{
+  "schema": "gymnasium.params/3",
+  "id": "rs/arcade/air_hockey",
+  "options": [],
+  "variants": [
+    {
+      "options": {},
+      "fields": [
+        {
+          "name": "points_to_win",
+          "aliases": [],
+          "kind": "i64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.0,
+            21.0
+          ],
+          "default": 7.0,
+          "default_range": [
+            3.0,
+            7.0
+          ],
+          "doc": "goals a side needs to win the match"
+        },
+        {
+          "name": "goal_half_width",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.05,
+            0.45
+          ],
+          "default": 0.15,
+          "default_range": [
+            0.12,
+            0.2
+          ],
+          "doc": "half-width of each goal mouth"
+        },
+        {
+          "name": "mallet_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.5,
+            5.0
+          ],
+          "default": 3.0,
+          "default_range": [
+            2.5,
+            3.5
+          ],
+          "doc": "largest mallet speed, per second"
+        },
+        {
+          "name": "mallet_accel",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.0,
+            100.0
+          ],
+          "default": 30.0,
+          "default_range": [
+            20.0,
+            40.0
+          ],
+          "doc": "largest mallet acceleration, per second squared"
+        },
+        {
+          "name": "puck_friction",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            5.0
+          ],
+          "default": 0.2,
+          "default_range": [
+            0.1,
+            0.4
+          ],
+          "doc": "fraction of the puck's speed lost per second"
+        },
+        {
+          "name": "puck_max_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.0,
+            10.0
+          ],
+          "default": 6.0,
+          "default_range": [
+            5.0,
+            7.0
+          ],
+          "doc": "largest puck speed, per second"
+        },
+        {
+          "name": "wall_restitution",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.9,
+          "default_range": [
+            0.8,
+            0.95
+          ],
+          "doc": "fraction of the puck's normal speed a wall returns"
+        },
+        {
+          "name": "mallet_restitution",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.8,
+          "default_range": [
+            0.6,
+            0.9
+          ],
+          "doc": "restitution of a mallet strike"
+        },
+        {
+          "name": "possession_limit",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            1.0,
+            60.0
+          ],
+          "default": 7.0,
+          "default_range": [
+            5.0,
+            10.0
+          ],
+          "doc": "seconds the puck may stay in one half before it is served to the other side"
+        },
+        {
+          "name": "opponent_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.6,
+          "default_range": [
+            0.4,
+            0.8
+          ],
+          "doc": "the opponent's top speed as a fraction of mallet_speed"
+        },
+        {
+          "name": "opponent_noise",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.0,
+          "default_range": [
+            0.0,
+            0.3
+          ],
+          "doc": "probability the opponent sends a uniformly random command in a step"
+        },
+        {
+          "name": "touch_reward",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            0.1
+          ],
+          "default": 0.0,
+          "default_range": [
+            0.0,
+            0.02
+          ],
+          "doc": "reward of a step in which the agent's mallet strikes the puck"
+        }
+      ],
+      "init_fields": []
+    }
+  ]
+}

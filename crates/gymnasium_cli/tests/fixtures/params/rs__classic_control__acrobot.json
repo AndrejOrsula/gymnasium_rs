@@ -1,6 +1,9 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/classic_control/acrobot",
+  "options": {
+    "action": "continuous"
+  },
   "fields": [
     {
       "name": "reward_margin",

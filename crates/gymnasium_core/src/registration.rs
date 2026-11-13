@@ -3,7 +3,7 @@ use crate::wrappers::WrappedEnv;
 use crate::wrappers::time_limit::TimeLimit;
 use crate::{Env, GymnasiumError, GymnasiumResult, Result};
 use std::any::{self, Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
@@ -65,10 +65,44 @@ pub enum RewardSemantics {
     Rate,
 }
 
+/// Public environment identity: a row ID and its complete resolved option combination.
+///
+/// Catalogs validate and fill defaults before publishing this value. Options never form part
+/// of the ID string. Equality includes options, so variants of one row remain distinct.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct EnvIdentity {
+    #[cfg_attr(feature = "serde", serde(rename = "env_id"))]
+    id: String,
+    #[cfg_attr(feature = "serde", serde(default))]
+    options: BTreeMap<String, String>,
+}
+
+impl EnvIdentity {
+    #[must_use]
+    pub fn new(id: impl Into<String>, options: BTreeMap<String, String>) -> Self {
+        Self {
+            id: id.into(),
+            options,
+        }
+    }
+
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[must_use]
+    pub const fn options(&self) -> &BTreeMap<String, String> {
+        &self.options
+    }
+}
+
 /// Metadata for a registered environment constructor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvSpec {
-    id: String,
+    identity: EnvIdentity,
+    is_default: bool,
     entry_point: String,
     package_version: Option<String>,
     provider: Option<String>,
@@ -144,7 +178,8 @@ impl EnvSpec {
 
     fn new_unchecked(id: String, entry_point: String, source: EnvSource) -> Self {
         Self {
-            id,
+            identity: EnvIdentity::new(id, BTreeMap::new()),
+            is_default: true,
             entry_point,
             package_version: None,
             provider: None,
@@ -162,7 +197,28 @@ impl EnvSpec {
 
     #[must_use]
     pub fn id(&self) -> &str {
-        &self.id
+        self.identity.id()
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> &EnvIdentity {
+        &self.identity
+    }
+
+    #[must_use]
+    pub const fn options(&self) -> &BTreeMap<String, String> {
+        self.identity.options()
+    }
+
+    /// Sets the resolved option combination and declares whether it is the row default.
+    ///
+    /// Non-default combinations are available only by exact identity. Registering one never
+    /// supplies an ID-only fallback, even when the declared default is unavailable.
+    #[must_use]
+    pub fn with_options(mut self, options: BTreeMap<String, String>, is_default: bool) -> Self {
+        self.identity.options = options;
+        self.is_default = is_default;
+        self
     }
 
     #[must_use]
@@ -364,7 +420,7 @@ impl EnvSpec {
 
     fn push_alias(&mut self, alias: String) -> Result<()> {
         validate_alias_for_source(&alias, &self.source)?;
-        if alias == self.id {
+        if alias == self.id() {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Alias '{alias}' duplicates canonical environment ID",
             )));
@@ -372,7 +428,7 @@ impl EnvSpec {
         if self.aliases.contains(&alias) {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Alias '{alias}' is already listed for environment ID '{}'",
-                self.id
+                self.id()
             )));
         }
         self.aliases.push(alias);
@@ -512,14 +568,19 @@ where
     }
 }
 
-/// Owned environment registry.
+/// Owned environment registry keyed by public row ID and complete option combination.
+///
+/// Specs explicitly declare their ID/alias default through [`EnvSpec::with_options`]. An exact
+/// identity lookup selects any registered combination. Duplicate identities and conflicting
+/// defaults are refused; a row without a registered default has no ID-only lookup.
 ///
 /// Use this as the primary API when tests, libraries, or applications need explicit control over
 /// registered environments. The crate-level free functions use a shared global registry for
 /// quickstarts.
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
-    entries: HashMap<String, RegistryEntry>,
+    entries: HashMap<EnvIdentity, RegistryEntry>,
+    defaults: HashMap<String, EnvIdentity>,
     aliases: HashMap<String, String>,
 }
 
@@ -533,8 +594,9 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::RegistrationError`] if the spec's ID or any of its
-    /// aliases is already registered as an ID or alias.
+    /// Returns [`GymnasiumError::RegistrationError`] if the spec's identity is already registered,
+    /// another combination is already declared as this row's default, or an alias conflicts
+    /// with a registered ID or alias.
     pub fn register<E>(&mut self, spec: EnvSpec) -> Result<()>
     where
         E: Env + 'static,
@@ -549,8 +611,7 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::RegistrationError`] if the spec's ID or any of its
-    /// aliases is already registered as an ID or alias. The factory is not called
+    /// Returns the same registration errors as [`Self::register`]. The factory is not called
     /// during registration.
     pub fn register_with_factory<E, F>(&mut self, spec: EnvSpec, factory: F) -> Result<()>
     where
@@ -580,6 +641,7 @@ impl Registry {
 
         tracing::debug!(
             environment_id = spec.id(),
+            environment_options = ?spec.options(),
             environment_type = any::type_name::<E>(),
             factory_type = any::type_name::<F>(),
             "registering environment factory"
@@ -588,8 +650,12 @@ impl Registry {
         for alias in spec.aliases() {
             self.aliases.insert(alias.clone(), spec.id().to_string());
         }
+        if spec.is_default {
+            self.defaults
+                .insert(spec.id().to_string(), spec.identity().clone());
+        }
         self.entries
-            .insert(spec.id().to_string(), RegistryEntry { spec, constructor });
+            .insert(spec.identity().clone(), RegistryEntry { spec, constructor });
         Ok(())
     }
 
@@ -673,7 +739,59 @@ impl Registry {
     /// registered ID nor an alias.
     pub fn spec(&self, id_or_alias: &str) -> Result<&EnvSpec> {
         let canonical_id = self.resolve_id(id_or_alias)?;
-        Ok(&self.entries[canonical_id].spec)
+        Ok(&self.entries[&self.defaults[canonical_id]].spec)
+    }
+
+    /// Looks up an exact resolved combination; no defaults or option inference are applied.
+    ///
+    /// # Errors
+    /// Returns a value error for an unregistered identity.
+    pub fn spec_with_identity(&self, identity: &EnvIdentity) -> Result<&EnvSpec> {
+        self.entries
+            .get(identity)
+            .map(|entry| &entry.spec)
+            .ok_or_else(|| {
+                GymnasiumError::ValueError(format!(
+                    "Environment ID '{}' with options {:?} not found in registry",
+                    identity.id(),
+                    identity.options()
+                ))
+            })
+    }
+
+    /// Builds an exact resolved combination and applies its registered wrappers.
+    ///
+    /// # Errors
+    /// Returns lookup, type, and constructor errors as [`Self::make`] does.
+    pub fn make_with_identity<E: Env + 'static>(
+        &self,
+        identity: &EnvIdentity,
+        cfg: E::Config,
+    ) -> Result<WrappedEnv<E>> {
+        let (spec, env) = self.make_raw_identity::<E>(identity, cfg)?;
+        Ok(apply_spec_wrappers(env, &spec))
+    }
+
+    fn make_raw_identity<E: Env + 'static>(
+        &self,
+        identity: &EnvIdentity,
+        cfg: E::Config,
+    ) -> Result<(EnvSpec, E)> {
+        let spec = self.spec_with_identity(identity)?.clone();
+        invoke_constructor(spec, &self.entries[identity].constructor, Box::new(cfg))
+    }
+
+    /// Builds an exact resolved combination without registry wrappers.
+    ///
+    /// # Errors
+    /// Returns lookup, type, and constructor errors as [`Self::make_raw`] does.
+    pub fn make_raw_with_identity<E: Env + 'static>(
+        &self,
+        identity: &EnvIdentity,
+        cfg: E::Config,
+    ) -> Result<E> {
+        self.make_raw_identity::<E>(identity, cfg)
+            .map(|(_, env)| env)
     }
 
     #[must_use]
@@ -683,9 +801,17 @@ impl Registry {
 
     #[must_use]
     pub fn ids(&self) -> Vec<&str> {
-        let mut ids = self.entries.keys().map(String::as_str).collect::<Vec<_>>();
+        let mut ids = self.defaults.keys().map(String::as_str).collect::<Vec<_>>();
         ids.sort_unstable();
         ids
+    }
+
+    /// Every registered row and resolved option combination, sorted by public identity.
+    #[must_use]
+    pub fn identities(&self) -> Vec<&EnvIdentity> {
+        let mut identities: Vec<_> = self.entries.keys().collect();
+        identities.sort_unstable();
+        identities
     }
 
     #[must_use]
@@ -723,14 +849,16 @@ impl Registry {
 
     fn entry(&self, id_or_alias: &str) -> Result<&RegistryEntry> {
         let canonical_id = self.resolve_id(id_or_alias)?;
-        Ok(&self.entries[canonical_id])
+        Ok(&self.entries[&self.defaults[canonical_id]])
     }
 
     fn resolve_id(&self, id_or_alias: &str) -> Result<&str> {
-        if let Some((id, _)) = self.entries.get_key_value(id_or_alias) {
+        if let Some((id, _)) = self.defaults.get_key_value(id_or_alias) {
             return Ok(id);
         }
-        if let Some(id) = self.aliases.get(id_or_alias) {
+        if let Some(id) = self.aliases.get(id_or_alias)
+            && self.defaults.contains_key(id)
+        {
             return Ok(id);
         }
         Err(GymnasiumError::ValueError(format!(
@@ -739,9 +867,15 @@ impl Registry {
     }
 
     fn validate_available(&self, spec: &EnvSpec) -> Result<()> {
-        if self.entries.contains_key(spec.id()) {
+        if self.entries.contains_key(spec.identity()) {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Environment with ID '{}' is already registered",
+                spec.id()
+            )));
+        }
+        if spec.is_default && self.defaults.contains_key(spec.id()) {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Environment ID '{}' already has a registered default",
                 spec.id()
             )));
         }
@@ -753,7 +887,7 @@ impl Registry {
         }
 
         for alias in spec.aliases() {
-            if self.entries.contains_key(alias) {
+            if self.entries.keys().any(|identity| identity.id() == alias) {
                 return Err(GymnasiumError::RegistrationError(format!(
                     "Alias '{alias}' conflicts with an existing environment ID",
                 )));
@@ -787,6 +921,7 @@ where
     let span = tracing::debug_span!(
         "gymnasium.registry.construct",
         environment_id = spec.id(),
+            environment_options = ?spec.options(),
         requested_type = any::type_name::<E>(),
     );
     let _entered = span.enter();

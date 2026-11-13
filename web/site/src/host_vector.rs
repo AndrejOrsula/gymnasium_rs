@@ -23,7 +23,7 @@ pub(crate) struct StepSignals {
 /// limits; this adapter supplies `SameStep` autoreset and retains flat observations for the
 /// bridge.
 pub(crate) struct HostVector {
-    env_id: String,
+    identity: gymnasium::EnvIdentity,
     lanes: Vec<AnyNativeContinuousEnv>,
     width: usize,
     schema: ParamSchema,
@@ -66,6 +66,7 @@ impl HostVector {
         let mut width = None;
         for (seed, map) in seeds.into_iter().zip(maps) {
             let config = NativeEnvConfig::new(descriptor.id())
+                .with_options(descriptor.options().clone())
                 .with_optional_seed(seed)
                 .with_params_map(map.clone());
             let mut lane = catalog.make_continuous(config)?;
@@ -82,7 +83,7 @@ impl HostVector {
             lanes.push(lane);
         }
         Ok(Self {
-            env_id: descriptor.id().to_owned(),
+            identity: descriptor.identity().clone(),
             lanes,
             width: width.unwrap_or_default(),
             schema,
@@ -159,7 +160,8 @@ impl HostVector {
             ));
         }
         let catalog = NativeEnvCatalog::new()?;
-        let descriptor = catalog.descriptor(&self.env_id)?;
+        let descriptor =
+            catalog.descriptor_with_options(self.identity.id(), self.identity.options())?;
         let mut complete_maps = Vec::with_capacity(maps.len());
         for (lane, map) in maps.iter().enumerate() {
             let mut values = self.params[lane].clone();
@@ -212,10 +214,10 @@ impl HostVector {
         let observation = self
             .observation(lane)
             .ok_or_else(|| GymnasiumError::ValueError(format!("lane {lane} is out of range")))?;
-        gymnasium::envs::scene_from_obs_with_params(
-            &self.env_id,
+        gymnasium::envs::scene_from_identity(
+            &self.identity,
             observation,
-            self.lane_params(lane).unwrap_or_default(),
+            Some(self.lane_params(lane).unwrap_or_default()),
         )
         .ok_or_else(|| {
             GymnasiumError::ValueError(format!("lane {lane}'s state row cannot be drawn"))

@@ -19,13 +19,11 @@ pub(crate) mod rewards;
 
 #[cfg(feature = "rapier")]
 pub use acrobot::{
-    ACROBOT_SWINGUP_ID, AcrobotSwingupConfig, AcrobotSwingupEnv, AcrobotSwingupParams,
-    AcrobotSwingupState,
+    AcrobotSwingupConfig, AcrobotSwingupEnv, AcrobotSwingupParams, AcrobotSwingupState,
 };
 pub use cartpole::{
-    CARTPOLE_BALANCE_ID, CARTPOLE_SWINGUP_ID, CARTPOLE_SWINGUP_MAX_EPISODE_STEPS,
-    CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupConfig, CartpoleSwingupEnv,
-    CartpoleSwingupParams, CartpoleSwingupState, CartpoleTask,
+    CARTPOLE_SWINGUP_MAX_EPISODE_STEPS, CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupConfig,
+    CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleSwingupState, CartpoleTask,
 };
 #[cfg(feature = "rapier")]
 pub use finger::{

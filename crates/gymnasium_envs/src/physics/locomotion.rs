@@ -338,6 +338,10 @@ impl<T: LocomotionTask> LocomotionEnv<T> {
     /// satisfies them.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(T::ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_max_episode_steps(T::MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(Self::dt()))?
             .with_reward_range(T::REWARD_RANGE.0, T::REWARD_RANGE.1)

@@ -1,10 +1,10 @@
 $ gymnasium params rs/toy_text/grid_world
 # option map=grid_world|frozen_lake|cliff_walking default=grid_world
-# variant map=grid_world -> rs/toy_text/grid_world
+# variant map=grid_world
 slipperiness=uniform(0, 1)
 step_cost=uniform(-0.1, 0)
 $ gymnasium params rs/toy_text/grid_world --all
 # option map=grid_world|frozen_lake|cliff_walking default=grid_world
-# variant map=grid_world -> rs/toy_text/grid_world
+# variant map=grid_world
 slipperiness=uniform(0, 1)
 step_cost=uniform(-0.1, 0)

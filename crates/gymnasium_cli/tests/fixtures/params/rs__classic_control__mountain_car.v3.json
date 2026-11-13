@@ -1,0 +1,442 @@
+{
+  "schema": "gymnasium.params/3",
+  "id": "rs/classic_control/mountain_car",
+  "options": [
+    {
+      "name": "action",
+      "values": [
+        "continuous",
+        "discrete"
+      ],
+      "default": "continuous"
+    }
+  ],
+  "variants": [
+    {
+      "options": {
+        "action": "continuous"
+      },
+      "fields": [
+        {
+          "name": "power",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "log",
+          "domain": [
+            1e-9,
+            1.0
+          ],
+          "default": 0.0015,
+          "default_range": [
+            0.0005,
+            0.005
+          ],
+          "doc": "engine power per unit of applied force"
+        },
+        {
+          "name": "gravity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.0025,
+          "default_range": [
+            0.001,
+            0.005
+          ],
+          "doc": "hill gravity coefficient"
+        },
+        {
+          "name": "goal_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": 0.45,
+          "default_range": [
+            0.3,
+            0.55
+          ],
+          "doc": "position at or beyond which the episode can terminate"
+        },
+        {
+          "name": "goal_velocity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -0.07,
+            0.07
+          ],
+          "default": 0.0,
+          "default_range": [
+            0.0,
+            0.03
+          ],
+          "doc": "minimum velocity required, alongside the goal position, to terminate"
+        },
+        {
+          "name": "reset_low",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": -0.6,
+          "default_range": [
+            -0.7,
+            -0.55
+          ],
+          "doc": "lower end of the uniform initial-position draw"
+        },
+        {
+          "name": "reset_high",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": -0.4,
+          "default_range": [
+            -0.5,
+            -0.3
+          ],
+          "doc": "upper end of the uniform initial-position draw"
+        },
+        {
+          "name": "min_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            -1000.0,
+            0.0
+          ],
+          "default": -1.2,
+          "default_range": [
+            -2.0,
+            -1.0
+          ],
+          "doc": "track's left wall; also the observation-space lower bound"
+        },
+        {
+          "name": "max_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1000.0
+          ],
+          "default": 0.6,
+          "default_range": [
+            0.5,
+            1.0
+          ],
+          "doc": "track's right wall; also the observation-space upper bound"
+        },
+        {
+          "name": "max_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            1e-6,
+            1000.0
+          ],
+          "default": 0.07,
+          "default_range": [
+            0.05,
+            0.1
+          ],
+          "doc": "velocity clamp; also the observation-space bound"
+        },
+        {
+          "name": "min_action",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            -1000.0,
+            0.0
+          ],
+          "default": -1.0,
+          "default_range": [
+            -2.0,
+            -1.0
+          ],
+          "doc": "action-space lower bound"
+        },
+        {
+          "name": "max_action",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1000.0
+          ],
+          "default": 1.0,
+          "default_range": [
+            1.0,
+            2.0
+          ],
+          "doc": "action-space upper bound"
+        }
+      ],
+      "init_fields": [
+        {
+          "name": "init_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": -0.6,
+          "default_range": [
+            -0.6,
+            -0.4
+          ],
+          "doc": "initial position along the valley"
+        },
+        {
+          "name": "init_velocity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -0.07,
+            0.07
+          ],
+          "default": 0.0,
+          "default_range": [
+            -0.07,
+            0.07
+          ],
+          "doc": "initial velocity"
+        }
+      ]
+    },
+    {
+      "options": {
+        "action": "discrete"
+      },
+      "fields": [
+        {
+          "name": "force",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "log",
+          "domain": [
+            1e-9,
+            1.0
+          ],
+          "default": 0.001,
+          "default_range": [
+            0.0005,
+            0.005
+          ],
+          "doc": "impulse each non-neutral action applies"
+        },
+        {
+          "name": "gravity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1.0
+          ],
+          "default": 0.0025,
+          "default_range": [
+            0.001,
+            0.005
+          ],
+          "doc": "hill gravity coefficient"
+        },
+        {
+          "name": "goal_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": 0.5,
+          "default_range": [
+            0.3,
+            0.55
+          ],
+          "doc": "position at or beyond which the episode can terminate"
+        },
+        {
+          "name": "goal_velocity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -0.07,
+            0.07
+          ],
+          "default": 0.0,
+          "default_range": [
+            0.0,
+            0.03
+          ],
+          "doc": "minimum velocity required, alongside the goal position, to terminate"
+        },
+        {
+          "name": "reset_low",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": -0.6,
+          "default_range": [
+            -0.7,
+            -0.55
+          ],
+          "doc": "lower end of the uniform initial-position draw"
+        },
+        {
+          "name": "reset_high",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": -0.4,
+          "default_range": [
+            -0.5,
+            -0.3
+          ],
+          "doc": "upper end of the uniform initial-position draw"
+        },
+        {
+          "name": "min_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            -1000.0,
+            0.0
+          ],
+          "default": -1.2,
+          "default_range": [
+            -2.0,
+            -1.0
+          ],
+          "doc": "track's left wall; also the observation-space lower bound"
+        },
+        {
+          "name": "max_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            0.0,
+            1000.0
+          ],
+          "default": 0.6,
+          "default_range": [
+            0.5,
+            1.0
+          ],
+          "doc": "track's right wall; also the observation-space upper bound"
+        },
+        {
+          "name": "max_speed",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "static",
+          "scale": "linear",
+          "domain": [
+            1e-6,
+            1000.0
+          ],
+          "default": 0.07,
+          "default_range": [
+            0.05,
+            0.1
+          ],
+          "doc": "velocity clamp; also the observation-space bound"
+        }
+      ],
+      "init_fields": [
+        {
+          "name": "init_position",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -1.2,
+            0.6
+          ],
+          "default": -0.6,
+          "default_range": [
+            -0.6,
+            -0.4
+          ],
+          "doc": "initial position along the valley"
+        },
+        {
+          "name": "init_velocity",
+          "aliases": [],
+          "kind": "f64",
+          "mutability": "dynamic",
+          "scale": "linear",
+          "domain": [
+            -0.07,
+            0.07
+          ],
+          "default": 0.0,
+          "default_range": [
+            -0.07,
+            0.07
+          ],
+          "doc": "initial velocity"
+        }
+      ]
+    }
+  ]
+}

@@ -63,6 +63,11 @@ pub(crate) fn metadata_to_py(
         metadata.set_item("render_fps", render_fps)?;
     }
     metadata.set_item("gymnasium_rs_id", spec.id())?;
+    let options = PyDict::new(py);
+    for (name, value) in spec.options() {
+        options.set_item(name, value)?;
+    }
+    metadata.set_item("gymnasium_rs_options", options)?;
     metadata.set_item("entry_point", spec.entry_point())?;
     if let Some(provider) = spec.provider() {
         metadata.set_item("provider", provider)?;

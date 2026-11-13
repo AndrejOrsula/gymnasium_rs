@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/toy_text/taxi",
+  "options": {},
   "fields": [
     {
       "name": "step_reward",

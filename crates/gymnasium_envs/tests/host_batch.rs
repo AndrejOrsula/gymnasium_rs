@@ -765,7 +765,6 @@ fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
     let catalog = catalog();
     for id in [
         "rs/physics/lander",
-        "rs/physics/lander_continuous",
         "rs/physics/reacher",
         "rs/physics/pusher",
         "rs/physics/half_cheetah",
@@ -773,7 +772,7 @@ fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
         "rs/physics/walker2d",
         "rs/control_suite/finger_spin",
         "rs/physics/swimmer",
-        "rs/control_suite/acrobot_swingup",
+        "rs/classic_control/acrobot",
         #[cfg(feature = "rapier3d")]
         "rs/physics/ant",
         #[cfg(feature = "rapier3d")]

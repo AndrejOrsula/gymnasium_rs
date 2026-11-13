@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/arcade/paddle_ball",
+  "options": {},
   "fields": [
     {
       "name": "points_to_win",

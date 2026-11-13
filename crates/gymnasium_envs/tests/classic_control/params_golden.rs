@@ -117,7 +117,13 @@ where
         .variants(owner.catalog_id)
         .unwrap_or_else(|error| panic!("{} variants: {error}", owner.catalog_id))
         .into_iter()
-        .find(|variant| variant.implementation_id() == owner.catalog_id)
+        .find(|variant| {
+            catalog
+                .descriptor_with_options(variant.row_id(), variant.options())
+                .unwrap()
+                .params_schema()
+                == P::schema()
+        })
         .unwrap_or_else(|| panic!("{} has no combination", owner.catalog_id));
     let published = catalog
         .descriptor_with_options(owner.catalog_id, variant.options())
@@ -470,7 +476,7 @@ fn render() -> String {
         &mut out,
         &Owner {
             label: "MountainCarContinuousParams",
-            catalog_id: "rs/classic_control/mountain_car_continuous",
+            catalog_id: "rs/classic_control/mountain_car",
             param_schema: mountain_car_continuous::MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA,
             level_schema: Some(mountain_car_continuous::MOUNTAIN_CAR_CONTINUOUS_LEVEL_SCHEMA),
             indices: &[

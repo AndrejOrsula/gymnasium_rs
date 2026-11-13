@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/fields/fluid_herding",
+  "options": {},
   "fields": [
     {
       "name": "jet_speed",

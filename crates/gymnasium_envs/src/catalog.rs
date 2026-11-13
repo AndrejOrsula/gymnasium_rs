@@ -26,7 +26,7 @@
 //!   `CatalogRow` impl (schemas, capabilities, parameters) per environment.
 //! - `options` — the public rows: each row's closed set of named options, the one resolution
 //!   from a row and its option values to the implementation that builds it
-//!   ([`NativeEnvVariant`]), and the retired IDs kept as deprecated aliases of a combination.
+//!   ([`NativeEnvVariant`]).
 //!   Every descriptor lookup and construction door resolves through it once.
 //! - `descriptors` — typed discovery over that table ([`NativeActionKind`],
 //!   [`NativeEnvDescriptor`], ID/alias/namespace queries) plus the

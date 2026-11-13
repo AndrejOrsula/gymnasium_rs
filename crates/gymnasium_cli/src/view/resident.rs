@@ -62,12 +62,23 @@ impl<R: CubeClBackend> ResidentEnv<R> {
     ///
     /// The ID vocabulary is the catalog's, including its aliases, so
     /// `view --resident` and every other command name the same environments.
-    fn try_new(env_id: &str, lanes: usize, seed: u64) -> CliResult<Self> {
-        let env = match env_id {
-            "rs/classic_control/acrobot" => {
+    fn try_new(
+        env_id: &str,
+        env_options: &std::collections::BTreeMap<String, String>,
+        lanes: usize,
+        seed: u64,
+    ) -> CliResult<Self> {
+        let catalog = gymnasium::envs::NativeEnvCatalog::new()?;
+        let descriptor = catalog.descriptor_with_options(env_id, env_options)?;
+        let discrete = descriptor
+            .options()
+            .get("action")
+            .is_some_and(|value| value == "discrete");
+        let env = match descriptor.id() {
+            "rs/classic_control/acrobot" if discrete => {
                 Self::Acrobot(Box::new(ResidentAcrobot::<R>::try_new(lanes, seed)?))
             }
-            "rs/classic_control/cart_pole" => {
+            "rs/classic_control/cart_pole" if discrete => {
                 Self::CartPole(Box::new(ResidentCartPole::<R>::try_new(lanes, seed)?))
             }
             "rs/classic_control/flappy" => {
@@ -76,10 +87,10 @@ impl<R: CubeClBackend> ResidentEnv<R> {
             "rs/classic_control/pendulum" => {
                 Self::Pendulum(Box::new(ResidentPendulum::<R>::try_new(lanes, seed)?))
             }
-            "rs/classic_control/mountain_car" => {
+            "rs/classic_control/mountain_car" if discrete => {
                 Self::MountainCar(Box::new(ResidentMountainCar::<R>::try_new(lanes, seed)?))
             }
-            "rs/classic_control/mountain_car_continuous" => Self::MountainCarContinuous(Box::new(
+            "rs/classic_control/mountain_car" => Self::MountainCarContinuous(Box::new(
                 ResidentMountainCarContinuous::<R>::try_new(lanes, seed)?,
             )),
             "rs/classic_control/point_mass" => {
@@ -235,6 +246,7 @@ pub(super) struct ResidentLiveApp<R: CubeClBackend> {
 impl<R: CubeClBackend> ResidentLiveApp<R> {
     pub(super) fn try_new(
         env_id: &str,
+        env_options: &std::collections::BTreeMap<String, String>,
         lanes: usize,
         base_seed: u64,
         fallback_fps: NonZeroU32,
@@ -247,7 +259,7 @@ impl<R: CubeClBackend> ResidentLiveApp<R> {
                 "resident view requires at least one lane",
             ));
         }
-        let mut env = ResidentEnv::try_new(env_id, lanes, base_seed)?;
+        let mut env = ResidentEnv::try_new(env_id, env_options, lanes, base_seed)?;
         env.reset()?;
         let rngs = (0..lanes)
             .map(|index| support::tile_seed(base_seed, index).map(StdRng::seed_from_u64))
@@ -255,7 +267,12 @@ impl<R: CubeClBackend> ResidentLiveApp<R> {
         let views = env.lane_views(options.render)?;
         Ok(Self {
             titles: (0..lanes)
-                .map(|index| support::tile_title(env_id, index))
+                .map(|index| {
+                    support::tile_title(
+                        &gymnasium::EnvIdentity::new(env_id, env_options.clone()),
+                        index,
+                    )
+                })
                 .collect(),
             env,
             rngs,
@@ -335,7 +352,7 @@ impl<R: CubeClBackend> TerminalApp for ResidentLiveApp<R> {
 
 /// Render one deterministic headless grid of resident lanes.
 pub(super) fn render_headless_resident_view<R: CubeClBackend>(
-    env_id: &str,
+    identity: &gymnasium::EnvIdentity,
     lanes: usize,
     focus: usize,
     seed: u64,
@@ -343,11 +360,11 @@ pub(super) fn render_headless_resident_view<R: CubeClBackend>(
     height: u16,
     options: ViewOptions,
 ) -> CliResult<String> {
-    let mut env = ResidentEnv::<R>::try_new(env_id, lanes, seed)?;
+    let mut env = ResidentEnv::<R>::try_new(identity.id(), identity.options(), lanes, seed)?;
     env.reset()?;
     let views = env.lane_views(options.render)?;
     let titles = (0..lanes)
-        .map(|index| support::tile_title(env_id, index))
+        .map(|index| support::tile_title(identity, index))
         .collect::<Vec<_>>();
     let tiles = titles
         .iter()

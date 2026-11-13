@@ -1,6 +1,9 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/classic_control/mountain_car",
+  "options": {
+    "action": "continuous"
+  },
   "fields": [
     {
       "name": "power",

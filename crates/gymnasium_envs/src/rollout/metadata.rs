@@ -64,8 +64,9 @@ pub(super) fn metadata_from_spec<C>(cfg: &C, spec: &EnvSpec, params_tag: &str) -
 where
     C: NativeRolloutMetadata,
 {
-    let mut metadata =
-        DatasetMetadata::new(cfg.metadata_name(), spec.id()).with_tags(cfg.tags().to_vec());
+    let mut metadata = DatasetMetadata::new(cfg.metadata_name(), spec.id())
+        .with_identity(spec.identity().clone())
+        .with_tags(cfg.tags().to_vec());
     if !params_tag.is_empty() {
         metadata = metadata.with_tag("env_params", params_tag);
     }

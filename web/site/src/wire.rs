@@ -79,6 +79,20 @@ pub(crate) fn json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
+pub(crate) fn options_json(options: &std::collections::BTreeMap<String, String>) -> String {
+    let mut out = String::from("{");
+    for (index, (name, value)) in options.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        json_string(&mut out, name);
+        out.push(':');
+        json_string(&mut out, value);
+    }
+    out.push('}');
+    out
+}
+
 fn json_number(out: &mut String, value: f64) {
     if value.is_finite() {
         let _ = write!(out, "{value}");

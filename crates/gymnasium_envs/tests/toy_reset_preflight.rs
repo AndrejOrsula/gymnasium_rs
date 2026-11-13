@@ -10,6 +10,7 @@ use ndarray::{Array, IxDyn};
 
 fn assert_invalid_later_lane_preserves_vector(
     env_id: &'static str,
+    options: &[(&str, &str)],
     state_before_request: Vec<f64>,
     first_state: Vec<f64>,
     invalid_state: Vec<f64>,
@@ -19,6 +20,12 @@ fn assert_invalid_later_lane_preserves_vector(
     let catalog = NativeEnvCatalog::new().expect("catalog registers");
     let config = || {
         NativeVectorEnvConfig::new(env_id, 2)
+            .with_options(
+                options
+                    .iter()
+                    .map(|(name, value)| ((*name).into(), (*value).into()))
+                    .collect(),
+            )
             .with_seed(0x5EED)
             .with_auto_reset_mode(VectorAutoResetMode::Disabled)
     };
@@ -90,7 +97,8 @@ fn invalid_later_lane_leaves_all_four_toy_vectors_unchanged() {
     // A committed first lane would change its state, parameters, and seed before lane one fails.
     // Use stochastic parameters on the two lake tasks so the next step also observes RNG drift.
     assert_invalid_later_lane_preserves_vector(
-        "rs/toy_text/frozen_lake",
+        "rs/toy_text/grid_world",
+        &[("map", "frozen_lake")],
         vec![0.0],
         vec![4.0],
         vec![16.0],
@@ -98,7 +106,8 @@ fn invalid_later_lane_leaves_all_four_toy_vectors_unchanged() {
         2,
     );
     assert_invalid_later_lane_preserves_vector(
-        "rs/toy_text/cliff_walking",
+        "rs/toy_text/grid_world",
+        &[("map", "cliff_walking")],
         vec![0.0],
         vec![12.0],
         vec![37.0],
@@ -107,6 +116,7 @@ fn invalid_later_lane_leaves_all_four_toy_vectors_unchanged() {
     );
     assert_invalid_later_lane_preserves_vector(
         "rs/toy_text/taxi",
+        &[],
         vec![1.0, 1.0, 0.0, 1.0],
         vec![0.0, 0.0, 0.0, 1.0],
         vec![5.0, 0.0, 0.0, 1.0],
@@ -115,6 +125,7 @@ fn invalid_later_lane_leaves_all_four_toy_vectors_unchanged() {
     );
     assert_invalid_later_lane_preserves_vector(
         "rs/toy_text/grid_world",
+        &[("map", "grid_world")],
         vec![1.0],
         vec![0.0],
         vec![4.0],

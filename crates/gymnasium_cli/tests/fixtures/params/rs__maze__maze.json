@@ -1,6 +1,9 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/maze/maze",
+  "options": {
+    "task": "beacon"
+  },
   "fields": [
     {
       "name": "step_cost",

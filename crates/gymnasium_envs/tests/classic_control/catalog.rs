@@ -8,8 +8,8 @@ use gymnasium_core::{
 };
 use gymnasium_envs::classic_control::{self, DiscreteAction};
 use gymnasium_envs::{
-    CART_POLE_ID, ContinuousAction, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, NativeActionKind,
-    NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
+    CART_POLE_ID, ContinuousAction, MOUNTAIN_CAR_ID, NativeActionKind, NativeEnvCatalog,
+    NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
     NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID,
 };
 use rand::rngs::StdRng;
@@ -55,30 +55,18 @@ fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
 #[test]
 fn mountaincarcontinuous_catalog_descriptor_and_typed_factories_are_truthful() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    // The retired id is a deprecated alias of the mountain_car row's default.
-    assert!(!catalog.ids().contains(&MOUNTAIN_CAR_CONTINUOUS_ID));
     assert!(catalog.ids().contains(&MOUNTAIN_CAR_ID));
+    assert!(catalog.ids().contains(&MOUNTAIN_CAR_ID));
+    assert_eq!(catalog.spec(MOUNTAIN_CAR_ID).unwrap().id(), MOUNTAIN_CAR_ID);
     assert_eq!(
-        catalog.spec(MOUNTAIN_CAR_ID).unwrap().id(),
-        MOUNTAIN_CAR_CONTINUOUS_ID
-    );
-    assert!(NativeEnvKind::all().all(|kind| kind.id() != MOUNTAIN_CAR_CONTINUOUS_ID));
-    assert_eq!(
-        catalog
-            .descriptor(MOUNTAIN_CAR_CONTINUOUS_ID)
-            .unwrap()
-            .action_kind(),
+        catalog.descriptor(MOUNTAIN_CAR_ID).unwrap().action_kind(),
         NativeActionKind::Continuous
     );
-    assert!(catalog.kind(MOUNTAIN_CAR_CONTINUOUS_ID).is_err());
-    assert!(
-        catalog
-            .make(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID))
-            .is_err()
-    );
+    assert!(catalog.kind(MOUNTAIN_CAR_ID).is_err());
+    assert!(catalog.make(NativeEnvConfig::new(MOUNTAIN_CAR_ID)).is_err());
 
     let mut env = catalog
-        .make_continuous(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID).with_seed(7))
+        .make_continuous(NativeEnvConfig::new(MOUNTAIN_CAR_ID).with_seed(7))
         .unwrap();
     env.reset().unwrap();
     let step = env.step(env.continuous_action(0.0).unwrap()).unwrap();
@@ -177,7 +165,7 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
             .variants(kind.id())
             .unwrap()
             .into_iter()
-            .find(|variant| variant.implementation_id() == kind.id())
+            .find(|variant| *variant.options() == kind.options())
             .unwrap_or_else(|| panic!("{} is reachable through a combination", kind.id()));
         assert_eq!(
             catalog

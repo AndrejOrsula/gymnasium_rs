@@ -12,6 +12,7 @@
 //! mass-matrix form integrated by fourth-order Runge-Kutta substeps; there is no MuJoCo
 //! trajectory-parity claim, and the IDs carry no version.
 
+use crate::classic_control::CART_POLE_ID;
 use std::f64::consts::PI;
 use std::time::Duration;
 
@@ -35,10 +36,6 @@ use crate::classic_control::{
     seeded_rng, step_before_reset, write_f64_observation,
 };
 
-/// Registration ID of DeepMind Control's cartpole swing-up task.
-pub const CARTPOLE_SWINGUP_ID: &str = "rs/control_suite/cartpole_swingup";
-/// Registration ID of DeepMind Control's cartpole balancing task.
-pub const CARTPOLE_BALANCE_ID: &str = "rs/control_suite/cartpole_balance";
 /// Episode limit applied by the registry wrapper (10 s at 0.01 s per step), for every cartpole
 /// task.
 pub const CARTPOLE_SWINGUP_MAX_EPISODE_STEPS: u64 = 1000;
@@ -71,14 +68,14 @@ macro_rules! cartpole_task {
 cartpole_task!(
     /// The smooth swing-up task; see [`CartpoleSwingupEnv`].
     Swingup,
-    CARTPOLE_SWINGUP_ID,
+    CART_POLE_ID,
     "CartpoleSwingup",
     true
 );
 cartpole_task!(
     /// The smooth balancing task; see [`CartpoleBalanceEnv`].
     Balance,
-    CARTPOLE_BALANCE_ID,
+    CART_POLE_ID,
     "CartpoleBalance",
     false
 );
@@ -355,6 +352,10 @@ impl<V: CartpoleTask> CartpoleEnv<V> {
     /// Propagates the [`EnvSpec`] builders' errors; the fixed inputs satisfy them.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(V::ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_max_episode_steps(CARTPOLE_SWINGUP_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(10))?
             .with_reward_range(Some(0.0), Some(1.0))

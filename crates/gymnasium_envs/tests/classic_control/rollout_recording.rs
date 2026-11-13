@@ -46,7 +46,7 @@ fn native_nonfinite_reward_is_preserved_by_recorder_and_rejected_by_jsonl() {
         .unwrap();
     let batch = recorder.into_trajectory_batch(DatasetMetadata::new(
         "ieee-reward",
-        "rs/classic_control/mountain_car_continuous",
+        "rs/classic_control/mountain_car",
     ));
     assert_eq!(
         *batch.episodes()[0].transitions()[0].reward(),
@@ -458,7 +458,7 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
         if descriptor.action_kind() != gymnasium_envs::NativeActionKind::Discrete {
             continue;
         }
-        let env_id = variant.implementation_id();
+        let env_id = variant.row_id();
         let scalar = recorder
             .record_rollout(
                 NativeRolloutConfig::new(variant.row_id(), 2)

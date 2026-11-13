@@ -95,7 +95,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     let catalog = crate::native_env::catalog()?;
     let variant = crate::native_env::resolve_env(&catalog, request.env_id, &request.params.option)?;
     let descriptor = crate::native_env::variant_descriptor(&catalog, &variant)?;
-    let canonical_id = variant.implementation_id();
+    let canonical_id = variant.row_id();
     let param_overrides = crate::native_env::resolve_overrides(&descriptor, &request.params.param)?;
     preflight_streaming_recording(&catalog, &request, &variant, &param_overrides)?;
     // Keep the printed summary aligned with the schema. The native recorder owns the
@@ -123,10 +123,15 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
             .with_tag("env_source", "rust")
             .with_tag("source", "gymnasium_cli")
     };
+    let metadata = metadata.with_identity(variant.identity().clone());
     let recorder = gymnasium::envs::NativeRolloutRecorder::new(&catalog);
     let continuous = descriptor.action_kind() == gymnasium::envs::NativeActionKind::Continuous;
 
     outln!("env_id: {}", formatting::escape_terminal_text(canonical_id));
+    outln!(
+        "options: {}",
+        formatting::escape_terminal_text(&formatting::option_text(variant.options()))
+    );
     if !param_tag.is_empty() {
         outln!("params: {}", formatting::escape_terminal_text(&param_tag));
     }

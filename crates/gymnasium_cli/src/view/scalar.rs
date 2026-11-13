@@ -69,7 +69,7 @@ impl ScalarTile {
 
         Ok(Self {
             index,
-            title: support::tile_title(env_id, index),
+            title: support::tile_title(env.spec().identity(), index),
             env,
             observation,
             rng: StdRng::seed_from_u64(seed),
@@ -352,7 +352,10 @@ mod tests {
                 first.tiles.iter().zip(&second.tiles).enumerate()
             {
                 assert_eq!(first_tile.index, index);
-                assert_eq!(first_tile.title, format!("{env_id} #{index}"));
+                assert_eq!(
+                    first_tile.title,
+                    support::tile_title(first_tile.env.spec().identity(), index)
+                );
                 assert_eq!(first_tile.status(), TileStatus::default());
                 assert!(!first_tile.progress.pending_reset());
                 assert!(matches!(first_tile.visual, TileVisual::Scene(_)));

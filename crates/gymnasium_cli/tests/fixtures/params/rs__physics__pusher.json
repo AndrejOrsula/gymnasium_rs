@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/physics/pusher",
+  "options": {},
   "fields": [
     {
       "name": "pusher_mass",

@@ -167,6 +167,7 @@ pub(super) struct TrajectoryWatch<S> {
     source: S,
     limits: WatchLimits,
     pub(super) env_ids: Vec<String>,
+    env_options: Vec<std::collections::BTreeMap<String, String>>,
     episodes: Vec<EpisodeIndexEntry>,
     pub(super) total_frames: usize,
     episode_returns: ScalarSeries,
@@ -193,6 +194,7 @@ where
         preflight_trajectory_physical_lines(&mut source, limits)?;
         let mut reader = JsonlTrajectoryReader::new_with_limits(source, limits.trajectory);
         let mut env_ids: Vec<String> = Vec::new();
+        let mut env_options = Vec::new();
         let mut episodes: Vec<EpisodeIndexEntry> = Vec::new();
         let mut episode_returns = ScalarSeries::new(
             SeriesKey::from_parts(["trajectory", "episode_return"]),
@@ -210,6 +212,7 @@ where
             match record {
                 JsonlTrajectoryRecord::Metadata(metadata) => {
                     env_ids.push(metadata.env_id().to_string());
+                    env_options.push(metadata.options().clone());
                 }
                 JsonlTrajectoryRecord::Episode(episode) => {
                     let logical_bytes = decoded_episode_logical_bytes(&episode)?;
@@ -266,6 +269,7 @@ where
 
                     scene_from_record(
                         env_id,
+                        &env_options[env_id_index],
                         episode.reset().observation(),
                         batch_index,
                         episode_index,
@@ -284,6 +288,7 @@ where
                             .unwrap_or_else(|| transition.observation());
                         scene_from_record(
                             env_id,
+                            &env_options[env_id_index],
                             observation,
                             batch_index,
                             episode_index,
@@ -325,6 +330,7 @@ where
             source: reader.into_inner(),
             limits,
             env_ids,
+            env_options,
             episodes,
             total_frames,
             episode_returns,
@@ -471,6 +477,7 @@ where
 
         let scene = scene_from_record(
             &self.env_ids[entry.env_id_index],
+            &self.env_options[entry.env_id_index],
             scene_source,
             entry.batch_index,
             slot,
@@ -557,8 +564,10 @@ where
                 area,
                 1,
                 &format!(
-                    "env_id={} episode_return={:.6}",
-                    self.env_ids[frame.env_id_index], frame.episode_return
+                    "env_id={} episode_return={:.6} options={}",
+                    self.env_ids[frame.env_id_index],
+                    frame.episode_return,
+                    crate::formatting::option_text(&self.env_options[frame.env_id_index])
                 ),
             );
         }
@@ -610,6 +619,7 @@ where
 
 fn scene_from_record(
     env_id: &str,
+    options: &std::collections::BTreeMap<String, String>,
     observation: &TensorRecord<Value>,
     batch_index: usize,
     episode_index: usize,
@@ -663,7 +673,7 @@ fn scene_from_record(
         })
         .collect::<CliResult<Vec<_>>>()?;
 
-    gymnasium::envs::scene_from_obs(env_id, &values).ok_or_else(|| {
+    gymnasium::envs::scene_from_identity(&gymnasium::EnvIdentity::new(env_id, options.clone()), &values, None).ok_or_else(|| {
         CliError::unsupported(format!(
             "trajectory {} cannot reconstruct a supported scene for env ID '{env_id}' from observation shape {:?}",
             context(),

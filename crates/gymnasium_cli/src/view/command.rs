@@ -30,7 +30,7 @@ pub(super) struct ViewOptions {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ViewState {
-    /// The implementation the view builds: its ID names tiles and routes a resident view.
+    /// The public row ID naming tiles and routing the selected combination.
     pub(super) env_id: String,
     /// The full row options selecting that implementation at every host construction door.
     pub(super) options: BTreeMap<String, String>,
@@ -122,10 +122,8 @@ fn view_target<'catalog>(
     BTreeMap<String, String>,
 )> {
     if resident {
-        return Ok((
-            native_env::discovered_descriptor(catalog, env_id, options)?,
-            BTreeMap::new(),
-        ));
+        let descriptor = native_env::discovered_descriptor(catalog, env_id, options)?;
+        return Ok((descriptor, descriptor.options().clone()));
     }
     let variant = native_env::resolve_env(catalog, env_id, options)?;
     let descriptor = native_env::variant_descriptor(catalog, &variant)?;
@@ -276,6 +274,7 @@ fn view_resident_with_runtime<R: CubeClBackend>(
     if interactive {
         let app = resident::ResidentLiveApp::<R>::try_new(
             &state.env_id,
+            &state.options,
             state.count,
             state.seed,
             fallback_fps,
@@ -286,7 +285,7 @@ fn view_resident_with_runtime<R: CubeClBackend>(
     out!(
         "{}",
         resident::render_headless_resident_view::<R>(
-            &state.env_id,
+            &gymnasium::EnvIdentity::new(state.env_id.clone(), state.options.clone()),
             state.count,
             state.focus,
             state.seed,

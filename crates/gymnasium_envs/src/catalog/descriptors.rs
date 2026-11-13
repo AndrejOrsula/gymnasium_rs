@@ -359,6 +359,17 @@ impl<'catalog> NativeEnvDescriptor<'catalog> {
         self.spec.id()
     }
 
+    /// Row ID and resolved option values of this descriptor.
+    #[must_use]
+    pub const fn identity(self) -> &'catalog gymnasium_core::EnvIdentity {
+        self.spec.identity()
+    }
+
+    #[must_use]
+    pub const fn options(self) -> &'catalog BTreeMap<String, String> {
+        self.spec.options()
+    }
+
     #[must_use]
     pub const fn action_kind(self) -> NativeActionKind {
         action_kind_for_schema(self.action_schema)
@@ -497,12 +508,13 @@ impl NativeEnvCatalog {
         options: &BTreeMap<String, String>,
     ) -> GymnasiumResult<bool> {
         let spec = self.spec_with_options(id_or_alias, options)?;
-        let registration = adapters::registration_for_id(spec.id()).ok_or_else(|| {
-            GymnasiumError::RegistrationError(format!(
-                "Native environment '{}' has no typed catalog adapter",
-                spec.id()
-            ))
-        })?;
+        let registration =
+            adapters::registration_for_identity(spec.identity()).ok_or_else(|| {
+                GymnasiumError::RegistrationError(format!(
+                    "Native environment '{}' has no typed catalog adapter",
+                    spec.id()
+                ))
+            })?;
         Ok(registration.supports_batch())
     }
 
@@ -511,7 +523,7 @@ impl NativeEnvCatalog {
         self.registry.aliases()
     }
 
-    /// The registered spec of a host row's default combination, by row ID, alias or retired ID.
+    /// The registered spec of a host row's default combination, by row ID or ordinary registered alias.
     ///
     /// # Errors
     ///
@@ -532,7 +544,7 @@ impl NativeEnvCatalog {
         options: &BTreeMap<String, String>,
     ) -> GymnasiumResult<&EnvSpec> {
         let variant = self.resolve(id_or_alias, options)?;
-        self.registry.spec(variant.implementation_id())
+        self.registry.spec_with_identity(variant.identity())
     }
 
     /// Typed discovery metadata of one row, host or resident-only; for a host row with options,
@@ -549,7 +561,7 @@ impl NativeEnvCatalog {
     ///
     /// Each combination publishes its implementation's own fixed descriptor; [`Self::descriptor`]
     /// is the default combination's. A resident-only row is matched by its canonical ID only and
-    /// declares no options; host rows also resolve aliases and retired IDs.
+    /// declares no options; host rows also resolve ordinary registered aliases.
     ///
     /// # Errors
     ///
@@ -587,7 +599,7 @@ impl NativeEnvCatalog {
             });
         }
         let spec = self.spec_with_options(id_or_alias, options)?;
-        let Some(registration) = adapters::registration_for_id(spec.id()) else {
+        let Some(registration) = adapters::registration_for_identity(spec.identity()) else {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Native environment '{}' is registered but has no typed catalog adapter",
                 spec.id()
@@ -664,7 +676,7 @@ impl NativeEnvCatalog {
     ) -> GymnasiumResult<NativeEnvKind> {
         let spec = self.spec_with_options(id_or_alias, options)?;
         NativeEnvKind::all()
-            .find(|kind| kind.id() == spec.id())
+            .find(|kind| kind.id() == spec.id() && kind.options() == *spec.options())
             .ok_or_else(|| super::unsupported_capability(spec.id(), "discrete-action catalog kind"))
     }
 }
@@ -675,24 +687,14 @@ impl NativeEnvCatalog {
 /// here, at catalog construction, instead of surfacing later as a
 /// "registered but unconstructible" environment.
 pub(super) fn validate_registration_closure(registry: &Registry) -> GymnasiumResult<()> {
-    for id in adapters::registration_ids() {
-        let Some(registration) = adapters::registration_for_id(id) else {
-            return Err(GymnasiumError::RegistrationError(format!(
-                "Native catalog registration table lost its own '{id}' entry",
-            )));
-        };
-        let spec = registry.spec(id).map_err(|error| {
+    for registration in adapters::registrations() {
+        let identity = registration.identity();
+        let id = identity.id();
+        let spec = registry.spec_with_identity(&identity).map_err(|error| {
             GymnasiumError::RegistrationError(format!(
-                "Native catalog registration '{id}' did not register its own canonical ID: {error}",
+                "Native catalog registration '{id}' did not register its option combination: {error}",
             ))
         })?;
-        if spec.id() != id {
-            return Err(GymnasiumError::RegistrationError(format!(
-                "Native catalog registration '{id}' resolved to spec '{}' instead of itself",
-                spec.id(),
-            )));
-        }
-
         let (action_schema, _, capabilities) = registration.descriptor_metadata();
         if action_kind_for_schema(action_schema) != registration.action_kind() {
             return Err(GymnasiumError::RegistrationError(format!(
@@ -710,8 +712,9 @@ pub(super) fn validate_registration_closure(registry: &Registry) -> GymnasiumRes
         }
     }
 
-    for id in registry.ids() {
-        if adapters::action_kind_for_id(id).is_none() {
+    for identity in registry.identities() {
+        let id = identity.id();
+        if adapters::registration_for_identity(identity).is_none() {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Environment '{id}' was registered outside the native catalog registration table",
             )));

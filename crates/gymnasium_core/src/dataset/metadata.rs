@@ -26,7 +26,8 @@ pub(crate) fn validate_dataset_metadata_version(
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 pub struct DatasetMetadata {
     name: String,
-    env_id: String,
+    #[serde(flatten)]
+    identity: crate::EnvIdentity,
     gymnasium_rs_version: String,
     package_version: Option<String>,
     created_unix_seconds: u64,
@@ -43,7 +44,7 @@ impl DatasetMetadata {
     pub fn new(name: impl Into<String>, env_id: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            env_id: env_id.into(),
+            identity: crate::EnvIdentity::new(env_id, BTreeMap::new()),
             gymnasium_rs_version: env!("CARGO_PKG_VERSION").to_string(),
             package_version: None,
             created_unix_seconds: current_unix_seconds(),
@@ -90,7 +91,25 @@ impl DatasetMetadata {
 
     #[must_use]
     pub fn env_id(&self) -> &str {
-        &self.env_id
+        self.identity.id()
+    }
+
+    /// Records a public environment identity, including resolved options.
+    /// The catalog supplies the validated combination and fills its defaults.
+    #[must_use]
+    pub fn with_identity(mut self, identity: crate::EnvIdentity) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> &crate::EnvIdentity {
+        &self.identity
+    }
+
+    #[must_use]
+    pub const fn options(&self) -> &BTreeMap<String, String> {
+        self.identity.options()
     }
 
     #[must_use]

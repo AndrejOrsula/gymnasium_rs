@@ -1,7 +1,7 @@
 $ gymnasium params rs/classic_control/cart_pole
 # option action=continuous|discrete default=continuous
 # option task=balance|swingup default=balance
-# variant action=continuous,task=balance -> rs/control_suite/cartpole_balance
+# variant action=continuous,task=balance
 gravity=uniform(5, 15)
 mass_cart=uniform(0.5, 2)
 mass_pole=uniform(0.05, 0.3)
@@ -12,7 +12,7 @@ hinge_damping=uniform(0, 0.001)
 $ gymnasium params rs/classic_control/cart_pole --all
 # option action=continuous|discrete default=continuous
 # option task=balance|swingup default=balance
-# variant action=continuous,task=balance -> rs/control_suite/cartpole_balance
+# variant action=continuous,task=balance
 gravity=uniform(5, 15)
 mass_cart=uniform(0.5, 2)
 mass_pole=uniform(0.05, 0.3)

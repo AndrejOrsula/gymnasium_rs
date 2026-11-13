@@ -135,17 +135,26 @@ fixed spec, spaces, parameter schema and descriptor; an ID without options means
 the row's default combination (`spec(id)`, `descriptor(id)`, the Gymnasium
 registration). An unlisted combination, an unknown option or value, and any
 option on a row without options are refused with an error naming the legal
-values (a Python `ValueError`). Spec, telemetry and recording IDs name the
-resolved implementation.
+values (a Python `ValueError`). Specs, descriptors, telemetry and recordings carry
+the public row ID with a structured map of every resolved option beside it,
+including defaults. ID plus options reconstructs the same combination; IDs never
+encode option values.
 
-| Row | Options (default first) | Combination: implementation |
+`gymnasium.params/1` adds the resolved default `options` map. `gymnasium.params/3`
+describes every combination using `id` and `options`; version 2 remains available at
+its pinned historical commits with its original meaning. New recordings include
+`options` in JSONL metadata and Arrow metadata. Older files remain readable, but a
+former implementation ID cannot rebuild an environment; migrate it to a public row and
+its explicit options before replay.
+
+| Row | Options (default first) | Implementations |
 | --- | --- | --- |
-| `rs/classic_control/cart_pole` | `action`: `continuous`, `discrete`; `task`: `balance`, `swingup` | `continuous,balance`: `rs/control_suite/cartpole_balance`; `continuous,swingup`: `rs/control_suite/cartpole_swingup`; `discrete,balance`: Gymnasium CartPole (`rs/classic_control/cart_pole`) |
-| `rs/classic_control/acrobot`¹ | `action`: `continuous`, `discrete` | `continuous`: `rs/control_suite/acrobot_swingup`¹; `discrete`: Gymnasium Acrobot (`rs/classic_control/acrobot`) |
-| `rs/classic_control/mountain_car` | `action`: `continuous`, `discrete` | `continuous`: `rs/classic_control/mountain_car_continuous`; `discrete`: Gymnasium MountainCar (`rs/classic_control/mountain_car`) |
-| `rs/physics/lander`¹ | `action`: `continuous`, `discrete` | `continuous`: `rs/physics/lander_continuous`; `discrete`: `rs/physics/lander` |
-| `rs/maze/maze` | `task`: `beacon`, `keys`, `recall` | `rs/maze/beacon`, `rs/maze/keys`, `rs/maze/recall` |
-| `rs/toy_text/grid_world` | `map`: `grid_world`, `frozen_lake`, `cliff_walking` | `rs/toy_text/grid_world`, `rs/toy_text/frozen_lake`, `rs/toy_text/cliff_walking` |
+| `rs/classic_control/cart_pole` | `action`: `continuous`, `discrete`; `task`: `balance`, `swingup` | Control Suite balance or swing-up; Gymnasium CartPole for discrete balance |
+| `rs/classic_control/acrobot`¹ | `action`: `continuous`, `discrete` | Control Suite swing-up¹; Gymnasium Acrobot |
+| `rs/classic_control/mountain_car` | `action`: `continuous`, `discrete` | MountainCarContinuous; Gymnasium MountainCar |
+| `rs/physics/lander`¹ | `action`: `continuous`, `discrete` | Continuous or discrete Lander |
+| `rs/maze/maze` | `task`: `beacon`, `keys`, `recall` | The selected maze task |
+| `rs/toy_text/grid_world` | `map`: `grid_world`, `frozen_lake`, `cliff_walking` | The selected grid map |
 
 Options go beside parameters: `NativeEnvConfig::with_option`/`with_options` (and
 the vector, resident, text-preview and rollout configs) in Rust, a repeatable
@@ -157,23 +166,15 @@ env = gymnasium_rs.make("rs/toy_text/grid_world", map="frozen_lake", seed=3)
 vec = gymnasium_rs.make_vec("rs/maze/maze", num_envs=4, task="keys")
 ```
 
-The ten retired IDs `rs/control_suite/cartpole_balance`,
-`rs/control_suite/cartpole_swingup`, `rs/control_suite/acrobot_swingup`,
-`rs/classic_control/mountain_car_continuous`, `rs/physics/lander_continuous`,
-`rs/maze/beacon`, `rs/maze/keys`, `rs/maze/recall`, `rs/toy_text/frozen_lake`
-and `rs/toy_text/cliff_walking` are deprecated aliases: they still resolve and
-construct their own combination (a requested option overrides only that
-option), but no listing shows them; `gymnasium list --aliases` prints each with
-its row and options. Because a merged row's ID wins over the implementation
-that shares it, `rs/classic_control/cart_pole`, `acrobot` and `mountain_car`
-and `rs/physics/lander` without options now mean the continuous default; their
-Gymnasium (or discrete) forms need `action=discrete`. A row's default never
+Only public row IDs and ordinary registered aliases are accepted. Select each variant
+with its options; former implementation IDs are unknown IDs. Ordinary aliases select
+the public row's default. The classic-control families and Lander default to continuous
+actions; their Gymnasium (or discrete) forms need `action=discrete`. A row's default never
 depends on Cargo features: without `rapier` the `acrobot` row is unlisted and
 its default is refused naming the feature, while `action=discrete` still
 constructs.
 
-The rows below list each combination by its implementation's ID (select it on
-its row as above) beside the original CartPole, MountainCar, Acrobot, Pendulum,
+The rows below list each combination by public row ID and resolved options beside the original CartPole, MountainCar, Acrobot, Pendulum,
 MountainCarContinuous, PointMass and Flappy implementations. Shapes below are
 exact; `Discrete(n)` actions are one-element integer tensors and `Box(shape)`
 values are `f32` tensors.
@@ -182,50 +183,50 @@ Rust consumers matching `NativeEnvKind` exhaustively must handle the new
 discrete variants. `NativeEnvDescriptor` supports discovery across both action
 families.
 
-| Implementation | Action | Observation | Time limit |
-| --- | --- | --- | ---: |
-| `rs/toy_text/frozen_lake` | `Discrete(4)`: left, down, right, up | `Box([16])`, row-major one-hot tile | 100 |
-| `rs/toy_text/cliff_walking` | `Discrete(4)`: up, right, down, left | `Box([1])`, row-major tile index | 200 |
-| `rs/toy_text/taxi` | `Discrete(6)`: south, north, east, west, pickup, drop-off | `Box([4])`, row, column, passenger location (`4` = aboard), destination | 200 |
-| `rs/toy_text/blackjack` | `Discrete(2)`: stick, hit | `Box([3])`, player sum, dealer upcard, usable ace | 100 |
-| `rs/toy_text/grid_world` | `Discrete(4)`: up, right, down, left | `Box([5, 5, 5])`, wall, hazard, goal, start, agent planes | 100 |
-| `rs/classic_control/ball_beam` | `Box([1])`, `[-1, 1]` pivot torque | `Box([5])`, `[r, ṙ, α, α̇, target]` | 500 |
-| `rs/classic_control/furuta_pendulum` | `Box([1])`, `[-1, 1]` motor voltage | `Box([6])`, `[cos θ, sin θ, cos α, sin α, θ̇, α̇]` | 500 |
-| `rs/classic_control/quadrotor_2d` | `Box([2])`, `[left, right]` rotor commands in `[-1, 1]²` | `Box([9])`, `[x, z, ẋ, ż, cos φ, sin φ, φ̇, target x, target z]` | 500 |
-| `rs/board_games/four_in_a_row` | `Discrete(7)`: drop into column | `Box([91])`, agent and opponent planes (42 each), action mask (7) | 50 |
-| `rs/board_games/reversi` | `Discrete(65)`: place at `8 row + column`, `64` passes | `Box([193])`, agent and opponent planes (64 each), action mask (65) | 100 |
-| `rs/board_games/block_tower` | `Discrete(108)`: pull the block in slot `3 level + slot` | `Box([505])`, blocks with grades, long offsets, load shares (108 each), level offsets, stability margins (36 each), outcome, action mask (108) | 54 |
-| `rs/combinatorial/tsp` | `Discrete(20)`: next city | `Box([100])`, city x, city y, visit order, current city (20 each), action mask (20) | 20 |
-| `rs/combinatorial/knapsack` | `Discrete(30)`: pack item | `Box([122])`, weights, values, packed flags (30 each), remaining fraction, capacity / 30, action mask (30) | 30 |
-| `rs/swarm/flocking` | `Box([64, 2])`, per-agent acceleration in `[-1, 1]²` | `Box([64, 34])`, per agent: position, velocity, 6 nearest sensed neighbours | 500 |
-| `rs/swarm/target_tracking` | `Box([16, 2])`, per-tracker acceleration in `[-1, 1]²` | `Box([16, 36])`, per tracker: position, velocity, 4 nearest targets, 4 nearest trackers | 500 |
-| `rs/arcade/volleyball` | `Discrete(6)`: no-op, forward, forward + jump, jump, backward + jump, backward | `Box([12])`, unbounded: agent, ball and opponent `[x, y, vx, vy]` / 10, agent's frame | 3000 |
-| `rs/arcade/air_hockey` | `Box([2])`, mallet target velocity in `[-1, 1]²` (unit disc) | `Box([15])`, mallet, puck, opponent `[x, 2y, vx, vy]` (scaled), possession clock, both scores | 3600 |
-| `rs/arcade/paddle_ball` | `Discrete(3)`: hold, up, down | `Box([11])`, ball `[x, y, vx, vy]`, both paddles `[y, vy]` (scaled), serve hold, both scores | 10000 |
-| `rs/maze/beacon` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view | 500 |
-| `rs/maze/keys` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view | 500 |
-| `rs/maze/recall` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view, cue bar for 8 steps | 500 |
-| `rs/fields/fluid_herding` | `Box([4])`, jet motion and push in `[-1, 1]` | `Box([3, 32, 32])` in `[0, 1]`: tracers, target, jet | 300 |
-| `rs/fields/wildfire` | `Discrete(5)`: stay, north, east, south, west | `Box([3, 32, 32])` in `[0, 1]`: fire, fuel, spent ground, crew | 400 |
-| `rs/fields/pattern_sculpting` | `Box([3])`, brush motion and deposit in `[-1, 1]` | `Box([3, 32, 32])` in `[0, 1]`: activator, target, brush | 400 |
-| `rs/fields/cell_garden` | `Discrete(6)`: stay, north, east, south, west, toggle | `Box([3, 32, 32])` in `[0, 1]`: garden and weed cells, garden ground, cursor | 600 |
-| `rs/fields/echo_locate` | `Box([3])`, probe motion and ping in `[-1, 1]` | `Box([35])` in `[-1, 1]`: probe position, ping ready, 4 microphones × 8 readings | 400 |
-| `rs/swarm/shepherd` | `Box([2])`, dog velocity in `[-1, 1]²` | `Box([103])` in `[-1, 1]`: dog position and velocity, pen, 48 sheep positions, penned fraction | 600 |
-| `rs/meta/hidden_lander` | `Box([2])`, throttle and torque in `[-1, 1]` | `Box([7])` in `[-1, 1]`: pad offset, height, velocity, `sin`/`cos` tilt, spin | 500 |
-| `rs/physics/lander`¹ | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
-| `rs/physics/lander_continuous`¹ | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
-| `rs/physics/reacher`¹ | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
-| `rs/physics/pusher`¹ | `Box([2])`, `[x force, y force]` in `[-1, 1]²` | `Box([10])`, `[pusher x, y, vx, vy, puck x, y, vx, vy, target x, y]` | 300 |
-| `rs/physics/half_cheetah`¹ | `Box([6])`, thigh/shin/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then `qvel` | 1000 |
-| `rs/physics/hopper`¹ | `Box([3])`, thigh/leg/foot torques in `[-1, 1]³` | `Box([11])`, `qpos[1:]` then clipped `qvel` | 1000 |
-| `rs/physics/walker2d`¹ | `Box([6])`, two legs' thigh/leg/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then clipped `qvel` | 1000 |
-| `rs/physics/ant`² | `Box([8])`, hip/ankle torques in `[-1, 1]⁸` | `Box([27])`, `qpos[2:]` then `qvel` | 1000 |
-| `rs/physics/humanoid`² | `Box([17])`, joint torques in `[-0.4, 0.4]¹⁷` | `Box([45])`, `qpos[2:]` then `qvel` | 1000 |
-| `rs/physics/swimmer`¹ | `Box([2])`, two hinge torques in `[-1, 1]²` | `Box([8])`, `qpos[2:]` then `qvel` | 1000 |
-| `rs/control_suite/cartpole_swingup` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
-| `rs/control_suite/cartpole_balance` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
-| `rs/control_suite/acrobot_swingup`¹ | `Box([1])`, `[-1, 1]` elbow torque | `Box([6])`, `orientations` (4), `velocity` (2) | 1000 |
-| `rs/control_suite/finger_spin`¹ | `Box([2])`, proximal/distal torques in `[-1, 1]²` | `Box([9])`, `position` (4), `velocity` (3), `touch` (2) | 1000 |
+| Row | Resolved options | Action | Observation | Time limit |
+| --- | --- | --- | --- | ---: |
+| `rs/toy_text/grid_world` | `{"map":"frozen_lake"}` | `Discrete(4)`: left, down, right, up | `Box([16])`, row-major one-hot tile | 100 |
+| `rs/toy_text/grid_world` | `{"map":"cliff_walking"}` | `Discrete(4)`: up, right, down, left | `Box([1])`, row-major tile index | 200 |
+| `rs/toy_text/taxi` | `{}` | `Discrete(6)`: south, north, east, west, pickup, drop-off | `Box([4])`, row, column, passenger location (`4` = aboard), destination | 200 |
+| `rs/toy_text/blackjack` | `{}` | `Discrete(2)`: stick, hit | `Box([3])`, player sum, dealer upcard, usable ace | 100 |
+| `rs/toy_text/grid_world` | `{"map":"grid_world"}` | `Discrete(4)`: up, right, down, left | `Box([5, 5, 5])`, wall, hazard, goal, start, agent planes | 100 |
+| `rs/classic_control/ball_beam` | `{}` | `Box([1])`, `[-1, 1]` pivot torque | `Box([5])`, `[r, ṙ, α, α̇, target]` | 500 |
+| `rs/classic_control/furuta_pendulum` | `{}` | `Box([1])`, `[-1, 1]` motor voltage | `Box([6])`, `[cos θ, sin θ, cos α, sin α, θ̇, α̇]` | 500 |
+| `rs/classic_control/quadrotor_2d` | `{}` | `Box([2])`, `[left, right]` rotor commands in `[-1, 1]²` | `Box([9])`, `[x, z, ẋ, ż, cos φ, sin φ, φ̇, target x, target z]` | 500 |
+| `rs/board_games/four_in_a_row` | `{}` | `Discrete(7)`: drop into column | `Box([91])`, agent and opponent planes (42 each), action mask (7) | 50 |
+| `rs/board_games/reversi` | `{}` | `Discrete(65)`: place at `8 row + column`, `64` passes | `Box([193])`, agent and opponent planes (64 each), action mask (65) | 100 |
+| `rs/board_games/block_tower` | `{}` | `Discrete(108)`: pull the block in slot `3 level + slot` | `Box([505])`, blocks with grades, long offsets, load shares (108 each), level offsets, stability margins (36 each), outcome, action mask (108) | 54 |
+| `rs/combinatorial/tsp` | `{}` | `Discrete(20)`: next city | `Box([100])`, city x, city y, visit order, current city (20 each), action mask (20) | 20 |
+| `rs/combinatorial/knapsack` | `{}` | `Discrete(30)`: pack item | `Box([122])`, weights, values, packed flags (30 each), remaining fraction, capacity / 30, action mask (30) | 30 |
+| `rs/swarm/flocking` | `{}` | `Box([64, 2])`, per-agent acceleration in `[-1, 1]²` | `Box([64, 34])`, per agent: position, velocity, 6 nearest sensed neighbours | 500 |
+| `rs/swarm/target_tracking` | `{}` | `Box([16, 2])`, per-tracker acceleration in `[-1, 1]²` | `Box([16, 36])`, per tracker: position, velocity, 4 nearest targets, 4 nearest trackers | 500 |
+| `rs/arcade/volleyball` | `{}` | `Discrete(6)`: no-op, forward, forward + jump, jump, backward + jump, backward | `Box([12])`, unbounded: agent, ball and opponent `[x, y, vx, vy]` / 10, agent's frame | 3000 |
+| `rs/arcade/air_hockey` | `{}` | `Box([2])`, mallet target velocity in `[-1, 1]²` (unit disc) | `Box([15])`, mallet, puck, opponent `[x, 2y, vx, vy]` (scaled), possession clock, both scores | 3600 |
+| `rs/arcade/paddle_ball` | `{}` | `Discrete(3)`: hold, up, down | `Box([11])`, ball `[x, y, vx, vy]`, both paddles `[y, vy]` (scaled), serve hold, both scores | 10000 |
+| `rs/maze/maze` | `{"task":"beacon"}` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view | 500 |
+| `rs/maze/maze` | `{"task":"keys"}` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view | 500 |
+| `rs/maze/maze` | `{"task":"recall"}` | `Discrete(3)`: forward, turn left, turn right | `Box([3, 32, 32])` in `[0, 1]`, first-person raycast RGB view, cue bar for 8 steps | 500 |
+| `rs/fields/fluid_herding` | `{}` | `Box([4])`, jet motion and push in `[-1, 1]` | `Box([3, 32, 32])` in `[0, 1]`: tracers, target, jet | 300 |
+| `rs/fields/wildfire` | `{}` | `Discrete(5)`: stay, north, east, south, west | `Box([3, 32, 32])` in `[0, 1]`: fire, fuel, spent ground, crew | 400 |
+| `rs/fields/pattern_sculpting` | `{}` | `Box([3])`, brush motion and deposit in `[-1, 1]` | `Box([3, 32, 32])` in `[0, 1]`: activator, target, brush | 400 |
+| `rs/fields/cell_garden` | `{}` | `Discrete(6)`: stay, north, east, south, west, toggle | `Box([3, 32, 32])` in `[0, 1]`: garden and weed cells, garden ground, cursor | 600 |
+| `rs/fields/echo_locate` | `{}` | `Box([3])`, probe motion and ping in `[-1, 1]` | `Box([35])` in `[-1, 1]`: probe position, ping ready, 4 microphones × 8 readings | 400 |
+| `rs/swarm/shepherd` | `{}` | `Box([2])`, dog velocity in `[-1, 1]²` | `Box([103])` in `[-1, 1]`: dog position and velocity, pen, 48 sheep positions, penned fraction | 600 |
+| `rs/meta/hidden_lander` | `{}` | `Box([2])`, throttle and torque in `[-1, 1]` | `Box([7])` in `[-1, 1]`: pad offset, height, velocity, `sin`/`cos` tilt, spin | 500 |
+| `rs/physics/lander`¹ | `{"action":"discrete"}` | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
+| `rs/physics/lander`¹ | `{"action":"continuous"}` | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
+| `rs/physics/reacher`¹ | `{}` | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
+| `rs/physics/pusher`¹ | `{}` | `Box([2])`, `[x force, y force]` in `[-1, 1]²` | `Box([10])`, `[pusher x, y, vx, vy, puck x, y, vx, vy, target x, y]` | 300 |
+| `rs/physics/half_cheetah`¹ | `{}` | `Box([6])`, thigh/shin/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then `qvel` | 1000 |
+| `rs/physics/hopper`¹ | `{}` | `Box([3])`, thigh/leg/foot torques in `[-1, 1]³` | `Box([11])`, `qpos[1:]` then clipped `qvel` | 1000 |
+| `rs/physics/walker2d`¹ | `{}` | `Box([6])`, two legs' thigh/leg/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then clipped `qvel` | 1000 |
+| `rs/physics/ant`² | `{}` | `Box([8])`, hip/ankle torques in `[-1, 1]⁸` | `Box([27])`, `qpos[2:]` then `qvel` | 1000 |
+| `rs/physics/humanoid`² | `{}` | `Box([17])`, joint torques in `[-0.4, 0.4]¹⁷` | `Box([45])`, `qpos[2:]` then `qvel` | 1000 |
+| `rs/physics/swimmer`¹ | `{}` | `Box([2])`, two hinge torques in `[-1, 1]²` | `Box([8])`, `qpos[2:]` then `qvel` | 1000 |
+| `rs/classic_control/cart_pole` | `{"action":"continuous","task":"swingup"}` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
+| `rs/classic_control/cart_pole` | `{"action":"continuous","task":"balance"}` | `Box([1])`, `[-1, 1]` cart force | `Box([5])`, `[x, cos θ, sin θ, ẋ, θ̇]` | 1000 |
+| `rs/classic_control/acrobot`¹ | `{"action":"continuous"}` | `Box([1])`, `[-1, 1]` elbow torque | `Box([6])`, `orientations` (4), `velocity` (2) | 1000 |
+| `rs/control_suite/finger_spin`¹ | `{}` | `Box([2])`, proximal/distal torques in `[-1, 1]²` | `Box([9])`, `position` (4), `velocity` (3), `touch` (2) | 1000 |
 
 ¹ Rapier tasks require the optional `rapier` feature. The native toy tasks use
 Rust `StdRng`: seeding makes runs reproducible within this implementation, but
@@ -514,16 +515,15 @@ gymnasium view rs/classic_control/pendulum --interactive --count 4
 `env_params`, shown by `dataset inspect` and Arrow `watch` but not JSONL `watch`.
 `--option NAME=VALUE` (repeatable; a name given twice is refused) selects a
 row's combination wherever a native ID is accepted, `view --resident` included;
-recordings and `check` name the resolved implementation. For a row with options,
+recordings and `check` report the public row ID and resolved options. For a row with options,
 `params` first prints `# option NAME=V1|V2 default=V` lines and a
-`# variant k=v,... -> <implementation>` line before the selected combination's
+`# variant k=v,...` line before the selected combination's
 fields; rows without options print fields only. The parameter documents keep
 `gymnasium.params/1` (the row's default combination, under the row ID) and add
-`gymnasium.params/2`, which lists the row's options and one variant per
-registered combination (default first) with its implementation and fields. The
-TUI's experimental terminal-image protocols (kitty/sixel/iTerm2) are not enabled
-by the CLI. `auto` colour is detected only in interactive runs, so headless
-output is deterministic.
+`gymnasium.params/3`, which lists the row's options and one variant per registered
+combination (default first) with its fields. The TUI's experimental terminal-image protocols
+(kitty/sixel/iTerm2) are not enabled by the CLI. `auto` colour is detected only in
+interactive runs, so headless output is deterministic.
 
 ```bash
 cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard

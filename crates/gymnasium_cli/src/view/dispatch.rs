@@ -203,7 +203,10 @@ fn render_configured_headless_view(
             },
             gymnasium::envs::AnyNativeFamilyEnv::close,
         )?;
-        titles.push(support::tile_title(&state.env_id, index));
+        titles.push(support::tile_title(
+            &gymnasium::EnvIdentity::new(&state.env_id, state.options.clone()),
+            index,
+        ));
         visuals.push(visual);
     }
     let tiles = titles

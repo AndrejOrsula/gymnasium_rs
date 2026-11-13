@@ -34,6 +34,22 @@ where
     writer.finish()
 }
 
+/// Regenerate serialized dataset fixtures after a reviewed format change:
+/// GYMNASIUM_BLESS_DATASET_FIXTURES=1 cargo test -p gymnasium_core --features arrow --test dataset
+fn assert_dataset_fixture(actual: &str, name: &str, expected: &str) {
+    if std::env::var_os("GYMNASIUM_BLESS_DATASET_FIXTURES").is_some() {
+        std::fs::write(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(name),
+            actual,
+        )
+        .unwrap();
+    } else {
+        assert_eq!(actual, expected, "dataset fixture {name} changed");
+    }
+}
+
 // The scalar-recorder tests below use `CounterEnv` purely as a TYPE witness:
 // `ScalarTrajectoryRecorder<E: Env>` projects only `E::{DType, ActionDType, RewardType}` (it
 // wraps the same raw-typed `WorkerTrajectoryRecorder` the vector recorder uses), and the tests
@@ -3201,10 +3217,10 @@ mod arrow_ingress {
             )
             .unwrap();
         }
-        assert_eq!(
-            actual,
+        assert_dataset_fixture(
+            &actual,
+            "json_scan_golden_arrow.txt",
             include_str!("fixtures/json_scan_golden_arrow.txt"),
-            "Arrow JSON scanner golden matrix changed"
         );
     }
 }
@@ -3357,9 +3373,10 @@ fn recorded_vector_batches_write_their_pinned_jsonl_bytes() {
         }
         writer.finish().unwrap();
     }
-    assert_eq!(
-        String::from_utf8(bytes).unwrap(),
-        include_str!("fixtures/pinned_vector_batches.jsonl")
+    assert_dataset_fixture(
+        &String::from_utf8(bytes).unwrap(),
+        "pinned_vector_batches.jsonl",
+        include_str!("fixtures/pinned_vector_batches.jsonl"),
     );
 }
 
@@ -3552,10 +3569,10 @@ fn jsonl_json_scanner_matches_its_golden_error_matrix() {
         };
         write!(actual, "{label}\n  record: {record}\n  stream: {stream}\n").unwrap();
     }
-    assert_eq!(
-        actual,
+    assert_dataset_fixture(
+        &actual,
+        "json_scan_golden_jsonl.txt",
         include_str!("fixtures/json_scan_golden_jsonl.txt"),
-        "JSONL JSON scanner golden matrix changed"
     );
 }
 
@@ -3652,7 +3669,12 @@ fn pinned_vector_batches_keep_their_serialized_digests() {
         }
         writer.finish().unwrap();
     }
-    assert_eq!(sha256_hex(&jsonl), PINNED_JSONL_SHA256);
+    let bless = std::env::var_os("GYMNASIUM_BLESS_DATASET_FIXTURES").is_some();
+    if bless {
+        eprintln!("PINNED_JSONL_SHA256={}", sha256_hex(&jsonl));
+    } else {
+        assert_eq!(sha256_hex(&jsonl), PINNED_JSONL_SHA256);
+    }
 
     #[cfg(feature = "arrow")]
     {
@@ -3664,7 +3686,11 @@ fn pinned_vector_batches_keep_their_serialized_digests() {
             }
             writer.finish().unwrap();
         }
-        assert_eq!(sha256_hex(&arrow), PINNED_ARROW_SHA256);
+        if bless {
+            eprintln!("PINNED_ARROW_SHA256={}", sha256_hex(&arrow));
+        } else {
+            assert_eq!(sha256_hex(&arrow), PINNED_ARROW_SHA256);
+        }
 
         for (index, batch) in batches.iter().enumerate() {
             let jsonl_path = temp_path("gymnasium_dataset_pinned_digest", "jsonl");
@@ -3673,16 +3699,24 @@ fn pinned_vector_batches_keep_their_serialized_digests() {
                 .write_jsonl_and_arrow(Some(&jsonl_path), Some(&arrow_path))
                 .unwrap();
             assert_eq!(published, vec![jsonl_path.clone(), arrow_path.clone()]);
-            assert_eq!(
-                sha256_hex(&std::fs::read(&jsonl_path).unwrap()),
-                PINNED_PUBLISHED_SHA256[index].0,
-                "batch {index} JSONL"
-            );
-            assert_eq!(
-                sha256_hex(&std::fs::read(&arrow_path).unwrap()),
-                PINNED_PUBLISHED_SHA256[index].1,
-                "batch {index} Arrow"
-            );
+            if bless {
+                eprintln!(
+                    "PINNED_PUBLISHED_SHA256[{index}]={} {}",
+                    sha256_hex(&std::fs::read(&jsonl_path).unwrap()),
+                    sha256_hex(&std::fs::read(&arrow_path).unwrap())
+                );
+            } else {
+                assert_eq!(
+                    sha256_hex(&std::fs::read(&jsonl_path).unwrap()),
+                    PINNED_PUBLISHED_SHA256[index].0,
+                    "batch {index} JSONL"
+                );
+                assert_eq!(
+                    sha256_hex(&std::fs::read(&arrow_path).unwrap()),
+                    PINNED_PUBLISHED_SHA256[index].1,
+                    "batch {index} Arrow"
+                );
+            }
             std::fs::remove_file(jsonl_path).unwrap();
             std::fs::remove_file(arrow_path).unwrap();
         }
@@ -3692,18 +3726,58 @@ fn pinned_vector_batches_keep_their_serialized_digests() {
 /// Digests captured from the serializers before the dataset module split; any
 /// change here is a wire-format change, not a refactor.
 const PINNED_JSONL_SHA256: &str =
-    "48b1ceefd8e4d3270c4c6a9c54f67d832af21683b3d05c15a07819901f6a1e66";
+    "108603694c4078324539d2b69fba21d219a049c3fef1b243b02fef23ff063083";
 #[cfg(feature = "arrow")]
 const PINNED_ARROW_SHA256: &str =
-    "3f82289b2b530e3bb6a070c994bdbc6f4cd1611d33009af68ee2e028eb07b23c";
+    "81fa7d36d8bd7b76aacfbe986d3efd89d9dcf8ed578c1d4a4e79f81f0ebcb3f4";
 #[cfg(feature = "arrow")]
 const PINNED_PUBLISHED_SHA256: [(&str, &str); 2] = [
     (
-        "a871b3172e5a771d3a122a17ff12d1a326ffc9fcdbec017ff4a296393e8b7d05",
-        "88cc962d888f68371684903df10d8cfdce9de75daf33cd7be73b42a77c6fd448",
+        "0663b93ed61189f03a4a55789d0899dc6b87678d9016e44f166acc0a50d97456",
+        "a1d8785e326ed5d5d9dfb5d1ccfcf51c952cc23369dc2caa1369fd82b562b8cb",
     ),
     (
-        "9429e13262acfa2e6752a7082b68229d9fcee68421cf8d0d7f66fee2d7d3a1fd",
-        "458286936a7dd08cf682b77a95f7647fa5fdaa8f5a84d526c65cb2e35c71a897",
+        "50beced3ab20edde69e11c0738685525ce1b7adf429250658b56a4792b5cec52",
+        "88d306cd25f76cd679897ff650b91aa8914bef74429f0b4e1fe838934ac1d80f",
     ),
 ];
+
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_roundtrips_options_and_refuses_a_different_combination() {
+    let options = BTreeMap::from([("map".into(), "frozen_lake".into())]);
+    let metadata = DatasetMetadata::new("identity", "rs/toy_text/grid_world").with_identity(
+        gymnasium_core::EnvIdentity::new("rs/toy_text/grid_world", options.clone()),
+    );
+    let first = TrajectoryBatch::<f32, usize, f32>::new(metadata.clone(), Vec::new());
+    let other = TrajectoryBatch::<f32, usize, f32>::new(
+        metadata.with_identity(gymnasium_core::EnvIdentity::new(
+            "rs/toy_text/grid_world",
+            BTreeMap::from([("map".into(), "cliff_walking".into())]),
+        )),
+        Vec::new(),
+    );
+    let mut bytes = Vec::new();
+    {
+        let mut writer = ArrowIpcTrajectoryWriter::new(&mut bytes, &first).unwrap();
+        writer.write_batch(&first).unwrap();
+        assert!(
+            writer
+                .write_batch(&other)
+                .unwrap_err()
+                .to_string()
+                .contains("metadata does not match")
+        );
+        writer.finish().unwrap();
+    }
+    let reader = arrow_ipc::reader::FileReader::try_new(std::io::Cursor::new(bytes), None).unwrap();
+    let schema = reader.schema();
+    assert_eq!(
+        schema.metadata()["gymnasium_rs.env_id"],
+        "rs/toy_text/grid_world"
+    );
+    let decoded: DatasetMetadata =
+        serde_json::from_str(&schema.metadata()["gymnasium_rs.dataset_metadata"]).unwrap();
+    assert_eq!(decoded.identity(), first.metadata().identity());
+    assert_eq!(decoded.options(), &options);
+}

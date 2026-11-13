@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/classic_control/point_mass",
+  "options": {},
   "fields": [
     {
       "name": "drag",

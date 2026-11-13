@@ -447,3 +447,90 @@ fn reward_threshold_is_optional_finite_metadata() {
         );
     }
 }
+
+#[test]
+fn registry_distinguishes_resolved_options_under_one_public_row() {
+    let mut registry = Registry::new();
+    let make_spec = |task: &str| {
+        EnvSpec::new_rs("rs/test/row", "CounterEnv")
+            .unwrap()
+            .with_options(
+                std::collections::BTreeMap::from([("task".into(), task.into())]),
+                task == "first",
+            )
+    };
+    let first = make_spec("first");
+    let second = make_spec("second");
+    registry
+        .register_with_factory::<CounterEnv, _>(first.clone(), CounterFactory { initial_steps: 10 })
+        .unwrap();
+    registry
+        .register_with_factory::<CounterEnv, _>(
+            second.clone(),
+            CounterFactory { initial_steps: 20 },
+        )
+        .unwrap();
+    assert_eq!(registry.ids(), ["rs/test/row"]);
+    assert_eq!(registry.identities(), [first.identity(), second.identity()]);
+    assert_ne!(first.identity(), second.identity());
+    assert_eq!(
+        registry.spec_with_identity(second.identity()).unwrap(),
+        &second
+    );
+    let mut env = registry
+        .make_with_identity::<CounterEnv>(second.identity(), CounterConfig)
+        .unwrap();
+    assert_eq!(env.step(CounterEnv::action()).unwrap().reward, 21.0);
+    assert!(registry.register::<CounterEnv>(second).is_err());
+}
+
+#[test]
+fn option_registration_does_not_invent_a_default() {
+    let mut registry = Registry::new();
+    let spec = rust_spec("rs/test/declared_default")
+        .with_options(
+            std::collections::BTreeMap::from([("action".into(), "discrete".into())]),
+            false,
+        )
+        .with_alias("rs/test/default_alias")
+        .unwrap();
+    registry.register::<CounterEnv>(spec.clone()).unwrap();
+    assert!(
+        registry.spec(spec.id()).is_err(),
+        "a variant must not become the row default"
+    );
+    assert!(
+        registry
+            .make::<CounterEnv>(spec.id(), CounterConfig)
+            .is_err()
+    );
+    assert!(!registry.contains(spec.id()));
+    assert!(registry.spec("rs/test/default_alias").is_err());
+    assert!(
+        registry
+            .register::<CounterEnv>(
+                rust_spec("rs/test/another_row")
+                    .with_alias(spec.id())
+                    .unwrap()
+            )
+            .is_err()
+    );
+    assert_eq!(registry.ids(), [] as [&str; 0]);
+    assert_eq!(registry.spec_with_identity(spec.identity()).unwrap(), &spec);
+    let default = rust_spec(spec.id()).with_options(
+        std::collections::BTreeMap::from([("action".into(), "continuous".into())]),
+        true,
+    );
+    registry.register::<CounterEnv>(default.clone()).unwrap();
+    assert_eq!(registry.spec(spec.id()).unwrap(), &default);
+    assert_eq!(registry.spec("rs/test/default_alias").unwrap(), &default);
+    assert!(
+        registry
+            .register::<CounterEnv>(rust_spec(spec.id()).with_options(
+                std::collections::BTreeMap::from([("action".into(), "another".into())]),
+                true
+            ))
+            .is_err()
+    );
+    assert_eq!(registry.spec(spec.id()).unwrap(), &default);
+}

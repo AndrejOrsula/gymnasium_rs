@@ -44,9 +44,9 @@ pub use gymnasium_core::Pacer;
 
 // Registration.
 pub use gymnasium_core::{
-    EnvFactory, EnvSource, EnvSpec, Registry, RewardRange, RewardSemantics, global_registry, make,
-    make_dyn, make_raw, register, register_with_factory, register_with_spec, spec,
-    validate_rust_env_id,
+    EnvFactory, EnvIdentity, EnvSource, EnvSpec, Registry, RewardRange, RewardSemantics,
+    global_registry, make, make_dyn, make_raw, register, register_with_factory, register_with_spec,
+    spec, validate_rust_env_id,
 };
 
 // Spaces.

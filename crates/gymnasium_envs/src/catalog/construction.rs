@@ -463,6 +463,7 @@ impl NativeEnvCatalog {
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = tracing::field::Empty,
+            environment_options = tracing::field::Empty,
             action_kind = "discrete",
             execution = "scalar",
         );
@@ -471,10 +472,10 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            adapters::adapter_for_id,
+            adapters::adapter_for_identity,
             "discrete-action scalar construction",
         )?;
-        let inner = adapter.make(&self.registry, registered_spec.id(), &cfg)?;
+        let inner = adapter.make(&self.registry, registered_spec.identity(), &cfg)?;
         AnyNativeEnv::from_parts(registered_spec, inner)
     }
 
@@ -495,6 +496,7 @@ impl NativeEnvCatalog {
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = tracing::field::Empty,
+            environment_options = tracing::field::Empty,
             action_kind = "continuous",
             execution = "scalar",
         );
@@ -503,10 +505,10 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            adapters::continuous_adapter_for_id,
+            adapters::continuous_adapter_for_identity,
             "continuous-action scalar construction",
         )?;
-        let inner = adapter.make(&self.registry, registered_spec.id(), &cfg)?;
+        let inner = adapter.make(&self.registry, registered_spec.identity(), &cfg)?;
         AnyNativeContinuousEnv::from_parts(registered_spec, inner)
     }
 
@@ -570,6 +572,7 @@ impl NativeEnvCatalog {
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = tracing::field::Empty,
+            environment_options = tracing::field::Empty,
             action_kind = "discrete",
             execution = "vector",
             num_envs = cfg.num_envs(),
@@ -583,10 +586,10 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            adapters::adapter_for_id,
+            adapters::adapter_for_identity,
             "discrete-action vector construction",
         )?;
-        let inner = adapter.make_vector(&self.registry, registered_spec.id(), &cfg, seeds)?;
+        let inner = adapter.make_vector(&self.registry, registered_spec.identity(), &cfg, seeds)?;
         AnyNativeVectorEnv::from_parts(registered_spec, inner)
     }
 
@@ -611,6 +614,7 @@ impl NativeEnvCatalog {
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = tracing::field::Empty,
+            environment_options = tracing::field::Empty,
             action_kind = "continuous",
             execution = "vector",
             num_envs = cfg.num_envs(),
@@ -624,10 +628,10 @@ impl NativeEnvCatalog {
         let adapter = admit_adapter(
             &registered_spec,
             cfg.render_mode(),
-            adapters::continuous_adapter_for_id,
+            adapters::continuous_adapter_for_identity,
             "continuous-action vector construction",
         )?;
-        let inner = adapter.make_vector(&self.registry, registered_spec.id(), &cfg, seeds)?;
+        let inner = adapter.make_vector(&self.registry, registered_spec.identity(), &cfg, seeds)?;
         AnyNativeContinuousVectorEnv::from_parts(registered_spec, inner)
     }
 
@@ -662,6 +666,7 @@ impl NativeEnvCatalog {
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = tracing::field::Empty,
+            environment_options = tracing::field::Empty,
             action_kind = tracing::field::Empty,
             execution = "batch",
             num_envs = cfg.num_envs(),
@@ -672,9 +677,10 @@ impl NativeEnvCatalog {
         validate_vector_count(cfg.num_envs())?;
         let registered_spec = self.traced_spec(&span, cfg.env_id(), cfg.options())?;
         let seeds = cfg.seeds()?;
-        let factory = adapters::batch_factory_for_id(registered_spec.id()).ok_or_else(|| {
-            super::unsupported_capability(registered_spec.id(), "host batch construction")
-        })?;
+        let factory =
+            adapters::batch_factory_for_identity(registered_spec.identity()).ok_or_else(|| {
+                super::unsupported_capability(registered_spec.id(), "host batch construction")
+            })?;
         if *cfg.render_mode() != RenderMode::None {
             return Err(GymnasiumError::InvalidConfigError(format!(
                 "Host batch environments render through lane_scene and take no render mode, got \
@@ -689,9 +695,9 @@ impl NativeEnvCatalog {
     }
 
     /// Resolve the ID and options once to the implementation's registered spec, and record its
-    /// canonical ID on the door's span. The span itself stays at each door so its literal name
+    /// public row ID and complete options on the door's span. The span itself stays at each door so its literal name
     /// and fields are visible where they are emitted. Everything after this point addresses the
-    /// implementation by that spec's ID.
+    /// combination by that spec's public identity.
     fn traced_spec(
         &self,
         span: &tracing::Span,
@@ -700,6 +706,10 @@ impl NativeEnvCatalog {
     ) -> GymnasiumResult<EnvSpec> {
         let registered_spec = self.spec_with_options(env_id, options)?.clone();
         span.record("environment_id", registered_spec.id());
+        span.record(
+            "environment_options",
+            tracing::field::debug(registered_spec.options()),
+        );
         Ok(registered_spec)
     }
 }
@@ -711,11 +721,11 @@ impl NativeEnvCatalog {
 fn admit_adapter<A: 'static>(
     spec: &EnvSpec,
     render_mode: &RenderMode,
-    lookup: fn(&str) -> Option<&'static A>,
+    lookup: fn(&gymnasium_core::EnvIdentity) -> Option<&'static A>,
     capability: &'static str,
 ) -> GymnasiumResult<&'static A> {
-    let adapter =
-        lookup(spec.id()).ok_or_else(|| super::unsupported_capability(spec.id(), capability))?;
+    let adapter = lookup(spec.identity())
+        .ok_or_else(|| super::unsupported_capability(spec.id(), capability))?;
     validate_render_support(spec, render_mode)?;
     Ok(adapter)
 }

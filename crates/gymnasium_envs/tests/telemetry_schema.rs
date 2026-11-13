@@ -235,11 +235,11 @@ fn capture_retains_deferred_fields_on_the_correct_span() {
 /// Inputs that resolve to another canonical implementation ID: a merged row's default, the
 /// registry alias of such a row, and a plain registry alias.
 const ALIASED_FAMILIES: [(bool, &str, &str); 3] = [
-    (false, "rs/maze/maze", "rs/maze/beacon"),
+    (false, "rs/maze/maze", "rs/maze/maze"),
     (
         true,
         "rs/classic_control/cartpole",
-        "rs/control_suite/cartpole_balance",
+        "rs/classic_control/cart_pole",
     ),
     (true, "rs/classic_control/pointmass", POINT_MASS_ID),
 ];
@@ -911,6 +911,7 @@ fn rollout_telemetry_stays_payload_free_and_inside_the_contract_vocabulary() {
         TELEMETRY_SCHEMA_FIELD,
         "message",
         "environment_id",
+        "environment_options",
         "execution",
         "requested_steps",
         "seed",
@@ -934,5 +935,35 @@ fn rollout_telemetry_stays_payload_free_and_inside_the_contract_vocabulary() {
     assert!(
         unexpected.is_empty(),
         "telemetry fields outside the documented contract vocabulary: {unexpected:?}"
+    );
+}
+
+#[test]
+fn telemetry_distinguishes_options_without_changing_the_public_row_id() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let (captured, ()) = Recorder::capture(|| {
+        for task in ["balance", "swingup"] {
+            recorder
+                .record_continuous_rollout(
+                    NativeRolloutConfig::new(CART_POLE_ID, 1)
+                        .with_option("task", task)
+                        .with_seed(3),
+                )
+                .unwrap();
+        }
+    });
+    let spans = captured.spans_named("gymnasium.rollout.record");
+    assert_eq!(spans.len(), 2);
+    for span in &spans {
+        assert_eq!(span.fields["environment_id"], CART_POLE_ID);
+    }
+    assert_eq!(
+        spans[0].fields["environment_options"],
+        r#"{"action": "continuous", "task": "balance"}"#
+    );
+    assert_eq!(
+        spans[1].fields["environment_options"],
+        r#"{"action": "continuous", "task": "swingup"}"#
     );
 }

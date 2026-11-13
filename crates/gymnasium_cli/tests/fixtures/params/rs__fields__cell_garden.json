@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/fields/cell_garden",
+  "options": {},
   "fields": [
     {
       "name": "tick_every",

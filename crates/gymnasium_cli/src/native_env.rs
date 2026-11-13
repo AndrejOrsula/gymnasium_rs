@@ -11,7 +11,7 @@ use crate::CliResult;
 use crate::args::{OptionArgs, ParamArgs};
 use crate::availability::python_envs_unavailable;
 use crate::cleanup::run_with_cleanup;
-use crate::formatting::escape_terminal_text;
+use crate::formatting::{escape_terminal_text, option_text};
 use crate::params::{self, ParamAssignment};
 use crate::rollout::{print_check_report, print_random_rollout};
 
@@ -37,17 +37,6 @@ pub(super) fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
     if aliases {
         for (alias, id) in catalog.aliases() {
             outln!("{}", escape_terminal_text(&format!("{alias} -> {id}")));
-        }
-        // Retired IDs still resolve and construct, as the row combination they were merged into.
-        for (retired, variant) in catalog.deprecated_aliases() {
-            outln!(
-                "{}",
-                escape_terminal_text(&format!(
-                    "{retired} -> {} {} [deprecated]",
-                    variant.row_id(),
-                    option_text(variant.options())
-                ))
-            );
         }
     }
 
@@ -77,7 +66,7 @@ fn print_listed_schema(catalog: &NativeEnvCatalog, id: &str, schemas: bool) -> C
 /// as optimiser-DSL lines.
 ///
 /// A row that declares options leads with one `# option NAME=V1|V2 default=V` line per option
-/// and a `# variant <options> -> <implementation>` line naming what the selection resolves to.
+/// and a `# variant <options>` line naming the selected combination, defaults filled in.
 /// The DSL skips `#` comment lines, so the output still parses; a row without options prints
 /// exactly the field lines.
 pub(super) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> CliResult<()> {
@@ -102,24 +91,11 @@ pub(super) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> Cli
         let variant = catalog.resolve(env_id, &params::option_map(&options.option)?)?;
         outln!(
             "{}",
-            escape_terminal_text(&format!(
-                "# variant {} -> {}",
-                option_text(variant.options()),
-                variant.implementation_id()
-            ))
+            escape_terminal_text(&format!("# variant {}", option_text(variant.options())))
         );
     }
     params::print_schema_dsl(&descriptor.params_schema(), !all);
     Ok(())
-}
-
-/// A resolved option map as `name=value` pairs in name order, comma-separated.
-fn option_text(options: &BTreeMap<String, String>) -> String {
-    options
-        .iter()
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// Resolve `--param` assignments against one environment's published schema.
@@ -160,6 +136,10 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool, args: &ParamArgs)
         AnyNativeFamilyEnv::Continuous(env) => check_typed_env(env, options)?,
     };
 
+    outln!(
+        "options: {}",
+        escape_terminal_text(&option_text(descriptor.options()))
+    );
     print_check_report(descriptor.id(), param_line.as_deref(), &report);
     Ok(())
 }
@@ -189,7 +169,12 @@ pub(super) fn rollout(
         .with_params_map(param_overrides);
     // The rollout printer samples the typed action space, so the family handle is opened back up.
     let param_line = param_line.as_deref();
-    match catalog.make_family(cfg)? {
+    let env = catalog.make_family(cfg)?;
+    outln!(
+        "options: {}",
+        escape_terminal_text(&option_text(descriptor.options()))
+    );
+    match env {
         AnyNativeFamilyEnv::Discrete(env) => {
             rollout_typed_env(env, descriptor.id(), steps, seed, render_mode, param_line)
         }
@@ -246,7 +231,7 @@ pub(super) fn discovered_descriptor<'catalog>(
 
 /// Resolve an ID or alias and its `--option`s, once, to the host implementation they select.
 ///
-/// The variant's implementation ID is what a command reports and records; its full option map
+/// The variant's public row ID is what a command reports and records; its full option map
 /// selects the same implementation again at every construction door (see [`env_config`]).
 pub(super) fn resolve_env(
     catalog: &NativeEnvCatalog,

@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/classic_control/flappy",
+  "options": {},
   "fields": [
     {
       "name": "gravity",

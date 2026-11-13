@@ -1,8 +1,8 @@
 $ gymnasium params rs/classic_control/acrobot
 # option action=continuous|discrete default=continuous
-# variant action=continuous -> rs/control_suite/acrobot_swingup
+# variant action=continuous
 reward_margin=uniform(0.5, 2)
 $ gymnasium params rs/classic_control/acrobot --all
 # option action=continuous|discrete default=continuous
-# variant action=continuous -> rs/control_suite/acrobot_swingup
+# variant action=continuous
 reward_margin=uniform(0.5, 2)

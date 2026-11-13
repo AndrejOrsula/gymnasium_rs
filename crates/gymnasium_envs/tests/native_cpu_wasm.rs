@@ -14,47 +14,47 @@ use gymnasium_envs::{
 use ndarray::{Array, IxDyn};
 use wasm_bindgen_test::wasm_bindgen_test;
 
-const NEW_IDS: [&str; 40] = [
-    "rs/toy_text/frozen_lake",
-    "rs/toy_text/cliff_walking",
-    "rs/toy_text/taxi",
-    "rs/toy_text/blackjack",
-    "rs/toy_text/grid_world",
-    "rs/classic_control/ball_beam",
-    "rs/classic_control/furuta_pendulum",
-    "rs/classic_control/quadrotor_2d",
-    "rs/physics/lander",
-    "rs/physics/lander_continuous",
-    "rs/physics/reacher",
-    "rs/physics/pusher",
-    "rs/control_suite/cartpole_swingup",
-    "rs/physics/half_cheetah",
-    "rs/physics/hopper",
-    "rs/physics/walker2d",
-    "rs/control_suite/finger_spin",
-    "rs/control_suite/cartpole_balance",
-    "rs/physics/swimmer",
-    "rs/control_suite/acrobot_swingup",
-    "rs/board_games/four_in_a_row",
-    "rs/board_games/reversi",
-    "rs/combinatorial/tsp",
-    "rs/combinatorial/knapsack",
-    "rs/board_games/block_tower",
-    "rs/arcade/volleyball",
-    "rs/arcade/air_hockey",
-    "rs/arcade/paddle_ball",
-    "rs/maze/beacon",
-    "rs/maze/keys",
-    "rs/maze/recall",
-    "rs/fields/fluid_herding",
-    "rs/fields/wildfire",
-    "rs/fields/pattern_sculpting",
-    "rs/fields/cell_garden",
-    "rs/fields/echo_locate",
-    "rs/swarm/shepherd",
-    "rs/meta/hidden_lander",
-    "rs/swarm/flocking",
-    "rs/swarm/target_tracking",
+const NEW_IDS: [(&str, &[(&str, &str)]); 40] = [
+    ("rs/toy_text/grid_world", &[("map", "frozen_lake")]),
+    ("rs/toy_text/grid_world", &[("map", "cliff_walking")]),
+    ("rs/toy_text/taxi", &[]),
+    ("rs/toy_text/blackjack", &[]),
+    ("rs/toy_text/grid_world", &[]),
+    ("rs/classic_control/ball_beam", &[]),
+    ("rs/classic_control/furuta_pendulum", &[]),
+    ("rs/classic_control/quadrotor_2d", &[]),
+    ("rs/physics/lander", &[("action", "discrete")]),
+    ("rs/physics/lander", &[]),
+    ("rs/physics/reacher", &[]),
+    ("rs/physics/pusher", &[]),
+    ("rs/classic_control/cart_pole", &[("task", "swingup")]),
+    ("rs/physics/half_cheetah", &[]),
+    ("rs/physics/hopper", &[]),
+    ("rs/physics/walker2d", &[]),
+    ("rs/control_suite/finger_spin", &[]),
+    ("rs/classic_control/cart_pole", &[]),
+    ("rs/physics/swimmer", &[]),
+    ("rs/classic_control/acrobot", &[]),
+    ("rs/board_games/four_in_a_row", &[]),
+    ("rs/board_games/reversi", &[]),
+    ("rs/combinatorial/tsp", &[]),
+    ("rs/combinatorial/knapsack", &[]),
+    ("rs/board_games/block_tower", &[]),
+    ("rs/arcade/volleyball", &[]),
+    ("rs/arcade/air_hockey", &[]),
+    ("rs/arcade/paddle_ball", &[]),
+    ("rs/maze/maze", &[("task", "beacon")]),
+    ("rs/maze/maze", &[("task", "keys")]),
+    ("rs/maze/maze", &[("task", "recall")]),
+    ("rs/fields/fluid_herding", &[]),
+    ("rs/fields/wildfire", &[]),
+    ("rs/fields/pattern_sculpting", &[]),
+    ("rs/fields/cell_garden", &[]),
+    ("rs/fields/echo_locate", &[]),
+    ("rs/swarm/shepherd", &[]),
+    ("rs/meta/hidden_lander", &[]),
+    ("rs/swarm/flocking", &[]),
+    ("rs/swarm/target_tracking", &[]),
 ];
 
 #[wasm_bindgen_test]
@@ -63,16 +63,42 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
     let mut case_count = 0;
     let mut total_steps = 0;
 
-    for id in NEW_IDS {
-        let descriptor = catalog.descriptor(id).expect("new catalog ID exists");
+    for (id, options) in NEW_IDS {
+        let options = options
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let descriptor = catalog
+            .descriptor_with_options(id, &options)
+            .expect("new catalog ID exists");
         let seed = 0x5741_534D;
-        let mut left = catalog.make(NativeEnvConfig::new(id).with_seed(seed)).ok();
-        let mut right = catalog.make(NativeEnvConfig::new(id).with_seed(seed)).ok();
+        let mut left = catalog
+            .make(
+                NativeEnvConfig::new(id)
+                    .with_options(options.clone())
+                    .with_seed(seed),
+            )
+            .ok();
+        let mut right = catalog
+            .make(
+                NativeEnvConfig::new(id)
+                    .with_options(options.clone())
+                    .with_seed(seed),
+            )
+            .ok();
         let mut left_continuous = catalog
-            .make_continuous(NativeEnvConfig::new(id).with_seed(seed))
+            .make_continuous(
+                NativeEnvConfig::new(id)
+                    .with_options(options.clone())
+                    .with_seed(seed),
+            )
             .ok();
         let mut right_continuous = catalog
-            .make_continuous(NativeEnvConfig::new(id).with_seed(seed))
+            .make_continuous(
+                NativeEnvConfig::new(id)
+                    .with_options(options.clone())
+                    .with_seed(seed),
+            )
             .ok();
 
         let mut case_steps = 0;
@@ -201,7 +227,7 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
 #[wasm_bindgen_test]
 fn asynchronous_vectors_are_refused_on_wasm32() {
     let catalog = NativeEnvCatalog::new().expect("native catalog constructs");
-    for id in ["rs/toy_text/frozen_lake", "rs/physics/lander_continuous"] {
+    for id in ["rs/toy_text/grid_world", "rs/physics/lander"] {
         let cfg =
             NativeVectorEnvConfig::new(id, 2).with_vectorization_mode(VectorizationMode::Async);
         let Err(error) = catalog.make_family_vector(cfg) else {

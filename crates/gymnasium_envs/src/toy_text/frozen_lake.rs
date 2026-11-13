@@ -9,6 +9,7 @@
 //! observation and seeded trajectory parity with upstream Gymnasium is not
 //! claimed.
 
+use super::GRID_WORLD_ID;
 use std::time::Duration;
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
@@ -24,7 +25,6 @@ use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
 use crate::classic_control::{DiscreteAction, Observation, RenderSize, impl_classic_config};
 
-pub const FROZEN_LAKE_ID: &str = "rs/toy_text/frozen_lake";
 pub const FROZEN_LAKE_MAX_EPISODE_STEPS: u64 = 100;
 
 const MAP: [&str; 4] = ["SFFF", "FHFH", "FFFH", "HFFG"];
@@ -190,7 +190,11 @@ impl FrozenLakeEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(FROZEN_LAKE_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(GRID_WORLD_ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_max_episode_steps(FROZEN_LAKE_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(100))?
             .with_reward_range(Some(0.0), Some(1.0))
@@ -523,7 +527,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
     FrozenLakeEnv::scene_from_observation(observation, params)
 }
 
-/// Registers [`FrozenLakeEnv`] under [`FROZEN_LAKE_ID`] in `registry`.
+/// Registers [`FrozenLakeEnv`] under [`GRID_WORLD_ID`] in `registry`.
 ///
 /// # Errors
 ///

@@ -49,8 +49,9 @@ impl Simulator {
 pub struct Swarm {
     pub(super) short_name: &'static str,
     /// The public catalog row ID from [`super::ENVIRONMENTS`]; the simulator builds and draws the
-    /// row's default implementation, whose descriptor ID may differ.
+    /// row's default combination.
     pub(super) env_id: &'static str,
+    identity: gymnasium::EnvIdentity,
     pub(super) domain: ActionDomain,
     pub(super) schema: ParamSchema,
     /// Every lane's environment, stepped together; lane `i` of the simulator is `lanes[i]`.
@@ -82,6 +83,7 @@ impl std::fmt::Debug for Swarm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Swarm")
             .field("env_id", &self.env_id)
+            .field("options", self.identity.options())
             .field("lanes", &self.lanes.len())
             .field("seed", &self.seed)
             .finish_non_exhaustive()
@@ -155,6 +157,7 @@ impl Swarm {
         Ok(Self {
             short_name,
             env_id,
+            identity: descriptor.identity().clone(),
             domain,
             schema: descriptor.params_schema(),
             sim,
@@ -186,6 +189,12 @@ impl Swarm {
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.env_id
+    }
+
+    /// Public catalog row and complete resolved options.
+    #[must_use]
+    pub const fn identity(&self) -> &gymnasium::EnvIdentity {
+        &self.identity
     }
 
     #[must_use]
@@ -379,10 +388,10 @@ impl Swarm {
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => {
                 let row = self.sim.observation(lane).unwrap_or_default();
-                gymnasium::envs::scene_from_obs_with_params(
-                    &resident.scene_id,
+                gymnasium::envs::scene_from_identity(
+                    &self.identity,
                     row,
-                    &resident.params[lane],
+                    Some(&resident.params[lane]),
                 )
                 .ok_or_else(|| {
                     GymnasiumError::ValueError(format!(

@@ -59,7 +59,7 @@ fn tracing_is_opt_in_and_never_changes_stdout_protocol() {
         );
     }
     assert!(
-        telemetry.contains("telemetry_schema=2"),
+        telemetry.contains("telemetry_schema=3"),
         "traced stderr must carry the schema version: {telemetry}"
     );
     assert!(

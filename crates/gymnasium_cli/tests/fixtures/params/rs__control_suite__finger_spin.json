@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/control_suite/finger_spin",
+  "options": {},
   "fields": [
     {
       "name": "spin_velocity",

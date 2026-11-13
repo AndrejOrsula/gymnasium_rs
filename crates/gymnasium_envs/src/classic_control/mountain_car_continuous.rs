@@ -1,3 +1,4 @@
+use super::MOUNTAIN_CAR_ID;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumResult, Info, InfoValue, Registry, RenderMode, RenderOutput,
@@ -15,7 +16,6 @@ use super::render;
 use super::validation;
 use super::{ContinuousAction, Observation, impl_classic_config, impl_classic_parameterized};
 
-pub const MOUNTAIN_CAR_CONTINUOUS_ID: &str = "rs/classic_control/mountain_car_continuous";
 pub const MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS: u64 = 999;
 
 /// Internal state: the car's position along the track and its velocity. The
@@ -179,7 +179,11 @@ impl MountainCarContinuousEnv {
     /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
     /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(MOUNTAIN_CAR_CONTINUOUS_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(MOUNTAIN_CAR_ID, std::any::type_name::<Self>())?
+            .with_options(
+                crate::catalog::options::options_for::<Self>(),
+                crate::catalog::options::is_default_for::<Self>(),
+            )
             .with_alias("rs/classic_control/mountaincarcontinuous")?
             .with_max_episode_steps(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS)?
             // Gymnasium's registered `reward_threshold` for the same task.

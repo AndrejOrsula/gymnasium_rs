@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/arcade/air_hockey",
+  "options": {},
   "fields": [
     {
       "name": "points_to_win",

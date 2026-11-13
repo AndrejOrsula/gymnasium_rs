@@ -22,7 +22,7 @@ use crate::{CliError, CliResult, cleanup};
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 =
     NonZeroU32::new(20).expect("fallback FPS must be nonzero");
 
-/// The environment a live view builds: an implementation ID and the full row options that select
+/// The environment a live view builds: a public row ID and the full resolved options that select
 /// it at every construction door.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ViewEnv {
@@ -70,8 +70,13 @@ pub(super) fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
 }
 
 /// The escaped title of tile or lane `index` of `env_id`, shared by every view family.
-pub(super) fn tile_title(env_id: &str, index: usize) -> String {
-    formatting::escape_terminal_text(&format!("{env_id} #{index}"))
+pub(super) fn tile_title(identity: &gymnasium::EnvIdentity, index: usize) -> String {
+    let options = if identity.options().is_empty() {
+        String::new()
+    } else {
+        format!(" {}", formatting::option_text(identity.options()))
+    };
+    formatting::escape_terminal_text(&format!("{} #{index}{options}", identity.id()))
 }
 
 /// Draws the live grid of host tiles shared by the scalar and vector models: each tile shows its

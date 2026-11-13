@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/swarm/flocking",
+  "options": {},
   "fields": [
     {
       "name": "arena_size",

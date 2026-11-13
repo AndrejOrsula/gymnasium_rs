@@ -1,6 +1,10 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/classic_control/cart_pole",
+  "options": {
+    "action": "continuous",
+    "task": "balance"
+  },
   "fields": [
     {
       "name": "gravity",

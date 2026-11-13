@@ -105,8 +105,8 @@ pub use classic_control::mountain_car::{
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::mountain_car_continuous::{
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
-    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+    MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarContinuousState,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::pendulum::{
@@ -123,7 +123,8 @@ pub use classic_control::quadrotor_2d::{
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
-    ContinuousAction, DiscreteAction, Observation, scene_from_obs, scene_from_obs_with_params,
+    ContinuousAction, DiscreteAction, Observation, scene_from_identity, scene_from_obs,
+    scene_from_obs_with_params,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::{
@@ -148,15 +149,13 @@ pub use combinatorial::{
 };
 #[cfg(feature = "rapier")]
 pub use control_suite::{
-    ACROBOT_SWINGUP_ID, AcrobotSwingupConfig, AcrobotSwingupEnv, AcrobotSwingupParams,
-    AcrobotSwingupState, FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams,
-    FingerSpinState,
+    AcrobotSwingupConfig, AcrobotSwingupEnv, AcrobotSwingupParams, AcrobotSwingupState,
+    FINGER_SPIN_ID, FingerSpinConfig, FingerSpinEnv, FingerSpinParams, FingerSpinState,
 };
 #[cfg(feature = "ndarray")]
 pub use control_suite::{
-    CARTPOLE_BALANCE_ID, CARTPOLE_SWINGUP_ID, CARTPOLE_SWINGUP_MAX_EPISODE_STEPS,
-    CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupConfig, CartpoleSwingupEnv,
-    CartpoleSwingupParams, CartpoleSwingupState, CartpoleTask,
+    CARTPOLE_SWINGUP_MAX_EPISODE_STEPS, CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupConfig,
+    CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleSwingupState, CartpoleTask,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use device_tasks::resident::{
@@ -182,12 +181,12 @@ pub use device_tasks::{
     DeviceState, ECHO_LOCATE_ID, EchoLocateConfig, EchoLocateEnv, EchoLocateParams,
     EchoLocateState, FLUID_HERDING_ID, FluidHerdingConfig, FluidHerdingEnv, FluidHerdingParams,
     FluidHerdingState, HIDDEN_LANDER_ID, HiddenLanderConfig, HiddenLanderEnv, HiddenLanderParams,
-    HiddenLanderState, MAZE_BEACON_ID, MAZE_KEYS_ID, MAZE_RECALL_ID, MazeBeaconConfig,
-    MazeBeaconEnv, MazeBeaconParams, MazeBeaconState, MazeKeysConfig, MazeKeysEnv, MazeKeysParams,
-    MazeKeysState, MazeRecallConfig, MazeRecallEnv, MazeRecallParams, MazeRecallState,
-    PATTERN_SCULPTING_ID, PatternSculptingConfig, PatternSculptingEnv, PatternSculptingParams,
-    PatternSculptingState, SHEPHERD_ID, ShepherdConfig, ShepherdEnv, ShepherdParams, ShepherdState,
-    WILDFIRE_ID, WildfireConfig, WildfireEnv, WildfireParams, WildfireState,
+    HiddenLanderState, MAZE_ID, MazeBeaconConfig, MazeBeaconEnv, MazeBeaconParams, MazeBeaconState,
+    MazeKeysConfig, MazeKeysEnv, MazeKeysParams, MazeKeysState, MazeRecallConfig, MazeRecallEnv,
+    MazeRecallParams, MazeRecallState, PATTERN_SCULPTING_ID, PatternSculptingConfig,
+    PatternSculptingEnv, PatternSculptingParams, PatternSculptingState, SHEPHERD_ID,
+    ShepherdConfig, ShepherdEnv, ShepherdParams, ShepherdState, WILDFIRE_ID, WildfireConfig,
+    WildfireEnv, WildfireParams, WildfireState,
 };
 #[cfg(feature = "ndarray")]
 pub use masked::{ACTION_MASK_KEY, ILLEGAL_ACTION_KEY};
@@ -204,9 +203,9 @@ pub use physics::{
 };
 #[cfg(feature = "rapier")]
 pub use physics::{
-    LANDER_CONTINUOUS_ID, LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,
-    LanderEnv, LanderParams, LanderState, PUSHER_ID, PusherConfig, PusherEnv, PusherParams,
-    PusherState, REACHER_ID, ReacherConfig, ReacherEnv, ReacherParams, ReacherState,
+    LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, LanderParams,
+    LanderState, PUSHER_ID, PusherConfig, PusherEnv, PusherParams, PusherState, REACHER_ID,
+    ReacherConfig, ReacherEnv, ReacherParams, ReacherState,
 };
 #[cfg(feature = "rapier")]
 pub use physics::{SWIMMER_ID, SwimmerConfig, SwimmerEnv, SwimmerParams, SwimmerState};
@@ -226,11 +225,11 @@ pub use swarm::{
 };
 #[cfg(feature = "ndarray")]
 pub use toy_text::{
-    BLACKJACK_ID, BlackjackConfig, BlackjackEnv, BlackjackParams, BlackjackState, CLIFF_WALKING_ID,
-    CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState, FROZEN_LAKE_ID,
-    FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState, GRID_WORLD_ID,
-    GridWorldConfig, GridWorldEnv, GridWorldParams, GridWorldState, TAXI_ID, TAXI_STATE_COUNT,
-    TAXI_STATE_INDEX_V1_ID, TaxiConfig, TaxiEnv, TaxiParams, TaxiState, taxi_state_index,
+    BLACKJACK_ID, BlackjackConfig, BlackjackEnv, BlackjackParams, BlackjackState,
+    CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState, FrozenLakeConfig,
+    FrozenLakeEnv, FrozenLakeParams, FrozenLakeState, GRID_WORLD_ID, GridWorldConfig, GridWorldEnv,
+    GridWorldParams, GridWorldState, TAXI_ID, TAXI_STATE_COUNT, TAXI_STATE_INDEX_V1_ID, TaxiConfig,
+    TaxiEnv, TaxiParams, TaxiState, taxi_state_index,
 };
 
 /// Registers every host catalog environment in `registry`.

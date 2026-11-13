@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/board_games/four_in_a_row",
+  "options": {},
   "fields": [
     {
       "name": "opponent_depth",

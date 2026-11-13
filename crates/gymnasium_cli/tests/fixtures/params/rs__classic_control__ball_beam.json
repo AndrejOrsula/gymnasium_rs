@@ -1,6 +1,7 @@
 {
   "schema": "gymnasium.params/1",
   "id": "rs/classic_control/ball_beam",
+  "options": {},
   "fields": [
     {
       "name": "gravity",

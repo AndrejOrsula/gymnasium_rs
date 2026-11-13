@@ -45,7 +45,7 @@
 //!
 //! Native construction and recorded-rollout spans declare `environment_id`
 //! without an initial value. The existing catalog lookup records its canonical
-//! registered ID when it succeeds, including when a later operation fails.
+//! public row ID and its complete resolved `environment_options` map when it succeeds, including when a later operation fails.
 //! Spans created before admission retain their lifecycle correlation when lookup
 //! fails, but have no `environment_id` value. Subscribers must capture span updates;
 //! the ID is not necessarily present when a span is first created. Registry
@@ -67,6 +67,10 @@
 //! Python render modes as `other`. Original provider arguments, dataset metadata
 //! and mandatory error results are unchanged. Version 1 consumers that require
 //! those fields or only inspect initial span attributes must migrate.
+//!
+//! Version 3 identifies native environments by public row ID plus `environment_options`.
+//! Options contain only catalog-declared names and values, including defaults; the map is
+//! recorded as a debug object field. Unknown input and arbitrary parameter maps are excluded.
 //!
 //! # Run correlation
 //!
@@ -127,7 +131,7 @@ use std::fmt::{self, Display};
 /// Recorded on every lifecycle span as [`TELEMETRY_SCHEMA_FIELD`]. Bumps on
 /// breaking changes to stable span/field names, types, or meaning; additive
 /// changes keep the version.
-pub const TELEMETRY_SCHEMA_VERSION: u32 = 2;
+pub const TELEMETRY_SCHEMA_VERSION: u32 = 3;
 
 /// Field name carrying [`TELEMETRY_SCHEMA_VERSION`] on lifecycle spans.
 pub const TELEMETRY_SCHEMA_FIELD: &str = "telemetry_schema";
@@ -209,7 +213,7 @@ mod tests {
 
     #[test]
     fn schema_version_is_pinned_and_recorded_under_stable_field_names() {
-        assert_eq!(TELEMETRY_SCHEMA_VERSION, 2);
+        assert_eq!(TELEMETRY_SCHEMA_VERSION, 3);
         assert_eq!(TELEMETRY_SCHEMA_FIELD, "telemetry_schema");
         assert_eq!(RUN_ID_FIELD, "run_id");
     }

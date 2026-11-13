@@ -97,9 +97,9 @@ _RESET_INFO_KEYS = {
     },
     "rs/arcade/air_hockey": {"score", "opponent_score", "touched"},
     "rs/arcade/paddle_ball": {"score", "opponent_score", "hit"},
-    "rs/maze/beacon": {"key", "tile_x", "tile_y"},
-    "rs/maze/keys": {"has_key", "key", "tile_x", "tile_y"},
-    "rs/maze/recall": {"cue", "cue_steps_left", "key", "tile_x", "tile_y"},
+    "maze_beacon": {"key", "tile_x", "tile_y"},
+    "maze_keys": {"has_key", "key", "tile_x", "tile_y"},
+    "maze_recall": {"cue", "cue_steps_left", "key", "tile_x", "tile_y"},
     "rs/fields/fluid_herding": {"key", "target_fraction"},
     "rs/fields/wildfire": {"burning", "ignited", "key"},
     "rs/fields/pattern_sculpting": {"key", "score", "shape"},
@@ -192,9 +192,13 @@ def test_expanded_native_scalar_and_vector_adapters(
     vector_control = gymnasium_rs.make_vec(
         native_id, num_envs=2, seed=[731, 947], **options
     )
-    implementation_id = scalar.unwrapped._inner.env_id
+    identity = scalar.unwrapped._inner.env_id
+    implementation_id = (
+        ("maze_" + scalar.options["task"]) if identity == "rs/maze/maze" else identity
+    )
     try:
-        assert vector._inner.env_id == implementation_id
+        assert vector._inner.env_id == identity
+        assert vector.options == scalar.options
         assert scalar.observation_space.shape == observation_shape
         assert scalar.observation_space.dtype == np.float32
         assert gymnasium_rs._sys._max_episode_steps(native_id, options) == horizon
