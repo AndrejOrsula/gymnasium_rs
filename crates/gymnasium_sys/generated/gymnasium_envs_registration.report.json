@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "operation_id": "op-v1:fnv1a64:807cf8b3e66bd031",
+  "operation_id": "op-v1:fnv1a64:be3d814a2a522546",
   "complete": true,
   "generator": {
     "name": "pyo3_bindgen",
@@ -10,13 +10,13 @@
   "python": {
     "implementation": "CPython",
     "version": "3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]",
-    "executable": "/opt/venv/bin/python3"
+    "executable": "/usr/bin/python3"
   },
   "modules": [
     {
       "name": "gymnasium",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:6db0db302a4d1078",
+      "input_hash": "fnv1a64:033922a1b9fad290",
       "source_hash": null,
       "enums": [],
       "counts": {
@@ -32,7 +32,7 @@
     {
       "name": "gymnasium.envs",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:3ded776e33e38f47",
+      "input_hash": "fnv1a64:7d4f2634ecf3d7f3",
       "source_hash": null,
       "enums": [],
       "counts": {
@@ -48,7 +48,7 @@
     {
       "name": "gymnasium.envs.registration",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:d1d46cacf03989a5",
+      "input_hash": "fnv1a64:c7c80afb75e761dd",
       "source_hash": null,
       "enums": [
         {
@@ -138,9 +138,9 @@
   "outputs": [
     {
       "kind": "file",
-      "path": "/tmp/gymnasium_sys_registration_1385668_1792550829480179350_0/generated.rs",
-      "hash": "fnv1a64:b30c4a8036c1ca12",
-      "bytes": 85537
+      "path": "/tmp/gymnasium_sys_registration_3097132_1794560576436694555_0/generated.rs",
+      "hash": "fnv1a64:d853f0913bc14ff2",
+      "bytes": 84544
     }
   ],
   "gymnasium_package_version": "1.4.0"

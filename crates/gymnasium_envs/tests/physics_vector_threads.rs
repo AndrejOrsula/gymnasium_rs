@@ -290,10 +290,13 @@ fn threaded_pusher_steps_match_serial_steps() {
 }
 
 /// A serial vector of registry-built (registered wrappers included) environments, seeded as the
-/// catalog seeds its workers.
+/// catalog seeds its workers. `options` is the row's complete option combination: a registry
+/// resolves a bare row ID only to the combination declared default, which a lone non-default
+/// registration (discrete Lander) is not.
 fn registry_vector<E>(
     register: fn(&mut Registry) -> GymnasiumResult<()>,
     id: &str,
+    options: &[(&str, &str)],
     config: fn(u64) -> E::Config,
     seeds: &[u64],
 ) -> SyncVectorEnv<WrappedEnv<E>>
@@ -305,10 +308,17 @@ where
     let mut registry = Registry::new();
     register(&mut registry).expect("physics environment registers");
     let registry = &registry;
+    let identity = &gymnasium_core::EnvIdentity::new(
+        id,
+        options
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    );
     let mut env = SyncVectorEnv::from_env_fns(
         seeds
             .iter()
-            .map(|&seed| move || registry.make::<E>(id, config(seed))),
+            .map(|&seed| move || registry.make_with_identity::<E>(identity, config(seed))),
         VectorAutoResetMode::NextStep,
     )
     .expect("registry vector construction succeeds");
@@ -341,6 +351,7 @@ fn the_catalog_lander_vector_matches_a_serial_registry_vector() {
     let mut expected = registry_vector::<LanderEnv>(
         register_lander,
         LANDER_ID,
+        &[("action", "discrete")],
         |seed| LanderConfig {
             seed: Some(seed),
             ..LanderConfig::default()
@@ -378,6 +389,7 @@ fn the_catalog_pusher_vector_matches_a_serial_registry_vector() {
     let mut expected = registry_vector::<PusherEnv>(
         register_pusher,
         PUSHER_ID,
+        &[],
         |seed| PusherConfig {
             seed: Some(seed),
             ..PusherConfig::default()

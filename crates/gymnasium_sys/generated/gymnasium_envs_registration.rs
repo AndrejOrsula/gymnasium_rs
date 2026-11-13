@@ -17,7 +17,7 @@ pub mod gymnasium {
     #[doc(hidden)]
     pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium";
     #[doc(hidden)]
-    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:6db0db302a4d1078";
+    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:033922a1b9fad290";
     /// Registers the internal gym envs then loads the env plugins for module using the entry point.
     pub mod envs {
         #[doc(hidden)]
@@ -25,7 +25,7 @@ pub mod gymnasium {
         #[doc(hidden)]
         pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs";
         #[doc(hidden)]
-        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:3ded776e33e38f47";
+        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:7d4f2634ecf3d7f3";
         /// Functions for registering environments within gymnasium using public functions `make`, `register` and `spec`.
         pub mod registration {
             #[doc(hidden)]
@@ -33,7 +33,7 @@ pub mod gymnasium {
             #[doc(hidden)]
             pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs.registration";
             #[doc(hidden)]
-            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:d1d46cacf03989a5";
+            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:c7c80afb75e761dd";
             pub use super::super::super::gymnasium as gym;
             pub type EnvCreator = ::pyo3::types::PyAny;
             pub type VectorEnvCreator = ::pyo3::types::PyAny;
@@ -52,6 +52,7 @@ pub mod gymnasium {
                 VectorEntryPoint,
             }
             impl VectorizeMode {
+                #[must_use]
                 pub fn as_py_name(self) -> &'static ::core::primitive::str {
                     match self {
                         Self::Async => "ASYNC",
@@ -278,14 +279,13 @@ Changelogs:
                     p_max_episode_steps: ::std::option::Option<::core::primitive::i64>,
                     p_order_enforce: ::core::primitive::bool,
                     p_disable_env_checker: ::core::primitive::bool,
-                    p_kwargs: impl ::pyo3::types::IntoPyDict<'py>,
+                    p_kwargs: impl ::pyo3::IntoPyObject<
+                        'py,
+                        Target = ::pyo3::types::PyDict,
+                    >,
                     p_additional_wrappers: &::pyo3::Bound<'py, ::pyo3::types::PyTuple>,
                     p_vector_entry_point: impl ::pyo3::IntoPyObject<'py>,
                 ) -> ::pyo3::PyResult<Self> {
-                    let p_kwargs = ::pyo3::types::IntoPyDict::into_py_dict(
-                        p_kwargs,
-                        py,
-                    )?;
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call1(
@@ -482,7 +482,10 @@ Returns:
                 fn set_kwargs<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
-                    p_value: impl ::pyo3::types::IntoPyDict<'py>,
+                    p_value: impl ::pyo3::IntoPyObject<
+                        'py,
+                        Target = ::pyo3::types::PyDict,
+                    >,
                 ) -> ::pyo3::PyResult<()>
                 where
                     Self: ::core::marker::Sized;
@@ -825,12 +828,14 @@ Returns:
                 fn set_kwargs<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
-                    p_value: impl ::pyo3::types::IntoPyDict<'py>,
+                    p_value: impl ::pyo3::IntoPyObject<
+                        'py,
+                        Target = ::pyo3::types::PyDict,
+                    >,
                 ) -> ::pyo3::PyResult<()>
                 where
                     Self: ::core::marker::Sized,
                 {
-                    let p_value = ::pyo3::types::IntoPyDict::into_py_dict(p_value, py)?;
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
                         ::pyo3::intern!(py, "kwargs"),
@@ -1039,12 +1044,6 @@ Returns:
                         ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                     >,
                 ) -> ::pyo3::PyResult<Self> {
-                    let p_kwargs = p_kwargs
-                        .map(|p_kwargs| ::pyo3::types::IntoPyDict::into_py_dict(
-                            p_kwargs,
-                            py,
-                        ))
-                        .transpose()?;
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call1(
@@ -1178,12 +1177,6 @@ Returns:
                         ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                     >,
                 ) -> ::pyo3::PyResult<()> {
-                    let p_value = p_value
-                        .map(|p_value| ::pyo3::types::IntoPyDict::into_py_dict(
-                            p_value,
-                            py,
-                        ))
-                        .transpose()?;
                     ::pyo3::types::PyAnyMethods::setattr(
                         self.bind(py),
                         ::pyo3::intern!(py, "kwargs"),
@@ -1402,12 +1395,6 @@ Raises:
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                let p_vector_kwargs = p_vector_kwargs
-                    .map(|p_vector_kwargs| ::pyo3::types::IntoPyDict::into_py_dict(
-                        p_vector_kwargs,
-                        py,
-                    ))
-                    .transpose()?;
                 let p_kwargs = if let ::core::option::Option::Some(p_kwargs) = p_kwargs {
                     ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
                 } else {
@@ -1614,12 +1601,6 @@ Changelogs:
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                let p_kwargs = p_kwargs
-                    .map(|p_kwargs| ::pyo3::types::IntoPyDict::into_py_dict(
-                        p_kwargs,
-                        py,
-                    ))
-                    .transpose()?;
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
                         &::pyo3::types::PyAnyMethods::call_method1(
@@ -1675,7 +1656,7 @@ Changelogs:
             /// A No-op function such that it can appear to IDEs that a module is used.
             pub fn register_envs<'py>(
                 py: ::pyo3::marker::Python<'py>,
-                p_env_module: impl ::pyo3::IntoPyObject<'py>,
+                p_env_module: &::pyo3::Bound<'py, ::pyo3::types::PyModule>,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
@@ -1811,9 +1792,8 @@ Raises:
             }
             pub fn set_registry<'py>(
                 py: ::pyo3::marker::Python<'py>,
-                p_value: impl ::pyo3::types::IntoPyDict<'py>,
+                p_value: impl ::pyo3::IntoPyObject<'py, Target = ::pyo3::types::PyDict>,
             ) -> ::pyo3::PyResult<()> {
-                let p_value = ::pyo3::types::IntoPyDict::into_py_dict(p_value, py)?;
                 ::pyo3::types::PyAnyMethods::setattr(
                     ::pyo3::types::PyAnyMethods::getattr(
                             py.import(::pyo3::intern!(py, "gymnasium.envs"))?.as_any(),
