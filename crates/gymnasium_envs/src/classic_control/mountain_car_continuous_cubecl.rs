@@ -24,7 +24,11 @@
 //! f32 scalar oracle, not bit-exact. Constructors check element/byte extents and the u32 index
 //! limit; kernels tile across a `CubeCount` grid, and provider memory limits still apply.
 
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
 };
@@ -66,7 +70,8 @@ use super::resident::{
 const MCC_STEP_CAP: u32 =
     super::mountain_car_continuous::MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS as u32;
 const _: () = assert!(
-    super::mountain_car_continuous::MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS <= u32::MAX as u64
+    super::mountain_car_continuous::MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS <= u32::MAX as u64,
+    "continuous MountainCar episode limit must fit the resident u32 step counter"
 );
 
 /// Fully on-device continuous MountainCar step WITH autoreset. A live lane steps the physics (force
@@ -282,13 +287,12 @@ pub struct ResidentMountainCarContinuous<R: CubeClBackend> {
 
 /// [`ResidentMountainCarContinuous`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type WgpuResidentMountainCarContinuous =
-    ResidentMountainCarContinuous<cubecl::wgpu::WgpuRuntime>;
+pub type WgpuResidentMountainCarContinuous = ResidentMountainCarContinuous<WgpuRuntime>;
 
 /// [`ResidentMountainCarContinuous`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
 /// through MLIR/LLVM and run on host threads.
 #[cfg(feature = "cubecl-cpu")]
-pub type CpuResidentMountainCarContinuous = ResidentMountainCarContinuous<cubecl::cpu::CpuRuntime>;
+pub type CpuResidentMountainCarContinuous = ResidentMountainCarContinuous<CpuRuntime>;
 
 impl<R: CubeClBackend> ResidentMountainCarContinuous<R> {
     /// Build on the default device selector, retaining the original panic-on-invalid-config

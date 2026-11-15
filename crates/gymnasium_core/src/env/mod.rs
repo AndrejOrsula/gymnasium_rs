@@ -18,8 +18,8 @@ pub(crate) use info::{MAX_DIAGNOSTIC_NAME_BYTES, validate_diagnostic_name};
 pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
 pub use params::{
     EnvParams, INIT_PREFIX, INITIAL_STATE_KEY, IS_SUCCESS_KEY, NativeResetRequest, PARAMS_KEY,
-    ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, Scale, SplitLevel,
-    TAG_KEY,
+    ParamField, ParamKind, ParamMutability, ParamSchema, ParamWritePolicy, ParameterizedEnv, Scale,
+    SplitLevel, TAG_KEY,
 };
 pub use raster::{PixelSampling, RasterGrid};
 pub use render::{OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput, Scene};

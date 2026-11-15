@@ -862,16 +862,21 @@ mod tests {
         validate_device_discrete_action_buffer, validate_host_continuous_action_row,
         validate_host_discrete_action_row, validation_provider_allocations,
     };
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    use cubecl::cpu;
     use cubecl::prelude::*;
+    #[cfg(feature = "cubecl-wgpu")]
+    use cubecl::wgpu;
     use cubecl_environment::stream::StreamId;
     use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::DeviceDType;
+    use std::thread;
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    type Rt = wgpu::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
-    type Rt = cubecl::cpu::CpuRuntime;
+    type Rt = cpu::CpuRuntime;
     type Dev = <Rt as Runtime>::Device;
     type Lease = gymnasium_core::CubeClBuffer<Rt>;
 
@@ -924,7 +929,7 @@ mod tests {
             .expect("an in-domain action validates");
         // The environment's client, as a door driven from another thread uses it.
         let owner = cache.client::<Rt>(&device).expect("the owner's client");
-        let stepped = std::thread::scope(|scope| {
+        let stepped = thread::scope(|scope| {
             scope
                 .spawn(|| {
                     // A step launched from this thread, which then releases the snapshot.

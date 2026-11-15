@@ -6,17 +6,24 @@ use crate::{EnvironmentOperation, Result, Space};
 /// Object-safe return value for [`DynEnv::step`].
 #[derive(Debug)]
 pub struct DynStepReturn<T, R> {
+    /// Observation produced by the step.
     pub observation: T,
+    /// Reward produced by the step.
     pub reward: R,
+    /// Whether the step ended the episode by termination.
     pub terminated: bool,
+    /// Whether the step ended the episode by truncation.
     pub truncated: bool,
+    /// Backend-neutral metadata produced by the step.
     pub info: Info,
 }
 
 /// Object-safe return value for [`DynEnv::reset`].
 #[derive(Debug)]
 pub struct DynResetReturn<T> {
+    /// Initial observation produced by the reset.
     pub observation: T,
+    /// Backend-neutral metadata produced by the reset.
     pub info: Info,
 }
 
@@ -46,9 +53,11 @@ where
     AT: TensorLike<AD>,
     R: num_traits::Float,
 {
+    /// Returns the action space accepted by this environment.
     #[must_use]
     fn action_space(&self) -> &dyn Space<AD, AT>;
 
+    /// Returns the observation space produced by this environment.
     #[must_use]
     fn observation_space(&self) -> &dyn Space<OD, OT>;
 
@@ -106,6 +115,7 @@ where
     /// with [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     fn render(&mut self) -> Result<RenderOutput>;
 
+    /// Returns the nominal number of frames per second, when specified.
     #[must_use]
     fn render_fps(&self) -> Option<u32>;
 
@@ -191,8 +201,10 @@ where
     }
 }
 
+/// Heap-owned dynamic environment with explicit observation, action, and reward types.
 pub type BoxDynEnv<OD, OT, AD, AT, R> = Box<dyn DynEnv<OD, OT, AD, AT, R>>;
 
+/// Heap-owned dynamic environment matching the associated types of `E`.
 pub type BoxDynEnvFor<E> = BoxDynEnv<
     <E as Env>::DType,
     <E as Env>::TensorLike,
@@ -201,10 +213,12 @@ pub type BoxDynEnvFor<E> = BoxDynEnv<
     <E as Env>::RewardType,
 >;
 
+/// Convenience methods for converting typed environments to dynamic environments.
 pub trait DynEnvExt: Env + Sized + 'static
 where
     Self::InfoType: IntoInfo,
 {
+    /// Boxes this environment behind its object-safe dynamic interface.
     #[must_use]
     fn boxed_dyn(self) -> BoxDynEnvFor<Self> {
         Box::new(self)

@@ -1,14 +1,14 @@
 use crate::backend::{DType, TensorLike};
-use crate::space::contracts as space_contracts;
-use crate::space::helpers as space_helpers;
-use crate::space::validation as space_validation;
 use crate::space::{
     DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
-    SpaceSemantics,
+    SpaceSemantics, contracts as space_contracts, helpers as space_helpers,
+    validation as space_validation,
 };
 use crate::{GymnasiumError, Result, Space};
 use rand::rngs::StdRng;
 use std::borrow::Cow;
+use std::result;
+use std::slice;
 
 /// Ordered tuple-style composite space backed by flattened homogeneous tensors.
 ///
@@ -53,29 +53,34 @@ impl<A: DType, T: TensorLike<A>> TupleSpace<A, T> {
         })
     }
 
+    /// Return the number of member spaces.
     #[must_use]
     pub fn len(&self) -> usize {
         self.members.len()
     }
 
+    /// Return whether the tuple has no members.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
 
+    /// Return the member at `index`, if it exists.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&DynSpaceSampleUniform<A, T>> {
         self.members.get(index)
     }
 
+    /// Iterate over member spaces in tuple order.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &DynSpaceSampleUniform<A, T>> {
         self.members.iter()
     }
 }
 
-impl<'a, A: DType, T: TensorLike<A>> IntoIterator for &'a TupleSpace<A, T> {
-    type Item = &'a DynSpaceSampleUniform<A, T>;
-    type IntoIter = std::slice::Iter<'a, DynSpaceSampleUniform<A, T>>;
+impl<'space, A: DType, T: TensorLike<A>> IntoIterator for &'space TupleSpace<A, T> {
+    type Item = &'space DynSpaceSampleUniform<A, T>;
+    type IntoIter = slice::Iter<'space, DynSpaceSampleUniform<A, T>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.members.iter()
@@ -178,11 +183,17 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
                             && member.matches_semantics(semantics)
                     })
             }
-            _ => false,
+            SpaceSemantics::Box { .. }
+            | SpaceSemantics::Discrete { .. }
+            | SpaceSemantics::MultiBinary { .. }
+            | SpaceSemantics::MultiDiscrete { .. }
+            | SpaceSemantics::Text { .. }
+            | SpaceSemantics::Dict { .. }
+            | SpaceSemantics::Batch { .. } => false,
         }
     }
 
-    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+    fn fixed_tensor_shape(&self) -> result::Result<&[usize], SpaceBatchabilityIssue> {
         for (index, member) in self.members.iter().enumerate() {
             if let Err(issue) = member.fixed_tensor_shape() {
                 return Err(SpaceBatchabilityIssue::Nested {
@@ -245,14 +256,14 @@ impl<A: DType, T: TensorLike<A>> SpaceSampleUniform<A, T> for TupleSpace<A, T> {
     }
 }
 
-pub(super) fn snapshot_member_shapes<'a, A, T, I>(
+pub(super) fn snapshot_member_shapes<'space, A, T, I>(
     members: I,
     description: &str,
 ) -> Result<Vec<Vec<usize>>>
 where
     A: DType,
-    T: TensorLike<A> + 'a,
-    I: Iterator<Item = &'a DynSpaceSampleUniform<A, T>>,
+    T: TensorLike<A> + 'space,
+    I: Iterator<Item = &'space DynSpaceSampleUniform<A, T>>,
 {
     let mut shapes = space_helpers::try_reserve_space(members.size_hint().0, description)?;
     for member in members {
@@ -265,8 +276,8 @@ where
     Ok(shapes)
 }
 
-pub(super) fn member_offsets<'a>(
-    shapes: impl Iterator<Item = &'a [usize]>,
+pub(super) fn member_offsets<'space>(
+    shapes: impl Iterator<Item = &'space [usize]>,
 ) -> Result<(Vec<(usize, usize)>, usize)> {
     let mut offsets =
         space_helpers::try_reserve_space(shapes.size_hint().0, "composite member offsets")?;
@@ -284,17 +295,17 @@ pub(super) fn member_offsets<'a>(
     Ok((offsets, start))
 }
 
-pub(super) fn validate_ordered_members<'a, A, T, I, F>(
-    value: &'a T,
+pub(super) fn validate_ordered_members<'space, A, T, I, F>(
+    value: &'space T,
     shape: &[usize],
     offsets: I,
     mut member_shape: F,
-) -> std::result::Result<Cow<'a, [A]>, SpaceCheck>
+) -> result::Result<Cow<'space, [A]>, SpaceCheck>
 where
     A: DType,
     T: TensorLike<A>,
-    I: Iterator<Item = &'a (usize, usize)> + Clone,
-    F: FnMut(usize) -> &'a [usize],
+    I: Iterator<Item = &'space (usize, usize)> + Clone,
+    F: FnMut(usize) -> &'space [usize],
 {
     if value.shape().as_ref() != shape {
         return Err(SpaceCheck::Invalid(SpaceCheckIssue::WrongShape {

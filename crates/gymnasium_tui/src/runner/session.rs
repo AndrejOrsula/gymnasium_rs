@@ -3,15 +3,21 @@
 //! active-session registry behind the chained panic hook, stdio TTY-contract
 //! validation, and staged failure injection.
 
+use std::env;
+#[cfg(unix)]
+use std::ffi::c_int;
 use std::fmt::Display;
 use std::io::{self, BufWriter, IsTerminal, Write};
+use std::mem;
 use std::panic;
+use std::process;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::Command;
 use ratatui::crossterm::ExecutableCommand;
 use ratatui::crossterm::cursor::{Hide, Show};
 use ratatui::crossterm::terminal::{
@@ -20,6 +26,8 @@ use ratatui::crossterm::terminal::{
 };
 
 use crate::event::lock_recover;
+#[cfg(unix)]
+use signal_hook::consts::signal;
 
 use super::RunnerError;
 
@@ -84,10 +92,10 @@ impl FailureInjection {
 
     #[cfg(debug_assertions)]
     pub(super) fn from_process_environment() -> Result<Self, String> {
-        match std::env::var("GYMNASIUM_TUI_TEST_FAIL_AT") {
+        match env::var("GYMNASIUM_TUI_TEST_FAIL_AT") {
             Ok(value) => Self::parse(Some(&value)),
-            Err(std::env::VarError::NotPresent) => Self::parse(None),
-            Err(std::env::VarError::NotUnicode(_)) => {
+            Err(env::VarError::NotPresent) => Self::parse(None),
+            Err(env::VarError::NotUnicode(_)) => {
                 Err("GYMNASIUM_TUI_TEST_FAIL_AT must contain valid UTF-8".to_string())
             }
         }
@@ -168,7 +176,7 @@ impl TerminalOps for RealTerminalOps {
 
 fn execute_target<C>(target: OutputTarget, command: C, flush: bool) -> Result<(), String>
 where
-    C: ratatui::crossterm::Command,
+    C: Command,
 {
     match target {
         OutputTarget::Stdout => execute_command(io::stdout(), command, flush),
@@ -180,7 +188,7 @@ where
 fn execute_command<W, C>(mut writer: W, command: C, flush: bool) -> io::Result<()>
 where
     W: Write,
-    C: ratatui::crossterm::Command,
+    C: Command,
 {
     writer.execute(command)?;
     if flush {
@@ -288,7 +296,7 @@ impl RestoreSession {
 
     #[must_use]
     pub(super) fn take_cleanup_errors(&self) -> Vec<String> {
-        std::mem::take(&mut *lock_recover(&self.cleanup_errors))
+        mem::take(&mut *lock_recover(&self.cleanup_errors))
     }
 
     fn restore_stage(
@@ -325,11 +333,7 @@ static TERMINATION_SIGNALS_INSTALLED: OnceLock<Result<(), String>> = OnceLock::n
 /// mode delivers a typed Ctrl-C as a key press, so SIGINT here only comes from outside (for
 /// example `kill -INT`); it still must restore the terminal before the default action runs.
 #[cfg(unix)]
-const TERMINATION_SIGNALS: [std::ffi::c_int; 3] = [
-    signal_hook::consts::signal::SIGHUP,
-    signal_hook::consts::signal::SIGINT,
-    signal_hook::consts::signal::SIGTERM,
-];
+const TERMINATION_SIGNALS: [c_int; 3] = [signal::SIGHUP, signal::SIGINT, signal::SIGTERM];
 
 pub(super) struct TerminalSession {
     pub(super) state: Arc<RestoreSession>,
@@ -400,7 +404,7 @@ pub(super) fn install_termination_signal_handler() -> Result<(), String> {
                                     error = %error,
                                     "failed to restore default termination signal behavior"
                                 );
-                                std::process::exit(128 + signal);
+                                process::exit(128 + signal);
                             }
                         });
                     }
@@ -508,8 +512,10 @@ where
 /// a terminal.
 pub fn validate_stdout_terminal() -> Result<(), RunnerError> {
     validate_terminal_matrix(
-        io::stdin().is_terminal(),
-        io::stdout().is_terminal(),
+        TerminalStatus {
+            stdin_is_terminal: io::stdin().is_terminal(),
+            output_is_terminal: io::stdout().is_terminal(),
+        },
         "stdout",
     )
 }
@@ -522,18 +528,26 @@ pub fn validate_stdout_terminal() -> Result<(), RunnerError> {
 /// a terminal.
 pub fn validate_stderr_terminal() -> Result<(), RunnerError> {
     validate_terminal_matrix(
-        io::stdin().is_terminal(),
-        io::stderr().is_terminal(),
+        TerminalStatus {
+            stdin_is_terminal: io::stdin().is_terminal(),
+            output_is_terminal: io::stderr().is_terminal(),
+        },
         "stderr",
     )
 }
 
+/// Terminal status of the input and selected output streams.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TerminalStatus {
+    pub(super) stdin_is_terminal: bool,
+    pub(super) output_is_terminal: bool,
+}
+
 pub(super) fn validate_terminal_matrix(
-    stdin_is_terminal: bool,
-    output_is_terminal: bool,
+    status: TerminalStatus,
     output_name: &str,
 ) -> Result<(), RunnerError> {
-    if stdin_is_terminal && output_is_terminal {
+    if status.stdin_is_terminal && status.output_is_terminal {
         Ok(())
     } else {
         Err(RunnerError::primary(format!(
@@ -545,6 +559,8 @@ pub(super) fn validate_terminal_matrix(
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use signal_hook::consts;
 
     use super::super::test_support::{FakeTerminalOps, restore_session};
     use super::*;
@@ -562,7 +578,7 @@ mod tests {
         }
         for signal in TERMINATION_SIGNALS {
             assert!(
-                !signal_hook::consts::FORBIDDEN.contains(&signal),
+                !consts::FORBIDDEN.contains(&signal),
                 "signal {signal} cannot be registered"
             );
         }
@@ -889,9 +905,25 @@ mod tests {
 
     #[test]
     fn validation_and_failure_injection_reject_before_terminal_mutation() {
-        assert!(validate_terminal_matrix(true, true, "stdout").is_ok());
+        assert!(
+            validate_terminal_matrix(
+                TerminalStatus {
+                    stdin_is_terminal: true,
+                    output_is_terminal: true
+                },
+                "stdout"
+            )
+            .is_ok()
+        );
         for (stdin, output) in [(false, false), (false, true), (true, false)] {
-            let error = validate_terminal_matrix(stdin, output, "stderr").unwrap_err();
+            let error = validate_terminal_matrix(
+                TerminalStatus {
+                    stdin_is_terminal: stdin,
+                    output_is_terminal: output,
+                },
+                "stderr",
+            )
+            .unwrap_err();
             assert_eq!(
                 error.primary_message(),
                 "interactive terminal viewing requires stdin and stderr to be terminals"

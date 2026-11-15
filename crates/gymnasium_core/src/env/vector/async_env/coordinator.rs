@@ -1,10 +1,9 @@
 //! Dispatch, resumable collection, and publication through the existing autoreset owner.
 
 use super::super::autoreset::step::WorkerStep;
-use super::worker;
 use super::{
     AsyncVectorEnv, Duration, Env, Info, Instant, Pending, Result, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn, WorkerState,
+    VectorResetOptions, VectorResetReturn, VectorStepReturn, WorkerState, worker,
 };
 use crate::{EnvironmentOperation, ResetReturn, StepReturn};
 

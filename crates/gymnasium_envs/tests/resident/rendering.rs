@@ -10,18 +10,17 @@
 use super::{HostCartPole, Rt};
 use cubecl::prelude::CubeElement;
 use cubecl_runtime::runtime::Runtime;
-use gymnasium_core::CubeClBuffer;
 use gymnasium_core::{
-    DeviceDType, Primitive, RenderFrame, RenderMode, RenderOutput, Scene, VectorAutoResetMode,
-    VectorEnv, VectorResetOptions,
+    CubeClBuffer, DeviceDType, Primitive, RenderFrame, RenderMode, RenderOutput, Scene,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions,
 };
-use gymnasium_envs::classic_control;
 use gymnasium_envs::classic_control::cart_pole::CartPoleConfig;
 use gymnasium_envs::classic_control::pixels;
 use gymnasium_envs::{
     ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentMountainCar,
-    ResidentPendulum, ResidentPixelEnv, ResidentSceneEnv,
+    ResidentPendulum, ResidentPixelEnv, ResidentSceneEnv, classic_control,
 };
+use std::{env, fs};
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
@@ -339,7 +338,7 @@ fn cart_pixels_follow_lane_lengths_and_preserve_old_leases() {
     assert_eq!(&after[512..], cart_pixel_oracle(&states[1], 0.9));
     assert_eq!(env.lane_scenes().expect("scenes").len(), 2);
 
-    if let Ok(path) = std::env::var("GYMNASIUM_RS_PIXEL_CAPTURE") {
+    if let Ok(path) = env::var("GYMNASIUM_RS_PIXEL_CAPTURE") {
         // PGM stores exact channel-0 pixels; no active display or image dependency needed.
         let mut image = b"P5\n32 16\n255\n".to_vec();
         for row in 0..16 {
@@ -351,7 +350,7 @@ fn cart_pixels_follow_lane_lengths_and_preserve_old_leases() {
                 );
             }
         }
-        std::fs::write(path, image).expect("write requested headless capture");
+        fs::write(path, image).expect("write requested headless capture");
     }
 
     env.set_lane_params(

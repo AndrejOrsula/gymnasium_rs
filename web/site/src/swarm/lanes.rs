@@ -35,13 +35,17 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SweepAxis<'name> {
+    /// Canonical Dynamic `F64` field name.
     pub name: &'name str,
+    /// Inclusive lower bound used to generate sweep values.
     pub low: f64,
+    /// Inclusive upper bound used to generate sweep values.
     pub high: f64,
 }
 
 impl Swarm {
     /// The environment's published parameter schema.
+    #[must_use]
     pub fn schema(&self) -> ParamSchema {
         self.schema
     }
@@ -154,7 +158,7 @@ impl Swarm {
     pub fn randomize(&mut self, spread: f64, roll: u64) -> GymnasiumResult<()> {
         let spread = spread.clamp(0.0, 1.0);
         let mut rng = SplitMix64(
-            self.seed ^ 0xD1B5_4A32_D192_ED03 ^ roll.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            self.seed ^ 0xd1b5_4a32_d192_ed03 ^ roll.wrapping_mul(0x9e37_79b9_7f4a_7c15),
         );
         let mut maps = Vec::with_capacity(self.lanes.len());
         for _ in 0..self.lanes.len() {
@@ -252,6 +256,7 @@ impl Swarm {
     }
 
     /// Current value of one parameter on one lane, by canonical name or alias.
+    #[must_use]
     pub fn param(&self, lane: usize, name: &str) -> Option<f64> {
         match &self.sim {
             Simulator::Host(batch) => {
@@ -262,7 +267,10 @@ impl Swarm {
                     InfoValue::I64(value) => Some(*value as f64),
                     InfoValue::U64(value) => Some(*value as f64),
                     InfoValue::Bool(value) => Some(f64::from(u8::from(*value))),
-                    _ => None,
+                    InfoValue::Null
+                    | InfoValue::String(_)
+                    | InfoValue::List(_)
+                    | InfoValue::Map(_) => None,
                 }
             }
             Simulator::Scalar(vector) => {
@@ -356,10 +364,6 @@ fn write_host_lanes(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::float_cmp,
-    reason = "mapped actions and packed values are exact by construction"
-)]
 mod tests {
     use super::*;
     use crate::Policy;
@@ -368,7 +372,7 @@ mod tests {
     fn continuous_cartpole_constructs_a_host_swarm() {
         let (short, id) = ("cartpole", "rs/classic_control/cart_pole");
         for name in [short, id] {
-            let mut swarm = Swarm::new(name, 2, 7).unwrap();
+            let mut swarm = Swarm::try_new(name, 2, 7).unwrap();
             assert_eq!(swarm.env_id(), id);
             assert!(matches!(swarm.sim, Simulator::Host(_)));
             assert_eq!(max_lanes(name).unwrap(), MAX_LANES);
@@ -379,7 +383,11 @@ mod tests {
                     let obs = swarm.observation(lane).unwrap();
                     assert_eq!(obs.len(), 5);
                     assert!(obs.iter().all(|v| v.is_finite()));
-                    assert!(!swarm.scene(lane).unwrap().primitives.is_empty());
+                    assert_ne!(
+                        swarm.scene(lane).unwrap().primitives.len(),
+                        0,
+                        "lane {lane} drew nothing"
+                    );
                 }
             }
         }
@@ -389,16 +397,19 @@ mod tests {
     fn continuous_acrobot_constructs_a_scalar_swarm() {
         let (short, id, width, bound) = ("acrobot", "rs/classic_control/acrobot", 6, 1.0);
         for name in [short, id] {
-            let mut swarm = Swarm::new(name, 2, 7).unwrap();
+            let mut swarm = Swarm::try_new(name, 2, 7).unwrap();
             assert_eq!(swarm.env_id(), id);
             assert!(matches!(swarm.sim, Simulator::Scalar(_)));
             assert_eq!(max_lanes(name).unwrap(), RAPIER_MAX_LANES);
-            assert!(Swarm::new(name, RAPIER_MAX_LANES + 1, 7).is_err());
+            assert!(Swarm::try_new(name, RAPIER_MAX_LANES + 1, 7).is_err());
+            let expected = [-bound, bound].map(f32::to_bits);
             assert!(
                 swarm
                     .action_bounds()
-                    .chunks_exact(2)
-                    .all(|v| v == [-bound, bound])
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|pair| pair.map(f32::to_bits) == expected)
             );
             for policy in [Policy::Random, Policy::Controller] {
                 swarm.step(&policy).unwrap();
@@ -406,7 +417,11 @@ mod tests {
                     let obs = swarm.observation(lane).unwrap();
                     assert_eq!(obs.len(), width);
                     assert!(obs.iter().all(|v| v.is_finite()));
-                    assert!(!swarm.scene(lane).unwrap().primitives.is_empty());
+                    assert_ne!(
+                        swarm.scene(lane).unwrap().primitives.len(),
+                        0,
+                        "lane {lane} drew nothing"
+                    );
                 }
             }
         }
@@ -414,13 +429,16 @@ mod tests {
 
     #[test]
     fn lane_counts_outside_the_budget_are_refused() {
-        assert!(Swarm::new("cartpole", 0, 0).is_err());
-        assert!(Swarm::new("cartpole", MAX_LANES + 1, 0).is_err());
+        assert!(Swarm::try_new("cartpole", 0, 0).is_err());
+        assert!(Swarm::try_new("cartpole", MAX_LANES + 1, 0).is_err());
         for env in ["lander", "acrobot", "reacher", "pusher"] {
-            assert!(Swarm::new(env, RAPIER_MAX_LANES + 1, 0).is_err(), "{env}");
+            assert!(
+                Swarm::try_new(env, RAPIER_MAX_LANES + 1, 0).is_err(),
+                "{env}"
+            );
             assert_eq!(max_lanes(env).unwrap(), RAPIER_MAX_LANES, "{env}");
         }
-        assert!(Swarm::new("no_such_env", 1, 0).is_err());
+        assert!(Swarm::try_new("no_such_env", 1, 0).is_err());
         assert_eq!(max_lanes("taxi").unwrap(), MAX_LANES);
     }
 
@@ -429,7 +447,7 @@ mod tests {
         for (short, _) in ENVIRONMENTS {
             for lanes in [1, 7] {
                 for (spread, roll) in [(0.5, 3), (1.0, 29)] {
-                    let mut swarm = Swarm::new(short, lanes, 41).unwrap();
+                    let mut swarm = Swarm::try_new(short, lanes, 41).unwrap();
                     swarm.randomize(spread, roll).unwrap_or_else(|error| {
                         panic!("{short} randomize spread={spread}, lanes={lanes}: {error}")
                     });
@@ -444,7 +462,7 @@ mod tests {
 
     #[test]
     fn rapier_lane_ceiling_is_admitted_without_a_throughput_claim() {
-        let swarm = Swarm::new("lander", RAPIER_MAX_LANES, 101).unwrap();
+        let swarm = Swarm::try_new("lander", RAPIER_MAX_LANES, 101).unwrap();
         assert_eq!(swarm.lanes(), RAPIER_MAX_LANES);
         assert!(swarm.observation(RAPIER_MAX_LANES - 1).is_some());
     }
@@ -452,7 +470,7 @@ mod tests {
     #[test]
     fn rapier_fallback_reseeds_after_parameter_writes_and_refused_writes_are_atomic() {
         for short in ["lander", "acrobot", "reacher", "pusher"] {
-            let mut swarm = Swarm::new(short, 2, 19).unwrap();
+            let mut swarm = Swarm::try_new(short, 2, 19).unwrap();
             let field = swarm.schema().searchable_fields().next().unwrap();
             let value = f64::midpoint(field.default_range.0, field.default_range.1);
             swarm.set_param(field.name, value).unwrap();
@@ -465,10 +483,15 @@ mod tests {
             assert!(swarm.set_param(field.name, f64::NAN).is_err(), "{short}");
             assert_eq!(swarm.total_steps(), 0, "{short}");
             for (lane, previous) in params_before.iter().enumerate() {
-                assert_eq!(swarm.param(lane, field.name).unwrap(), *previous);
+                let current = swarm.param(lane, field.name).unwrap();
+                assert_eq!(
+                    current.to_bits(),
+                    previous.to_bits(),
+                    "{current} != {previous}"
+                );
             }
 
-            let mut replay = Swarm::new(short, 2, 19).unwrap();
+            let mut replay = Swarm::try_new(short, 2, 19).unwrap();
             replay.set_param(field.name, value).unwrap();
             assert_eq!(
                 (0..2)
@@ -494,7 +517,7 @@ mod tests {
     #[test]
     fn rapier_fresh_rebuild_preserves_sequential_and_randomized_parameters() {
         for short in ["lander", "reacher", "pusher"] {
-            let mut swarm = Swarm::new(short, 3, 53).unwrap();
+            let mut swarm = Swarm::try_new(short, 3, 53).unwrap();
             let fields: Vec<_> = swarm.schema().searchable_fields().collect();
             assert!(fields.len() >= 2, "{short}");
             let first = fields[0];
@@ -537,7 +560,7 @@ mod tests {
             }
 
             swarm.reset().unwrap();
-            let mut replay = Swarm::new(short, 3, 53).unwrap();
+            let mut replay = Swarm::try_new(short, 3, 53).unwrap();
             replay.randomize(0.7, 91).unwrap();
             replay
                 .set_param(overridden.name, overridden.default)
@@ -551,7 +574,7 @@ mod tests {
 
     #[test]
     fn parameter_writes_reach_every_lane_and_randomize_stays_in_range() {
-        let mut swarm = Swarm::new("cartpole", 4, 3).unwrap();
+        let mut swarm = Swarm::try_new("cartpole", 4, 3).unwrap();
         swarm.set_param("pole_length", 0.9).unwrap();
         for lane in 0..4 {
             assert_eq!(swarm.param(lane, "pole_length"), Some(0.9));
@@ -579,8 +602,8 @@ mod tests {
                 .map(|lane| swarm.param(lane, "pole_length").unwrap())
                 .collect()
         };
-        let mut a = Swarm::new("cartpole", 4, 11).unwrap();
-        let mut b = Swarm::new("cartpole", 4, 11).unwrap();
+        let mut a = Swarm::try_new("cartpole", 4, 11).unwrap();
+        let mut b = Swarm::try_new("cartpole", 4, 11).unwrap();
         a.randomize(1.0, 3).unwrap();
         b.randomize(1.0, 1).unwrap();
         assert_ne!(lengths(&a), lengths(&b));
@@ -597,7 +620,7 @@ mod tests {
 
     #[test]
     fn sweep_lays_out_a_grid_and_tracks_lane_statistics() {
-        let mut swarm = Swarm::new("mountaincar", 16, 5).unwrap();
+        let mut swarm = Swarm::try_new("mountaincar", 16, 5).unwrap();
         swarm.randomize(1.0, 2).unwrap();
         let x = SweepAxis {
             name: "power",
@@ -647,7 +670,7 @@ mod tests {
 
     #[test]
     fn sweep_refuses_bad_axes() {
-        let mut square = Swarm::new("pendulum", 4, 0).unwrap();
+        let mut square = Swarm::try_new("pendulum", 4, 0).unwrap();
         let axis = |name, low, high| SweepAxis { name, low, high };
         let mass = axis("mass", 0.5, 2.0);
         assert!(square.sweep(&mass, &mass, 2).is_err());
@@ -664,14 +687,14 @@ mod tests {
         );
         assert!(square.sweep(&mass, &axis("gravity", 5.0, 15.0), 2).is_ok());
         let gravity = axis("gravity", 5.0, 15.0);
-        let mut oblong = Swarm::new("pendulum", 6, 0).unwrap();
+        let mut oblong = Swarm::try_new("pendulum", 6, 0).unwrap();
         assert!(
             oblong.sweep(&mass, &gravity, 4).is_err(),
             "6 lanes in 4 columns"
         );
         assert!(oblong.sweep(&mass, &gravity, 0).is_err(), "no columns");
         assert_eq!(oblong.sweep(&mass, &gravity, 3).unwrap(), 2);
-        let mut blackjack = Swarm::new("blackjack", 4, 0).unwrap();
+        let mut blackjack = Swarm::try_new("blackjack", 4, 0).unwrap();
         assert!(
             blackjack
                 .sweep(&axis("natural", 0.0, 1.0), &axis("sab", 0.0, 1.0), 2)
@@ -682,7 +705,7 @@ mod tests {
 
     #[test]
     fn sweep_takes_unequal_axis_resolutions() {
-        let mut swarm = Swarm::new("pendulum", 8, 0).unwrap();
+        let mut swarm = Swarm::try_new("pendulum", 8, 0).unwrap();
         let mass = SweepAxis {
             name: "mass",
             low: 0.5,
@@ -722,7 +745,7 @@ mod tests {
                 .map(|lane| swarm.param(lane, "gap_draw_span").unwrap())
                 .collect()
         };
-        let mut swarm = Swarm::new("flappy", 16, 2).unwrap();
+        let mut swarm = Swarm::try_new("flappy", 16, 2).unwrap();
         swarm.randomize(1.0, 0).unwrap();
         let before = span(&swarm);
         // With gap_draw_low drawn from 2-4, a span of 12.25 fits some lanes and not others; the
@@ -764,11 +787,11 @@ mod tests {
 
     #[test]
     fn writes_resolve_aliases_and_skip_episodes_that_straddle_them() {
-        let mut flappy = Swarm::new("flappy", 4, 3).unwrap();
+        let mut flappy = Swarm::try_new("flappy", 4, 3).unwrap();
         flappy.set_param("g", 0.75).unwrap();
         assert!((0..4).all(|lane| flappy.param(lane, "gravity") == Some(0.75)));
 
-        let mut swarm = Swarm::new("cartpole", 1, 0).unwrap();
+        let mut swarm = Swarm::try_new("cartpole", 1, 0).unwrap();
         swarm.step(&Policy::Random).unwrap();
         swarm.set_param("gravity", 9.0).unwrap();
         // The episode in flight began under the old gravity: it ends unrecorded.
@@ -786,13 +809,13 @@ mod tests {
 
     #[test]
     fn parameter_values_are_refused_rather_than_converted() {
-        let mut swarm = Swarm::new("blackjack", 2, 0).unwrap();
+        let mut swarm = Swarm::try_new("blackjack", 2, 0).unwrap();
         for bad in [f64::NAN, 0.5, 2.0, f64::INFINITY] {
             assert!(swarm.set_param("natural", bad).is_err(), "{bad}");
         }
         swarm.set_param("natural", 1.0).unwrap();
         assert_eq!(swarm.param(1, "natural"), Some(1.0));
-        let mut cartpole = Swarm::new("cartpole", 2, 0).unwrap();
+        let mut cartpole = Swarm::try_new("cartpole", 2, 0).unwrap();
         assert!(cartpole.set_param("pole_length", f64::NAN).is_err());
     }
 
@@ -804,12 +827,12 @@ mod tests {
             swarm.set_param("gap_draw_span", 0.0).unwrap();
             swarm.set_param("gap_draw_low", 3.0).unwrap();
         };
-        let mut written = Swarm::new("flappy", 4, 9).unwrap();
+        let mut written = Swarm::try_new("flappy", 4, 9).unwrap();
         let untouched: Vec<Vec<f32>> = (0..4)
             .map(|lane| written.observation(lane).unwrap().to_vec())
             .collect();
         write(&mut written);
-        let mut reset = Swarm::new("flappy", 4, 9).unwrap();
+        let mut reset = Swarm::try_new("flappy", 4, 9).unwrap();
         write(&mut reset);
         reset.reset().unwrap();
         for lane in 0..4 {

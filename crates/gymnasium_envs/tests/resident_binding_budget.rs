@@ -9,13 +9,19 @@
 //! every compiled kernel.
 #![cfg(feature = "cubecl-wgpu")]
 
-use cubecl_runtime::runtime::Runtime;
 use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::process;
+use std::thread;
+use std::time;
 
 use cubecl::config::compilation::CompilationLogLevel;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl::prelude::*;
 use cubecl::wgpu::{AutoCompiler, WgpuRuntime};
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType};
 use gymnasium_envs::{
     ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, WgpuResidentAcrobot,
@@ -146,10 +152,10 @@ fn compiled(counts: &BTreeMap<String, usize>, kernel: &str) -> bool {
 /// last kernel has run. Wait, up to a deadline, until every logged block is complete and every
 /// expected kernel is present; past the deadline return what was logged, which the caller's
 /// assertions then report.
-fn settled_storage_bindings(log_path: &std::path::Path) -> BTreeMap<String, usize> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+fn settled_storage_bindings(log_path: &Path) -> BTreeMap<String, usize> {
+    let deadline = time::Instant::now() + time::Duration::from_secs(30);
     loop {
-        let log = std::fs::read_to_string(log_path).unwrap_or_default();
+        let log = fs::read_to_string(log_path).unwrap_or_default();
         let complete = log.matches("[START_KERNEL_COMPILATION]").count()
             == log.matches("[END_KERNEL_COMPILATION]").count();
         if complete {
@@ -157,25 +163,23 @@ fn settled_storage_bindings(log_path: &std::path::Path) -> BTreeMap<String, usiz
             if EXPECTED_KERNELS
                 .iter()
                 .all(|kernel| compiled(&counts, kernel))
-                || std::time::Instant::now() >= deadline
+                || time::Instant::now() >= deadline
             {
                 return counts;
             }
         }
         assert!(
-            std::time::Instant::now() < deadline + std::time::Duration::from_secs(5),
+            time::Instant::now() < deadline + time::Duration::from_secs(5),
             "the CubeCL compilation log never settled into complete records"
         );
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        thread::sleep(time::Duration::from_millis(50));
     }
 }
 
 #[test]
 fn every_resident_pipeline_fits_the_default_webgpu_storage_buffer_budget() {
-    let log_path = std::env::temp_dir().join(format!(
-        "gymnasium-resident-bindings-{}.log",
-        std::process::id()
-    ));
+    let log_path =
+        env::temp_dir().join(format!("gymnasium-resident-bindings-{}.log", process::id()));
     let mut config = CubeClRuntimeConfig::default();
     config.compilation.logger.file = Some(log_path.clone());
     config.compilation.logger.append = false;
@@ -192,7 +196,7 @@ fn every_resident_pipeline_fits_the_default_webgpu_storage_buffer_budget() {
     drive_discrete::<WgpuResidentAcrobot>();
 
     let counts = settled_storage_bindings(&log_path);
-    std::fs::remove_file(&log_path).expect("remove the compilation log");
+    fs::remove_file(&log_path).expect("remove the compilation log");
     println!("resident storage bindings: {counts:?}");
     for kernel in EXPECTED_KERNELS {
         assert!(

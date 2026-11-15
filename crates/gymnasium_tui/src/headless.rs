@@ -8,8 +8,7 @@ use ratatui_widgets::block::Block;
 use ratatui_widgets::borders::Borders;
 use ratatui_widgets::paragraph::Paragraph;
 
-use crate::EnvGrid;
-use crate::grid;
+use crate::{EnvGrid, grid};
 
 /// Borrowed text tile rendered by [`render_text_grid`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,7 +92,7 @@ pub fn buffer_to_string(buffer: &Buffer) -> String {
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
-    lines.join("\n") + "\n"
+    format!("{}\n", lines.join("\n"))
 }
 
 fn render_legacy_grid(tiles: &[HeadlessTextTile<'_>], area: Rect, buf: &mut Buffer) {

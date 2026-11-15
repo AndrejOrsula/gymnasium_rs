@@ -10,12 +10,12 @@
 //! only at the reset boundary that starts the next episode, so a live episode is never changed by
 //! preparation for a future reset.
 
-use super::domain_randomization_shared;
+use std::fmt;
+
 use super::domain_randomization_shared::Guard;
-use super::param_sampler;
 use super::param_sampler::{ParamSampler, SamplerRng};
-use crate::env::VectorResetPlan;
-use crate::env::{Env, Info, RenderOutput};
+use super::{domain_randomization_shared, param_sampler};
+use crate::env::{Env, Info, RenderOutput, VectorResetPlan};
 use crate::{
     BatchSpace, NativeResetRequest, ParameterizedEnv, Result, SyncVectorEnv, VectorAutoResetMode,
     VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
@@ -39,16 +39,16 @@ where
     rng: SamplerRng,
 }
 
-impl<E> std::fmt::Debug for VectorDomainRandomization<E>
+impl<E> fmt::Debug for VectorDomainRandomization<E>
 where
     E: Env<InfoType = Info> + ParameterizedEnv,
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
-    SyncVectorEnv<E>: std::fmt::Debug,
-    ParamSampler<E::Params>: std::fmt::Debug,
-    E::Params: std::fmt::Debug,
+    SyncVectorEnv<E>: fmt::Debug,
+    ParamSampler<E::Params>: fmt::Debug,
+    E::Params: fmt::Debug,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VectorDomainRandomization")
             .field("envs", &self.envs)
             .field("sampler", &self.sampler)

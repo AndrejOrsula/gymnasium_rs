@@ -21,6 +21,7 @@
 //!
 //! Run with `cargo test -p gymnasium --test release_config`.
 
+use std::fs;
 use std::path::PathBuf;
 
 mod ci_gates;
@@ -33,7 +34,7 @@ fn workspace_root() -> PathBuf {
     manifest_dir
         .ancestors()
         .find(|candidate| {
-            std::fs::read_to_string(candidate.join("Cargo.toml"))
+            fs::read_to_string(candidate.join("Cargo.toml"))
                 .is_ok_and(|manifest| manifest.lines().any(|line| line.trim() == "[workspace]"))
         })
         .expect("gymnasium should live inside a Cargo workspace")

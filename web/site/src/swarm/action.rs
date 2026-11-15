@@ -188,10 +188,6 @@ pub(super) fn neutral_action(domain: &ActionDomain, out: &mut Vec<f32>) {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::float_cmp,
-    reason = "mapped actions and packed values are exact by construction"
-)]
 mod tests {
     use super::*;
     use crate::{ENVIRONMENTS, Policy, Swarm};
@@ -202,7 +198,11 @@ mod tests {
         ActionDomain::Discrete { start: 4, n: 2 }
             .map_pretrained(&mut discrete)
             .unwrap();
-        assert_eq!(discrete, [5.0]);
+        assert_eq!(
+            discrete.map(f32::to_bits),
+            [5.0_f32.to_bits()],
+            "{discrete:?}"
+        );
 
         let mut continuous = [-1.0, 0.0, 1.0];
         ActionDomain::Box {
@@ -211,7 +211,11 @@ mod tests {
         }
         .map_pretrained(&mut continuous)
         .unwrap();
-        assert_eq!(continuous, [-2.0, 2.0, 9.0]);
+        assert_eq!(
+            continuous.map(f32::to_bits),
+            [-2.0_f32, 2.0, 9.0].map(f32::to_bits),
+            "{continuous:?}"
+        );
     }
 
     #[test]
@@ -254,7 +258,7 @@ mod tests {
 
     #[test]
     fn manual_actions_are_checked_before_any_lane_moves() {
-        let mut swarm = Swarm::new("pointmass", 2, 1).unwrap();
+        let mut swarm = Swarm::try_new("pointmass", 2, 1).unwrap();
         let before = swarm.observation(0).unwrap().to_vec();
         assert!(swarm.step(&Policy::Manual(vec![0.5])).is_err());
         assert_eq!(swarm.observation(0).unwrap(), before.as_slice());
@@ -266,7 +270,7 @@ mod tests {
     #[test]
     fn all_rows_accept_valid_manual_steps_and_refuse_invalid_actions_atomically() {
         for (short, _) in ENVIRONMENTS {
-            let mut swarm = Swarm::new(short, 2, 31).unwrap();
+            let mut swarm = Swarm::try_new(short, 2, 31).unwrap();
             let action = if swarm.discrete_actions() > 0 {
                 vec![0.0]
             } else {
@@ -317,7 +321,7 @@ mod tests {
             ("pendulum", vec![f32::INFINITY]),
             ("pointmass", vec![0.0]),
         ] {
-            let mut swarm = Swarm::new(short, 3, 4).unwrap();
+            let mut swarm = Swarm::try_new(short, 3, 4).unwrap();
             let before: Vec<Vec<f32>> = (0..3)
                 .map(|lane| swarm.observation(lane).unwrap().to_vec())
                 .collect();

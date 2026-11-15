@@ -4,6 +4,7 @@
 //! walks to the reflector finds it.
 
 use gymnasium_core::Env;
+use gymnasium_envs::device_tasks::TERMINAL;
 use gymnasium_envs::device_tasks::{
     cell_garden, echo_locate, fluid_herding, pattern_sculpting, wildfire,
 };
@@ -29,7 +30,7 @@ fn cloud_centroid(row: &[f32]) -> (f32, f32) {
 #[test]
 fn an_idle_jet_moves_nothing_and_a_herding_jet_brings_the_cloud_to_the_target() {
     use fluid_herding::{FRACTION, JET_X, JET_Y, TARGET_X, TARGET_Y};
-    for key in [3_u32, 10, 400, 0xABCD] {
+    for key in [3_u32, 10, 400, 0xabcd] {
         let config =
             || FluidHerdingConfig::default().with_initial_state(FluidHerdingState::spawned(key));
         let mut idle = FluidHerdingEnv::new(config()).expect("fluid");
@@ -70,11 +71,7 @@ fn an_idle_jet_moves_nothing_and_a_herding_jet_brings_the_cloud_to_the_target() 
         }
         // The reward telescopes to the fraction's change (plus the bonus on success).
         let end = env.state().expect("state").values;
-        let bonus = if end[gymnasium_envs::device_tasks::TERMINAL] > 0.5 {
-            1.0
-        } else {
-            0.0
-        };
+        let bonus = if end[TERMINAL] > 0.5 { 1.0 } else { 0.0 };
         assert!((total - (end[FRACTION] - start[FRACTION] + bonus)).abs() < 1e-5);
         assert!(
             best >= 0.25,

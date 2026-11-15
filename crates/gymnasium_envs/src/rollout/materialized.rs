@@ -6,6 +6,7 @@ use gymnasium_core::{
     GymnasiumResult, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord,
     VectorTrajectoryRecorder,
 };
+use tracing::field;
 
 use super::driver::{RolloutSink, drive_scalar, drive_vector};
 use super::family::RecordableInstanceMetadata;
@@ -150,8 +151,8 @@ impl NativeRolloutRecorder<'_> {
         // recorded-rollout operation is one lifecycle unit with its own run ID.
         let span = tracing::info_span!(
             "gymnasium.rollout.record",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             execution = "scalar",
             requested_steps = cfg.steps(),
             seed = cfg.seed(),
@@ -163,10 +164,7 @@ impl NativeRolloutRecorder<'_> {
             .catalog
             .descriptor_with_options(cfg.env_id(), cfg.options())?;
         span.record("environment_id", descriptor.spec().id());
-        span.record(
-            "environment_options",
-            tracing::field::debug(descriptor.options()),
-        );
+        span.record("environment_options", field::debug(descriptor.options()));
         let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(self.catalog, cfg.env_config())?;
         let spec = env.instance_spec().clone();
@@ -283,8 +281,8 @@ impl NativeRolloutRecorder<'_> {
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             execution = "vector",
             requested_steps = cfg.steps(),
             num_envs = cfg.num_envs(),
@@ -300,10 +298,7 @@ impl NativeRolloutRecorder<'_> {
             .catalog
             .descriptor_with_options(cfg.env_id(), cfg.options())?;
         span.record("environment_id", descriptor.spec().id());
-        span.record(
-            "environment_options",
-            tracing::field::debug(descriptor.options()),
-        );
+        span.record("environment_options", field::debug(descriptor.options()));
         let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(self.catalog, cfg.vector_env_config())?;
         let spec = env.instance_spec().clone();

@@ -2,12 +2,14 @@
 
 use super::JsonlRecord;
 use super::preflight::JsonlRecordKind;
-use crate::dataset::limits;
-use crate::dataset::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch};
+use crate::dataset::metadata;
+use crate::dataset::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch, limits};
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
+use serde::de::DeserializeOwned;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::str;
 
 /// Streaming reader for batches written by
 /// [`JsonlTrajectoryWriter`](super::JsonlTrajectoryWriter).
@@ -74,7 +76,9 @@ impl JsonlRecordLocation {
 /// One decoded record returned by [`JsonlTrajectoryReader::next_record`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum JsonlTrajectoryRecord<O, A, R> {
+    /// The dataset header line.
     Metadata(DatasetMetadata),
+    /// One recorded episode line.
     Episode(Episode<O, A, R>),
 }
 
@@ -89,9 +93,9 @@ type LocatedRawRecord<O, A, R> = (
 
 impl<O, A, R> JsonlTrajectoryRecord<O, A, R>
 where
-    O: serde::de::DeserializeOwned,
-    A: serde::de::DeserializeOwned,
-    R: serde::de::DeserializeOwned,
+    O: DeserializeOwned,
+    A: DeserializeOwned,
+    R: DeserializeOwned,
 {
     /// Parses one physical record line previously located by
     /// [`JsonlTrajectoryReader::next_record`].
@@ -139,7 +143,7 @@ where
         })?;
         Ok(match record {
             JsonlRecord::Metadata(metadata) => {
-                crate::dataset::metadata::validate_dataset_metadata_version(&metadata, None)?;
+                metadata::validate_dataset_metadata_version(&metadata, None)?;
                 Self::Metadata(metadata)
             }
             JsonlRecord::Episode(episode) => Self::Episode(episode),
@@ -227,9 +231,9 @@ where
     /// Reads the next non-blank record together with its physical location.
     fn read_raw_record<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedRawRecord<O, A, R>>>
     where
-        O: serde::de::DeserializeOwned,
-        A: serde::de::DeserializeOwned,
-        R: serde::de::DeserializeOwned,
+        O: DeserializeOwned,
+        A: DeserializeOwned,
+        R: DeserializeOwned,
     {
         loop {
             let physical_line = self.read_physical_line().inspect_err(|_| {
@@ -239,7 +243,7 @@ where
                 return Ok(None);
             };
             let line_number = self.line_number;
-            let line = std::str::from_utf8(&self.line).map_err(|err| {
+            let line = str::from_utf8(&self.line).map_err(|err| {
                 GymnasiumError::ValueError(format!(
                     "Failed to decode trajectory record at line {line_number} as UTF-8: {err}"
                 ))
@@ -304,18 +308,18 @@ where
     /// or an earlier read already failed.
     pub fn next_batch<O, A, R>(&mut self) -> GymnasiumResult<Option<TrajectoryBatch<O, A, R>>>
     where
-        O: serde::de::DeserializeOwned,
-        A: serde::de::DeserializeOwned,
-        R: serde::de::DeserializeOwned,
+        O: DeserializeOwned,
+        A: DeserializeOwned,
+        R: DeserializeOwned,
     {
         self.read_admitted(Self::next_batch_inner)
     }
 
     fn next_batch_inner<O, A, R>(&mut self) -> GymnasiumResult<Option<TrajectoryBatch<O, A, R>>>
     where
-        O: serde::de::DeserializeOwned,
-        A: serde::de::DeserializeOwned,
-        R: serde::de::DeserializeOwned,
+        O: DeserializeOwned,
+        A: DeserializeOwned,
+        R: DeserializeOwned,
     {
         let mut metadata = match self.pending_metadata.take() {
             Some((metadata, location)) => {
@@ -373,18 +377,18 @@ where
     /// Same as [`Self::next_batch`].
     pub fn next_record<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedJsonlRecord<O, A, R>>>
     where
-        O: serde::de::DeserializeOwned,
-        A: serde::de::DeserializeOwned,
-        R: serde::de::DeserializeOwned,
+        O: DeserializeOwned,
+        A: DeserializeOwned,
+        R: DeserializeOwned,
     {
         self.read_admitted(Self::next_record_inner)
     }
 
     fn next_record_inner<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedJsonlRecord<O, A, R>>>
     where
-        O: serde::de::DeserializeOwned,
-        A: serde::de::DeserializeOwned,
-        R: serde::de::DeserializeOwned,
+        O: DeserializeOwned,
+        A: DeserializeOwned,
+        R: DeserializeOwned,
     {
         if let Some((metadata, location)) = self.pending_metadata.take() {
             validate_jsonl_metadata(&metadata, location.line_number())?;
@@ -536,21 +540,20 @@ fn log_batch_read<O, A, R>(batch: &TrajectoryBatch<O, A, R>) {
 }
 
 fn validate_jsonl_metadata(metadata: &DatasetMetadata, line_number: usize) -> GymnasiumResult<()> {
-    crate::dataset::metadata::validate_dataset_metadata_version(metadata, Some(line_number))
+    metadata::validate_dataset_metadata_version(metadata, Some(line_number))
 }
 
 #[cfg(test)]
 mod jsonl_reader_tests {
     use super::{DatasetLimits, JsonlRecord, JsonlTrajectoryReader};
-    use crate::dataset::JsonlTrajectoryWriter;
     use crate::dataset::{
-        AutoResetMode, DATASET_SCHEMA_VERSION, DatasetMetadata, Episode, ResetRecord, TensorRecord,
-        TrajectoryBatch, Transition,
+        AutoResetMode, DATASET_SCHEMA_VERSION, DatasetMetadata, Episode, JsonlTrajectoryWriter,
+        ResetRecord, TensorRecord, TrajectoryBatch, Transition,
     };
     use crate::{GymnasiumError, Info, InfoValue};
-    use std::fs;
     use std::io::{self, BufRead, Cursor, Read};
     use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{env, fs, process};
 
     type TestBatch = TrajectoryBatch<i64, i64, f64>;
 
@@ -670,7 +673,7 @@ mod jsonl_reader_tests {
             vec![wide],
         );
         let lines = write_batches(&[&wide]);
-        let lines = std::str::from_utf8(&lines).unwrap().split_inclusive('\n');
+        let lines = str::from_utf8(&lines).unwrap().split_inclusive('\n');
         let lengths = lines.map(str::len).collect::<Vec<_>>();
         assert!(lengths[0] < lengths[1], "{lengths:?}");
 
@@ -1060,9 +1063,9 @@ mod jsonl_reader_tests {
     #[test]
     fn jsonl_reader_open_reads_a_writer_created_file() {
         let expected = batch("file", 7, 4.0);
-        let path = std::env::temp_dir().join(format!(
+        let path = env::temp_dir().join(format!(
             "gymnasium-jsonl-reader-{}-{}.jsonl",
-            std::process::id(),
+            process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1086,9 +1089,9 @@ mod jsonl_reader_tests {
     fn jsonl_append_separates_an_existing_final_record_without_newline() {
         let first = batch("first", 1, 1.0);
         let second = batch("second", 2, 2.0);
-        let path = std::env::temp_dir().join(format!(
+        let path = env::temp_dir().join(format!(
             "gymnasium-jsonl-append-{}-{}.jsonl",
-            std::process::id(),
+            process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1365,7 +1368,7 @@ mod jsonl_reader_tests {
 
         for (location, record) in &records {
             let offset = usize::try_from(location.byte_offset()).unwrap();
-            let line = std::str::from_utf8(&bytes[offset..offset + location.byte_len()]).unwrap();
+            let line = str::from_utf8(&bytes[offset..offset + location.byte_len()]).unwrap();
             let reparsed = JsonlTrajectoryRecord::<i64, i64, f64>::parse_line(line).unwrap();
             assert_eq!(&reparsed, record);
         }

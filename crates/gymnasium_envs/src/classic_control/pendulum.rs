@@ -1,3 +1,4 @@
+use std::any;
 use std::f64::consts::PI;
 use std::time::Duration;
 
@@ -18,8 +19,10 @@ use super::{
     validate_state_field, write_f64_observation,
 };
 
+/// Canonical registry ID for the Pendulum environment.
 pub const PENDULUM_ID: &str = "rs/classic_control/pendulum";
 
+/// Registry time limit for Pendulum, in environment steps.
 pub const PENDULUM_MAX_EPISODE_STEPS: u64 = 200;
 
 /// Internal Pendulum state: the joint angle and its angular velocity.
@@ -36,11 +39,14 @@ pub const PENDULUM_MAX_EPISODE_STEPS: u64 = 200;
 /// `cpu_and_gpu_pendulum_agree_across_pi_boundary_crossings` in the sibling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PendulumState {
+    /// Joint angle in radians; the host state accumulates without wrapping.
     pub theta: f64,
+    /// Angular velocity in radians per second.
     pub thetadot: f64,
 }
 
 impl PendulumState {
+    /// Construct a state from an angle in radians and angular velocity.
     #[must_use]
     pub const fn new(theta: f64, thetadot: f64) -> Self {
         Self { theta, thetadot }
@@ -83,10 +89,14 @@ impl ClassicState for PendulumState {
     }
 }
 
+/// Construction options for [`PendulumEnv`].
 #[derive(Clone, Debug, Default)]
 pub struct PendulumConfig {
+    /// Optional random-generator seed used for reset sampling.
     pub seed: Option<u64>,
+    /// Output requested from calls to `render`.
     pub render_mode: RenderMode,
+    /// Optional state used by every reset instead of sampling a new state.
     pub initial_state: Option<PendulumState>,
     /// Physics, reset distribution, and declared bounds, owned by [`PendulumParams`].
     pub params: PendulumParams,
@@ -111,6 +121,7 @@ impl PendulumConfig {
 
 impl_classic_config!(PendulumConfig, PendulumState, PendulumParams);
 
+/// Gymnasium-compatible torque-controlled Pendulum environment.
 #[derive(Debug)]
 pub struct PendulumEnv {
     cfg: PendulumConfig,
@@ -121,6 +132,7 @@ pub struct PendulumEnv {
 }
 
 impl PendulumEnv {
+    /// Return the current state, or `None` before the first reset.
     #[must_use]
     pub const fn state(&self) -> Option<PendulumState> {
         self.state
@@ -146,7 +158,7 @@ impl PendulumEnv {
     /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
     /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(PENDULUM_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(PENDULUM_ID, any::type_name::<Self>())?
             .with_max_episode_steps(PENDULUM_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(50))?
             .with_reward_range(

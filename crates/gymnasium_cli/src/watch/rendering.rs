@@ -1,3 +1,4 @@
+use crate::formatting;
 use gymnasium_tui::rendering::{Buffer, Rect};
 
 pub(super) use gymnasium_tui::rendering::clear_area;
@@ -18,7 +19,7 @@ pub(super) fn write_line(buffer: &mut Buffer, area: Rect, row: u16, text: &str) 
         return;
     }
     let y = area.y.saturating_add(row);
-    let text = crate::formatting::escape_terminal_text(text);
+    let text = formatting::escape_terminal_text(text);
     buffer.set_line(area.x, y, &text.as_str().into(), area.width);
 }
 

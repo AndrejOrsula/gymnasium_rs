@@ -9,8 +9,7 @@ use std::collections::BTreeMap;
 
 use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema, Registry, RenderMode};
 
-use super::adapters;
-use super::{NativeEnvCatalog, NativeEnvKind};
+use super::{NativeEnvCatalog, NativeEnvKind, adapters};
 use crate::classic_control;
 
 /// One discrete domain in a native catalog schema.
@@ -39,9 +38,17 @@ impl NativeDiscreteDomain {
 #[non_exhaustive]
 pub enum NativeBoxBounds {
     /// One bound pair applies to every element in the shape.
-    Identical { low: f32, high: f32 },
+    Identical {
+        /// Inclusive lower bound shared by every element.
+        low: f32,
+        /// Inclusive upper bound shared by every element.
+        high: f32,
+    },
     /// One bound pair applies to each flattened element in the shape.
-    Independent { bounds: &'static [(f32, f32)] },
+    Independent {
+        /// Inclusive lower and upper bounds in flattened element order.
+        bounds: &'static [(f32, f32)],
+    },
 }
 
 impl NativeBoxBounds {
@@ -75,13 +82,18 @@ impl NativeBoxBounds {
 pub enum NativeSpaceSchema {
     /// A scalar discrete domain with a one-element tensor shape.
     Discrete {
+        /// Fixed tensor shape of the discrete space.
         shape: &'static [usize],
+        /// First value in the half-open discrete domain.
         start: usize,
+        /// Number of values in the discrete domain.
         n: usize,
     },
     /// A fixed-shape f32 box with either identical or per-element bounds.
     Box {
+        /// Fixed tensor shape of the floating-point space.
         shape: &'static [usize],
+        /// Inclusive bounds associated with flattened elements.
         bounds: NativeBoxBounds,
     },
 }
@@ -133,9 +145,15 @@ pub enum NativeCapability {
     /// The operation is available in the current feature profile.
     Supported,
     /// The operation is declared but needs the named Cargo feature.
-    RequiresFeature { feature: &'static str },
+    RequiresFeature {
+        /// Cargo feature that enables the operation.
+        feature: &'static str,
+    },
     /// The operation is deliberately unsupported by this catalog family.
-    Unsupported { reason: &'static str },
+    Unsupported {
+        /// Stable explanation for why the operation is unavailable.
+        reason: &'static str,
+    },
 }
 
 impl NativeCapability {
@@ -316,11 +334,14 @@ pub(super) fn render_mode_declared(modes: &[RenderMode], mode: &RenderMode) -> b
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum NativeActionKind {
+    /// The environment accepts discrete action indices.
     Discrete,
+    /// The environment accepts continuous floating-point actions.
     Continuous,
 }
 
 impl NativeActionKind {
+    /// Stable lowercase name of this action family.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -349,11 +370,13 @@ pub struct NativeEnvDescriptor<'catalog> {
 }
 
 impl<'catalog> NativeEnvDescriptor<'catalog> {
+    /// Return the registered spec for this resolved row and option set.
     #[must_use]
     pub const fn spec(self) -> &'catalog EnvSpec {
         self.spec
     }
 
+    /// Return the canonical public ID of this row.
     #[must_use]
     pub fn id(self) -> &'catalog str {
         self.spec.id()
@@ -365,11 +388,13 @@ impl<'catalog> NativeEnvDescriptor<'catalog> {
         self.spec.identity()
     }
 
+    /// Return the resolved option values for this row.
     #[must_use]
     pub const fn options(self) -> &'catalog BTreeMap<String, String> {
         self.spec.options()
     }
 
+    /// Return the action family required by this row.
     #[must_use]
     pub const fn action_kind(self) -> NativeActionKind {
         action_kind_for_schema(self.action_schema)
@@ -518,6 +543,7 @@ impl NativeEnvCatalog {
         Ok(registration.supports_batch())
     }
 
+    /// Return all registered aliases as alias-to-canonical-ID pairs.
     #[must_use]
     pub fn aliases(&self) -> Vec<(&str, &str)> {
         self.registry.aliases()

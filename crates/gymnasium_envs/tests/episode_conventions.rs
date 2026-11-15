@@ -1,5 +1,3 @@
-#![cfg(feature = "ndarray")]
-
 //! The episode conventions every native row shares, checked through the catalog's erased doors
 //! so a new row is covered the moment it registers:
 //!
@@ -9,6 +7,7 @@
 //!   Control reference reproduce the reference instead);
 //! - invalid discrete and non-finite continuous actions are refused, finite out-of-range
 //!   continuous actions are admitted (clipped), and a step before the first reset is refused.
+#![cfg(feature = "ndarray")]
 
 use std::collections::BTreeSet;
 

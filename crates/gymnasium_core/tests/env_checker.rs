@@ -1,3 +1,5 @@
+//! Integration tests for the public environment checker.
+
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::space::{BoxSpace, Space, SpaceCheck, SpaceSampleUniform};
@@ -5,6 +7,7 @@ use gymnasium_core::{
     CheckOptions, CheckReport, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState,
     GymnasiumError, GymnasiumResult, RenderOutput, ResetReturn, StepReturn, check_env,
 };
+use rand::rngs::StdRng;
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
 
@@ -55,7 +58,7 @@ impl Space<f32, ArrayF32> for TestActionSpace {
 }
 
 impl SpaceSampleUniform<f32, ArrayF32> for TestActionSpace {
-    fn sample(&self, rng: &mut rand::rngs::StdRng) -> GymnasiumResult<ArrayF32> {
+    fn sample(&self, rng: &mut StdRng) -> GymnasiumResult<ArrayF32> {
         if self.invalid_samples {
             Ok(array(vec![2.0]))
         } else {

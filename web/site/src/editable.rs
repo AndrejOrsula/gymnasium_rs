@@ -4,6 +4,7 @@
 //! deterministic tiny network when no actor ships for the environment. Inference reuses caller
 //! storage and never allocates.
 
+use gymnasium::envs;
 use gymnasium::{GymnasiumError, GymnasiumResult};
 
 use crate::pretrained::{self, ActionRule, Activation, ObsNorm, Preprocessing};
@@ -158,8 +159,8 @@ impl EditablePolicy {
         if obs.len() != 4 {
             return Err(());
         }
-        match gymnasium::envs::taxi_state_index(obs) {
-            Ok(state) if state < gymnasium::envs::TAXI_STATE_COUNT => Ok(Some(state)),
+        match envs::taxi_state_index(obs) {
+            Ok(state) if state < envs::TAXI_STATE_COUNT => Ok(Some(state)),
             Err(_) | Ok(_) => Err(()),
         }
     }
@@ -188,7 +189,7 @@ impl EditablePolicy {
         let mut current_slot = None;
         for (layer_index, layer) in self.layers.iter().enumerate() {
             let expected_input = if layer_index == 0 {
-                taxi_state.map_or(obs.len(), |_| gymnasium::envs::TAXI_STATE_COUNT)
+                taxi_state.map_or(obs.len(), |_| envs::TAXI_STATE_COUNT)
             } else {
                 self.layers[layer_index - 1].output
             };
@@ -283,8 +284,8 @@ impl EditablePolicy {
             &mut json,
             match self.preprocessing {
                 Preprocessing::Identity => "identity",
-                Preprocessing::FlappyPixelsV1 => gymnasium::envs::FLAPPY_FEATURES_V1_ID,
-                Preprocessing::TaxiOneHotV1 => gymnasium::envs::TAXI_STATE_INDEX_V1_ID,
+                Preprocessing::FlappyPixelsV1 => envs::FLAPPY_FEATURES_V1_ID,
+                Preprocessing::TaxiOneHotV1 => envs::TAXI_STATE_INDEX_V1_ID,
             },
         );
         json.push_str(",\"layers\":[");
@@ -385,10 +386,10 @@ fn clone_shipped(policy: &pretrained::PretrainedPolicy, continuous: bool) -> Pol
     let mut model = format!("{}:{}", policy.family, policy.sha256);
     if policy.preprocessing == Preprocessing::FlappyPixelsV1 {
         model.push(':');
-        model.push_str(gymnasium::envs::FLAPPY_FEATURES_V1_ID);
+        model.push_str(envs::FLAPPY_FEATURES_V1_ID);
     } else if policy.preprocessing == Preprocessing::TaxiOneHotV1 {
         model.push(':');
-        model.push_str(gymnasium::envs::TAXI_STATE_INDEX_V1_ID);
+        model.push_str(envs::TAXI_STATE_INDEX_V1_ID);
     }
     PolicyParts {
         layers,
@@ -510,6 +511,8 @@ fn json_f32s(json: &mut String, values: &[f32]) {
 
 #[cfg(test)]
 mod tests {
+    use std::array;
+
     use super::*;
 
     fn infer(policy: &EditablePolicy, obs: &[f32]) -> Vec<f32> {
@@ -604,12 +607,12 @@ mod tests {
         let one_hot: Vec<f32> = (0..500)
             .map(|input| if input == state { 1.0 } else { 0.0 })
             .collect();
-        let hidden: [f32; 6] = std::array::from_fn(|out| {
+        let hidden: [f32; 6] = array::from_fn(|out| {
             (0..500).fold(first.bias[out], |sum, input| {
                 sum + one_hot[input] * first.weights[input * 6 + out]
             })
         });
-        std::array::from_fn(|out| {
+        array::from_fn(|out| {
             second.bias[out]
                 + (0..6)
                     .map(|input| hidden[input] * second.weights[input * 6 + out])
@@ -688,10 +691,7 @@ mod tests {
             serde_json::from_str(editable.info_json()).expect("editable policy info is valid JSON");
         assert_eq!(info["raw_input_dim"], 4);
         assert_eq!(info["feature_input_dim"], 500);
-        assert_eq!(
-            info["preprocessing"],
-            gymnasium::envs::TAXI_STATE_INDEX_V1_ID
-        );
+        assert_eq!(info["preprocessing"], envs::TAXI_STATE_INDEX_V1_ID);
 
         let mut shipped_scratch = vec![0.0; shipped.scratch_len()];
         let mut shipped_action = [f32::NAN];
@@ -705,12 +705,12 @@ mod tests {
             let one_hot: Vec<f32> = (0..500)
                 .map(|input| if input == state { 1.0 } else { 0.0 })
                 .collect();
-            let hidden: [f32; 6] = std::array::from_fn(|out| {
+            let hidden: [f32; 6] = array::from_fn(|out| {
                 (0..500).fold(edited_weights[first.bias_offset + out], |sum, input| {
                     sum + one_hot[input] * edited_weights[first.weight_offset + input * 6 + out]
                 })
             });
-            let scores: [f32; 6] = std::array::from_fn(|out| {
+            let scores: [f32; 6] = array::from_fn(|out| {
                 edited_weights[second.bias_offset + out]
                     + (0..6)
                         .map(|input| {
@@ -853,7 +853,7 @@ mod tests {
                 "{}:{}:{}",
                 shipped.family,
                 shipped.sha256,
-                gymnasium::envs::FLAPPY_FEATURES_V1_ID
+                envs::FLAPPY_FEATURES_V1_ID
             )
         );
         assert_ne!(editable.model, raw_fallback.model);
@@ -861,10 +861,7 @@ mod tests {
             serde_json::from_str(editable.info_json()).expect("shipped policy info is valid JSON");
         assert_eq!(descriptor["raw_input_dim"], 256);
         assert_eq!(descriptor["feature_input_dim"], 6);
-        assert_eq!(
-            descriptor["preprocessing"],
-            gymnasium::envs::FLAPPY_FEATURES_V1_ID
-        );
+        assert_eq!(descriptor["preprocessing"], envs::FLAPPY_FEATURES_V1_ID);
 
         let features = [0.25, -0.125, 0.5, 0.125, 0.625, 1.0];
         let mut shipped_scratch = vec![0.0; shipped.scratch_len()];
@@ -964,7 +961,7 @@ mod tests {
     #[test]
     fn every_native_environment_accepts_its_catalog_dimensions_and_actions() {
         for (env, _) in crate::ENVIRONMENTS {
-            let swarm = crate::Swarm::new(env, 1, 41)
+            let swarm = crate::Swarm::try_new(env, 1, 41)
                 .expect("catalog environment accepts a single-lane swarm");
             let observation = swarm
                 .observation(0)

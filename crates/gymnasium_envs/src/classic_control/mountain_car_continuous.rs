@@ -1,3 +1,5 @@
+use std::any;
+
 use super::MOUNTAIN_CAR_ID;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
@@ -6,16 +8,17 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
-use super::actions;
+use crate::catalog::options;
+
 use super::contract::{self, ClassicState};
 use super::lanes::{self, LaneDynamics, LaneStep};
-use super::lifecycle;
 use super::mountain_car_continuous_params::MountainCarContinuousParams;
-use super::numeric;
-use super::render;
-use super::validation;
-use super::{ContinuousAction, Observation, impl_classic_config, impl_classic_parameterized};
+use super::{
+    ContinuousAction, Observation, actions, impl_classic_config, impl_classic_parameterized,
+    lifecycle, numeric, render, validation,
+};
 
+/// Registry time limit for continuous MountainCar, in environment steps.
 pub const MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS: u64 = 999;
 
 /// Internal state: the car's position along the track and its velocity. The
@@ -27,13 +30,17 @@ pub const MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS: u64 = 999;
 /// float32 bits: up to 5.4e-5 per observation element across 300 seeded episodes, with no
 /// termination step changed. Matching it would change default trajectories, so the
 /// drift is kept.
+/// Continuous MountainCar's track position and horizontal velocity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MountainCarContinuousState {
+    /// Position along the track, bounded by the configured position limits.
     pub position: f64,
+    /// Horizontal velocity, bounded by the configured maximum speed.
     pub velocity: f64,
 }
 
 impl MountainCarContinuousState {
+    /// Construct a state from a track position and horizontal velocity.
     #[must_use]
     pub const fn new(position: f64, velocity: f64) -> Self {
         Self { position, velocity }
@@ -79,10 +86,14 @@ impl ClassicState for MountainCarContinuousState {
     }
 }
 
+/// Construction options for [`MountainCarContinuousEnv`].
 #[derive(Clone, Debug, Default)]
 pub struct MountainCarContinuousConfig {
+    /// Optional random-generator seed used for reset sampling.
     pub seed: Option<u64>,
+    /// Output requested from calls to `render`.
     pub render_mode: RenderMode,
+    /// Optional state used by every reset instead of sampling a new state.
     pub initial_state: Option<MountainCarContinuousState>,
     /// Reset draws the initial position uniformly from `[reset_low, reset_high)`
     /// (velocity starts at 0); Gymnasium's defaults are `-0.6`/`-0.4`.
@@ -143,6 +154,7 @@ impl_classic_config!(
     MountainCarContinuousParams
 );
 
+/// Gymnasium-style continuous-action MountainCar environment.
 #[derive(Debug)]
 pub struct MountainCarContinuousEnv {
     cfg: MountainCarContinuousConfig,
@@ -153,6 +165,7 @@ pub struct MountainCarContinuousEnv {
 }
 
 impl MountainCarContinuousEnv {
+    /// Return the current state, or `None` before the first reset.
     #[must_use]
     pub const fn state(&self) -> Option<MountainCarContinuousState> {
         self.state
@@ -179,10 +192,10 @@ impl MountainCarContinuousEnv {
     /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
     /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(MOUNTAIN_CAR_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(MOUNTAIN_CAR_ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_alias("rs/classic_control/mountaincarcontinuous")?
             .with_max_episode_steps(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS)?

@@ -1,6 +1,7 @@
 //! Versioned temporal features extracted only from Flappy's public pixel frames.
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult};
+use std::array;
 
 use super::flappy_params::{BIRD_COLUMN, BIRD_HALF_EXTENT, WORLD_HEIGHT};
 
@@ -23,6 +24,7 @@ pub struct FlappyFeaturesV1 {
 }
 
 impl FlappyFeaturesV1 {
+    /// Creates an adapter with no observations from a prior frame.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -114,7 +116,7 @@ impl ParsedFrame {
 
         // A pipe column has a tall profile inside the bird's columns, or any lit pixels outside
         // them. The outside-column rule also catches narrow visible pipe bands.
-        let pipe_column: [bool; SIDE] = std::array::from_fn(|col| {
+        let pipe_column: [bool; SIDE] = array::from_fn(|col| {
             let rows = (0..SIDE).filter(|&row| lit[row][col]).count();
             rows > 3 || (rows > 0 && !is_bird_column(col))
         });

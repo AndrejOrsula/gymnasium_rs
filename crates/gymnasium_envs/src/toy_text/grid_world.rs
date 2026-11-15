@@ -11,7 +11,7 @@
 //! time limit. This is a crate-native contract, with no upstream observation or
 //! seeded-trajectory parity claim.
 
-use std::time::Duration;
+use std::{any, time::Duration};
 
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
@@ -22,12 +22,15 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+use crate::catalog::options;
 use crate::classic_control;
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
 use crate::classic_control::{DiscreteAction, Observation, RenderSize, impl_classic_config};
 
+/// Registration ID for the native 5-by-5 GridWorld environment.
 pub const GRID_WORLD_ID: &str = "rs/toy_text/grid_world";
+/// Maximum number of steps advertised for a GridWorld episode.
 pub const GRID_WORLD_MAX_EPISODE_STEPS: u64 = 100;
 
 const WIDTH: usize = 5;
@@ -113,6 +116,7 @@ pub struct GridWorldState {
 }
 
 impl GridWorldState {
+    /// Creates a state at the given row-major cell index.
     #[must_use]
     pub const fn new(position: usize) -> Self {
         Self { position }
@@ -167,17 +171,22 @@ impl ClassicState for GridWorldState {
     }
 }
 
+/// Construction options for [`GridWorldEnv`].
 #[derive(Clone, Debug, Default)]
 pub struct GridWorldConfig {
+    /// Optional seed for reproducible slippery movement.
     pub seed: Option<u64>,
+    /// Rendering mode selected for the environment.
     pub render_mode: RenderMode,
     /// Optional pinned non-wall position used on every ordinary reset. Defaults to cell 0.
     pub initial_state: Option<GridWorldState>,
+    /// Movement slipperiness and non-terminal step reward.
     pub params: GridWorldParams,
 }
 
 impl_classic_config!(GridWorldConfig, GridWorldState, GridWorldParams);
 
+/// Native 5-by-5 GridWorld environment.
 #[derive(Debug)]
 pub struct GridWorldEnv {
     cfg: GridWorldConfig,
@@ -188,6 +197,7 @@ pub struct GridWorldEnv {
 }
 
 impl GridWorldEnv {
+    /// Returns the current cell state, if the environment was reset.
     #[must_use]
     pub const fn state(&self) -> Option<GridWorldState> {
         self.state
@@ -212,10 +222,10 @@ impl GridWorldEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(GRID_WORLD_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(GRID_WORLD_ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_max_episode_steps(GRID_WORLD_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(100))?

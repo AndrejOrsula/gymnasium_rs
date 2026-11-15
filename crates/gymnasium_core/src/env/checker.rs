@@ -1,7 +1,10 @@
 use rand::rngs::StdRng;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::result;
 
 use super::{Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions};
-use crate::backend::TensorLike;
+use crate::backend::{DType, TensorLike};
 use crate::space::{SpaceSampleUniform, SpaceSemantics};
 use crate::{GymnasiumError, Result, Space};
 
@@ -18,11 +21,14 @@ pub enum EnvCheckMode {
 /// Options for [`check_env`] and [`check_vector_env`](super::check_vector_env).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckOptions {
+    /// Determines whether detected issues are returned or raised as an error.
     pub mode: EnvCheckMode,
+    /// Seed used for repeatable environment probes.
     pub seed: u64,
 }
 
 impl CheckOptions {
+    /// Check the environment and return any issues in the report.
     #[must_use]
     pub const fn warning() -> Self {
         Self {
@@ -31,6 +37,7 @@ impl CheckOptions {
         }
     }
 
+    /// Fail the check when the completed report contains issues.
     #[must_use]
     pub const fn strict() -> Self {
         Self {
@@ -39,6 +46,7 @@ impl CheckOptions {
         }
     }
 
+    /// Set the seed used by environment probes.
     #[must_use]
     pub const fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
@@ -55,7 +63,8 @@ impl Default for CheckOptions {
 #[cfg(all(test, feature = "ndarray"))]
 mod factory_determinism_tests {
     use super::*;
-    use crate::env::EnvConfig;
+    use crate::env::{EnvConfig, Info};
+    use crate::space::BoxSpace;
     use crate::{RenderOutput, ResetReturn, StepReturn};
     use ndarray::{Array, IxDyn};
     use std::cell::{Cell, RefCell};
@@ -103,8 +112,8 @@ mod factory_determinism_tests {
 
     struct ProbeEnv {
         behavior: Behavior,
-        action_space: crate::space::BoxSpace<f32>,
-        observation_space: crate::space::BoxSpace<f32>,
+        action_space: BoxSpace<f32>,
+        observation_space: BoxSpace<f32>,
         steps: usize,
         active: bool,
         closed: bool,
@@ -133,12 +142,8 @@ mod factory_determinism_tests {
         fn try_new_with_behavior(behavior: Behavior) -> Result<Self> {
             Ok(Self {
                 behavior,
-                action_space: crate::space::BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
-                observation_space: crate::space::BoxSpace::new_identical_bounds(
-                    vec![1],
-                    -10.0,
-                    10.0,
-                )?,
+                action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)?,
                 steps: 0,
                 active: false,
                 closed: false,
@@ -166,10 +171,10 @@ mod factory_determinism_tests {
         type ActionDType = f32;
         type ActionTensorLike = ArrayF32;
         type Config = Config;
-        type ActionSpace = crate::space::BoxSpace<f32>;
-        type ObservationSpace = crate::space::BoxSpace<f32>;
+        type ActionSpace = BoxSpace<f32>;
+        type ObservationSpace = BoxSpace<f32>;
         type RewardType = f32;
-        type InfoType = crate::env::Info;
+        type InfoType = Info;
 
         fn action_space(&self) -> &Self::ActionSpace {
             &self.action_space
@@ -208,7 +213,7 @@ mod factory_determinism_tests {
                 } + self.behavior.noise,
                 terminated,
                 truncated: false,
-                info: crate::env::Info::new(),
+                info: Info::new(),
             })
         }
 
@@ -246,7 +251,7 @@ mod factory_determinism_tests {
             self.active = true;
             Ok(ResetReturn {
                 observation: array(observation),
-                info: crate::env::Info::new(),
+                info: Info::new(),
             })
         }
 
@@ -743,7 +748,9 @@ mod factory_determinism_tests {
 /// One issue found by [`check_env`] or [`check_vector_env`](super::check_vector_env).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckIssue {
+    /// Name of the validation performed.
     pub check: &'static str,
+    /// Explanation of the detected issue.
     pub message: String,
 }
 
@@ -756,8 +763,8 @@ impl CheckIssue {
     }
 }
 
-impl std::fmt::Display for CheckIssue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for CheckIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.check, self.message)
     }
 }
@@ -770,16 +777,19 @@ pub struct CheckReport {
 }
 
 impl CheckReport {
+    /// Return all issues found by the check.
     #[must_use]
     pub fn issues(&self) -> &[CheckIssue] {
         &self.issues
     }
 
+    /// Return whether the check found no issues.
     #[must_use]
     pub fn is_ok(&self) -> bool {
         self.issues.is_empty()
     }
 
+    /// Return whether the check found any issues.
     #[must_use]
     pub fn has_issues(&self) -> bool {
         !self.is_ok()
@@ -988,8 +998,8 @@ pub(super) fn run_determinism_probe<T, F, P, R, C>(
     mut close: C,
 ) where
     F: FnMut() -> Result<T>,
-    P: FnOnce(&mut T, &mut T) -> std::result::Result<(), String>,
-    R: FnOnce(&mut T) -> std::result::Result<(), String>,
+    P: FnOnce(&mut T, &mut T) -> result::Result<(), String>,
+    R: FnOnce(&mut T) -> result::Result<(), String>,
     C: FnMut(&mut T) -> Result<()>,
 {
     let mut first = match factory() {
@@ -1069,7 +1079,7 @@ fn probe_floats_close(left: f64, right: f64) -> bool {
 /// identified, by the same `dyn Any` probing the Box space uses.
 fn probe_elements_equal<D>(left: &D, right: &D) -> bool
 where
-    D: crate::backend::DType + PartialEq,
+    D: DType + PartialEq,
 {
     use std::any::Any;
 
@@ -1097,9 +1107,9 @@ pub(super) fn probe_rewards_equal<R: num_traits::Float>(left: R, right: R) -> bo
 
 /// Compare two tensors by shape and contents, floats within Gymnasium's tolerance (see
 /// [`probe_elements_equal`]), reporting copy failures as probe messages.
-pub(super) fn probe_tensors_equal<D, T>(left: &T, right: &T) -> std::result::Result<bool, String>
+pub(super) fn probe_tensors_equal<D, T>(left: &T, right: &T) -> result::Result<bool, String>
 where
-    D: crate::backend::DType + PartialEq,
+    D: DType + PartialEq,
     T: TensorLike<D>,
 {
     if left.shape() != right.shape() {
@@ -1122,9 +1132,9 @@ pub(super) struct ProbeSnapshot<D> {
 }
 
 /// Copy `tensor` into a [`ProbeSnapshot`], reporting a copy failure as a probe message.
-pub(super) fn probe_snapshot<D, T>(tensor: &T) -> std::result::Result<ProbeSnapshot<D>, String>
+pub(super) fn probe_snapshot<D, T>(tensor: &T) -> result::Result<ProbeSnapshot<D>, String>
 where
-    D: crate::backend::DType,
+    D: DType,
     T: TensorLike<D>,
 {
     Ok(ProbeSnapshot {
@@ -1136,7 +1146,7 @@ where
 /// Compare two snapshots by shape and contents with the rule of [`probe_tensors_equal`].
 pub(super) fn probe_snapshots_equal<D>(left: &ProbeSnapshot<D>, right: &ProbeSnapshot<D>) -> bool
 where
-    D: crate::backend::DType + PartialEq,
+    D: DType + PartialEq,
 {
     left.shape == right.shape
         && left.data.len() == right.data.len()
@@ -1153,9 +1163,9 @@ where
 pub(super) fn probe_reseed_outcome<D>(
     [seeded, unseeded, reseeded, continued]: [ProbeSnapshot<D>; 4],
     seed: u64,
-) -> std::result::Result<(), String>
+) -> result::Result<(), String>
 where
-    D: crate::backend::DType + PartialEq,
+    D: DType + PartialEq,
 {
     if !probe_snapshots_equal(&seeded, &reseeded) {
         return Err(format!(
@@ -1173,9 +1183,9 @@ where
 
 /// Copy one sampled action so both probe instances receive identical, independently owned
 /// inputs.
-pub(super) fn probe_copy_action<D, T>(action: &T) -> std::result::Result<T, String>
+pub(super) fn probe_copy_action<D, T>(action: &T) -> result::Result<T, String>
 where
-    D: crate::backend::DType,
+    D: DType,
     T: TensorLike<D>,
 {
     let shape = action.shape().into_owned();
@@ -1186,11 +1196,7 @@ where
 /// The number of fixed-action steps both probe instances take after their seeded reset.
 pub(super) const PROBE_STEPS: usize = 3;
 
-fn probe_env_determinism<E>(
-    left: &mut E,
-    right: &mut E,
-    seed: u64,
-) -> std::result::Result<(), String>
+fn probe_env_determinism<E>(left: &mut E, right: &mut E, seed: u64) -> result::Result<(), String>
 where
     E: Env,
     E::DType: PartialEq,
@@ -1249,7 +1255,7 @@ where
     Ok(())
 }
 
-fn probe_env_reseed<E>(env: &mut E, seed: u64) -> std::result::Result<(), String>
+fn probe_env_reseed<E>(env: &mut E, seed: u64) -> result::Result<(), String>
 where
     E: Env,
     E::DType: PartialEq,
@@ -1269,7 +1275,7 @@ fn probe_env_reset_snapshot<E>(
     env: &mut E,
     label: &str,
     seed: Option<u64>,
-) -> std::result::Result<ProbeSnapshot<E::DType>, String>
+) -> result::Result<ProbeSnapshot<E::DType>, String>
 where
     E: Env,
 {
@@ -1310,7 +1316,7 @@ pub(super) fn sample_checked_action<A, T, S>(
     check: &'static str,
 ) -> Result<T>
 where
-    A: crate::backend::DType,
+    A: DType,
     T: TensorLike<A>,
     S: SpaceSampleUniform<A, T>,
 {
@@ -1393,6 +1399,8 @@ pub fn check_parameterized_env_with_probes<E>(
 where
     E: Env + ParameterizedEnv,
 {
+    use crate::ParamWritePolicy;
+
     let mut report = CheckReport::default();
     let schema = E::Params::schema();
 
@@ -1477,7 +1485,7 @@ where
     }
 
     let mut via_map = defaults.clone();
-    match via_map.apply_map(&current.to_map(), false) {
+    match via_map.apply_map(&current.to_map(), ParamWritePolicy::AllowStatic) {
         Ok(()) => {
             if via_map.to_values() != current_values {
                 report.push(
@@ -1541,10 +1549,7 @@ where
         }
         for field in schema.fields() {
             if !field.mutability.is_dynamic() {
-                let probe = std::collections::BTreeMap::from([(
-                    field.name.to_owned(),
-                    field.encode(field.default),
-                )]);
+                let probe = BTreeMap::from([(field.name.to_owned(), field.encode(field.default))]);
                 let result = env.set_params_map(&probe);
                 if !check_parameter_rejection(
                     env,
@@ -1578,10 +1583,7 @@ where
             // Unlike high + 1, next_up is strictly outside even at huge bounds.
             // Infinity above f64::MAX is also invalid under the finite contract.
             let outside = field.domain.1.next_up();
-            let probe = std::collections::BTreeMap::from([(
-                field.name.to_owned(),
-                InfoValue::F64(outside),
-            )]);
+            let probe = BTreeMap::from([(field.name.to_owned(), InfoValue::F64(outside))]);
             let result = env.set_params_map(&probe);
             if !check_parameter_rejection(
                 env,

@@ -13,9 +13,10 @@
 mod provenance;
 
 use provenance::{GeneratorLocation, ProvenanceInputs};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
 
 struct TestDir {
     path: PathBuf,
@@ -23,9 +24,9 @@ struct TestDir {
 
 impl TestDir {
     fn fresh(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = env::temp_dir().join(format!(
             "gymnasium_sys_provenance_{label}_{}",
-            std::process::id()
+            process::id()
         ));
         if path.exists() {
             fs::remove_dir_all(&path).expect("stale test directory should be removable");
@@ -321,6 +322,7 @@ fn untracked_symlink_is_fingerprinted_without_reading_its_target() {
 #[cfg(unix)]
 #[test]
 fn non_utf8_untracked_name_is_fingerprinted() {
+    use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
     let dir = TestDir::fresh("non_utf8_name");
@@ -328,7 +330,7 @@ fn non_utf8_untracked_name_is_fingerprinted() {
     fs::create_dir_all(&checkout).expect("create the fake generator checkout");
     git(&checkout, &["init", "--quiet"]);
     git(&checkout, &["commit", "--allow-empty", "-m", "generator"]);
-    let name = std::ffi::OsString::from_vec(b"local-\xff.rs".to_vec());
+    let name = OsString::from_vec(b"local-\xff.rs".to_vec());
     fs::write(checkout.join(name), b"byte path").expect("write the non-UTF-8 filename fixture");
 
     assert!(

@@ -75,6 +75,7 @@ pub struct Info {
 }
 
 impl Info {
+    /// Creates an empty metadata map.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -82,16 +83,19 @@ impl Info {
         }
     }
 
+    /// Wraps an ordered map as environment metadata.
     #[must_use]
     pub const fn from_map(values: BTreeMap<String, InfoValue>) -> Self {
         Self { values }
     }
 
+    /// Wraps a hash map, storing its entries in deterministic key order.
     #[must_use]
     pub fn from_hash_map(values: HashMap<String, InfoValue>) -> Self {
         Self::from_map(values.into_iter().collect())
     }
 
+    /// Inserts a value and returns the previous value for `key`, if any.
     pub fn insert(
         &mut self,
         key: impl Into<String>,
@@ -100,30 +104,36 @@ impl Info {
         self.values.insert(key.into(), value.into())
     }
 
+    /// Looks up a metadata value by key.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&InfoValue> {
         self.values.get(key)
     }
 
+    /// Reports whether this map contains `key`.
     #[must_use]
     pub fn contains_key(&self, key: &str) -> bool {
         self.values.contains_key(key)
     }
 
+    /// Iterates over entries in deterministic key order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &InfoValue)> {
         self.values.iter()
     }
 
+    /// Returns the number of metadata entries.
     #[must_use]
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
+    /// Reports whether this map has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
+    /// Consumes the wrapper and returns its ordered entries.
     #[must_use]
     pub fn into_inner(self) -> BTreeMap<String, InfoValue> {
         self.values
@@ -157,9 +167,9 @@ impl IntoIterator for Info {
     }
 }
 
-impl<'a> IntoIterator for &'a Info {
-    type IntoIter = Iter<'a, String, InfoValue>;
-    type Item = (&'a String, &'a InfoValue);
+impl<'info> IntoIterator for &'info Info {
+    type IntoIter = Iter<'info, String, InfoValue>;
+    type Item = (&'info String, &'info InfoValue);
 
     fn into_iter(self) -> Self::IntoIter {
         self.values.iter()
@@ -170,14 +180,22 @@ impl<'a> IntoIterator for &'a Info {
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum InfoValue {
+    /// No value, used for unit values.
     #[default]
     Null,
+    /// Boolean metadata.
     Bool(bool),
+    /// Signed integer metadata.
     I64(i64),
+    /// Unsigned integer metadata.
     U64(u64),
+    /// Floating-point metadata.
     F64(f64),
+    /// Text metadata.
     String(String),
+    /// Ordered sequence of metadata values.
     List(Vec<Self>),
+    /// String-keyed metadata map.
     Map(BTreeMap<String, Self>),
 }
 

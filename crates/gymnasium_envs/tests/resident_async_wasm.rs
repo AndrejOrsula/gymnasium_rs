@@ -9,6 +9,7 @@
 
 use cubecl_runtime::runtime::Runtime;
 use js_sys::Promise;
+use std::f64::consts::PI;
 use std::task::{Context, Poll, Waker};
 
 use cubecl::prelude::*;
@@ -539,7 +540,7 @@ async fn async_pendulum_wide_reset_angles_preserve_reward_geometry() {
     let setup = wgpu::init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
     println!("ASYNC_PROBE_WGPU_ADAPTER={:?}", setup.adapter.get_info());
     println!("ASYNC_PROBE_WGPU_BACKEND={:?}", setup.backend);
-    for bound in [0.0, std::f64::consts::PI, 4.0 * std::f64::consts::PI, 1.0e6] {
+    for bound in [0.0, PI, 4.0 * PI, 1.0e6] {
         let params = PendulumParams {
             gravity: 0.0,
             reset_theta_bound: bound,

@@ -13,8 +13,7 @@ use gymnasium_tui::{PushOutcome, ScalarSeries, SeriesKey, TrendChart};
 
 use super::limits::{self, BoundedLineRead, MetricsLimits, WatchLimit};
 use super::rendering;
-use crate::formatting;
-use crate::{CliError, CliResult};
+use crate::{CliError, CliResult, formatting};
 
 #[derive(Debug, serde::Deserialize)]
 struct OniroMetricRow {
@@ -486,13 +485,14 @@ impl MetricsJsonScanner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::args::DEFAULT_WATCH_METRIC_SERIES;
     use crate::watch::limits::WatchLimits;
     use crate::watch::test_support::{METRICS_FIXTURE, assert_buffer_symbols_are_control_free};
     use gymnasium_tui::buffer_to_string;
     use std::io::Cursor;
 
     /// Default upper bound on distinct metric series (phase/name/value-key triples).
-    const METRIC_SERIES_LIMIT: usize = crate::args::DEFAULT_WATCH_METRIC_SERIES;
+    const METRIC_SERIES_LIMIT: usize = DEFAULT_WATCH_METRIC_SERIES;
 
     #[test]
     fn watch_metrics_fixture_maps_every_value_to_structural_series_keys() {

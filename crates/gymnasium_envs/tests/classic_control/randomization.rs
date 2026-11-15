@@ -213,11 +213,13 @@ impl Env for CountingPendulum {
     where
         Self: Sized,
     {
+        use gymnasium_core::ParamWritePolicy;
+
         if options.info().contains_key(PARAMS_KEY) {
             let request = options.native_scalar_reset()?;
             if let Some(map) = request.params {
                 let mut params = *self.params();
-                params.apply_map(map, true)?;
+                params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
                 self.set_params(params)?;
             }
         }

@@ -17,12 +17,11 @@ use super::producer::{
     EnvironmentFactory, PRODUCER_JOIN_TIMEOUT, Producer, ProducerChannels, ProducerConfig,
     ProducerEnvironment,
 };
-use crate::event;
 use crate::rendering::{Buffer, Rect, Widget};
 use crate::{
     EnvGrid, EnvTile, EpisodeLog, EpisodeSummary, FrameSlot, ProgressPane, ProgressSlot,
     ProgressWindow, ScalarSeries, SparklineStrip, TileStatus, TrendChart, ViewerEvent,
-    ViewerReceiver,
+    ViewerReceiver, event,
 };
 
 const TARGET_STEPS: u64 = 10_000;
@@ -343,7 +342,11 @@ impl TerminalApp for DashboardApp {
         let report = self
             .receiver
             .drain_pending(SERVICE_LIMIT, |event| pending.push(event));
-        debug_assert_eq!(report.drained, pending.len());
+        debug_assert_eq!(
+            report.drained,
+            pending.len(),
+            "drain_pending must report every event collected by its callback"
+        );
         let mut changed = !pending.is_empty();
         for event in pending {
             self.apply_event(event);

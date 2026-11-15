@@ -1,4 +1,19 @@
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use std::collections::BTreeMap;
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use std::fmt::Debug;
 use std::path::Path;
+
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use crate::{native_env, params};
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use gymnasium::InfoValue;
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use gymnasium::envs::{
+    NativeActionKind, NativeEnvCatalog, NativeEnvVariant, NativeRecordedStep,
+    NativeRecordedVectorStep, NativeRolloutConfig, NativeVectorEnvConfig,
+    NativeVectorRolloutConfig,
+};
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
 use std::path::PathBuf;
@@ -16,6 +31,7 @@ use gymnasium::TrajectoryWriter;
 #[cfg(all(feature = "envs", feature = "dataset"))]
 use gymnasium::envs::NativeRolloutChunking;
 
+use crate::args::ParamArgs;
 #[cfg(all(feature = "envs", feature = "dataset"))]
 use crate::formatting;
 use crate::{CliError, CliResult};
@@ -39,7 +55,7 @@ pub(super) struct RecordRolloutRequest<'request> {
     pub(super) arrow_path: Option<&'request Path>,
     /// Construction-time parameter overrides and row options, unresolved: the schema that gives
     /// them meaning belongs to the environment this request and its options select.
-    pub(super) params: &'request crate::args::ParamArgs,
+    pub(super) params: &'request ParamArgs,
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
@@ -92,16 +108,15 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
         .collect::<Vec<_>>();
     preflight_recording_output_paths(&pinned_output_refs)?;
 
-    let catalog = crate::native_env::catalog()?;
-    let variant = crate::native_env::resolve_env(&catalog, request.env_id, &request.params.option)?;
-    let descriptor = crate::native_env::variant_descriptor(&catalog, &variant)?;
+    let catalog = native_env::catalog()?;
+    let variant = native_env::resolve_env(&catalog, request.env_id, &request.params.option)?;
+    let descriptor = native_env::variant_descriptor(&catalog, &variant)?;
     let canonical_id = variant.row_id();
-    let param_overrides = crate::native_env::resolve_overrides(&descriptor, &request.params.param)?;
+    let param_overrides = native_env::resolve_overrides(&descriptor, &request.params.param)?;
     preflight_streaming_recording(&catalog, &request, &variant, &param_overrides)?;
     // Keep the printed summary aligned with the schema. The native recorder owns the
     // corresponding env_params metadata tag for CLI and direct Rust callers alike.
-    let param_tag =
-        crate::params::summarize_overrides(&descriptor.params_schema(), &param_overrides);
+    let param_tag = params::summarize_overrides(&descriptor.params_schema(), &param_overrides);
 
     let chunking = NativeRolloutChunking::new(request.chunk_episodes)
         .and_then(|chunking| {
@@ -125,7 +140,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     };
     let metadata = metadata.with_identity(variant.identity().clone());
     let recorder = gymnasium::envs::NativeRolloutRecorder::new(&catalog);
-    let continuous = descriptor.action_kind() == gymnasium::envs::NativeActionKind::Continuous;
+    let continuous = descriptor.action_kind() == NativeActionKind::Continuous;
 
     outln!("env_id: {}", formatting::escape_terminal_text(canonical_id));
     outln!(
@@ -146,18 +161,14 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     // Each execution builds only its own rollout config, so the overrides move into it.
     let writer_limits = recording_writer_limits(request.max_active_episode_transitions);
     let report = if request.num_envs > 1 {
-        let cfg = gymnasium::envs::NativeVectorRolloutConfig::new(
-            variant.row_id(),
-            request.num_envs,
-            request.steps,
-        )
-        .with_options(variant.options().clone())
-        .with_seed(request.seed)
-        .with_render_mode(request.render_mode)
-        .with_auto_reset_mode(request.auto_reset_mode)
-        .with_metadata_name("gymnasium_cli_vector_rollout")
-        .with_tag("source", "gymnasium_cli")
-        .with_params_map(param_overrides);
+        let cfg = NativeVectorRolloutConfig::new(variant.row_id(), request.num_envs, request.steps)
+            .with_options(variant.options().clone())
+            .with_seed(request.seed)
+            .with_render_mode(request.render_mode)
+            .with_auto_reset_mode(request.auto_reset_mode)
+            .with_metadata_name("gymnasium_cli_vector_rollout")
+            .with_tag("source", "gymnasium_cli")
+            .with_params_map(param_overrides);
         if continuous {
             let mut writer = streaming_writer::<f32>(
                 pinned_record_path.as_deref(),
@@ -192,7 +203,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
             report
         }
     } else {
-        let cfg = gymnasium::envs::NativeRolloutConfig::new(variant.row_id(), request.steps)
+        let cfg = NativeRolloutConfig::new(variant.row_id(), request.steps)
             .with_options(variant.options().clone())
             .with_seed(request.seed)
             .with_render_mode(request.render_mode)
@@ -279,9 +290,7 @@ fn preflight_recording_output_paths(output_paths: &[&Path]) -> CliResult<()> {
     clippy::unnecessary_wraps,
     reason = "the recorder's observer signature returns `Result`"
 )]
-fn print_scalar_step<A>(
-    step: &gymnasium::envs::NativeRecordedStep<A>,
-) -> gymnasium::GymnasiumResult<()>
+fn print_scalar_step<A>(step: &NativeRecordedStep<A>) -> gymnasium::GymnasiumResult<()>
 where
     A: gymnasium::DType,
 {
@@ -308,9 +317,7 @@ where
     clippy::unnecessary_wraps,
     reason = "the recorder's observer signature returns `Result`"
 )]
-fn print_vector_step<A>(
-    step: &gymnasium::envs::NativeRecordedVectorStep<A>,
-) -> gymnasium::GymnasiumResult<()>
+fn print_vector_step<A>(step: &NativeRecordedVectorStep<A>) -> gymnasium::GymnasiumResult<()>
 where
     A: gymnasium::DType,
 {
@@ -400,10 +407,10 @@ fn recording_writer_limits(max_episode_transitions: usize) -> gymnasium::Dataset
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn preflight_streaming_recording(
-    catalog: &gymnasium::envs::NativeEnvCatalog,
+    catalog: &NativeEnvCatalog,
     request: &RecordRolloutRequest<'_>,
-    variant: &gymnasium::envs::NativeEnvVariant,
-    param_overrides: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    variant: &NativeEnvVariant,
+    param_overrides: &BTreeMap<String, InfoValue>,
 ) -> gymnasium::GymnasiumResult<()> {
     let descriptor = catalog.descriptor_with_options(variant.row_id(), variant.options())?;
     let capability = if request.num_envs > 1 {
@@ -421,7 +428,7 @@ fn preflight_streaming_recording(
             },
         });
     }
-    let continuous = descriptor.action_kind() == gymnasium::envs::NativeActionKind::Continuous;
+    let continuous = descriptor.action_kind() == NativeActionKind::Continuous;
 
     if request.num_envs > 1 {
         let worker_offset = u64::try_from(request.num_envs - 1).map_err(|_| {
@@ -435,7 +442,7 @@ fn preflight_streaming_recording(
                 request.num_envs - 1
             ))
         })?;
-        let cfg = gymnasium::envs::NativeVectorEnvConfig::new(variant.row_id(), request.num_envs)
+        let cfg = NativeVectorEnvConfig::new(variant.row_id(), request.num_envs)
             .with_options(variant.options().clone())
             .with_seed(request.seed)
             .with_render_mode(request.render_mode.clone())
@@ -449,7 +456,7 @@ fn preflight_streaming_recording(
             gymnasium::VectorEnv::close(&mut env)?;
         }
     } else {
-        let cfg = crate::native_env::env_config(variant)
+        let cfg = native_env::env_config(variant)
             .with_seed(request.seed)
             .with_render_mode(request.render_mode.clone())
             .with_params_map(param_overrides.clone());
@@ -532,7 +539,7 @@ fn print_published_outputs(record_path: Option<&Path>, arrow_path: Option<&Path>
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn summarize_tensor_record<T>(record: &gymnasium::TensorRecord<T>) -> String
 where
-    T: gymnasium::DType + std::fmt::Debug,
+    T: gymnasium::DType + Debug,
 {
     // One buffer for the whole preview: the previous form allocated a `String`
     // per value plus a `Vec` plus the joined result.
@@ -800,16 +807,19 @@ where
 #[cfg(all(test, feature = "envs", feature = "dataset", feature = "arrow"))]
 mod tests {
     use super::*;
+    use std::env;
     use std::fs;
+    use std::process;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_path(label: &str) -> PathBuf {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .expect("system clock must be after the Unix epoch")
             .as_nanos();
-        std::env::temp_dir().join(format!(
+        env::temp_dir().join(format!(
             "gymnasium-cli-recording-{label}-{}-{timestamp}",
-            std::process::id()
+            process::id()
         ))
     }
 

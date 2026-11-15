@@ -8,6 +8,8 @@ use gymnasium_core::Env;
 use gymnasium_envs::{
     FourInARowConfig, FourInARowEnv, FourInARowParams, ReversiConfig, ReversiEnv, ReversiParams,
 };
+use std::array;
+use std::cmp::Ordering;
 
 use super::{Mix, float_of, mask_of, values};
 
@@ -194,7 +196,7 @@ const SIDE: usize = 8;
 type Board = [u8; SIDE * SIDE];
 
 fn board_of(observation: &[f32]) -> Board {
-    std::array::from_fn(|cell| match (observation[cell], observation[64 + cell]) {
+    array::from_fn(|cell| match (observation[cell], observation[64 + cell]) {
         (0.0, 0.0) => 0,
         (1.0, 0.0) => 1,
         (0.0, 1.0) => 2,
@@ -316,9 +318,9 @@ fn every_reversi_transition_is_a_legal_move_and_reply_with_the_engines_verdict()
             };
             let expected = if ended {
                 match count(1).cmp(&count(2)) {
-                    std::cmp::Ordering::Greater => 1.0,
-                    std::cmp::Ordering::Less => -1.0,
-                    std::cmp::Ordering::Equal => 0.0,
+                    Ordering::Greater => 1.0,
+                    Ordering::Less => -1.0,
+                    Ordering::Equal => 0.0,
                 }
             } else {
                 0.0

@@ -205,11 +205,11 @@ where
 {
     /// Normalized observations need not remain inside the inner space's bounds. Publish its
     /// unbounded counterpart when available, while preserving spaces that cannot provide one.
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, E::ObservationSpace>,
-    ) -> Cow<'a, E::ObservationSpace>
+        _env: &'env E,
+        space: Cow<'env, E::ObservationSpace>,
+    ) -> Cow<'env, E::ObservationSpace>
     where
         E::ObservationSpace: Clone,
     {
@@ -388,7 +388,8 @@ mod tests {
     #[cfg(feature = "burn")]
     #[test]
     fn normalization_over_a_backend_without_borrowed_slices() {
-        type RankedBurnTensor1 = burn::tensor::Tensor<1>;
+        use burn::tensor::Tensor;
+        type RankedBurnTensor1 = Tensor<1>;
 
         let env = TestEnv::<RankedBurnTensor1>::new(TestEnvConfig).expect("env construction");
         let mut wrapper = NormalizeObservation::<TestEnv<RankedBurnTensor1>>::new();

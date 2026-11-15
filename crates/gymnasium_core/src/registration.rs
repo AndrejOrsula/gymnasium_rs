@@ -4,6 +4,8 @@ use crate::wrappers::time_limit::TimeLimit;
 use crate::{Env, GymnasiumError, GymnasiumResult, Result};
 use std::any::{self, Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::fmt::Debug;
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
@@ -19,10 +21,21 @@ pub enum EnvSource {
     External(String),
 }
 
+/// Whether an option combination supplies the row's ID-only default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OptionsRole {
+    /// The declared default combination, available through the row ID alone.
+    Default,
+    /// A combination available only through its exact option identity.
+    NonDefault,
+}
+
 /// Optional reward metadata for an environment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RewardRange {
+    /// Lowest possible per-transition reward, if bounded below.
     pub min: Option<f64>,
+    /// Highest possible per-transition reward, if bounded above.
     pub max: Option<f64>,
 }
 
@@ -79,6 +92,7 @@ pub struct EnvIdentity {
 }
 
 impl EnvIdentity {
+    /// Creates an identity from a canonical row ID and resolved options.
     #[must_use]
     pub fn new(id: impl Into<String>, options: BTreeMap<String, String>) -> Self {
         Self {
@@ -87,11 +101,13 @@ impl EnvIdentity {
         }
     }
 
+    /// Returns the canonical environment row ID.
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
 
+    /// Returns the resolved options associated with this identity.
     #[must_use]
     pub const fn options(&self) -> &BTreeMap<String, String> {
         &self.options
@@ -195,16 +211,19 @@ impl EnvSpec {
         }
     }
 
+    /// Returns the canonical environment row ID.
     #[must_use]
     pub fn id(&self) -> &str {
         self.identity.id()
     }
 
+    /// Returns the complete resolved identity for this spec.
     #[must_use]
     pub const fn identity(&self) -> &EnvIdentity {
         &self.identity
     }
 
+    /// Returns the resolved options for this environment row.
     #[must_use]
     pub const fn options(&self) -> &BTreeMap<String, String> {
         self.identity.options()
@@ -215,42 +234,49 @@ impl EnvSpec {
     /// Non-default combinations are available only by exact identity. Registering one never
     /// supplies an ID-only fallback, even when the declared default is unavailable.
     #[must_use]
-    pub fn with_options(mut self, options: BTreeMap<String, String>, is_default: bool) -> Self {
+    pub fn with_options(mut self, options: BTreeMap<String, String>, role: OptionsRole) -> Self {
         self.identity.options = options;
-        self.is_default = is_default;
+        self.is_default = role == OptionsRole::Default;
         self
     }
 
+    /// Returns the registered constructor entry point.
     #[must_use]
     pub fn entry_point(&self) -> &str {
         &self.entry_point
     }
 
+    /// Returns the package version that provides this environment, if declared.
     #[must_use]
     pub fn package_version(&self) -> Option<&str> {
         self.package_version.as_deref()
     }
 
+    /// Returns the provider name, if declared.
     #[must_use]
     pub fn provider(&self) -> Option<&str> {
         self.provider.as_deref()
     }
 
+    /// Returns the source family for this environment.
     #[must_use]
     pub fn source(&self) -> &EnvSource {
         &self.source
     }
 
+    /// Returns the rendering modes supported by this environment.
     #[must_use]
     pub fn render_modes(&self) -> &[RenderMode] {
         &self.render_modes
     }
 
+    /// Returns aliases that resolve to this environment's canonical ID.
     #[must_use]
     pub fn aliases(&self) -> &[String] {
         &self.aliases
     }
 
+    /// Returns the maximum number of steps per episode, if configured.
     #[must_use]
     pub fn max_episode_steps(&self) -> Option<u64> {
         self.max_episode_steps
@@ -263,6 +289,7 @@ impl EnvSpec {
         self.reward_threshold
     }
 
+    /// Returns the declared reward range, if available.
     #[must_use]
     pub fn reward_range(&self) -> Option<RewardRange> {
         self.reward_range
@@ -406,12 +433,14 @@ impl EnvSpec {
         Ok(self)
     }
 
+    /// Sets the number of internal transitions performed for each action.
     #[must_use]
     pub fn with_action_repeat(mut self, action_repeat: NonZeroU32) -> Self {
         self.action_repeat = Some(action_repeat);
         self
     }
 
+    /// Declares whether rewards represent transition events or rates.
     #[must_use]
     pub fn with_reward_semantics(mut self, reward_semantics: RewardSemantics) -> Self {
         self.reward_semantics = Some(reward_semantics);
@@ -529,8 +558,8 @@ struct Constructor {
 
 type ErasedBuild = dyn Fn(Box<dyn Any>) -> Box<dyn Any> + Send + Sync;
 
-impl std::fmt::Debug for Constructor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for Constructor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Constructor")
             .field("env_type", &self.env_type)
             .finish_non_exhaustive()
@@ -585,6 +614,7 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Creates an empty environment registry.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -794,11 +824,13 @@ impl Registry {
             .map(|(_, env)| env)
     }
 
+    /// Reports whether an ID or alias resolves to a registered default.
     #[must_use]
     pub fn contains(&self, id_or_alias: &str) -> bool {
         self.resolve_id(id_or_alias).is_ok()
     }
 
+    /// Returns registered default row IDs in sorted order.
     #[must_use]
     pub fn ids(&self) -> Vec<&str> {
         let mut ids = self.defaults.keys().map(String::as_str).collect::<Vec<_>>();
@@ -814,6 +846,7 @@ impl Registry {
         identities
     }
 
+    /// Returns aliases and their canonical IDs in sorted alias order.
     #[must_use]
     pub fn aliases(&self) -> Vec<(&str, &str)> {
         let mut aliases = self

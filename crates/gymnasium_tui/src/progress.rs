@@ -175,16 +175,19 @@ impl ProgressState {
         }
     }
 
+    /// Returns whether the window has a usable completion target.
     #[must_use]
     pub const fn mode(&self) -> ProgressMode {
         self.mode
     }
 
+    /// Returns the latest completed-item count, when a producer snapshot exists.
     #[must_use]
     pub const fn completed(&self) -> Option<u64> {
         self.completed
     }
 
+    /// Returns the latest target count, when a producer snapshot exists.
     #[must_use]
     pub const fn target(&self) -> Option<u64> {
         self.target
@@ -196,36 +199,43 @@ impl ProgressState {
         self.ratio
     }
 
+    /// Returns elapsed time measured from producer timestamps.
     #[must_use]
     pub const fn producer_elapsed(&self) -> Option<Duration> {
         self.producer_elapsed
     }
 
+    /// Returns the producer-derived completion rate in items per second.
     #[must_use]
     pub const fn throughput(&self) -> Option<f64> {
         self.throughput
     }
 
+    /// Returns estimated remaining time when the producer data supports it.
     #[must_use]
     pub const fn eta(&self) -> Option<Duration> {
         self.eta
     }
 
+    /// Returns whether the latest completed count meets or exceeds its target.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.complete
     }
 
+    /// Returns whether the latest snapshot has a zero target.
     #[must_use]
     pub const fn is_indeterminate(&self) -> bool {
         matches!(self.mode, ProgressMode::Indeterminate)
     }
 
+    /// Returns producer-data problems that prevented trustworthy derivation.
     #[must_use]
     pub fn warnings(&self) -> &[ProgressWarning] {
         &self.warnings
     }
 
+    /// Returns whether any producer-data problems were detected.
     #[must_use]
     pub fn has_warnings(&self) -> bool {
         !self.warnings.is_empty()
@@ -244,6 +254,7 @@ impl<U> ProgressPane<U>
 where
     U: AsRef<str>,
 {
+    /// Creates a gauge using the supplied progress window and display unit.
     #[must_use]
     pub fn new(window: Option<ProgressWindow>, unit: U) -> Self {
         let state = ProgressState::from_window(window);
@@ -254,36 +265,43 @@ where
         }
     }
 
+    /// Returns the producer window used to derive this gauge's state.
     #[must_use]
     pub const fn window(&self) -> Option<ProgressWindow> {
         self.window
     }
 
+    /// Returns the unit label shown with progress values.
     #[must_use]
     pub fn unit(&self) -> &str {
         self.unit.as_ref()
     }
 
+    /// Returns values derived from the producer window.
     #[must_use]
     pub const fn state(&self) -> &ProgressState {
         &self.state
     }
 
+    /// Returns the gauge-safe completion ratio.
     #[must_use]
     pub const fn ratio(&self) -> f64 {
         self.state.ratio()
     }
 
+    /// Returns the producer-derived rate in items per second.
     #[must_use]
     pub const fn throughput(&self) -> Option<f64> {
         self.state.throughput()
     }
 
+    /// Returns the estimated remaining time, when available.
     #[must_use]
     pub const fn eta(&self) -> Option<Duration> {
         self.state.eta()
     }
 
+    /// Returns warnings from deriving values from the producer window.
     #[must_use]
     pub fn warnings(&self) -> &[ProgressWarning] {
         self.state.warnings()

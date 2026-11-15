@@ -15,6 +15,7 @@ use gymnasium_envs::{
     MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarEnv, MountainCarState,
 };
+use std::f64::consts as f64_consts;
 
 #[test]
 fn mountain_car_continuous_energy_pumping_drives_default_reset_to_goal_boundary() {
@@ -159,7 +160,7 @@ fn cart_pole_constant_push_drives_default_reset_to_failure_boundary() {
     // Thresholds from src/classic_control/cart_pole.rs: |x| <= 2.4 and
     // |theta| <= 12 degrees; termination is the STRICT exceedance of either.
     const X_THRESHOLD: f64 = 2.4;
-    const THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::consts::PI / 360.0;
+    const THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * f64_consts::PI / 360.0;
 
     // Seed 0 with the DEFAULT reset bounds (all four fields in [-0.05, 0.05)).
     // A constant push left (action 0) topples the pole past the +theta bound in
@@ -272,7 +273,7 @@ fn cart_pole_terminates_when_the_cart_leaves_the_track_on_the_negative_side() {
         after.x
     );
     assert!(
-        after.theta.abs() < 12.0 * 2.0 * std::f64::consts::PI / 360.0,
+        after.theta.abs() < 12.0 * 2.0 * f64_consts::PI / 360.0,
         "theta must stay inside its own bound so the position alone terminates, got {}",
         after.theta
     );

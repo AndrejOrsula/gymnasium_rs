@@ -5,15 +5,18 @@
 //! rules ([`apply_vector_worker_update`]) that reject mismatched reset
 //! semantics without mutating worker state.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use gymnasium::InfoValue;
+use gymnasium::envs::{
+    AnyNativeFamilyVectorEnv, NativeEnvCatalog, NativeVectorEnvConfig, Observation,
+};
 use gymnasium::{VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind};
-use gymnasium_tui::EpisodeProgress;
-use gymnasium_tui::TileStatus;
-use gymnasium_tui::TileVisual;
 use gymnasium_tui::rendering::{Buffer, Rect};
 use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
+use gymnasium_tui::{EpisodeProgress, TileStatus, TileVisual};
 use rand::rngs::StdRng;
 
 use super::support;
@@ -22,7 +25,7 @@ use crate::{CliError, CliResult};
 struct VectorWorker {
     index: usize,
     title: String,
-    observation: gymnasium::envs::Observation,
+    observation: Observation,
     rng: StdRng,
     progress: EpisodeProgress,
     visual: TileVisual,
@@ -33,18 +36,14 @@ impl VectorWorker {
         self.progress.status()
     }
 
-    fn replace_observation(
-        &mut self,
-        observation: gymnasium::envs::Observation,
-        visual: TileVisual,
-    ) {
+    fn replace_observation(&mut self, observation: Observation, visual: TileVisual) {
         self.observation = observation;
         self.visual = visual;
     }
 }
 
 pub(super) struct VectorLiveApp {
-    env: gymnasium::envs::AnyNativeFamilyVectorEnv,
+    env: AnyNativeFamilyVectorEnv,
     single_observation_shape: Vec<usize>,
     workers: Vec<VectorWorker>,
     step_interval: Duration,
@@ -55,16 +54,16 @@ pub(super) struct VectorLiveApp {
 impl VectorLiveApp {
     #[cfg(test)]
     pub(super) fn new(
-        catalog: &gymnasium::envs::NativeEnvCatalog,
+        catalog: &NativeEnvCatalog,
         env_id: impl Into<String>,
         count: usize,
         base_seed: u64,
-        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        params: BTreeMap<String, InfoValue>,
         fallback_fps: NonZeroU32,
     ) -> CliResult<Self> {
         Self::new_with_presentation(
             catalog,
-            support::ViewEnv::new(env_id, std::collections::BTreeMap::new()),
+            support::ViewEnv::new(env_id, BTreeMap::new()),
             count,
             base_seed,
             params,
@@ -74,11 +73,11 @@ impl VectorLiveApp {
     }
 
     pub(super) fn new_with_presentation(
-        catalog: &gymnasium::envs::NativeEnvCatalog,
+        catalog: &NativeEnvCatalog,
         env: support::ViewEnv,
         count: usize,
         base_seed: u64,
-        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        params: BTreeMap<String, InfoValue>,
         fallback_fps: NonZeroU32,
         presentation: support::Presentation,
     ) -> CliResult<Self> {
@@ -97,7 +96,7 @@ impl VectorLiveApp {
             .map(|index| support::tile_seed(base_seed, index))
             .collect::<CliResult<Vec<_>>>()?;
         let mut env = catalog.make_family_vector(
-            gymnasium::envs::NativeVectorEnvConfig::new(&env_id, count)
+            NativeVectorEnvConfig::new(&env_id, count)
                 .with_options(options)
                 .with_seed(base_seed)
                 .with_render_mode(presentation.render.clone())
@@ -118,7 +117,7 @@ impl VectorLiveApp {
             ));
             return Err(close_after_vector_initialization_error(env, error));
         }
-        let observations = match gymnasium::split_batched_tensor::<f32, gymnasium::envs::Observation>(
+        let observations = match gymnasium::split_batched_tensor::<f32, Observation>(
             reset.observations(),
             count,
             &single_observation_shape,
@@ -168,7 +167,7 @@ impl VectorLiveApp {
             .step_sampled_per_worker(self.workers.iter_mut().map(|worker| &mut worker.rng))?;
         let count = self.workers.len();
         let semantics = step.worker_steps(count)?;
-        let observations = gymnasium::split_batched_tensor::<f32, gymnasium::envs::Observation>(
+        let observations = gymnasium::split_batched_tensor::<f32, Observation>(
             step.observations(),
             count,
             &self.single_observation_shape,
@@ -253,7 +252,7 @@ impl TerminalApp for VectorLiveApp {
 
 fn apply_vector_worker_update(
     worker: &mut VectorWorker,
-    observation: gymnasium::envs::Observation,
+    observation: Observation,
     visual: TileVisual,
     semantic: VectorWorkerStep,
     reward: f64,
@@ -292,7 +291,7 @@ fn apply_vector_worker_update(
 }
 
 fn vector_visuals(
-    env: &mut gymnasium::envs::AnyNativeFamilyVectorEnv,
+    env: &mut AnyNativeFamilyVectorEnv,
     worker_count: usize,
 ) -> CliResult<Vec<TileVisual>> {
     let outputs = env.render()?;
@@ -314,19 +313,16 @@ fn vector_visuals(
 /// [`support::close_after_initialization_error`] for the vector environment.
 #[must_use]
 fn close_after_vector_initialization_error(
-    env: gymnasium::envs::AnyNativeFamilyVectorEnv,
+    env: AnyNativeFamilyVectorEnv,
     primary: CliError,
 ) -> CliError {
-    support::close_after_initialization_error(
-        env,
-        primary,
-        gymnasium::envs::AnyNativeFamilyVectorEnv::close,
-    )
+    support::close_after_initialization_error(env, primary, AnyNativeFamilyVectorEnv::close)
 }
 
 #[cfg(test)]
 mod tests {
     use gymnasium::TensorLike;
+    use gymnasium::envs::{AnyNativeVectorEnv, DiscreteAction};
 
     use super::*;
     use crate::cleanup;
@@ -334,7 +330,7 @@ mod tests {
 
     #[test]
     fn vector_live_catalog_is_seeded_next_step_and_deterministic() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let env_ids = catalog
             .ids()
             .into_iter()
@@ -347,7 +343,7 @@ mod tests {
                 &env_id,
                 3,
                 17,
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 DEFAULT_FALLBACK_FPS,
             )
             .unwrap();
@@ -356,7 +352,7 @@ mod tests {
                 &env_id,
                 3,
                 17,
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 DEFAULT_FALLBACK_FPS,
             )
             .unwrap();
@@ -399,13 +395,13 @@ mod tests {
 
     #[test]
     fn vector_live_next_step_reset_is_placeholder_not_transition() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let mut app = VectorLiveApp::new(
             &catalog,
             "rs/classic_control/cart_pole",
             4,
             23,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -443,13 +439,13 @@ mod tests {
 
     #[test]
     fn vector_live_fixed_width_methods_never_mutate_workers() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let mut app = VectorLiveApp::new(
             &catalog,
             "rs/classic_control/mountain_car",
             3,
             5,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -477,13 +473,13 @@ mod tests {
 
     #[test]
     fn vector_live_renders_worker_status_grid() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let mut app = VectorLiveApp::new(
             &catalog,
-            "rs/classic_control/acrobot",
+            "rs/classic_control/pendulum",
             2,
             31,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -495,8 +491,8 @@ mod tests {
         TerminalApp::render(&app, &state, area, &mut buffer);
         let output = gymnasium_tui::buffer_to_string(&buffer);
 
-        assert!(output.contains("rs/classic_control/acrobot #0"));
-        assert!(output.contains("rs/classic_control/acrobot #1"));
+        assert!(output.contains("rs/classic_control/pendulum #0"));
+        assert!(output.contains("rs/classic_control/pendulum #1"));
         assert!(output.contains("step=1"));
         assert!(output.contains("term=false trunc=false"));
         app.close_vector().unwrap();
@@ -504,20 +500,16 @@ mod tests {
 
     #[test]
     fn vector_tensor_split_and_batch_errors_propagate() {
-        let batched = <gymnasium::envs::Observation as TensorLike<f32>>::from_shape_vec(
-            &[2, 2],
-            vec![0.0, 1.0, 2.0, 3.0],
-        )
-        .unwrap();
+        let batched =
+            <Observation as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![0.0, 1.0, 2.0, 3.0])
+                .unwrap();
         let split_error =
-            gymnasium::split_batched_tensor::<f32, gymnasium::envs::Observation>(&batched, 3, &[2])
-                .unwrap_err();
+            gymnasium::split_batched_tensor::<f32, Observation>(&batched, 3, &[2]).unwrap_err();
         assert!(split_error.to_string().contains("wrong shape"));
 
-        let actions = Vec::<gymnasium::envs::DiscreteAction>::new();
+        let actions = Vec::<DiscreteAction>::new();
         let batch_error =
-            gymnasium::batch_tensors::<usize, gymnasium::envs::DiscreteAction>(actions.iter())
-                .unwrap_err();
+            gymnasium::batch_tensors::<usize, DiscreteAction>(actions.iter()).unwrap_err();
         assert!(batch_error.to_string().contains("empty tensor collection"));
     }
 
@@ -526,8 +518,7 @@ mod tests {
         use rand::SeedableRng;
 
         let observation =
-            <gymnasium::envs::Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![0.0])
-                .unwrap();
+            <Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![0.0]).unwrap();
         let semantic = vector_worker_step(&observation, true, false, true, true);
         let mut progress = EpisodeProgress::new();
         progress.on_transition(5.0, false, false);
@@ -561,12 +552,8 @@ mod tests {
     fn vector_transition_preserves_terminated_and_truncated_independently() {
         use rand::SeedableRng;
 
-        let initial =
-            <gymnasium::envs::Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![0.0])
-                .unwrap();
-        let transition =
-            <gymnasium::envs::Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![1.0])
-                .unwrap();
+        let initial = <Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![0.0]).unwrap();
+        let transition = <Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![1.0]).unwrap();
         let semantic = vector_worker_step(&transition, false, true, false, true);
         let mut worker = VectorWorker {
             index: 0,
@@ -591,13 +578,13 @@ mod tests {
     }
 
     fn vector_worker_step(
-        observation: &gymnasium::envs::Observation,
+        observation: &Observation,
         terminated: bool,
         truncated: bool,
         auto_reset: bool,
         has_final_observation: bool,
     ) -> VectorWorkerStep {
-        gymnasium::VectorStepReturn::<gymnasium::envs::AnyNativeVectorEnv> {
+        gymnasium::VectorStepReturn::<AnyNativeVectorEnv> {
             observations: observation.clone(),
             rewards: vec![0.0],
             terminations: vec![terminated],
@@ -614,13 +601,13 @@ mod tests {
 
     #[test]
     fn vector_seed_overflow_fails_before_construction() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let error = VectorLiveApp::new(
             &catalog,
             "rs/classic_control/cart_pole",
             2,
             u64::MAX,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .err()

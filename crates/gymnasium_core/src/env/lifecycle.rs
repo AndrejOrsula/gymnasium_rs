@@ -11,17 +11,24 @@ pub enum EnvLifecycleState {
     /// The environment has been reset and may accept [`Env::step`] calls.
     Ready,
     /// The last [`Env::step`] returned `terminated` or `truncated`; reset is required.
-    EpisodeDone { terminated: bool, truncated: bool },
+    EpisodeDone {
+        /// Whether the ending step terminated the episode.
+        terminated: bool,
+        /// Whether the ending step truncated the episode.
+        truncated: bool,
+    },
     /// The environment has been closed and lifecycle methods must not be used again.
     Closed,
 }
 
 impl EnvLifecycleState {
+    /// Reports whether a reset is required before another step.
     #[must_use]
     pub const fn needs_reset(self) -> bool {
         matches!(self, Self::NeedsReset | Self::EpisodeDone { .. })
     }
 
+    /// Reports whether the environment has reached its terminal closed state.
     #[must_use]
     pub const fn is_closed(self) -> bool {
         matches!(self, Self::Closed)
@@ -55,6 +62,7 @@ impl<E: Env> CheckedEnv<E> {
         }
     }
 
+    /// Returns the lifecycle state currently enforced by this wrapper.
     #[must_use]
     pub const fn state(&self) -> EnvLifecycleState {
         self.state
@@ -70,6 +78,7 @@ impl<E: Env> CheckedEnv<E> {
         self.disposition
     }
 
+    /// Borrows the wrapped environment without changing lifecycle tracking.
     #[must_use]
     pub const fn inner(&self) -> &E {
         &self.env
@@ -379,6 +388,7 @@ impl<E: Env> Env for CheckedEnv<E> {
 
 /// Extension trait for creating a [`CheckedEnv`] without naming the wrapper type.
 pub trait EnvExt: Env + Sized {
+    /// Wraps this environment with reset/step/close lifecycle checks.
     #[must_use]
     fn checked(self) -> CheckedEnv<Self> {
         CheckedEnv::new(self)

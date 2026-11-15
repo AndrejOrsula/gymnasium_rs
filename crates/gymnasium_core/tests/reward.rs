@@ -1,3 +1,4 @@
+//! Regression tests for reward shapes and input validation.
 use gymnasium_core::GymnasiumError;
 use gymnasium_core::reward::{Comparison, Direction, RewardInput, RewardShape, RewardTerm};
 

@@ -85,6 +85,8 @@ fn probe_schema_is_well_formed_and_defaults_round_trip() {
 
 #[test]
 fn schema_order_drives_every_codec() {
+    use crate::ParamWritePolicy;
+
     let params = ProbeParams {
         gravity: 12.5,
         steps: 4,
@@ -99,7 +101,7 @@ fn schema_order_drives_every_codec() {
 
     let mut from_map = ProbeParams::defaults();
     from_map
-        .apply_map(&map, false)
+        .apply_map(&map, ParamWritePolicy::AllowStatic)
         .expect("valid parameter fixture is accepted");
     assert_eq!(from_map, params);
 
@@ -122,11 +124,13 @@ fn non_default_map_is_empty_at_defaults_and_partial_otherwise() {
 
 #[test]
 fn aliases_are_input_only() {
+    use crate::ParamWritePolicy;
+
     let mut params = ProbeParams::defaults();
     params
         .apply_map(
             &BTreeMap::from([("g".to_string(), InfoValue::F64(9.0))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .expect("valid parameter fixture is accepted");
     assert_eq!(params.gravity, 9.0);
@@ -136,11 +140,13 @@ fn aliases_are_input_only() {
 
 #[test]
 fn unknown_names_are_rejected_and_list_the_schema() {
+    use crate::ParamWritePolicy;
+
     let mut params = ProbeParams::defaults();
     let error = params
         .apply_map(
             &BTreeMap::from([("mass".to_string(), InfoValue::F64(1.0))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .expect_err("unknown parameter name must be rejected")
         .to_string();
@@ -151,11 +157,13 @@ fn unknown_names_are_rejected_and_list_the_schema() {
 
 #[test]
 fn integer_and_bool_fields_accept_only_exact_f64_payloads() {
+    use crate::ParamWritePolicy;
+
     let mut params = ProbeParams::defaults();
     params
         .apply_map(
             &BTreeMap::from([("steps".to_string(), InfoValue::F64(5.0))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .expect("valid parameter fixture is accepted");
     assert_eq!(params.steps, 5);
@@ -164,7 +172,7 @@ fn integer_and_bool_fields_accept_only_exact_f64_payloads() {
         let error = params
             .apply_map(
                 &BTreeMap::from([(name.to_string(), InfoValue::F64(value))]),
-                true,
+                ParamWritePolicy::DynamicOnly,
             )
             .expect_err("non-integral integer and boolean values must be rejected")
             .to_string();
@@ -175,11 +183,13 @@ fn integer_and_bool_fields_accept_only_exact_f64_payloads() {
 
 #[test]
 fn out_of_domain_values_are_rejected_never_clamped() {
+    use crate::ParamWritePolicy;
+
     let mut params = ProbeParams::defaults();
     let error = params
         .apply_map(
             &BTreeMap::from([("gravity".to_string(), InfoValue::F64(1000.0))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .expect_err("out-of-domain parameter value must be rejected")
         .to_string();
@@ -189,11 +199,13 @@ fn out_of_domain_values_are_rejected_never_clamped() {
 
 #[test]
 fn static_fields_are_refused_when_dynamic_writes_are_required() {
+    use crate::ParamWritePolicy;
+
     let mut params = ProbeParams::defaults();
     let error = params
         .apply_map(
             &BTreeMap::from([("arena".to_string(), InfoValue::F64(3.0))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .expect_err("static parameter writes must be rejected when required")
         .to_string();
@@ -202,7 +214,7 @@ fn static_fields_are_refused_when_dynamic_writes_are_required() {
     params
         .apply_map(
             &BTreeMap::from([("arena".to_string(), InfoValue::F64(3.0))]),
-            false,
+            ParamWritePolicy::AllowStatic,
         )
         .expect("valid parameter fixture is accepted");
     assert_eq!(params.arena, 3.0);
@@ -210,17 +222,19 @@ fn static_fields_are_refused_when_dynamic_writes_are_required() {
 
 #[test]
 fn cross_field_validation_runs_and_leaves_the_value_untouched() {
+    use crate::ParamWritePolicy;
+
     let mut params = ProbeParams::defaults();
     params
         .apply_map(
             &BTreeMap::from([("steps".to_string(), InfoValue::I64(1))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .expect("valid parameter fixture is accepted");
     let error = params
         .apply_map(
             &BTreeMap::from([("shaped".to_string(), InfoValue::Bool(true))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .expect_err("cross-field validation must reject the invalid parameter combination")
         .to_string();

@@ -5,6 +5,7 @@
 
 use super::Rt;
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
 use gymnasium_envs::{ResidentContinuousEnv, ResidentPointMass};
@@ -38,12 +39,12 @@ fn pm_scalar_step(state: [f32; 4], a: [f32; 2]) -> ([f32; 4], f32) {
     (next, reward)
 }
 
-fn read_f32(h: cubecl::server::Handle) -> Vec<f32> {
+fn read_f32(h: Handle) -> Vec<f32> {
     let client = Rt::client(&Dev::default());
     f32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }
 
-fn read_u32(h: cubecl::server::Handle) -> Vec<u32> {
+fn read_u32(h: Handle) -> Vec<u32> {
     let client = Rt::client(&Dev::default());
     u32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }

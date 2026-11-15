@@ -16,6 +16,7 @@ use gymnasium_core::{
     Env, GymnasiumResult, RenderMode, ScalarTrajectoryRecorder, TensorRecord, VectorAutoResetMode,
     VectorEnv, VectorResetOptions, VectorTrajectoryRecorder, VectorWorkerStep,
 };
+use rand::rngs::StdRng;
 
 /// Receives what the driver produces for one rollout. `Frames` is one text frame (scalar) or one
 /// per lane (vector); `Step` is the matching per-step summary.
@@ -94,7 +95,7 @@ where
     use rand::SeedableRng;
 
     let full = sink.mode() == StreamObserverMode::Full;
-    let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
+    let mut rng = StdRng::seed_from_u64(cfg.seed());
 
     let reset = env.reset()?;
     let reset_observation = if full {
@@ -176,7 +177,7 @@ where
 
     let mode = sink.mode();
     let num_envs = cfg.num_envs();
-    let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
+    let mut rng = StdRng::seed_from_u64(cfg.seed());
 
     let reset = env.reset(VectorResetOptions::new())?;
     let reset_observations = if mode == StreamObserverMode::Full {

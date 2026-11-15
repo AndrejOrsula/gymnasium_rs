@@ -2,14 +2,14 @@
 //! record-batch descriptors are validated before Arrow decodes any array.
 
 use super::schema::{COLUMNS, ColumnType};
-use crate::dataset::DatasetLimits;
-use crate::dataset::limits;
+use crate::dataset::{DatasetLimits, limits};
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
+use arrow_ipc::reader;
 use arrow_ipc::{Block, Buffer, Message, MetadataVersion, RecordBatch};
 use std::any::Any;
 use std::fmt::Display;
 use std::fs::File;
-use std::panic::AssertUnwindSafe;
+use std::panic::{self, AssertUnwindSafe};
 
 #[derive(Debug)]
 pub(super) struct ArrowPreflight {
@@ -49,7 +49,7 @@ pub(super) fn catch_arrow_dependency<T, F>(operation: &str, call: F) -> Gymnasiu
 where
     F: FnOnce() -> T,
 {
-    std::panic::catch_unwind(AssertUnwindSafe(call)).map_err(|payload| {
+    panic::catch_unwind(AssertUnwindSafe(call)).map_err(|payload| {
         GymnasiumError::ValueError(format!(
             "Arrow dependency panicked while {operation}: {}",
             arrow_panic_message(payload.as_ref())
@@ -111,7 +111,7 @@ pub(super) fn preflight_arrow_file(
     let trailer: [u8; 10] = data[trailer_start..]
         .try_into()
         .map_err(|_| GymnasiumError::ValueError("Invalid Arrow IPC trailer".to_string()))?;
-    let footer_len = arrow_ipc::reader::read_footer_length(trailer).map_err(|err| {
+    let footer_len = reader::read_footer_length(trailer).map_err(|err| {
         GymnasiumError::ValueError(format!("Failed to read Arrow IPC footer length: {err}"))
     })?;
     let footer_len_u64 = limits::to_u64_saturating(footer_len);

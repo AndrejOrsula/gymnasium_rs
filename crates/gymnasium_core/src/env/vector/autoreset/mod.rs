@@ -26,6 +26,5 @@ mod sync_vector_env;
 
 pub(crate) use step::WorkerStep;
 pub use sync_vector_env::SyncVectorEnv;
-pub(crate) use sync_vector_env::VectorResetPreparationPhase;
-pub(crate) use sync_vector_env::WorkerState;
 pub(in crate::env::vector) use sync_vector_env::refuse;
+pub(crate) use sync_vector_env::{VectorResetPreparationPhase, WorkerState};

@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fmt;
 use std::marker::PhantomData;
+use std::result;
 
 use num_traits::Zero;
 use rand::distr::uniform::SampleUniform;
@@ -38,7 +40,7 @@ pub struct DelayObservation<E: Env> {
     delay: usize,
     /// Closest-to-zero member of the wrapped space, with its shape, or the reason the space hook
     /// could not size it; `None` until that hook runs.
-    zero_frame: RefCell<Option<std::result::Result<ZeroFrame<E::DType>, String>>>,
+    zero_frame: RefCell<Option<result::Result<ZeroFrame<E::DType>, String>>>,
     /// The most recent observations, oldest first; never longer than `delay`.
     queue: VecDeque<Vec<E::DType>>,
     marker: PhantomData<fn() -> E>,
@@ -66,7 +68,7 @@ impl<E: Env> DelayObservation<E> {
 /// The shape and closest-to-zero member of `space`.
 fn zero_frame<V>(space: &BoxSpace<V>) -> Result<ZeroFrame<V>>
 where
-    V: DType + Zero + SampleUniform + PartialOrd + std::fmt::Debug + Copy,
+    V: DType + Zero + SampleUniform + PartialOrd + fmt::Debug + Copy,
     <V as SampleUniform>::Sampler: Clone,
 {
     let shape = space.shape().to_vec();
@@ -82,7 +84,7 @@ where
 impl<E> Wrapper<E> for DelayObservation<E>
 where
     E: Env<ObservationSpace = BoxSpace<<E as Env>::DType>>,
-    <E as Env>::DType: Zero + SampleUniform + PartialOrd + std::fmt::Debug + Copy,
+    <E as Env>::DType: Zero + SampleUniform + PartialOrd + fmt::Debug + Copy,
     <<E as Env>::DType as SampleUniform>::Sampler: Clone,
 {
     /// Refuse a reset before the inner environment runs when the space hook could not size the
@@ -147,11 +149,11 @@ where
     }
 
     /// Records the closest-to-zero member of the wrapped space and publishes that space unchanged.
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, E::ObservationSpace>,
-    ) -> Cow<'a, E::ObservationSpace> {
+        _env: &'env E,
+        space: Cow<'env, E::ObservationSpace>,
+    ) -> Cow<'env, E::ObservationSpace> {
         // The hook is infallible, so a space too large to size is recorded and reported by the
         // next reset (before the inner environment runs) or observation, without the
         // `SpaceError` prefix twice.
@@ -193,7 +195,7 @@ mod tests {
 
         fn observation(&self) -> Tensor {
             Tensor::from_shape_vec(ndarray::IxDyn(&[2]), vec![self.counter, self.counter + 0.5])
-                .unwrap()
+                .expect("observation shape matches two fixture values")
         }
     }
 

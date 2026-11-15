@@ -12,8 +12,15 @@
 //! mass-matrix form integrated by fourth-order Runge-Kutta substeps; there is no MuJoCo
 //! trajectory-parity claim, and the IDs carry no version.
 
+use crate::catalog::options;
+use crate::classic_control;
 use crate::classic_control::CART_POLE_ID;
+use crate::classic_control::lanes;
+use crate::classic_control::visual;
+use std::any;
 use std::f64::consts::PI;
+use std::fmt;
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use gymnasium_core::space::BoxSpace;
@@ -24,7 +31,7 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
-use super::rewards::{Sigmoid, StdMath, tolerance};
+use super::rewards::{self, Sigmoid, StdMath};
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::integration::{
     ensure_observable_state, rk4_step, standard_normal, wrap_angle,
@@ -44,8 +51,10 @@ pub const CARTPOLE_SWINGUP_MAX_EPISODE_STEPS: u64 = 1000;
 const ENV_NAME: &str = "Cartpole";
 
 /// One cartpole task: its reset distribution and reward.
-pub trait CartpoleTask: std::fmt::Debug + Send + Sync + 'static {
+pub trait CartpoleTask: fmt::Debug + Send + Sync + 'static {
+    /// Canonical ID of this cartpole task.
     const ID: &'static str;
+    /// Display name used in diagnostics and metadata.
     const NAME: &'static str;
     /// Whether episodes start near hanging (else near upright).
     const SWING_UP: bool;
@@ -274,7 +283,7 @@ impl ClassicState for CartpoleSwingupState {
     }
 
     fn validate(&self, _params: &CartpoleSwingupParams) -> GymnasiumResult<()> {
-        let field = crate::classic_control::validate_state_field;
+        let field = classic_control::validate_state_field;
         field(ENV_NAME, "x", self.x, -STATE_BOUND..=STATE_BOUND)?;
         field(ENV_NAME, "theta", self.theta, -PI..=PI)?;
         field(ENV_NAME, "x_dot", self.x_dot, -STATE_BOUND..=STATE_BOUND)?;
@@ -324,7 +333,7 @@ pub struct CartpoleEnv<V: CartpoleTask> {
     observation_space: BoxSpace<f32>,
     rng: StdRng,
     state: Option<CartpoleSwingupState>,
-    task: std::marker::PhantomData<V>,
+    task: PhantomData<V>,
 }
 
 impl<V: CartpoleTask> CartpoleEnv<V> {
@@ -342,7 +351,7 @@ impl<V: CartpoleTask> CartpoleEnv<V> {
     /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
     /// the shape is always `[1]`, so this does not fail in practice.
     pub fn action(force_fraction: f32) -> GymnasiumResult<ContinuousAction> {
-        crate::classic_control::continuous_action(force_fraction)
+        classic_control::continuous_action(force_fraction)
     }
 
     /// The registration spec: canonical ID, episode limit and declared metadata.
@@ -351,10 +360,10 @@ impl<V: CartpoleTask> CartpoleEnv<V> {
     ///
     /// Propagates the [`EnvSpec`] builders' errors; the fixed inputs satisfy them.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(V::ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(V::ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_max_episode_steps(CARTPOLE_SWINGUP_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(10))?
@@ -393,12 +402,7 @@ impl<V: CartpoleTask> CartpoleEnv<V> {
                 state.theta,
                 state.x_dot,
                 state.theta_dot,
-                crate::classic_control::visual::position_strip(
-                    state.x,
-                    -VIEW_HALF_WIDTH,
-                    VIEW_HALF_WIDTH,
-                    'C'
-                ),
+                visual::position_strip(state.x, -VIEW_HALF_WIDTH, VIEW_HALF_WIDTH, 'C'),
             ),
             None => needs_reset_text(V::NAME),
         }
@@ -435,7 +439,7 @@ impl<V: CartpoleTask> Env for CartpoleEnv<V> {
                 vec![unbounded, (-1.0, 1.0), (-1.0, 1.0), unbounded, unbounded],
             )?,
             state: None,
-            task: std::marker::PhantomData,
+            task: PhantomData,
         })
     }
 
@@ -541,7 +545,7 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
     }
 
     fn admit_action(_params: &CartpoleSwingupParams, action: &[f32]) -> GymnasiumResult<()> {
-        crate::classic_control::lanes::admit_finite(V::NAME, 1, action)
+        lanes::admit_finite(V::NAME, 1, action)
     }
 
     /// DeepMind Control's reset, drawn in this order: for the swing-up, cart position and pole
@@ -665,13 +669,14 @@ fn swingup_reward(state: CartpoleSwingupState, control: f64) -> f64 {
     let upright = f64::midpoint(state.theta.cos(), 1.0);
     let centered = f64::midpoint(
         1.0,
-        tolerance::<StdMath>(state.x, (0.0, 0.0), 2.0, Sigmoid::Gaussian, 0.1),
+        rewards::tolerance::<StdMath>(state.x, (0.0, 0.0), 2.0, Sigmoid::Gaussian, 0.1),
     );
-    let small_control =
-        (4.0 + tolerance::<StdMath>(control, (0.0, 0.0), 1.0, Sigmoid::Quadratic, 0.0)) / 5.0;
+    let small_control = (4.0
+        + rewards::tolerance::<StdMath>(control, (0.0, 0.0), 1.0, Sigmoid::Quadratic, 0.0))
+        / 5.0;
     let small_velocity = f64::midpoint(
         1.0,
-        tolerance::<StdMath>(state.theta_dot, (0.0, 0.0), 5.0, Sigmoid::Gaussian, 0.1),
+        rewards::tolerance::<StdMath>(state.theta_dot, (0.0, 0.0), 5.0, Sigmoid::Gaussian, 0.1),
     );
     upright * small_control * small_velocity * centered
 }
@@ -696,14 +701,14 @@ fn cartpole_scene(x: f64, trig: [f32; 2], params: &CartpoleSwingupParams) -> Sce
                 x2: 1.0,
                 y2: cart_y,
                 width: 0.01,
-                color: crate::classic_control::visual::TRACK_GREY,
+                color: visual::TRACK_GREY,
             },
             Primitive::Rect {
                 x: cart_x,
                 y: cart_y,
                 width: 0.4 * scale / ASPECT,
                 height: 0.2 * scale,
-                color: crate::classic_control::visual::BODY_BLUE,
+                color: visual::BODY_BLUE,
             },
             Primitive::Line {
                 x1: cart_x,
@@ -711,13 +716,13 @@ fn cartpole_scene(x: f64, trig: [f32; 2], params: &CartpoleSwingupParams) -> Sce
                 x2: tip_x,
                 y2: tip_y,
                 width: 0.09 * scale,
-                color: crate::classic_control::visual::ACCENT_ORANGE,
+                color: visual::ACCENT_ORANGE,
             },
             Primitive::Circle {
                 x: cart_x,
                 y: cart_y,
                 radius: 0.03,
-                color: crate::classic_control::visual::PIVOT_DARK,
+                color: visual::PIVOT_DARK,
             },
         ],
         aspect_ratio: ASPECT,
@@ -814,7 +819,7 @@ mod tests {
         let mut env = env(CartpoleSwingupState::new(0.0, PI, 0.0, 0.0));
         let before = env.state();
         assert!(
-            env.step(crate::classic_control::continuous_action(f32::NAN).expect("action"))
+            env.step(classic_control::continuous_action(f32::NAN).expect("action"))
                 .is_err()
         );
         assert!(

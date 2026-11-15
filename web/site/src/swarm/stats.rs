@@ -15,8 +15,11 @@ const RECENT_RETURNS: usize = 128;
 /// truncated step, so the page can show how the episode ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transition {
+    /// Action applied to the lane on this step.
     pub action: Vec<f32>,
+    /// Reward returned by the environment for this step.
     pub reward: f32,
+    /// Whether this step ended the episode by termination.
     pub terminated: bool,
     /// The registered episode limit was reached on this step.
     pub truncated: bool,
@@ -46,20 +49,25 @@ pub(super) struct Signals<'signals> {
 }
 
 impl Swarm {
+    /// Environment steps counted across all lanes.
     #[must_use]
     pub fn total_steps(&self) -> u64 {
         self.tally.total_steps
     }
 
+    /// Episodes completed across all lanes.
     #[must_use]
     pub fn episodes(&self) -> u64 {
         self.tally.episodes
     }
 
+    /// Completed episode returns retained in the bounded recent-return window.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn recent_returns(&self) -> impl ExactSizeIterator<Item = f32> + '_ {
         self.tally.recent_returns.iter().copied()
     }
 
+    /// Return accumulated so far in `lane`'s current episode, or `None` for an unknown lane.
     #[must_use]
     pub fn episode_return(&self, lane: usize) -> Option<f32> {
         self.lanes.get(lane).map(|lane| lane.episode_return)
@@ -73,6 +81,7 @@ impl Swarm {
 
     /// Mean completed-episode return of each lane since the last reset, accepted parameter write
     /// or policy-return clear; `None` before a lane's first such episode ends.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn lane_mean_returns(&self) -> impl ExactSizeIterator<Item = Option<f32>> + '_ {
         self.lanes.iter().map(|lane| {
             (lane.completed > 0).then(|| (lane.return_sum / f64::from(lane.completed)) as f32)
@@ -81,6 +90,7 @@ impl Swarm {
 
     /// Completed episodes of each lane since the last reset, accepted parameter write or
     /// policy-return clear.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn lane_episodes(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
         self.lanes.iter().map(|lane| lane.completed)
     }
@@ -166,6 +176,8 @@ pub(super) fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::slice;
+
     use crate::Policy;
 
     #[test]
@@ -173,7 +185,7 @@ mod tests {
         let mut lane = Lane::new(3);
         let mut tally = Tally::default();
         record(
-            std::slice::from_mut(&mut lane),
+            slice::from_mut(&mut lane),
             &mut tally,
             &[0.0],
             1,
@@ -189,7 +201,7 @@ mod tests {
         assert_eq!(lane.last.as_ref().and_then(|last| last.success), Some(true));
 
         record(
-            std::slice::from_mut(&mut lane),
+            slice::from_mut(&mut lane),
             &mut tally,
             &[0.0],
             1,
@@ -207,7 +219,7 @@ mod tests {
     #[test]
     fn last_transition_reports_each_lanes_step_through_its_reset() {
         let mut swarm =
-            Swarm::new("flappy", 2, 4).expect("Flappy swarm construction should succeed");
+            Swarm::try_new("flappy", 2, 4).expect("Flappy swarm construction should succeed");
         assert!(swarm.last_transition(0).is_none());
         swarm
             .step(&Policy::Manual(vec![1.0]))
@@ -265,9 +277,9 @@ mod tests {
             } else {
                 Policy::Random
             };
-            let mut cleared = Swarm::new(env, 2, 91)
+            let mut cleared = Swarm::try_new(env, 2, 91)
                 .expect("supported environment should construct cleared swarm");
-            let mut control = Swarm::new(env, 2, 91)
+            let mut control = Swarm::try_new(env, 2, 91)
                 .expect("supported environment should construct control swarm");
             for _ in 0..7 {
                 cleared
@@ -357,7 +369,7 @@ mod tests {
 
     #[test]
     fn clearing_policy_returns_skips_mixed_episode_then_records_next_whole_episode() {
-        let mut swarm = Swarm::new("mountaincar", 1, 37)
+        let mut swarm = Swarm::try_new("mountaincar", 1, 37)
             .expect("MountainCar swarm construction should succeed");
         for _ in 0..25 {
             swarm
@@ -393,7 +405,7 @@ mod tests {
 
     #[test]
     fn clearing_policy_returns_keeps_fresh_and_ended_lanes_eligible() {
-        let mut fresh = Swarm::new("mountaincar", 2, 41)
+        let mut fresh = Swarm::try_new("mountaincar", 2, 41)
             .expect("fresh MountainCar swarm construction should succeed");
         fresh
             .clear_policy_returns()
@@ -410,7 +422,7 @@ mod tests {
         assert_eq!(fresh.recent_returns().len(), 2);
 
         // A lane that has just ended has already begun a fresh episode for bookkeeping.
-        let mut ended = Swarm::new("mountaincar", 1, 43)
+        let mut ended = Swarm::try_new("mountaincar", 1, 43)
             .expect("ended MountainCar swarm construction should succeed");
         for _ in 0..limit {
             ended

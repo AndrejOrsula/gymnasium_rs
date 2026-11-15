@@ -15,10 +15,13 @@
 //! Observation `Box([193])` in `[0, 1]`: the agent's plane and the opponent's plane (64 cells
 //! each), then the 65-action mask.
 
+use std::array;
+
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
 
 use super::{WIN_SCORE, cell_names, choose_move, decode_cell};
+use crate::masked;
 use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask};
 use crate::task_params::{ResetState, task_params};
 
@@ -141,7 +144,7 @@ impl ReversiState {
     /// The cells, row-major from the top-left: `0` empty, `1` agent, `2` opponent.
     #[must_use]
     pub fn cells(&self) -> [u8; CELLS] {
-        std::array::from_fn(|cell| {
+        array::from_fn(|cell| {
             u8::from(self.agent >> cell & 1 == 1) + 2 * u8::from(self.opponent >> cell & 1 == 1)
         })
     }
@@ -560,11 +563,13 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::masked::register_task::<Reversi>(registry)
+    masked::register_task::<Reversi>(registry)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::mem;
+
     use super::*;
 
     /// Moves and flips by walking each direction cell by cell, independent of the shift masks.
@@ -634,10 +639,10 @@ mod tests {
                     if moves(other, own) == 0 {
                         break;
                     }
-                    std::mem::swap(&mut own, &mut other);
+                    mem::swap(&mut own, &mut other);
                     continue;
                 }
-                let cell = crate::masked::uniform_bit(legal, &mut rng);
+                let cell = masked::uniform_bit(legal, &mut rng);
                 assert_eq!(flips(own, other, 1 << cell), naive_flips(own, other, cell));
                 let (own_after, other_after) = play(own, other, cell);
                 assert_eq!(

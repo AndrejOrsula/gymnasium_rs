@@ -1,5 +1,9 @@
 //! The swarm simulator and public lane API.
 
+use std::fmt;
+
+#[cfg(target_arch = "wasm32")]
+use gymnasium::envs;
 use gymnasium::envs::{
     AnyNativeBatchEnv, NativeEnvCatalog, NativeEnvDescriptor, NativeSpaceSchema,
     NativeVectorEnvConfig,
@@ -13,6 +17,7 @@ use crate::device::Adapter;
 use crate::editable::EditablePolicy;
 use crate::host_vector::HostVector;
 use crate::lane::Lane;
+use crate::pretrained;
 use crate::rng::SplitMix64;
 
 use super::action::{self, ActionDomain};
@@ -79,8 +84,8 @@ pub struct Swarm {
     pub(super) pretrained_scratch: Vec<f32>,
 }
 
-impl std::fmt::Debug for Swarm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Swarm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Swarm")
             .field("env_id", &self.env_id)
             .field("options", self.identity.options())
@@ -102,7 +107,7 @@ impl Swarm {
     /// discrete nor a bounded box. Propagates errors from the native catalog while building its
     /// descriptor, its batch (or, for a Rapier row, its scalar lanes) and resetting the lanes, and
     /// from building the row's heuristic ([`controller::Config::new`]) and editable policy.
-    pub fn new(env: &str, lanes: usize, seed: u64) -> GymnasiumResult<Self> {
+    pub fn try_new(env: &str, lanes: usize, seed: u64) -> GymnasiumResult<Self> {
         let (short_name, id) = lanes::admit(env, lanes)?;
         let catalog = NativeEnvCatalog::new()?;
         let descriptor = catalog.descriptor(id)?;
@@ -175,17 +180,19 @@ impl Swarm {
             heuristic,
             editable,
             editable_scratch,
-            pretrained_scratch: crate::pretrained::for_env(short_name)
+            pretrained_scratch: pretrained::for_env(short_name)
                 .map(|policy| vec![0.0; policy.scratch_len()])
                 .unwrap_or_default(),
         })
     }
 
+    /// Short page-facing name of the environment.
     #[must_use]
     pub fn short_name(&self) -> &'static str {
         self.short_name
     }
 
+    /// Canonical Gymnasium ID of the environment.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.env_id
@@ -197,6 +204,7 @@ impl Swarm {
         &self.identity
     }
 
+    /// Number of independent environment lanes in the swarm.
     #[must_use]
     pub fn lanes(&self) -> usize {
         self.lanes.len()
@@ -228,6 +236,7 @@ impl Swarm {
         }
     }
 
+    /// Current observation for `lane`, or `None` when the lane index is out of range.
     #[must_use]
     pub fn observation(&self, lane: usize) -> Option<&[f32]> {
         self.sim.observation(lane)
@@ -388,17 +397,13 @@ impl Swarm {
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => {
                 let row = self.sim.observation(lane).unwrap_or_default();
-                gymnasium::envs::scene_from_identity(
-                    &self.identity,
-                    row,
-                    Some(&resident.params[lane]),
-                )
-                .ok_or_else(|| {
-                    GymnasiumError::ValueError(format!(
-                        "lane {lane}'s state row cannot be drawn as {}",
-                        self.env_id
-                    ))
-                })
+                envs::scene_from_identity(&self.identity, row, Some(&resident.params[lane]))
+                    .ok_or_else(|| {
+                        GymnasiumError::ValueError(format!(
+                            "lane {lane}'s state row cannot be drawn as {}",
+                            self.env_id
+                        ))
+                    })
             }
         }
     }

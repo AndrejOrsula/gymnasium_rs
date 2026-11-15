@@ -1,8 +1,13 @@
 use super::TrajectoryBatch;
 use crate::{GymnasiumError, GymnasiumResult};
+use std::env;
+use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
+use std::io;
 use std::io::{BufWriter, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -147,9 +152,7 @@ impl AtomicFilePublisher {
         if let Err(error) = {
             #[cfg(test)]
             if self.fail_parent_sync {
-                Err(std::io::Error::other(
-                    "injected parent-directory sync failure",
-                ))
+                Err(io::Error::other("injected parent-directory sync failure"))
             } else {
                 self.parent_directory.sync_all()
             }
@@ -178,15 +181,12 @@ impl Drop for AtomicFilePublisher {
     }
 }
 
-fn create_temporary_file(
-    parent: &Path,
-    file_name: &std::ffi::OsStr,
-) -> GymnasiumResult<(PathBuf, File)> {
+fn create_temporary_file(parent: &Path, file_name: &OsStr) -> GymnasiumResult<(PathBuf, File)> {
     let file_name = file_name.to_string_lossy();
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    let process_id = std::process::id();
+    let process_id = process::id();
 
     for attempt in 0..128_u64 {
         let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -200,7 +200,7 @@ fn create_temporary_file(
 
         match options.open(&temporary) {
             Ok(file) => return Ok((temporary, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(not_published_error("create temporary output", error));
             }
@@ -215,13 +215,13 @@ fn create_temporary_file(
 
 fn remove_temporary_file(path: &Path) {
     if let Err(error) = fs::remove_file(path)
-        && error.kind() != std::io::ErrorKind::NotFound
+        && error.kind() != io::ErrorKind::NotFound
     {
         tracing::debug!(path = ?path, ?error, "failed to clean up temporary dataset output");
     }
 }
 
-fn replace_destination(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+fn replace_destination(temporary: &Path, destination: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
@@ -252,11 +252,11 @@ fn replace_destination(temporary: &Path, destination: &Path) -> std::io::Result<
 }
 
 #[cfg(windows)]
-fn windows_wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
+fn windows_wide_path(path: &Path) -> io::Result<Vec<u16>> {
     let mut wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
     if wide.contains(&0) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
             "dataset output path contains an interior NUL",
         ));
     }
@@ -280,7 +280,7 @@ fn validate_parent_directory(parent: &Path) -> GymnasiumResult<()> {
     Ok(())
 }
 
-fn parent_directory_error(parent: &Path, detail: impl std::fmt::Display) -> GymnasiumError {
+fn parent_directory_error(parent: &Path, detail: impl fmt::Display) -> GymnasiumError {
     GymnasiumError::ValueError(format!(
         "Cannot publish dataset output: parent `{}` must be a pre-existing trusted, stable directory; {detail}; destination was not published",
         parent.display()
@@ -306,7 +306,7 @@ fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
-fn not_published_error(operation: &str, error: impl std::fmt::Display) -> GymnasiumError {
+fn not_published_error(operation: &str, error: impl fmt::Display) -> GymnasiumError {
     GymnasiumError::ValueError(format!(
         "Failed to {operation}; destination was not published: {error}"
     ))
@@ -327,7 +327,7 @@ fn parent_changed_error(path: &Path) -> GymnasiumError {
 }
 
 #[cfg(unix)]
-fn published_durability_unknown_error(path: &Path, error: std::io::Error) -> GymnasiumError {
+fn published_durability_unknown_error(path: &Path, error: io::Error) -> GymnasiumError {
     GymnasiumError::DatasetPublicationDurabilityUnknown {
         path: path.to_path_buf(),
         source: Box::new(GymnasiumError::IoError(error)),
@@ -341,7 +341,7 @@ fn absolute_output_path(path: &Path) -> GymnasiumResult<PathBuf> {
     if path.is_absolute() {
         Ok(path.to_path_buf())
     } else {
-        Ok(std::env::current_dir()?.join(path))
+        Ok(env::current_dir()?.join(path))
     }
 }
 
@@ -357,7 +357,7 @@ fn normalized_absolute_path(path: &Path) -> GymnasiumResult<PathBuf> {
     for component in absolute.components() {
         match component {
             Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(Path::new(std::path::MAIN_SEPARATOR_STR)),
+            Component::RootDir => normalized.push(Path::new(MAIN_SEPARATOR_STR)),
             Component::CurDir => {}
             Component::ParentDir => {
                 normalized.pop();
@@ -554,7 +554,7 @@ fn unsupported_identity_error(path: &Path, detail: &str) -> GymnasiumError {
 }
 
 #[cfg(unix)]
-fn normalized_missing_name(name: &std::ffi::OsStr, path: &Path) -> GymnasiumResult<Vec<u8>> {
+fn normalized_missing_name(name: &OsStr, path: &Path) -> GymnasiumResult<Vec<u8>> {
     let bytes = name.as_bytes();
     if !bytes.is_ascii() {
         return Err(unsupported_identity_error(
@@ -566,7 +566,7 @@ fn normalized_missing_name(name: &std::ffi::OsStr, path: &Path) -> GymnasiumResu
 }
 
 #[cfg(windows)]
-fn normalized_missing_name(name: &std::ffi::OsStr, path: &Path) -> GymnasiumResult<Vec<u16>> {
+fn normalized_missing_name(name: &OsStr, path: &Path) -> GymnasiumResult<Vec<u16>> {
     let wide = name.encode_wide().collect::<Vec<_>>();
     if wide.iter().any(|unit| *unit > 0x7f) {
         return Err(unsupported_identity_error(
@@ -578,7 +578,7 @@ fn normalized_missing_name(name: &std::ffi::OsStr, path: &Path) -> GymnasiumResu
 }
 
 #[cfg(all(not(unix), not(windows)))]
-fn normalized_missing_name(name: &std::ffi::OsStr, path: &Path) -> GymnasiumResult<PathBuf> {
+fn normalized_missing_name(name: &OsStr, path: &Path) -> GymnasiumResult<PathBuf> {
     let _ = name;
     Err(unsupported_identity_error(
         path,
@@ -606,7 +606,7 @@ fn path_identity(path: &Path) -> GymnasiumResult<PathIdentity> {
                 windows_identity: windows_file_identity(&normalized)?,
             }));
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(not_published_error("inspect output destination", error));
         }
@@ -649,7 +649,7 @@ fn windows_file_identity(path: &Path) -> GymnasiumResult<(u32, u64)> {
     if succeeded == 0 {
         return Err(not_published_error(
             "identify existing dataset destination",
-            std::io::Error::last_os_error(),
+            io::Error::last_os_error(),
         ));
     }
     let file_index =
@@ -724,7 +724,7 @@ pub(crate) fn pin_output_paths(paths: &[&Path]) -> GymnasiumResult<Vec<PathBuf>>
     }
 
     let current_dir = if paths.iter().any(|path| !path.is_absolute()) {
-        Some(std::env::current_dir()?)
+        Some(env::current_dir()?)
     } else {
         None
     };
@@ -772,7 +772,7 @@ fn validate_destination_path(path: &Path) -> GymnasiumResult<()> {
     for component in absolute.components() {
         match component {
             Component::Prefix(prefix) => current.push(prefix.as_os_str()),
-            Component::RootDir => current.push(Path::new(std::path::MAIN_SEPARATOR_STR)),
+            Component::RootDir => current.push(Path::new(MAIN_SEPARATOR_STR)),
             Component::CurDir => {}
             Component::ParentDir => unreachable!("parent components are rejected above"),
             Component::Normal(part) => {
@@ -782,7 +782,7 @@ fn validate_destination_path(path: &Path) -> GymnasiumResult<()> {
                         return Err(symlink_ancestor_error(&current));
                     }
                     Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => break,
                     Err(error) => {
                         return Err(not_published_error("inspect dataset output path", error));
                     }
@@ -1088,18 +1088,18 @@ mod tests {
 
     impl Drop for CurrentDirGuard {
         fn drop(&mut self) {
-            std::env::set_current_dir(&self.0).expect("restore current directory");
+            env::set_current_dir(&self.0).expect("restore current directory");
         }
     }
 
     fn run_cwd_mutating_test(test_name: &str, body: impl FnOnce()) {
         const CHILD_MARKER: &str = "GYMNASIUM_RS_WRITER_CWD_CHILD";
-        if std::env::var_os(CHILD_MARKER).is_some() {
+        if env::var_os(CHILD_MARKER).is_some() {
             body();
             return;
         }
 
-        let status = Command::new(std::env::current_exe().expect("locate current test executable"))
+        let status = Command::new(env::current_exe().expect("locate current test executable"))
             .arg("--exact")
             .arg(test_name)
             .arg("--nocapture")
@@ -1133,11 +1133,11 @@ mod tests {
         run_cwd_mutating_test(
             "dataset::writer::tests::relative_destination_is_pinned_before_current_directory_changes",
             || {
-                let original = std::env::current_dir().expect("read current directory before test");
+                let original = env::current_dir().expect("read current directory before test");
                 let restore = CurrentDirGuard(original);
-                let root = std::env::temp_dir().join(format!(
+                let root = env::temp_dir().join(format!(
                     "gymnasium-rs-writer-cwd-{}-{}",
-                    std::process::id(),
+                    process::id(),
                     TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
                 ));
                 let first = root.join("first");
@@ -1145,13 +1145,11 @@ mod tests {
                 fs::create_dir_all(&first).expect("create first temporary output directory");
                 fs::create_dir(&second).expect("create second temporary output directory");
 
-                std::env::set_current_dir(&first)
-                    .expect("switch to first temporary output directory");
+                env::set_current_dir(&first).expect("switch to first temporary output directory");
                 let (file, publisher) = AtomicFilePublisher::create("trajectory.jsonl")
                     .expect("create relative dataset publisher");
                 drop(file);
-                std::env::set_current_dir(&second)
-                    .expect("switch to second temporary output directory");
+                env::set_current_dir(&second).expect("switch to second temporary output directory");
                 publisher.publish().expect("publish staged dataset file");
                 drop(restore);
 
@@ -1167,11 +1165,11 @@ mod tests {
         run_cwd_mutating_test(
             "dataset::writer::tests::relative_output_paths_share_one_current_directory_snapshot",
             || {
-                let original = std::env::current_dir().expect("read current directory before test");
+                let original = env::current_dir().expect("read current directory before test");
                 let restore = CurrentDirGuard(original);
-                let root = std::env::temp_dir().join(format!(
+                let root = env::temp_dir().join(format!(
                     "gymnasium-rs-writer-cwd-pair-{}-{}",
-                    std::process::id(),
+                    process::id(),
                     TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
                 ));
                 let first = root.join("first");
@@ -1179,15 +1177,13 @@ mod tests {
                 fs::create_dir_all(&first).expect("create first temporary output directory");
                 fs::create_dir(&second).expect("create second temporary output directory");
 
-                std::env::set_current_dir(&first)
-                    .expect("switch to first temporary output directory");
+                env::set_current_dir(&first).expect("switch to first temporary output directory");
                 let pinned = pin_output_paths(&[
                     Path::new("trajectory.jsonl"),
                     Path::new("trajectory.arrow"),
                 ])
                 .expect("pin relative output paths");
-                std::env::set_current_dir(&second)
-                    .expect("switch to second temporary output directory");
+                env::set_current_dir(&second).expect("switch to second temporary output directory");
 
                 assert_eq!(
                     pinned,
@@ -1204,9 +1200,9 @@ mod tests {
 
     #[test]
     fn replacing_a_destination_keeps_its_permissions_and_a_new_one_is_owner_only() {
-        let parent = std::env::temp_dir().join(format!(
+        let parent = env::temp_dir().join(format!(
             "gymnasium-rs-writer-mode-{}-{}",
-            std::process::id(),
+            process::id(),
             TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&parent).expect("create temporary publisher directory");
@@ -1265,9 +1261,9 @@ mod tests {
 
     #[test]
     fn parent_sync_failure_reports_published_but_unknown_durability() {
-        let parent = std::env::temp_dir().join(format!(
+        let parent = env::temp_dir().join(format!(
             "gymnasium-rs-writer-sync-failure-{}-{}",
-            std::process::id(),
+            process::id(),
             TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&parent).expect("create temporary publisher directory");

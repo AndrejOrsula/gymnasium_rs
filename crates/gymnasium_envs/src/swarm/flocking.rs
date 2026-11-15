@@ -85,9 +85,11 @@ impl FlockingParams {
 pub struct FlockingState {
     /// Positions in `[0, arena_size)`.
     pub x: [f32; AGENTS],
+    /// Vertical positions in `[0, arena_size)`.
     pub y: [f32; AGENTS],
     /// Velocities.
     pub vx: [f32; AGENTS],
+    /// Vertical velocities.
     pub vy: [f32; AGENTS],
     /// Each agent's reward of the step that produced this state (zero after a reset).
     pub rewards: [f32; AGENTS],
@@ -475,6 +477,7 @@ pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> 
 mod tests {
     use super::*;
     use rand::SeedableRng;
+    use std::array;
 
     #[test]
     fn wrap_folds_into_the_square() {
@@ -490,8 +493,8 @@ mod tests {
         // every agent at full speed along +x with a zero command.
         let params = FlockingParams::default();
         let mut state = FlockingState {
-            x: std::array::from_fn(|agent| 0.6 + 1.25 * (agent % 8) as f32),
-            y: std::array::from_fn(|agent| 0.6 + 1.25 * (agent / 8) as f32),
+            x: array::from_fn(|agent| 0.6 + 1.25 * (agent % 8) as f32),
+            y: array::from_fn(|agent| 0.6 + 1.25 * (agent / 8) as f32),
             vx: [1.0; AGENTS],
             vy: [0.0; AGENTS],
             rewards: [0.0; AGENTS],
@@ -517,7 +520,7 @@ mod tests {
         let params = FlockingParams::default();
         let mut state = FlockingState {
             x: [5.0; AGENTS],
-            y: std::array::from_fn(|agent| 0.15 * agent as f32),
+            y: array::from_fn(|agent| 0.15 * agent as f32),
             vx: [0.0; AGENTS],
             vy: [0.0; AGENTS],
             rewards: [0.0; AGENTS],

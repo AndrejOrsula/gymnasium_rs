@@ -1,3 +1,4 @@
+//! Regression tests for core metric recording and aggregation.
 use std::collections::{BTreeMap, HashMap};
 
 use gymnasium_core::metrics::{

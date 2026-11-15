@@ -31,12 +31,14 @@
 //! `points_to_win`; the registered limit truncates it after 3,600 steps (two minutes). The info
 //! carries `score`, `opponent_score` and `touched`.
 
+use core::cmp;
 use std::fmt::Write as _;
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
 
 use super::{Body, count, uniform, uniform_in};
+use crate::task_env;
 use crate::task_env::{ContinuousActions, HostTask, HostTaskConfig, HostTaskEnv};
 use crate::task_params::{ResetState, task_params};
 
@@ -106,10 +108,13 @@ pub struct AirHockeyState {
     pub mallet: Body,
     /// The opponent's mallet, in the left half.
     pub opponent: Body,
+    /// The puck's position and velocity.
     pub puck: Body,
     /// Steps the puck has stayed in its current half.
     pub possession: u32,
+    /// Points scored by the agent.
     pub score: u32,
+    /// Points scored by the opponent.
     pub opponent_score: u32,
     /// Whether the agent's mallet struck the puck in the step that produced this state; not a
     /// reset field.
@@ -608,7 +613,7 @@ impl HostTask for AirHockey {
             0.0
         };
         match goal.cmp(&0) {
-            core::cmp::Ordering::Equal => {
+            cmp::Ordering::Equal => {
                 if agent_half(next.puck.x) == agent_half(state.puck.x) {
                     next.possession += 1;
                 } else {
@@ -619,12 +624,12 @@ impl HostTask for AirHockey {
                     serve(&mut next, side, rng);
                 }
             }
-            core::cmp::Ordering::Greater => {
+            cmp::Ordering::Greater => {
                 next.opponent_score += 1;
                 reward -= 1.0;
                 serve(&mut next, 1.0, rng);
             }
-            core::cmp::Ordering::Less => {
+            cmp::Ordering::Less => {
                 next.score += 1;
                 reward += 1.0;
                 serve(&mut next, -1.0, rng);
@@ -780,7 +785,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::task_env::register_task::<AirHockey>(registry)
+    task_env::register_task::<AirHockey>(registry)
 }
 
 #[cfg(test)]

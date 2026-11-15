@@ -25,7 +25,7 @@
 //! agent's paddle. The match terminates when a side reaches `points_to_win`; the registered limit
 //! truncates it after 10,000 steps. The info carries `score`, `opponent_score` and `hit`.
 
-use std::fmt::Write as _;
+use crate::task_env;
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
@@ -90,16 +90,21 @@ task_params! {
 /// A paddle-ball match.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaddleBallState {
+    /// The ball's position and velocity.
     pub ball: Body,
     /// The agent's paddle centre and velocity.
     pub paddle: f64,
+    /// The agent paddle's vertical velocity.
     pub paddle_velocity: f64,
     /// The opponent's paddle centre and velocity.
     pub opponent: f64,
+    /// The opponent paddle's vertical velocity.
     pub opponent_velocity: f64,
     /// Steps the ball is still held for the serve.
     pub serve_delay: u32,
+    /// Points scored by the agent.
     pub score: u32,
+    /// Points scored by the opponent.
     pub opponent_score: u32,
     /// The opponent's aim, as a fraction of its paddle's half-height, in `[-1, 1]`.
     pub opponent_aim: f64,
@@ -505,6 +510,8 @@ impl HostTask for PaddleBall {
     }
 
     fn text(params: &PaddleBallParams, state: &PaddleBallState) -> String {
+        use std::fmt::Write as _;
+
         let mut text = format!(
             "{NAME}  score {} (agent) : {} (opponent), first to {}",
             state.score, state.opponent_score, params.points_to_win
@@ -600,7 +607,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::task_env::register_task::<PaddleBall>(registry)
+    task_env::register_task::<PaddleBall>(registry)
 }
 
 #[cfg(test)]

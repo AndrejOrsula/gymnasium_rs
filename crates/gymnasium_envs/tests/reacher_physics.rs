@@ -1,15 +1,18 @@
-#![cfg(feature = "rapier")]
-
 //! Independent geometry and physics checks for the two-link Rapier Reacher.
+#![cfg(feature = "rapier")]
 
 use gymnasium_core::{
     Env, InfoValue, ParameterizedEnv, Primitive, RenderFrame, RenderMode, RenderOutput,
     ResetOptions,
 };
+use gymnasium_envs::physics::reacher;
 use gymnasium_envs::{
     ContinuousAction, NativeEnvCatalog, NativeEnvConfig, Observation, ReacherConfig, ReacherEnv,
     ReacherParams, ReacherState,
 };
+use std::collections::BTreeMap;
+use std::f32::consts::PI as F32_PI;
+use std::f64::consts::PI;
 
 const HALF_LINK: f64 = 0.25;
 
@@ -284,7 +287,7 @@ fn zero_action_is_stationary_and_a_target_hit_has_zero_reward_without_terminatio
     }
     assert!(!next.terminated && !next.truncated);
 
-    let hit_state = ReacherState::new(0.0, std::f64::consts::PI, 0.0, 0.0, 0.0, 0.0);
+    let hit_state = ReacherState::new(0.0, PI, 0.0, 0.0, 0.0, 0.0);
     let mut hit =
         ReacherEnv::new(configured(hit_state)).expect("environment construction must succeed");
     hit.reset().expect("environment reset must succeed");
@@ -382,9 +385,8 @@ fn full_extension_scene_preserves_the_tip_and_live_scene_matches_stateless_repla
         RenderOutput::Scene(scene) => scene,
         other => panic!("scene render returned {other:?}"),
     };
-    let replay =
-        gymnasium_envs::physics::reacher::scene_from_observation(values(&observation), None)
-            .expect("scene reconstruction from observation must succeed");
+    let replay = reacher::scene_from_observation(values(&observation), None)
+        .expect("scene reconstruction from observation must succeed");
     assert_eq!(live, replay);
 
     let Primitive::Circle {
@@ -416,10 +418,10 @@ fn full_extension_scene_preserves_the_tip_and_live_scene_matches_stateless_repla
 
     let mut invalid = values(&observation).to_vec();
     invalid[0] = 2.01;
-    assert!(gymnasium_envs::physics::reacher::scene_from_observation(&invalid, None).is_none());
+    assert!(reacher::scene_from_observation(&invalid, None).is_none());
     invalid = values(&observation).to_vec();
     invalid[12] = 0.751;
-    assert!(gymnasium_envs::physics::reacher::scene_from_observation(&invalid, None).is_none());
+    assert!(reacher::scene_from_observation(&invalid, None).is_none());
 }
 
 #[test]
@@ -506,7 +508,7 @@ fn sustained_actions_keep_observations_finite_and_within_physical_bounds() {
             assert!(observation[offset + 3].abs() < 1_000.0);
             assert!(observation[offset + 4].abs() < 1_000.0);
             assert!(observation[offset + 5].abs() < 1_000.0);
-            assert!(observation[offset + 2].abs() <= std::f32::consts::PI + 1.0e-6);
+            assert!(observation[offset + 2].abs() <= F32_PI + 1.0e-6);
         }
         assert!(observation[12].hypot(observation[13]) <= 0.75 + 1.0e-6);
         assert!(step.reward.is_finite());
@@ -667,8 +669,7 @@ fn catalog_wrapped_reacher_rejects_live_target_radius_without_poisoning_state() 
         .expect("configured reset must succeed");
 
     let params_before = env.params_map();
-    let invalid =
-        std::collections::BTreeMap::from([("goal_radius".to_owned(), InfoValue::F64(0.1))]);
+    let invalid = BTreeMap::from([("goal_radius".to_owned(), InfoValue::F64(0.1))]);
     assert!(env.set_params_map(&invalid).is_err());
     assert_eq!(env.params_map(), params_before);
 

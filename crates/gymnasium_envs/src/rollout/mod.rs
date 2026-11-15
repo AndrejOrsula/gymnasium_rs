@@ -41,11 +41,13 @@ pub struct NativeRolloutRecorder<'catalog> {
 }
 
 impl<'catalog> NativeRolloutRecorder<'catalog> {
+    /// Create a recorder backed by the supplied native environment catalog.
     #[must_use]
     pub const fn new(catalog: &'catalog NativeEnvCatalog) -> Self {
         Self { catalog }
     }
 
+    /// Return the catalog used to construct rollout environments.
     #[must_use]
     pub const fn catalog(&self) -> &NativeEnvCatalog {
         self.catalog

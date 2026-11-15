@@ -12,6 +12,8 @@
 //! `total_mass` and `polemass_length` are not fields. They are exact functions of `mass_cart`,
 //! `mass_pole`, and `length`, and storing them would let a caller set an inconsistent triple.
 
+use std::f64::consts::PI;
+
 use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
 use super::contract::MAGNITUDE_MAX;
@@ -23,7 +25,7 @@ pub(crate) const DEFAULT_MASS_POLE: f64 = 0.1;
 pub(crate) const DEFAULT_LENGTH: f64 = 0.5;
 pub(crate) const DEFAULT_FORCE_MAG: f64 = 10.0;
 pub(crate) const DEFAULT_TAU: f64 = 0.02;
-pub(crate) const DEFAULT_THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::consts::PI / 360.0;
+pub(crate) const DEFAULT_THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * PI / 360.0;
 pub(crate) const DEFAULT_X_THRESHOLD: f64 = 2.4;
 pub(crate) const DEFAULT_RESET_LOW: f64 = -0.05;
 pub(crate) const DEFAULT_RESET_HIGH: f64 = 0.05;
@@ -99,7 +101,7 @@ params_spec! {
         /// Pole-angle failure threshold in radians; the observation space declares twice this.
         theta_threshold_radians: f64 [IDX_THETA_THRESHOLD_RADIANS] = field(
             DEFAULT_THETA_THRESHOLD_RADIANS,
-            (1.0e-6, std::f64::consts::PI),
+            (1.0e-6, PI),
         )
             .with_mutability(ParamMutability::Static)
             .with_default_range(0.1, 0.5)
@@ -198,10 +200,7 @@ mod tests {
         assert!(!params.sutton_barto_reward);
         assert_eq!(params.total_mass(), 1.1);
         assert_eq!(params.polemass_length(), 0.1 * 0.5);
-        assert_eq!(
-            params.theta_threshold_radians,
-            12.0 * 2.0 * std::f64::consts::PI / 360.0
-        );
+        assert_eq!(params.theta_threshold_radians, 12.0 * 2.0 * PI / 360.0);
     }
 
     /// The derived quantities must follow the fields they are derived from, which is the whole

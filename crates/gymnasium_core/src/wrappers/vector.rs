@@ -303,11 +303,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// [`WrappedVectorEnv::new`] is constructed, so implementations must derive the override from
     /// immutable wrapper configuration, not runtime state changed by lifecycle hooks.
     #[must_use]
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a V,
-        space: Cow<'a, V::ObservationSpace>,
-    ) -> Cow<'a, V::ObservationSpace>
+        _env: &'env V,
+        space: Cow<'env, V::ObservationSpace>,
+    ) -> Cow<'env, V::ObservationSpace>
     where
         V::ObservationSpace: Clone,
     {
@@ -321,11 +321,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// observations against this declared space instead of the inner env's own, so a transforming
     /// wrapper's output is validated against the space it declares.
     #[must_use]
-    fn batched_observation_space<'a>(
+    fn batched_observation_space<'env>(
         &self,
-        _env: &'a V,
-        space: Cow<'a, V::BatchedObservationSpace>,
-    ) -> Cow<'a, V::BatchedObservationSpace>
+        _env: &'env V,
+        space: Cow<'env, V::BatchedObservationSpace>,
+    ) -> Cow<'env, V::BatchedObservationSpace>
     where
         V::BatchedObservationSpace: Clone,
     {
@@ -1254,22 +1254,22 @@ mod tests {
     }
 
     impl VectorWrapper<SyncVectorEnv<TestEnv>> for ScaledSpaces {
-        fn observation_space<'a>(
+        fn observation_space<'env>(
             &self,
-            _env: &'a SyncVectorEnv<TestEnv>,
-            _space: Cow<'a, BoxSpace<f32>>,
-        ) -> Cow<'a, BoxSpace<f32>> {
+            _env: &'env SyncVectorEnv<TestEnv>,
+            _space: Cow<'env, BoxSpace<f32>>,
+        ) -> Cow<'env, BoxSpace<f32>> {
             Cow::Owned(
                 BoxSpace::new_identical_bounds(vec![1], -self.high, self.high)
                     .expect("scaled observation bounds are valid"),
             )
         }
 
-        fn batched_observation_space<'a>(
+        fn batched_observation_space<'env>(
             &self,
-            _env: &'a SyncVectorEnv<TestEnv>,
-            space: Cow<'a, <SyncVectorEnv<TestEnv> as VectorEnv>::BatchedObservationSpace>,
-        ) -> Cow<'a, <SyncVectorEnv<TestEnv> as VectorEnv>::BatchedObservationSpace> {
+            _env: &'env SyncVectorEnv<TestEnv>,
+            space: Cow<'env, <SyncVectorEnv<TestEnv> as VectorEnv>::BatchedObservationSpace>,
+        ) -> Cow<'env, <SyncVectorEnv<TestEnv> as VectorEnv>::BatchedObservationSpace> {
             assert!(!self.panic_in_batched_hook, "batched space hook failed");
             space
         }
@@ -1277,6 +1277,8 @@ mod tests {
 
     #[test]
     fn refresh_spaces_commits_both_spaces_or_neither() {
+        use std::panic::{self, AssertUnwindSafe};
+
         let mut wrapped = WrappedVectorEnv::new(
             sync_env(10),
             ScaledSpaces {
@@ -1291,7 +1293,7 @@ mod tests {
             .bounds()
             .clone();
 
-        let refresh = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let refresh = panic::catch_unwind(AssertUnwindSafe(|| {
             wrapped.with_wrapper_mut(|wrapper| {
                 wrapper.high = 2.0;
                 wrapper.panic_in_batched_hook = true;

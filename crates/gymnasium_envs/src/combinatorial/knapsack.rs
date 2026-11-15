@@ -15,7 +15,9 @@
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
+use std::array;
 
+use crate::masked;
 use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask};
 use crate::task_params::{ResetState, task_params};
 
@@ -162,8 +164,8 @@ impl ResetState for KnapsackState {
         if values.len() != 2 * ITEMS + 1 {
             return None;
         }
-        let weights = std::array::from_fn(|item| values[2 * item] as f32);
-        let item_values = std::array::from_fn(|item| values[2 * item + 1] as f32);
+        let weights = array::from_fn(|item| values[2 * item] as f32);
+        let item_values = array::from_fn(|item| values[2 * item + 1] as f32);
         let mut state = Self::start(weights, item_values, values[2 * ITEMS] as f32);
         // A value that does not survive narrowing to `f32` fails `validate` instead of moving.
         if values
@@ -369,7 +371,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::masked::register_task::<Knapsack>(registry)
+    masked::register_task::<Knapsack>(registry)
 }
 
 #[cfg(test)]
@@ -383,9 +385,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(9);
         let mut state = Knapsack::sample(&params, &mut rng);
         let mut total = 0.0;
-        while let Some(item) =
-            crate::masked::legal_iter(Knapsack::legal_actions(&params, &state)).next()
-        {
+        while let Some(item) = masked::legal_iter(Knapsack::legal_actions(&params, &state)).next() {
             let (next, reward) = Knapsack::advance(&params, &state, item, &mut rng);
             total += reward;
             state = next;

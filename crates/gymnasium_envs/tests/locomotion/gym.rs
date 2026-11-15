@@ -1,7 +1,11 @@
 //! Gymnasium locomotion semantics: reward decomposition, health, termination and motion.
 
 use gymnasium_core::{Env, Info, InfoValue};
-use gymnasium_envs::*;
+use gymnasium_envs::{
+    HalfCheetahConfig, HalfCheetahEnv, HalfCheetahParams, HalfCheetahState, HopperConfig,
+    HopperEnv, HopperState, Walker2dConfig, Walker2dEnv, Walker2dParams,
+};
+use std::f64::consts::PI;
 
 fn info(info: &Info, key: &str) -> f64 {
     match info.get(key) {
@@ -12,10 +16,7 @@ fn info(info: &Info, key: &str) -> f64 {
 
 fn gait(nu: usize, step: usize) -> Vec<f32> {
     (0..nu)
-        .map(|j| {
-            (2.0 * std::f64::consts::PI * 2.0 * step as f64 * 0.05 + j as f64 * 1.3).sin() as f32
-                * 0.8
-        })
+        .map(|j| (2.0 * PI * 2.0 * step as f64 * 0.05 + j as f64 * 1.3).sin() as f32 * 0.8)
         .collect()
 }
 

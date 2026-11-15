@@ -3,7 +3,11 @@
 //! against values recomputed from the published observation.
 
 use gymnasium_core::{Env, Info, InfoValue};
-use gymnasium_envs::*;
+use gymnasium_envs::{
+    AcrobotSwingupConfig, AcrobotSwingupEnv, AcrobotSwingupState, ContinuousAction,
+    FingerSpinConfig, FingerSpinEnv, SwimmerConfig, SwimmerEnv, SwimmerState,
+};
+use std::f64::consts::{FRAC_PI_2, PI};
 
 fn info(info: &Info, key: &str) -> f64 {
     match info.get(key) {
@@ -31,7 +35,7 @@ fn a_travelling_wave_swims_and_its_mirror_swims_the_other_way() {
         let mut total = 0.0;
         for step in 0..500 {
             let t = step as f64 * SwimmerEnv::dt();
-            let w = 2.0 * std::f64::consts::PI * 0.5 * t;
+            let w = 2.0 * PI * 0.5 * t;
             let action = [w.sin() as f32, (w + phase).sin() as f32];
             let result = env
                 .step(SwimmerEnv::action(&action).expect("action"))
@@ -43,8 +47,8 @@ fn a_travelling_wave_swims_and_its_mirror_swims_the_other_way() {
         }
         (env.state().expect("state").qpos[0], total)
     };
-    let (forward, forward_return) = swim(-std::f64::consts::FRAC_PI_2);
-    let (backward, _) = swim(std::f64::consts::FRAC_PI_2);
+    let (forward, forward_return) = swim(-FRAC_PI_2);
+    let (backward, _) = swim(FRAC_PI_2);
     eprintln!("swimmer: {forward} m (return {forward_return}) vs {backward} m");
     assert!(forward.abs() > 0.5, "the wave should propel: {forward}");
     assert!(forward * backward < 0.0, "mirrored waves swim apart");
@@ -62,7 +66,7 @@ fn acrobot_rewards_the_tip_on_target() {
         .expect("step");
     assert!(result.reward > 0.99, "upright reaches the target");
 
-    let down = AcrobotSwingupState::new([std::f64::consts::PI, 0.0], [0.0, 0.0]);
+    let down = AcrobotSwingupState::new([PI, 0.0], [0.0, 0.0]);
     let mut smooth =
         AcrobotSwingupEnv::new(AcrobotSwingupConfig::default().with_initial_state(down))
             .expect("env");

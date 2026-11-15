@@ -1,3 +1,5 @@
+//! Contract tests for parameter schemas on native toy-text environments.
+
 #![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;

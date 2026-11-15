@@ -32,12 +32,14 @@ pub const CELLS: usize = N * N;
 pub const SUBSTEPS: usize = 4;
 /// Diffusion rates of `u` and `v`.
 pub const DIFFUSE_U: f32 = 0.16;
+/// Diffusion rate of activator concentration `v`.
 pub const DIFFUSE_V: f32 = 0.08;
 /// Radius of the brush, in cells.
 pub const BRUSH_RADIUS: f32 = 2.5;
 
 /// State slots after the header.
 pub const BRUSH_X: usize = HEADER;
+/// State slot for the brush's vertical grid coordinate.
 pub const BRUSH_Y: usize = HEADER + 1;
 /// The target shape: 0 ring, 1 cross, 2 bars, 3 disc.
 pub const SHAPE: usize = HEADER + 2;
@@ -45,8 +47,11 @@ pub const SHAPE: usize = HEADER + 2;
 pub const SCORE: usize = HEADER + 3;
 /// Field offsets: the `u` and `v` copies the substeps alternate between.
 pub const U_A: usize = 12;
+/// Offset of the first activator concentration field.
 pub const V_A: usize = U_A + CELLS;
+/// Offset of the second substrate concentration field.
 pub const U_B: usize = V_A + CELLS;
+/// Offset of the second activator concentration field.
 pub const V_B: usize = U_B + CELLS;
 /// Width of a pattern-sculpting state row.
 pub const STATE_DIM: usize = V_B + CELLS;

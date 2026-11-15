@@ -13,6 +13,7 @@
 
 use gymnasium_core::Info;
 use rand::rngs::StdRng;
+use std::f64::consts as f64_consts;
 
 use super::locomotion::{
     Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, standard_normal,
@@ -66,7 +67,7 @@ task_params! {
         /// Least healthy torso height.
         healthy_z_min: f64 = (F64, 0.7, (0.0, 2.0), (0.6, 0.8), Dynamic, "least healthy torso height"),
         /// Largest healthy absolute torso pitch.
-        healthy_angle_bound: f64 = (F64, 0.2, (0.01, std::f64::consts::PI), (0.1, 0.4), Dynamic, "largest healthy absolute torso pitch"),
+        healthy_angle_bound: f64 = (F64, 0.2, (0.01, f64_consts::PI), (0.1, 0.4), Dynamic, "largest healthy absolute torso pitch"),
         /// Half-width of the uniform reset noise on coordinates and rates.
         reset_noise_scale: f64 = (F64, 5.0e-3, (0.0, 0.5), (0.0, 0.01), Dynamic, "half-width of the uniform reset noise"),
     }
@@ -94,7 +95,7 @@ task_params! {
         /// Greatest healthy torso height.
         healthy_z_max: f64 = (F64, 2.0, (1.0, 5.0), (1.8, 2.2), Dynamic, "greatest healthy torso height"),
         /// Largest healthy absolute torso pitch.
-        healthy_angle_bound: f64 = (F64, 1.0, (0.01, std::f64::consts::PI), (0.5, 1.5), Dynamic, "largest healthy absolute torso pitch"),
+        healthy_angle_bound: f64 = (F64, 1.0, (0.01, f64_consts::PI), (0.5, 1.5), Dynamic, "largest healthy absolute torso pitch"),
         /// Half-width of the uniform reset noise on coordinates and rates.
         reset_noise_scale: f64 = (F64, 5.0e-3, (0.0, 0.5), (0.0, 0.01), Dynamic, "half-width of the uniform reset noise"),
     }

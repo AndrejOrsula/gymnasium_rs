@@ -3,8 +3,12 @@
 
 use core::num::NonZeroUsize;
 
+#[cfg(any(feature = "cubecl-cpu", all(test, not(feature = "cubecl-wgpu"))))]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
     MutationDisposition, Scene,
@@ -25,7 +29,10 @@ use super::kernels::{CARTPOLE_CUBE_BLOCK, cartpole_autoreset_step, pack_obs, ren
 
 // The resident launches share the family block; the host-state physics backends keep their own
 // name for the same value.
-const _: () = assert!(CARTPOLE_CUBE_BLOCK == RESIDENT_CUBE_BLOCK);
+const _: () = assert!(
+    CARTPOLE_CUBE_BLOCK == RESIDENT_CUBE_BLOCK,
+    "resident CartPole launches must use the shared family block size"
+);
 
 /// Resident CartPole's per-lane scene, drawn from the packed state lease.
 ///
@@ -86,12 +93,12 @@ pub struct ResidentCartPole<R: CubeClBackend> {
 
 /// [`ResidentCartPole`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type WgpuResidentCartPole = ResidentCartPole<cubecl::wgpu::WgpuRuntime>;
+pub type WgpuResidentCartPole = ResidentCartPole<WgpuRuntime>;
 
 /// [`ResidentCartPole`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
 /// through MLIR/LLVM and run on host threads.
 #[cfg(feature = "cubecl-cpu")]
-pub type CpuResidentCartPole = ResidentCartPole<cubecl::cpu::CpuRuntime>;
+pub type CpuResidentCartPole = ResidentCartPole<CpuRuntime>;
 
 /// One K-step device-resident rollout from [`ResidentCartPole::step_k`]: per-step,
 /// per-lane sequences, read in bounded chunks during the rollout.
@@ -794,9 +801,9 @@ mod rollout_chunk_tests {
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    type Rt = super::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
-    type Rt = cubecl::cpu::CpuRuntime;
+    type Rt = super::CpuRuntime;
 
     const LANES: usize = 5;
     const STEPS: usize = 300;

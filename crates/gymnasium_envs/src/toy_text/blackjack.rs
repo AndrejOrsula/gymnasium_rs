@@ -4,6 +4,8 @@
 //! each hand's current soft-ace bit and whether its original two-card deal was a natural. Render
 //! paths accept only the observation, so the dealer's hidden hand is never exposed.
 
+use std::{any, cmp::Ordering, time::Duration};
+
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
@@ -13,13 +15,15 @@ use gymnasium_core::{
 use rand::rngs::StdRng;
 
 use crate::classic_control;
-use crate::classic_control::DiscreteAction;
-use crate::classic_control::Observation;
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
-use crate::classic_control::{impl_classic_config, impl_classic_parameterized};
+use crate::classic_control::{
+    DiscreteAction, Observation, impl_classic_config, impl_classic_parameterized,
+};
 
+/// Registration ID for the native replacement-deck Blackjack environment.
 pub const BLACKJACK_ID: &str = "rs/toy_text/blackjack";
+/// Maximum number of steps advertised for a Blackjack episode.
 pub const BLACKJACK_MAX_EPISODE_STEPS: u64 = 100;
 
 const PARAM_FIELDS: &[ParamField] = &[
@@ -32,10 +36,13 @@ const PARAM_FIELDS: &[ParamField] = &[
 /// Blackjack's rule switches. Both are dynamic; `sab` takes precedence over `natural`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlackjackParams {
+    /// Pays 1.5 for a natural win unless Sutton and Barto rules are enabled.
     pub natural: bool,
+    /// Applies Sutton and Barto natural-blackjack payout precedence.
     pub sab: bool,
 }
 
+/// Parameter schema for Blackjack's `natural` and `sab` rule switches.
 pub const BLACKJACK_PARAM_SCHEMA: ParamSchema = ParamSchema::new(PARAM_FIELDS);
 
 impl EnvParams for BlackjackParams {
@@ -74,16 +81,24 @@ impl EnvParams for BlackjackParams {
 /// the rest of the dealer total represents the hidden card and is never rendered or observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlackjackState {
+    /// Ace-adjusted player total, including any usable ace as 11.
     pub player_sum: u8,
+    /// Whether one player ace currently counts as 11.
     pub player_usable_ace: bool,
+    /// Whether the player's original two-card deal was a natural.
     pub player_natural: bool,
+    /// Ace-adjusted dealer total, including any usable ace as 11.
     pub dealer_sum: u8,
+    /// Whether one dealer ace currently counts as 11.
     pub dealer_usable_ace: bool,
+    /// Whether the dealer's original two-card deal was a natural.
     pub dealer_natural: bool,
+    /// Public dealer card, represented as a value from 1 through 10.
     pub dealer_upcard: u8,
 }
 
 impl BlackjackState {
+    /// Creates a transition state from player and dealer hand details.
     #[must_use]
     pub const fn new(
         player_sum: u8,
@@ -230,25 +245,32 @@ fn realizable_two_card_hand(sum: u8, usable: bool, natural: bool, upcard: Option
 /// Configuration for a native Blackjack environment.
 #[derive(Clone, Debug, Default)]
 pub struct BlackjackConfig {
+    /// Optional seed for reproducible card draws.
     pub seed: Option<u64>,
+    /// Rendering mode selected for the environment.
     pub render_mode: RenderMode,
+    /// Optional realizable deal used on ordinary resets.
     pub initial_state: Option<BlackjackState>,
+    /// Dynamic payout rules for natural blackjacks.
     pub params: BlackjackParams,
 }
 
 impl BlackjackConfig {
+    /// Sets both dynamic Blackjack payout rules.
     #[must_use]
     pub fn with_params(mut self, params: BlackjackParams) -> Self {
         self.params = params;
         self
     }
 
+    /// Enables or disables the 1.5 payout for a natural player win.
     #[must_use]
     pub fn with_natural(mut self, enabled: bool) -> Self {
         self.params.natural = enabled;
         self
     }
 
+    /// Enables or disables Sutton and Barto natural-blackjack rules.
     #[must_use]
     pub fn with_sab(mut self, enabled: bool) -> Self {
         self.params.sab = enabled;
@@ -258,6 +280,7 @@ impl BlackjackConfig {
 
 impl_classic_config!(BlackjackConfig, BlackjackState, BlackjackParams);
 
+/// Native Blackjack environment with stick and hit actions.
 #[derive(Debug)]
 pub struct BlackjackEnv {
     cfg: BlackjackConfig,
@@ -271,6 +294,7 @@ pub struct BlackjackEnv {
 }
 
 impl BlackjackEnv {
+    /// Returns the current full transition state, if the environment was reset.
     #[must_use]
     pub const fn state(&self) -> Option<BlackjackState> {
         self.state
@@ -295,10 +319,10 @@ impl BlackjackEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(BLACKJACK_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(BLACKJACK_ID, any::type_name::<Self>())?
             .with_max_episode_steps(BLACKJACK_MAX_EPISODE_STEPS)?
             // The turn-based presentation pace of the other card and grid rows: 4 decisions/s.
-            .with_decision_interval(std::time::Duration::from_millis(250))?
+            .with_decision_interval(Duration::from_millis(250))?
             .with_reward_range(Some(-1.0), Some(1.5))
             .map(classic_control::finish_spec)
     }
@@ -413,10 +437,12 @@ impl Env for BlackjackEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        use gymnasium_core::ParamWritePolicy;
+
         let request = options.native_scalar_reset()?;
         let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            params.apply_map(map, true)?;
+            params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
         }
         self.validate_reset_candidate(&params, request.initial_state.as_deref())
     }
@@ -531,9 +557,9 @@ impl LaneDynamics for BlackjackEnv {
             state.dealer_sum
         };
         let mut reward = match player_score.cmp(&dealer_score) {
-            std::cmp::Ordering::Less => -1.0,
-            std::cmp::Ordering::Equal => 0.0,
-            std::cmp::Ordering::Greater => 1.0,
+            Ordering::Less => -1.0,
+            Ordering::Equal => 0.0,
+            Ordering::Greater => 1.0,
         };
         if params.sab && state.player_natural && !state.dealer_natural {
             reward = 1.0;

@@ -127,7 +127,8 @@ fn burn_host_data_views_read_and_write_in_place() {
 #[cfg(feature = "burn")]
 #[test]
 fn ranked_burn_tensor_has_no_borrowed_host_view() {
-    type RankedBurnTensor1 = burn::tensor::Tensor<1>;
+    use burn::tensor::Tensor;
+    type RankedBurnTensor1 = Tensor<1>;
 
     let mut tensor =
         <RankedBurnTensor1 as TensorLike<f32>>::from_shape_vec(&[3], vec![1.0, 2.0, 3.0])
@@ -493,19 +494,18 @@ fn numpy_fortran_contiguous_array_has_no_borrowed_host_view() {
     reason = "qualify the requested Burn NdArray provider line"
 )]
 fn burn_host_views_reject_unchecked_dtype_mismatch_without_calling_closures() {
+    use burn::tensor::{DType, Device, Tensor, TensorData};
     use gymnasium_core::{BurnTensor, GymnasiumError};
-    type Ranked = burn::tensor::Tensor<1>;
+    use std::cell::Cell;
+    type Ranked = Tensor<1>;
     let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
     // Per-tensor dtype avoids changing the backend's global device policy.
     let ranked = Ranked::from_data(
-        burn::tensor::TensorData::new(values.clone(), [2]),
-        (
-            &burn::tensor::Device::new(burn_ndarray::NdArrayDevice::Cpu),
-            burn::tensor::DType::F64,
-        ),
+        TensorData::new(values.clone(), [2]),
+        (&Device::new(burn_ndarray::NdArrayDevice::Cpu), DType::F64),
     );
     let mut host = BurnTensor::<f32>::from_ranked(ranked);
-    let called = std::cell::Cell::new(false);
+    let called = Cell::new(false);
     assert!(matches!(
         host.with_host_read(|_| called.set(true)),
         Err(GymnasiumError::TypeError(_))
@@ -515,7 +515,7 @@ fn burn_host_views_reject_unchecked_dtype_mismatch_without_calling_closures() {
         Err(GymnasiumError::TypeError(_))
     ));
     assert!(!called.get());
-    assert_eq!(host.as_data().dtype(), burn::tensor::DType::F64);
+    assert_eq!(host.as_data().dtype(), DType::F64);
     assert_eq!(
         host.as_data()
             .to_vec::<f64>()

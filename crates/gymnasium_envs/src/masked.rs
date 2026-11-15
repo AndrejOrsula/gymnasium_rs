@@ -31,6 +31,7 @@
 use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::time::Duration;
+use std::{any, iter};
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -144,12 +145,14 @@ impl<T: MaskedTask> Default for MaskedConfig<T> {
 }
 
 impl<T: MaskedTask> MaskedConfig<T> {
+    /// Set the reproducible reset seed.
     #[must_use]
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
         self
     }
 
+    /// Set the output mode used by rendering.
     #[must_use]
     pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
         self.render_mode = render_mode;
@@ -248,7 +251,7 @@ impl<T: MaskedTask> MaskedEnv<T> {
     /// Propagates the [`EnvSpec`] builders' errors; the fixed inputs satisfy them.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         let (low, high) = T::REWARD_RANGE;
-        EnvSpec::new_rs(T::ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(T::ID, any::type_name::<Self>())?
             .with_max_episode_steps(T::MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(1.0 / f64::from(T::FRAME_RATE)))?
             .with_reward_range(low, high)
@@ -392,7 +395,8 @@ impl<T: MaskedTask> Env for MaskedEnv<T> {
         debug_assert!(T::NUM_ACTIONS <= 128, "{} has too many actions", T::NAME);
         debug_assert_eq!(
             T::OBSERVATION_SHAPE.iter().product::<usize>(),
-            T::FEATURE_LEN + T::NUM_ACTIONS
+            T::FEATURE_LEN + T::NUM_ACTIONS,
+            "masked observations must include features followed by one value per action"
         );
         contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         Ok(Self {
@@ -423,7 +427,11 @@ impl<T: MaskedTask> Env for MaskedEnv<T> {
         self.store(step.state);
         let mut info = Info::new();
         if forfeit_now {
-            debug_assert_eq!(legal_before >> action & 1, 0);
+            debug_assert_eq!(
+                legal_before >> action & 1,
+                0,
+                "a newly forfeited action must have been illegal in the prior state"
+            );
             info.insert(ILLEGAL_ACTION_KEY, InfoValue::Bool(true));
         }
         Ok(StepReturn {
@@ -584,7 +592,7 @@ pub fn register_task<T: MaskedTask>(registry: &mut Registry) -> GymnasiumResult<
 
 /// Lowest set bit of a non-empty legal set, then the next ones: the legal actions in order.
 pub(crate) fn legal_iter(mut legal: u128) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
+    iter::from_fn(move || {
         if legal == 0 {
             return None;
         }
@@ -598,7 +606,7 @@ pub(crate) fn legal_iter(mut legal: u128) -> impl Iterator<Item = usize> {
 pub(crate) fn uniform_member(set: u128, rng: &mut StdRng) -> usize {
     use rand::RngExt;
 
-    debug_assert_ne!(set, 0);
+    debug_assert_ne!(set, 0, "uniform_member requires at least one legal action");
     let pick = rng.random_range(0..set.count_ones());
     legal_iter(set).nth(pick as usize).unwrap_or(0)
 }

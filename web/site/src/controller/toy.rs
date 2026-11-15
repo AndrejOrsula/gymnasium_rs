@@ -3,6 +3,8 @@
 //! The grid policies plan against the fixed maps and the configured slip estimate. They are
 //! compact baselines, not optimal policies for every stochastic setting.
 
+use std::array;
+
 use super::Parameter;
 
 const TAXI: &[Parameter] = &[Parameter {
@@ -274,7 +276,7 @@ fn grid_policy(slip: f32, hazard_cost: f32) -> [u8; 25] {
                 .fold(f32::INFINITY, f32::min);
         }
     }
-    std::array::from_fn(|position| {
+    array::from_fn(|position| {
         best_stochastic_action(
             position,
             slip,
@@ -395,7 +397,7 @@ fn taxi_route(target: usize, vertical_cost: f32) -> [u8; 25] {
             }
         }
     }
-    std::array::from_fn(|current| {
+    array::from_fn(|current| {
         let route_direction = (0..4)
             .filter_map(|direction| taxi_neighbor(current, direction).map(|next| (direction, next)))
             .min_by(|(a_dir, a_next), (b_dir, b_next)| {

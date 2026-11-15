@@ -8,6 +8,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gymnasium::telemetry;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event};
@@ -15,6 +16,7 @@ use ratatui::crossterm::event::{self, Event};
 use ratatui_image::picker::Picker;
 
 use crate::Pacer;
+use crate::event::lock_recover;
 #[cfg(feature = "graphics")]
 use crate::graphics::GraphicsSession;
 
@@ -22,8 +24,7 @@ use super::session::{
     FailureInjection, FailureStage, OutputTarget, RealTerminalOps, SESSION_LOCK, TerminalOps,
     TerminalSession,
 };
-use super::{RunnerConfig, RunnerError, RunnerState, TerminalApp};
-use super::{input, render, session};
+use super::{RunnerConfig, RunnerError, RunnerState, TerminalApp, input, render, session};
 
 pub(super) trait Clock {
     fn now(&self) -> Instant;
@@ -339,8 +340,8 @@ where
         output = target.as_str(),
         mode = app.mode().as_str(),
         tile_count = app.tile_count(),
-        run_id = %gymnasium::telemetry::RunId::generate(),
-        telemetry_schema = gymnasium::telemetry::TELEMETRY_SCHEMA_VERSION,
+        run_id = %telemetry::RunId::generate(),
+        telemetry_schema = telemetry::TELEMETRY_SCHEMA_VERSION,
     );
     let _entered = span.enter();
     tracing::debug!("starting terminal session");
@@ -352,14 +353,18 @@ where
             return finish_before_session(app, primary);
         }
     };
-    if let Err(error) =
-        session::validate_terminal_matrix(stdin_is_terminal, output_is_terminal, target.as_str())
-    {
+    if let Err(error) = session::validate_terminal_matrix(
+        session::TerminalStatus {
+            stdin_is_terminal,
+            output_is_terminal,
+        },
+        target.as_str(),
+    ) {
         tracing::warn!(error = %error, "terminal contract validation failed");
         return finish_before_session(app, error.primary);
     }
 
-    let _session_guard = crate::event::lock_recover(&SESSION_LOCK);
+    let _session_guard = lock_recover(&SESSION_LOCK);
     session::install_panic_hook();
     if let Err(primary) = session::install_termination_signal_handler() {
         tracing::warn!(error = %primary, "terminal termination signal handling setup failed");
@@ -477,6 +482,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fmt;
     use std::sync::Mutex;
+
+    use tracing::{field, span, subscriber};
 
     use ratatui::backend::TestBackend;
 
@@ -1175,21 +1182,21 @@ mod tests {
 
     struct SpanFieldMap<'fields>(&'fields mut BTreeMap<String, String>);
 
-    impl tracing::field::Visit for SpanFieldMap<'_> {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+    impl field::Visit for SpanFieldMap<'_> {
+        fn record_debug(&mut self, field: &field::Field, value: &dyn fmt::Debug) {
             self.0
                 .insert(field.name().to_string(), format!("{value:?}"));
         }
 
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        fn record_str(&mut self, field: &field::Field, value: &str) {
             self.0.insert(field.name().to_string(), value.to_string());
         }
 
-        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        fn record_u64(&mut self, field: &field::Field, value: u64) {
             self.0.insert(field.name().to_string(), value.to_string());
         }
 
-        fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        fn record_i64(&mut self, field: &field::Field, value: i64) {
             self.0.insert(field.name().to_string(), value.to_string());
         }
     }
@@ -1199,23 +1206,23 @@ mod tests {
             true
         }
 
-        fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            let mut state = crate::event::lock_recover(&self.state);
+        fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
+            let mut state = lock_recover(&self.state);
             let mut fields = BTreeMap::new();
             span.record(&mut SpanFieldMap(&mut fields));
             state.push((span.metadata().name().to_string(), fields));
-            tracing::span::Id::from_u64(state.len() as u64)
+            span::Id::from_u64(state.len() as u64)
         }
 
-        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
 
-        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
 
         fn event(&self, _event: &tracing::Event<'_>) {}
 
-        fn enter(&self, _span: &tracing::span::Id) {}
+        fn enter(&self, _span: &span::Id) {}
 
-        fn exit(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &span::Id) {}
     }
 
     #[test]
@@ -1228,7 +1235,7 @@ mod tests {
         // A non-terminal stdio matrix fails the terminal contract before any
         // terminal mutation; the lifecycle span is still entered, and the
         // mandatory error stays on the Result path independent of telemetry.
-        let result = tracing::subscriber::with_default(recorder, || {
+        let result = subscriber::with_default(recorder, || {
             run_entry(
                 &mut app,
                 RunnerConfig::default(),
@@ -1247,13 +1254,13 @@ mod tests {
         );
         assert_eq!(app.closes, 1);
 
-        let spans = crate::event::lock_recover(&state);
+        let spans = lock_recover(&state);
         let (_, fields) = spans
             .iter()
             .find(|(name, _)| name == "gymnasium.tui.session")
             .expect("terminal session must open its lifecycle span");
         let run_id = fields
-            .get(gymnasium::telemetry::RUN_ID_FIELD)
+            .get(telemetry::RUN_ID_FIELD)
             .unwrap_or_else(|| panic!("session span must record a run ID; got {fields:?}"));
         assert_eq!(run_id.len(), 32, "run ID must be 32 hex digits: {run_id}");
         assert!(
@@ -1263,8 +1270,8 @@ mod tests {
             "run ID must be lowercase hex: {run_id}"
         );
         assert_eq!(
-            fields.get(gymnasium::telemetry::TELEMETRY_SCHEMA_FIELD),
-            Some(&gymnasium::telemetry::TELEMETRY_SCHEMA_VERSION.to_string()),
+            fields.get(telemetry::TELEMETRY_SCHEMA_FIELD),
+            Some(&telemetry::TELEMETRY_SCHEMA_VERSION.to_string()),
             "session span must record the schema version; got {fields:?}"
         );
         for (field, expected) in [
@@ -1278,7 +1285,7 @@ mod tests {
                 "required session field '{field}' on {fields:?}"
             );
         }
-        for forbidden in gymnasium::telemetry::FORBIDDEN_TELEMETRY_FIELDS {
+        for forbidden in telemetry::FORBIDDEN_TELEMETRY_FIELDS {
             assert!(
                 !fields.contains_key(*forbidden),
                 "transition payload field '{forbidden}' must never appear on the session span"

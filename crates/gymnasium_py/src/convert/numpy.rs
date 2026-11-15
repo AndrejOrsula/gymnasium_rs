@@ -6,6 +6,8 @@
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+#[cfg(feature = "envs")]
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyByteArray, PyDict, PyTuple};
 
 use super::limits::PythonConversionBudget;
@@ -26,7 +28,7 @@ struct NumpyApi {
 }
 
 #[cfg(feature = "envs")]
-static NUMPY_API: pyo3::sync::PyOnceLock<NumpyApi> = pyo3::sync::PyOnceLock::new();
+static NUMPY_API: PyOnceLock<NumpyApi> = PyOnceLock::new();
 
 #[cfg(feature = "envs")]
 fn numpy_api(py: Python<'_>) -> PyResult<&'static NumpyApi> {

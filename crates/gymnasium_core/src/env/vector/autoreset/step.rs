@@ -2,6 +2,7 @@
 //! publication of the assembled batch.
 
 use std::fmt::{Debug, Formatter, Result as FmtResult};
+use std::mem;
 
 use super::{
     SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetPreparationPhase,
@@ -296,7 +297,7 @@ where
                 return Err(self.poison(
                     VectorOperation::Step,
                     worker_index,
-                    std::mem::take(committed_workers),
+                    mem::take(committed_workers),
                     source,
                 ));
             }
@@ -321,7 +322,7 @@ where
                 return Err(self.poison(
                     VectorOperation::Step,
                     worker_index,
-                    std::mem::take(committed_workers),
+                    mem::take(committed_workers),
                     source,
                 ));
             }
@@ -357,7 +358,7 @@ where
                 return Err(self.poison(
                     VectorOperation::Step,
                     worker_index,
-                    std::mem::take(committed_workers),
+                    mem::take(committed_workers),
                     source,
                 ));
             }
@@ -366,7 +367,7 @@ where
             return Err(self.poison(
                 VectorOperation::Step,
                 worker_index,
-                std::mem::take(committed_workers),
+                mem::take(committed_workers),
                 GymnasiumError::ValueError(
                     "same-step reset preparation must return one worker".to_string(),
                 ),
@@ -420,7 +421,7 @@ where
         use num_traits::Zero;
 
         let num_envs = self.num_envs();
-        let mut batch = StepBatch::<E>::new(std::mem::take(&mut self.step_scratch), num_envs);
+        let mut batch = StepBatch::<E>::new(mem::take(&mut self.step_scratch), num_envs);
         let mut next_cursor = 0_usize;
 
         for (worker_index, worker_step) in steps.into_iter().enumerate() {

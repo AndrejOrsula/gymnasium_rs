@@ -6,6 +6,7 @@ use crate::space::{
 };
 use crate::{GymnasiumError, Result};
 use rand::distr::{Distribution, Uniform};
+use rand::rngs::StdRng;
 
 /// Multi-dimensional binary space with values in `{0, 1}`.
 #[derive(Clone, Debug)]
@@ -57,7 +58,13 @@ where
             SpaceSemantics::MultiBinary { count, shape } => {
                 self.num_elements() == *count && self.shape == *shape
             }
-            _ => false,
+            SpaceSemantics::Box { .. }
+            | SpaceSemantics::Discrete { .. }
+            | SpaceSemantics::MultiDiscrete { .. }
+            | SpaceSemantics::Text { .. }
+            | SpaceSemantics::Tuple { .. }
+            | SpaceSemantics::Dict { .. }
+            | SpaceSemantics::Batch { .. } => false,
         }
     }
 }
@@ -66,7 +73,7 @@ impl<T> SpaceSampleUniform<u8, T> for MultiBinarySpace
 where
     T: TensorLike<u8>,
 {
-    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
+    fn sample(&self, rng: &mut StdRng) -> Result<T> {
         let num_elements = self.num_elements();
         let mut data = try_reserve_space(num_elements, "a MultiBinary space sample")?;
         data.extend((0..num_elements).map(|_| Distribution::sample(&self.dist, rng)));
@@ -96,7 +103,7 @@ impl MultiBinarySpace {
     /// which runs after the draws.
     pub fn sample_with_mask<T>(
         &self,
-        rng: &mut rand::rngs::StdRng,
+        rng: &mut StdRng,
         mask: Option<&[u8]>,
         probability: Option<&[f64]>,
     ) -> Result<T>
@@ -200,6 +207,7 @@ impl MultiBinarySpace {
         Self::new(vec![n])
     }
 
+    /// Tensor dimensions shared by every binary value in the space.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape

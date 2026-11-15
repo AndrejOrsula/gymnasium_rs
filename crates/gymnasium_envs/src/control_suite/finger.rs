@@ -10,8 +10,8 @@
 //! reward is `1` while the spinner turns at `spin_velocity` or faster in the negative sense,
 //! else `0`. The task never terminates; 1,000 steps of 0.02 s.
 
-use rand::RngExt;
 use rand::rngs::StdRng;
+use std::f64::consts as f64_consts;
 
 use crate::physics::locomotion::{
     Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, task_params, task_state,
@@ -148,12 +148,14 @@ impl LocomotionTask for FingerSpin {
     }
 
     fn sample(_params: &Self::Params, model: &Model, rng: &mut StdRng) -> Self::State {
+        use rand::RngExt;
+
         let mut qpos = [0.0; 3];
         for _ in 0..MAX_RESET_DRAWS {
             for (index, link) in model.links.iter().enumerate() {
                 qpos[index] = match link.range {
                     Some((low, high)) => rng.random_range(low..high),
-                    None => rng.random_range(-std::f64::consts::PI..std::f64::consts::PI),
+                    None => rng.random_range(-f64_consts::PI..f64_consts::PI),
                 };
             }
             if !finger_overlaps_spinner(model, &qpos) {

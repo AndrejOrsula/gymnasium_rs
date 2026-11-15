@@ -7,7 +7,14 @@ use super::resident;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
+use crate::args::OptionArgs;
+use gymnasium::envs::{NativeEnvCatalog, NativeEnvDescriptor};
+
 use crate::args::{ViewColor, ViewPixels, ViewRender, ViewRuntime};
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium::InfoValue;
 #[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
 use gymnasium::backend::CubeClBackend;
@@ -113,14 +120,11 @@ impl ViewState {
 /// through discovery (resident-only rows are absent from the registry) and carries no host
 /// options; a host view resolves the row's variant.
 fn view_target<'catalog>(
-    catalog: &'catalog gymnasium::envs::NativeEnvCatalog,
+    catalog: &'catalog NativeEnvCatalog,
     env_id: &str,
-    options: &crate::args::OptionArgs,
+    options: &OptionArgs,
     resident: bool,
-) -> CliResult<(
-    gymnasium::envs::NativeEnvDescriptor<'catalog>,
-    BTreeMap<String, String>,
-)> {
+) -> CliResult<(NativeEnvDescriptor<'catalog>, BTreeMap<String, String>)> {
     if resident {
         let descriptor = native_env::discovered_descriptor(catalog, env_id, options)?;
         return Ok((descriptor, descriptor.options().clone()));
@@ -231,7 +235,7 @@ fn view_resident(
     };
     if use_cpu {
         #[cfg(feature = "cubecl-cpu")]
-        return view_resident_with_runtime::<cubecl::cpu::CpuRuntime>(
+        return view_resident_with_runtime::<CpuRuntime>(
             state,
             interactive,
             width,
@@ -244,7 +248,7 @@ fn view_resident(
         ));
     }
     #[cfg(feature = "cubecl-wgpu")]
-    return view_resident_with_runtime::<cubecl::wgpu::WgpuRuntime>(
+    return view_resident_with_runtime::<WgpuRuntime>(
         state,
         interactive,
         width,

@@ -270,7 +270,12 @@ impl ParamField {
             let exact = match value {
                 InfoValue::I64(original) => raw as i64 == *original,
                 InfoValue::U64(original) => raw as u64 == *original,
-                _ => true,
+                InfoValue::Null
+                | InfoValue::Bool(_)
+                | InfoValue::F64(_)
+                | InfoValue::String(_)
+                | InfoValue::List(_)
+                | InfoValue::Map(_) => true,
             };
             if !exact {
                 return Err(GymnasiumError::ValueError(format!(
@@ -361,7 +366,7 @@ impl ParamField {
                     ))
                 })?,
             },
-            _ => text.parse::<f64>().map_err(|_| {
+            ParamKind::F64 | ParamKind::I64 => text.parse::<f64>().map_err(|_| {
                 GymnasiumError::ValueError(format!(
                     "parameter `{}` expects a {} literal, got `{text}`",
                     self.name,

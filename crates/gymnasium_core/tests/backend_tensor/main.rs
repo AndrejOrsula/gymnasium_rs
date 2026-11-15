@@ -1,3 +1,5 @@
+//! Integration tests for backend tensor and Python adapter contracts.
+
 // Seam map: one integration-test binary (`--test backend_tensor`), split per owned contract:
 // - owned_tensor_contract: owned TensorLike/device-buffer contract (ndarray, Burn, CubeCL-wgpu) + cross-backend conversion.
 // - numpy_tensor_contract: NumPy-specific safety gates (C-contiguity, alignment, dtype, zero-length).
@@ -10,6 +12,9 @@
 // - copy_semantics: copy-spy adoption of borrowed views in hot paths.
 // Shared tensor aliases and the seed-once adapter helper live below and are reached from modules
 // via `use crate::...`.
+
+#[cfg(feature = "python")]
+use pyo3::types::PyDict;
 
 mod copy_semantics;
 mod host_views;
@@ -32,7 +37,7 @@ type ArrayI32 = ndarray::Array<i32, ndarray::IxDyn>;
 #[cfg(feature = "python")]
 fn assert_python_adapters_seed_only_first_reset(
     py: pyo3::Python<'_>,
-    locals: &pyo3::Bound<'_, pyo3::types::PyDict>,
+    locals: &pyo3::Bound<'_, PyDict>,
 ) {
     use gymnasium_core::{
         Env, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig, PythonMultiBinaryActionEnv,

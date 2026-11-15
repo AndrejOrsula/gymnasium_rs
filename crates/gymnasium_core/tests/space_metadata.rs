@@ -1,8 +1,9 @@
+//! Regression tests for metadata and batchability reported by spaces.
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::space::{
-    BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform, SpaceSampleUniform, SpaceSemantics,
-    TextSpace, TupleSpace,
+    BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform, SpaceBatchabilityIssue,
+    SpaceSampleUniform, SpaceSemantics, TextSpace, TupleSpace,
 };
 use gymnasium_core::wrappers::clipping::ActionClipping;
 use gymnasium_core::wrappers::normalize::NormalizeObservation;
@@ -14,6 +15,7 @@ use gymnasium_core::{
     StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
 };
 use ndarray::{Array, IxDyn};
+use rand::rngs::StdRng;
 use std::borrow::Cow;
 
 type Tensor = Array<f32, IxDyn>;
@@ -88,7 +90,7 @@ impl Space<f32, Tensor> for ShapeOnlySpace {
 }
 
 impl SpaceSampleUniform<f32, Tensor> for ShapeOnlySpace {
-    fn sample(&self, _rng: &mut rand::rngs::StdRng) -> GymnasiumResult<Tensor> {
+    fn sample(&self, _rng: &mut StdRng) -> GymnasiumResult<Tensor> {
         Tensor::from_shape_vec(IxDyn(&self.shape), vec![0.0; self.shape.iter().product()])
             .map_err(|err| GymnasiumError::SpaceError(err.to_string()))
     }
@@ -427,15 +429,13 @@ impl Space<f32, Tensor> for FixedCapacitySpace {
         value.shape() == [3]
     }
 
-    fn fixed_tensor_shape(
-        &self,
-    ) -> Result<&[usize], gymnasium_core::space::SpaceBatchabilityIssue> {
+    fn fixed_tensor_shape(&self) -> Result<&[usize], SpaceBatchabilityIssue> {
         Ok(&[3])
     }
 }
 
 impl SpaceSampleUniform<f32, Tensor> for FixedCapacitySpace {
-    fn sample(&self, _: &mut rand::rngs::StdRng) -> GymnasiumResult<Tensor> {
+    fn sample(&self, _: &mut StdRng) -> GymnasiumResult<Tensor> {
         Ok(tensor(&[3], vec![0.0; 3]))
     }
 }

@@ -82,6 +82,7 @@ mod tests {
     use super::*;
     use gymnasium_core::MutationDisposition;
     use std::cell::Cell;
+    use std::panic;
     use std::rc::Rc;
 
     struct Resource {
@@ -217,7 +218,7 @@ mod tests {
     fn drop_performs_best_effort_close_only_when_unattempted() {
         let (resource, attempts) = make_resource(false);
         // An unwinding operation skips the normal close, leaving it to the guard's `Drop`.
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             run_with_cleanup::<_, (), _, _>(resource, |_| panic!("injected primary panic"), close)
         }));
         assert!(unwound.is_err());

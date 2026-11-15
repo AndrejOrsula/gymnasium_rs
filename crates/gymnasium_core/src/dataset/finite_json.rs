@@ -7,6 +7,7 @@
 
 use serde::ser::{self, Error as _, SerializeMap};
 use serde::{Serialize, Serializer};
+use std::fmt;
 
 pub(super) struct Finite<T>(pub T);
 
@@ -107,10 +108,7 @@ impl<S: Serializer> Serializer for Checked<S> {
         serialize_struct_variant(name: &'static str, index: u32, variant: &'static str, len: usize) -> SerializeStructVariant;
     }
 
-    fn collect_str<T: ?Sized + std::fmt::Display>(
-        self,
-        value: &T,
-    ) -> Result<Self::Ok, Self::Error> {
+    fn collect_str<T: ?Sized + fmt::Display>(self, value: &T) -> Result<Self::Ok, Self::Error> {
         self.0.collect_str(value)
     }
 
@@ -184,10 +182,11 @@ mod tests {
         TrajectoryBatch, Transition,
     };
     use crate::{Info, InfoValue};
+    use std::{cell, collections, env, fs, process, time};
 
     #[test]
     fn recursive_admission_preserves_finite_wire_shapes_and_calls_serializers_once() {
-        struct Once(std::cell::Cell<u32>);
+        struct Once(cell::Cell<u32>);
         impl serde::Serialize for Once {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 assert!(serializer.is_human_readable());
@@ -202,7 +201,7 @@ mod tests {
             Newtype(Option<f64>),
             Tuple(f32, f64),
             Struct {
-                values: std::collections::BTreeMap<String, Vec<f64>>,
+                values: collections::BTreeMap<String, Vec<f64>>,
             },
         }
         for value in [
@@ -217,7 +216,7 @@ mod tests {
                 Payload::Newtype(Some(value)),
                 Payload::Tuple(0.0, value),
                 Payload::Struct {
-                    values: std::collections::BTreeMap::from([("values".to_owned(), vec![value])]),
+                    values: collections::BTreeMap::from([("values".to_owned(), vec![value])]),
                 },
             ];
             for payload in payloads {
@@ -239,7 +238,7 @@ mod tests {
                 serde_json::to_vec(&payload).expect("finite payload should serialize")
             );
         }
-        let once = Once(std::cell::Cell::new(0));
+        let once = Once(cell::Cell::new(0));
         assert!(serde_json::to_vec(&Finite(&once)).is_err());
         assert_eq!(once.0.get(), 1);
     }
@@ -343,20 +342,20 @@ mod tests {
     fn nonfinite_rejection_preserves_transactional_destination() {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let directory = std::env::temp_dir().join(format!(
+        let directory = env::temp_dir().join(format!(
             "gymnasium-finite-json-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .expect("test clock should be after the Unix epoch")
                 .as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&directory).expect("create transactional JSONL fixture directory");
+        fs::create_dir(&directory).expect("create transactional JSONL fixture directory");
         let mut invalid = batch();
         poison(&mut invalid, "info", f32::NAN);
         let destination = directory.join("episode.jsonl");
-        std::fs::write(&destination, b"previous output").expect("seed existing JSONL destination");
+        fs::write(&destination, b"previous output").expect("seed existing JSONL destination");
         let mut writer =
             JsonlTrajectoryWriter::create(&destination).expect("create transactional JSONL writer");
         writer
@@ -365,25 +364,24 @@ mod tests {
         assert!(writer.write_batch(&invalid).is_err());
         assert!(writer.finish().is_err());
         assert_eq!(
-            std::fs::read(&destination).expect("read preserved JSONL destination"),
+            fs::read(&destination).expect("read preserved JSONL destination"),
             b"previous output"
         );
         #[cfg(feature = "arrow")]
         {
             use crate::dataset::{ArrowIpcTrajectoryWriter, TrajectoryWriter};
             let destination = directory.join("episode.arrow");
-            std::fs::write(&destination, b"previous output")
-                .expect("seed existing Arrow destination");
+            fs::write(&destination, b"previous output").expect("seed existing Arrow destination");
             let mut writer = ArrowIpcTrajectoryWriter::create(&destination, &invalid)
                 .expect("create transactional Arrow writer");
             assert!(writer.write_batch(&invalid).is_err());
             assert!(writer.finish().is_err());
             assert_eq!(
-                std::fs::read(&destination).expect("read preserved Arrow destination"),
+                fs::read(&destination).expect("read preserved Arrow destination"),
                 b"previous output"
             );
         }
-        let files: Vec<_> = std::fs::read_dir(&directory)
+        let files: Vec<_> = fs::read_dir(&directory)
             .expect("list fixture output directory")
             .map(|entry| entry.expect("read fixture directory entry").file_name())
             .collect();
@@ -392,6 +390,6 @@ mod tests {
                 .iter()
                 .all(|name| !name.to_string_lossy().starts_with('.'))
         );
-        std::fs::remove_dir_all(directory).expect("remove transactional fixture directory");
+        fs::remove_dir_all(directory).expect("remove transactional fixture directory");
     }
 }

@@ -3,6 +3,7 @@
 //! error selection and publication stay on the calling thread in worker order.
 
 use std::num::NonZeroUsize;
+use std::{panic, thread};
 
 use super::WrappedEnv;
 use crate::env::{
@@ -218,7 +219,7 @@ where
         return;
     }
     let chunk = jobs.len().div_ceil(workers);
-    std::thread::scope(|scope| {
+    thread::scope(|scope| {
         let mut chunks = jobs.chunks_mut(chunk);
         let first = chunks.next();
         let handles = chunks
@@ -229,7 +230,7 @@ where
         }
         for handle in handles {
             if let Err(payload) = handle.join() {
-                std::panic::resume_unwind(payload);
+                panic::resume_unwind(payload);
             }
         }
     });

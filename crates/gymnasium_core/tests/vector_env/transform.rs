@@ -9,6 +9,7 @@ use gymnasium_core::{
 };
 
 use crate::{Act, CounterEnv, Obs};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn transform_action_publishes_its_space_and_maps_actions_before_the_inner_check() {
@@ -117,9 +118,9 @@ fn transform_reward_applies_once_per_step() {
 
 #[test]
 fn vector_transform_observation_receives_the_final_observation_mask() {
-    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
     let transform = VectorTransformObservation::new({
-        let calls = std::sync::Arc::clone(&calls);
+        let calls = Arc::clone(&calls);
         move |observations: &mut Obs, mask: Option<&[bool]>| {
             calls.lock().unwrap().push(mask.map(<[bool]>::to_vec));
             observations.mapv_inplace(|value| value + 100.0);

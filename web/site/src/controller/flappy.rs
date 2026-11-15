@@ -1,3 +1,4 @@
+use std::array;
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -101,7 +102,7 @@ impl FlappyView {
     pub(super) fn read(frame: &[f32], hint: Option<(f32, f32)>) -> Self {
         const N: usize = FLAPPY_FRAME;
         let lit = |row: usize, col: usize| frame[row * N + col] > 0.5;
-        let pipe: [bool; N] = std::array::from_fn(|col| {
+        let pipe: [bool; N] = array::from_fn(|col| {
             let rows = (0..N).filter(|&row| lit(row, col)).count();
             rows > 3 || (rows > 0 && !(3..=5).contains(&col))
         });
@@ -565,7 +566,7 @@ mod tests {
             }
         }
         // And noise at several densities, for the frames no environment draws.
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         for density in [2, 8, 32, 128, 224] {
             for _ in 0..2000 {
                 frames.push(

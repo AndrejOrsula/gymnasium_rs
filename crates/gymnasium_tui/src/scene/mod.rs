@@ -35,7 +35,7 @@ pub use scene_widget::{ColorMode, SceneMarker, SceneOptions, SceneWidget};
 #[cfg(test)]
 use gymnasium::Scene;
 #[cfg(test)]
-use ratatui_core::buffer::Buffer;
+use ratatui_core::buffer::{Buffer, Cell};
 #[cfg(test)]
 use ratatui_core::layout::Rect;
 #[cfg(test)]
@@ -55,8 +55,7 @@ mod tests {
     use super::primitives::letterboxed_area;
     use super::*;
     use crate::PixelMode;
-    use ratatui_core::style::Modifier;
-    use ratatui_core::style::Style;
+    use ratatui_core::style::{Modifier, Style};
 
     fn scene(primitives: Vec<Primitive>, aspect_ratio: f32) -> Scene {
         Scene {
@@ -106,7 +105,7 @@ mod tests {
             .count()
     }
 
-    fn first_visible_cell(buffer: &Buffer) -> &ratatui_core::buffer::Cell {
+    fn first_visible_cell(buffer: &Buffer) -> &Cell {
         buffer
             .content()
             .iter()
@@ -128,7 +127,7 @@ mod tests {
         buffer
     }
 
-    fn assert_sentinel(cell: &ratatui_core::buffer::Cell) {
+    fn assert_sentinel(cell: &Cell) {
         assert_eq!(cell.symbol(), "X");
         assert_eq!(cell.fg, Color::Yellow);
         assert_eq!(cell.bg, Color::Magenta);
@@ -177,11 +176,7 @@ mod tests {
                 .pixel_mode(PixelMode::Ascii)
                 .color_mode(ColorMode::Monochrome),
         );
-        let symbols: String = ascii
-            .content()
-            .iter()
-            .map(ratatui_core::buffer::Cell::symbol)
-            .collect();
+        let symbols: String = ascii.content().iter().map(Cell::symbol).collect();
         assert!(
             symbols.is_ascii(),
             "ASCII mode drew non-ASCII cells: {symbols:?}"
@@ -1013,21 +1008,21 @@ mod tests {
             }};
         }
 
-        snapshot_seeded_reset!(CartPoleEnv, CartPoleConfig, "cartpole", 0xC0FF_EE01);
-        snapshot_seeded_reset!(PendulumEnv, PendulumConfig, "pendulum", 0xC0FF_EE02);
+        snapshot_seeded_reset!(CartPoleEnv, CartPoleConfig, "cartpole", 0xc0ff_ee01);
+        snapshot_seeded_reset!(PendulumEnv, PendulumConfig, "pendulum", 0xc0ff_ee02);
         snapshot_seeded_reset!(
             MountainCarEnv,
             MountainCarConfig,
             "mountaincar",
-            0xC0FF_EE03
+            0xc0ff_ee03
         );
         snapshot_seeded_reset!(
             MountainCarContinuousEnv,
             MountainCarContinuousConfig,
             "mountaincarcontinuous",
-            0xC0FF_EE04
+            0xc0ff_ee04
         );
-        snapshot_seeded_reset!(AcrobotEnv, AcrobotConfig, "acrobot", 0xC0FF_EE05);
-        snapshot_seeded_reset!(PointMassEnv, PointMassConfig, "pointmass", 0xC0FF_EE06);
+        snapshot_seeded_reset!(AcrobotEnv, AcrobotConfig, "acrobot", 0xc0ff_ee05);
+        snapshot_seeded_reset!(PointMassEnv, PointMassConfig, "pointmass", 0xc0ff_ee06);
     }
 }

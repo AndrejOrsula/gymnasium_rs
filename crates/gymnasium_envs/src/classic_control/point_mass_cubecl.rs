@@ -25,7 +25,11 @@
 //! constructors check element/byte extents and the u32 index limit. Kernels tile across a
 //! `CubeCount` grid and length-guard each lane; provider memory limits still apply.
 
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
 };
@@ -64,7 +68,10 @@ use super::resident::{
 /// pattern), so the two can never drift. Derived from that host const itself, so the resident cap
 /// and the registered TimeLimit cannot drift apart either.
 const PM_STEP_CAP: u32 = super::point_mass::POINT_MASS_MAX_EPISODE_STEPS as u32;
-const _: () = assert!(super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MAX as u64);
+const _: () = assert!(
+    super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MAX as u64,
+    "PointMass episode limit must fit the resident u32 step counter"
+);
 
 /// Fully on-device PointMass step WITH step-cap autoreset. The bounds and coefficients quoted
 /// below are the defaults; each is read per lane from `params`. A live lane steps the physics
@@ -252,12 +259,12 @@ pub struct ResidentPointMass<R: CubeClBackend> {
 
 /// [`ResidentPointMass`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type WgpuResidentPointMass = ResidentPointMass<cubecl::wgpu::WgpuRuntime>;
+pub type WgpuResidentPointMass = ResidentPointMass<WgpuRuntime>;
 
 /// [`ResidentPointMass`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
 /// through MLIR/LLVM and run on host threads.
 #[cfg(feature = "cubecl-cpu")]
-pub type CpuResidentPointMass = ResidentPointMass<cubecl::cpu::CpuRuntime>;
+pub type CpuResidentPointMass = ResidentPointMass<CpuRuntime>;
 
 impl<R: CubeClBackend> ResidentPointMass<R> {
     /// Build on the default device selector, retaining the panic-on-invalid-config

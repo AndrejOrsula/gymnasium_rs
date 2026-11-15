@@ -1,11 +1,16 @@
+use crate::space;
 use crate::{BackendKind, DType, DeviceKind, GymnasiumError, Result, TensorLike};
 use pyo3::types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods};
 use pyo3::{Bound, FromPyObject, IntoPyObject, IntoPyObjectExt, Py, PyAny, Python};
+use std::any;
 use std::borrow::Cow;
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+use std::fmt;
 use std::marker::PhantomData;
 
 use super::limits::{PythonConversionBudget, optional_shape};
 
+/// Tensor backed by a Python object, with shape metadata and bounded value conversion.
 #[derive(Debug)]
 pub struct PyTensor<T: DType> {
     object: Py<PyAny>,
@@ -52,14 +57,14 @@ impl<T: DType> PyTensor<T> {
     /// as [`GymnasiumError::PyError`].
     pub fn from_py_any<'py>(object: &Bound<'py, PyAny>) -> Result<Self>
     where
-        T: for<'a> FromPyObject<'a, 'py>,
+        T: for<'object> FromPyObject<'object, 'py>,
     {
         Self::from_py_any_inner(object, true)
     }
 
     fn from_py_any_inner<'py>(object: &Bound<'py, PyAny>, capture_values: bool) -> Result<Self>
     where
-        T: for<'a> FromPyObject<'a, 'py>,
+        T: for<'object> FromPyObject<'object, 'py>,
     {
         // Inspect caller-provided shape metadata before invoking an arbitrary
         // `tolist()` implementation. A declared product or nested-list tree
@@ -112,10 +117,10 @@ impl<T: DType> PyTensor<T> {
     #[cfg(all(feature = "python", not(feature = "numpy")))]
     pub(crate) fn from_py_any_with_context<'py>(
         object: &Bound<'py, PyAny>,
-        context: std::fmt::Arguments<'_>,
+        context: fmt::Arguments<'_>,
     ) -> Result<Self>
     where
-        T: for<'a> FromPyObject<'a, 'py>,
+        T: for<'object> FromPyObject<'object, 'py>,
     {
         // Adapter observations retain their pre-existing live-object reads. Action callers use
         // the public `from_py_any` constructor, which keeps the bounded import capture for
@@ -124,10 +129,14 @@ impl<T: DType> PyTensor<T> {
             .map_err(|err| with_python_tensor_context(err, context))
     }
 
+    /// Borrows the original Python object without copying or converting it.
+    #[must_use]
     pub fn as_py_any<'py>(&self, py: Python<'py>) -> &Bound<'py, PyAny> {
         self.object.bind(py)
     }
 
+    /// Returns the original Python object, consuming this tensor wrapper.
+    #[must_use]
     pub fn into_py_any(self) -> Py<PyAny> {
         self.object
     }
@@ -137,7 +146,7 @@ impl<T: DType> PyTensor<T> {
     #[cfg(all(feature = "python", not(feature = "numpy")))]
     pub(crate) fn into_action_snapshot(self) -> Result<Self>
     where
-        T: for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py>,
+        T: for<'py> IntoPyObject<'py> + for<'object, 'py> FromPyObject<'object, 'py>,
     {
         let shape = self.shape.clone();
         let values = self.to_vec()?;
@@ -147,7 +156,7 @@ impl<T: DType> PyTensor<T> {
 
 impl<T> TensorLike<T> for PyTensor<T>
 where
-    T: DType + for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py>,
+    T: DType + for<'py> IntoPyObject<'py> + for<'object, 'py> FromPyObject<'object, 'py>,
 {
     fn backend(&self) -> BackendKind {
         BackendKind::PythonObject
@@ -248,10 +257,7 @@ where
 }
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
-fn with_python_tensor_context(
-    err: GymnasiumError,
-    context: std::fmt::Arguments<'_>,
-) -> GymnasiumError {
+fn with_python_tensor_context(err: GymnasiumError, context: fmt::Arguments<'_>) -> GymnasiumError {
     match err {
         GymnasiumError::TypeError(message) => {
             GymnasiumError::TypeError(format!("{context}: {message}"))
@@ -313,7 +319,7 @@ fn validate_live_shape_metadata(object: &Bound<'_, PyAny>, recorded: &[usize]) -
 /// modified.
 fn validate_realized_shape<'py, T>(converted: &Bound<'py, PyAny>, recorded: &[usize]) -> Result<()>
 where
-    T: for<'a> FromPyObject<'a, 'py>,
+    T: for<'object> FromPyObject<'object, 'py>,
 {
     let mut budget = PythonConversionBudget::default();
     let observed = infer_shape::<T>(converted, &mut budget)?;
@@ -339,7 +345,7 @@ fn infer_shape<'py, T>(
     budget: &mut PythonConversionBudget,
 ) -> Result<Vec<usize>>
 where
-    T: for<'a> FromPyObject<'a, 'py>,
+    T: for<'object> FromPyObject<'object, 'py>,
 {
     budget.charge_elements(1, "tensor")?;
     infer_node_shape::<T>(object, budget)
@@ -350,7 +356,7 @@ fn infer_node_shape<'py, T>(
     budget: &mut PythonConversionBudget,
 ) -> Result<Vec<usize>>
 where
-    T: for<'a> FromPyObject<'a, 'py>,
+    T: for<'object> FromPyObject<'object, 'py>,
 {
     if object.extract::<T>().is_ok() {
         return Ok(Vec::new());
@@ -370,7 +376,7 @@ where
 
     Err(GymnasiumError::TypeError(format!(
         "Python object cannot be converted into a scalar or sequence of {}",
-        std::any::type_name::<T>()
+        any::type_name::<T>()
     )))
 }
 
@@ -380,7 +386,7 @@ fn infer_sequence_shape<'py, T, F>(
     budget: &mut PythonConversionBudget,
 ) -> Result<Vec<usize>>
 where
-    T: for<'a> FromPyObject<'a, 'py>,
+    T: for<'object> FromPyObject<'object, 'py>,
     F: FnMut(usize) -> pyo3::PyResult<Bound<'py, PyAny>>,
 {
     budget.charge_elements(len, "tensor")?;
@@ -416,7 +422,7 @@ fn flatten_values<'py, T>(
     budget: &mut PythonConversionBudget,
 ) -> Result<()>
 where
-    T: for<'a> FromPyObject<'a, 'py>,
+    T: for<'object> FromPyObject<'object, 'py>,
 {
     budget.charge_elements(1, "tensor")?;
     flatten_node_values::<T>(object, values, budget)
@@ -428,7 +434,7 @@ fn flatten_node_values<'py, T>(
     budget: &mut PythonConversionBudget,
 ) -> Result<()>
 where
-    T: for<'a> FromPyObject<'a, 'py>,
+    T: for<'object> FromPyObject<'object, 'py>,
 {
     if let Ok(value) = object.extract::<T>() {
         values.push(value);
@@ -458,12 +464,12 @@ where
 
     Err(GymnasiumError::TypeError(format!(
         "Python object cannot be flattened into values of {}",
-        std::any::type_name::<T>()
+        any::type_name::<T>()
     )))
 }
 
 fn element_count(shape: &[usize]) -> Result<usize> {
-    crate::space::checked_element_count(shape).ok_or_else(|| {
+    space::checked_element_count(shape).ok_or_else(|| {
         GymnasiumError::ValueError(format!(
             "Python tensor shape element count overflows usize ({shape:?})"
         ))

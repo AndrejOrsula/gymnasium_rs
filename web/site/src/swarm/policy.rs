@@ -7,6 +7,7 @@ use super::action::{self, ActionDomain};
 use super::swarm::Simulator;
 use super::swarm::Swarm;
 use crate::controller;
+use crate::pretrained;
 
 /// How a swarm chooses its actions.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,11 +25,13 @@ pub enum Policy {
 }
 
 impl Swarm {
+    /// JSON metadata describing the active heuristic and its settings.
     #[must_use]
     pub fn heuristic_info(&self) -> String {
         self.heuristic.info_json()
     }
 
+    /// Current heuristic settings in their published order.
     #[must_use]
     pub fn heuristic_values(&self) -> &[f32] {
         self.heuristic.values()
@@ -62,11 +65,13 @@ impl Swarm {
         Ok(())
     }
 
+    /// JSON metadata describing the editable policy and its architecture.
     #[must_use]
     pub fn editable_policy_info(&self) -> String {
         self.editable.info_json().to_owned()
     }
 
+    /// Editable policy weights in their published order.
     #[must_use]
     pub fn editable_weights(&self) -> &[f32] {
         self.editable.values()
@@ -166,13 +171,13 @@ impl Swarm {
                 }
             }
             Policy::Pretrained => {
-                let policy = crate::pretrained::for_env(short_name)
+                let policy = pretrained::for_env(short_name)
                     .expect("pretrained policy availability checked before choosing");
                 action.resize(policy.action_dim(), 0.0);
                 let model_obs: &[f32] = match policy.preprocessing {
-                    crate::pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
-                    crate::pretrained::Preprocessing::Identity
-                    | crate::pretrained::Preprocessing::TaxiOneHotV1 => obs,
+                    pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
+                    pretrained::Preprocessing::Identity
+                    | pretrained::Preprocessing::TaxiOneHotV1 => obs,
                 };
                 let chose = policy.act(model_obs, pretrained_scratch, action);
                 if !chose {
@@ -185,9 +190,9 @@ impl Swarm {
             Policy::Editable => {
                 action.resize(editable.action_dim(), 0.0);
                 let model_obs: &[f32] = match editable.preprocessing() {
-                    crate::pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
-                    crate::pretrained::Preprocessing::Identity
-                    | crate::pretrained::Preprocessing::TaxiOneHotV1 => obs,
+                    pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
+                    pretrained::Preprocessing::Identity
+                    | pretrained::Preprocessing::TaxiOneHotV1 => obs,
                 };
                 if !editable.act(model_obs, editable_scratch, action) {
                     return Err(GymnasiumError::ValueError(format!(
@@ -208,7 +213,7 @@ impl Swarm {
 
     pub(super) fn check_pretrained(&self, policy: &Policy) -> GymnasiumResult<()> {
         if matches!(policy, Policy::Pretrained) {
-            let Some(policy) = crate::pretrained::for_env(self.short_name) else {
+            let Some(policy) = pretrained::for_env(self.short_name) else {
                 return Err(GymnasiumError::ValueError(format!(
                     "no RL policy for environment {:?}",
                     self.short_name
@@ -224,10 +229,10 @@ impl Swarm {
                     .first()
                     .is_some_and(|layer| layer.input == feature_input_dim)
                 && match (&self.domain, policy.action_rule) {
-                    (ActionDomain::Discrete { n, .. }, crate::pretrained::ActionRule::Argmax) => {
+                    (ActionDomain::Discrete { n, .. }, pretrained::ActionRule::Argmax) => {
                         output_dim == Some(*n)
                     }
-                    (ActionDomain::Box { low, .. }, crate::pretrained::ActionRule::TanhMean) => {
+                    (ActionDomain::Box { low, .. }, pretrained::ActionRule::TanhMean) => {
                         output_dim == Some(2 * low.len())
                     }
                     _ => false,
@@ -265,7 +270,7 @@ mod tests {
     #[test]
     fn the_controller_acts_exactly_where_it_claims_to() {
         for (short, _) in ENVIRONMENTS {
-            let swarm = Swarm::new(short, 1, 7).unwrap();
+            let swarm = Swarm::try_new(short, 1, 7).unwrap();
             let mut action = Vec::new();
             let acted = controller::act(
                 short,
@@ -281,8 +286,8 @@ mod tests {
 
     #[test]
     fn policy_settings_are_isolated_atomic_and_retained_by_reset() {
-        let mut first = Swarm::new("cartpole", 1, 7).unwrap();
-        let second = Swarm::new("cartpole", 1, 7).unwrap();
+        let mut first = Swarm::try_new("cartpole", 1, 7).unwrap();
+        let second = Swarm::try_new("cartpole", 1, 7).unwrap();
         let initial_observation = first.observation(0).unwrap().to_vec();
         let heuristic_defaults = first.heuristic_values().to_vec();
         let heuristic_info: serde_json::Value =
@@ -332,7 +337,7 @@ mod tests {
     fn flappy_temporal_history_is_lane_local_policy_agnostic_and_resettable() {
         use gymnasium::envs::FlappyFeaturesV1;
 
-        let mut swarm = Swarm::new("flappy", 2, 0x51_7eed).unwrap();
+        let mut swarm = Swarm::try_new("flappy", 2, 0x51_7eed).unwrap();
         let initial = [
             swarm.observation(0).unwrap().to_vec(),
             swarm.observation(1).unwrap().to_vec(),
@@ -409,7 +414,7 @@ mod tests {
         use gymnasium::envs::classic_control::flappy::{FlappyConfig, FlappyEnv};
 
         let seed = 0x51_7eed;
-        let mut swarm = Swarm::new("flappy", 1, seed).unwrap();
+        let mut swarm = Swarm::try_new("flappy", 1, seed).unwrap();
         let mut env = FlappyEnv::new(FlappyConfig::default().with_seed(seed)).unwrap();
         let mut observation = env.reset().unwrap().observation.to_vec().unwrap();
         let config = controller::Config::new("flappy").unwrap();
@@ -453,9 +458,9 @@ mod tests {
     fn pretrained_policy_steps_its_shipped_environment_and_refuses_others() {
         if let Some((short, _)) = ENVIRONMENTS
             .iter()
-            .find(|(short, _)| crate::pretrained::for_env(short).is_some())
+            .find(|(short, _)| pretrained::for_env(short).is_some())
         {
-            let mut supported = Swarm::new(short, 3, 7).unwrap();
+            let mut supported = Swarm::try_new(short, 3, 7).unwrap();
             for _ in 0..10 {
                 supported.step(&Policy::Pretrained).unwrap();
             }
@@ -464,9 +469,9 @@ mod tests {
 
         if let Some((short, _)) = ENVIRONMENTS
             .iter()
-            .find(|(short, _)| crate::pretrained::for_env(short).is_none())
+            .find(|(short, _)| pretrained::for_env(short).is_none())
         {
-            let mut unsupported = Swarm::new(short, 2, 7).unwrap();
+            let mut unsupported = Swarm::try_new(short, 2, 7).unwrap();
             let before = unsupported.observation(0).unwrap().to_vec();
             let error = unsupported.step(&Policy::Pretrained).unwrap_err();
             assert!(error.to_string().contains("no RL policy"));
@@ -478,7 +483,7 @@ mod tests {
     /// Mean completed return over 16 default Flappy lanes in `steps` controller steps, with
     /// `interrupt` applied every 40 steps.
     fn flappy_mean_with(steps: usize, interrupt: impl Fn(&mut Swarm)) -> f32 {
-        let mut swarm = Swarm::new("flappy", 16, 9).unwrap();
+        let mut swarm = Swarm::try_new("flappy", 16, 9).unwrap();
         for step in 1..=steps {
             if step % 40 == 0 {
                 interrupt(&mut swarm);
@@ -497,8 +502,8 @@ mod tests {
         // action the controller would have chosen leaves the trajectory unchanged. A manual
         // action covers every lane, so each seed runs alone.
         for seed in 9..25 {
-            let mut plain = Swarm::new("flappy", 1, seed).unwrap();
-            let mut handed = Swarm::new("flappy", 1, seed).unwrap();
+            let mut plain = Swarm::try_new("flappy", 1, seed).unwrap();
+            let mut handed = Swarm::try_new("flappy", 1, seed).unwrap();
             for step in 1..=1500 {
                 plain.step(&Policy::Controller).unwrap();
                 if step % 40 == 0 {
@@ -534,8 +539,8 @@ mod tests {
 
     #[test]
     fn pusher_editable_clone_matches_the_immutable_actor() {
-        let mut shipped = Swarm::new("pusher", 1, 73).unwrap();
-        let mut editable = Swarm::new("pusher", 1, 73).unwrap();
+        let mut shipped = Swarm::try_new("pusher", 1, 73).unwrap();
+        let mut editable = Swarm::try_new("pusher", 1, 73).unwrap();
         // The editable SAC actor retains the two mean outputs; the shipped actor also
         // stores two log-standard-deviation outputs that inference does not use.
         assert_eq!(editable.editable_weights().len(), 10 * 32 + 32 + 32 * 2 + 2);
@@ -559,8 +564,8 @@ mod tests {
     fn lanes_draw_random_actions_from_their_own_streams() {
         // Lane 1 of a swarm seeded 4 is seeded 5, so it replays a lone lane seeded 5 only if no
         // other lane's draws reach its stream.
-        let mut pair = Swarm::new("pointmass", 2, 4).unwrap();
-        let mut alone = Swarm::new("pointmass", 1, 5).unwrap();
+        let mut pair = Swarm::try_new("pointmass", 2, 4).unwrap();
+        let mut alone = Swarm::try_new("pointmass", 1, 5).unwrap();
         for _ in 0..20 {
             pair.step(&Policy::Random).unwrap();
             alone.step(&Policy::Random).unwrap();
@@ -572,7 +577,7 @@ mod tests {
     /// Worst and average per-lane mean return once every lane has finished an episode, so each
     /// lane counts once and none hides behind a faster one.
     fn lane_returns(short: &str, policy: &Policy) -> (f32, f32) {
-        let mut swarm = Swarm::new(short, 8, 11).unwrap();
+        let mut swarm = Swarm::try_new(short, 8, 11).unwrap();
         for _ in 0..10_000 {
             if swarm.lane_episodes().all(|done| done > 0) {
                 break;
@@ -594,7 +599,7 @@ mod tests {
         // world that ends episodes fast would otherwise dominate the recent returns. Two
         // episode limits give every lane at least two episodes.
         let mean = |policy: &Policy| {
-            let mut swarm = Swarm::new("flappy", 64, 5).unwrap();
+            let mut swarm = Swarm::try_new("flappy", 64, 5).unwrap();
             swarm.randomize(1.0, 0).unwrap();
             for _ in 0..1000 {
                 swarm.step(policy).unwrap();

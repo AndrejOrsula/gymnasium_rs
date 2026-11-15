@@ -1,3 +1,4 @@
+//! Integration tests for physics environment reset preflight.
 #![cfg(all(feature = "rapier", feature = "ndarray"))]
 
 use std::collections::BTreeMap;
@@ -15,7 +16,7 @@ use gymnasium_envs::{NativeEnvCatalog, NativeVectorEnvConfig};
 
 fn config(id: &'static str) -> NativeVectorEnvConfig {
     NativeVectorEnvConfig::new(id, 2)
-        .with_worker_seeds([Some(0xA11CE), Some(0xB0B)])
+        .with_worker_seeds([Some(0xa11ce), Some(0xb0b)])
         .with_auto_reset_mode(VectorAutoResetMode::Disabled)
 }
 
@@ -28,7 +29,7 @@ fn values(params: &[(&str, f64)], initial_state: &[f64]) -> ResetOptions {
                 .collect(),
         )
         .with_initial_state(initial_state.to_vec())
-        .with_seed(0xFACE)
+        .with_seed(0xface)
 }
 
 fn reject_discrete_lander_reset() {

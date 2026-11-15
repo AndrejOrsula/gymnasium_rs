@@ -1,3 +1,4 @@
+//! Regression tests for space behavior over ndarray tensor values.
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::space::{
@@ -7,7 +8,11 @@ use gymnasium_core::space::{
 };
 use gymnasium_core::{DType, GymnasiumError, GymnasiumResult, Space, TensorLike};
 use rand::SeedableRng;
+use rand::distr::Uniform;
+use rand::rngs::StdRng;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -126,7 +131,7 @@ impl Space<f32, ArrayF32> for TogglingShapeSpace {
 }
 
 impl SpaceSampleUniform<f32, ArrayF32> for TogglingShapeSpace {
-    fn sample(&self, _rng: &mut rand::rngs::StdRng) -> GymnasiumResult<ArrayF32> {
+    fn sample(&self, _rng: &mut StdRng) -> GymnasiumResult<ArrayF32> {
         self.sample_calls.fetch_add(1, Ordering::SeqCst);
         Ok(array_f32(&[1], vec![0.0]))
     }
@@ -153,7 +158,7 @@ impl Space<f32, ArrayF32> for RepackedShapeSpace {
 }
 
 impl SpaceSampleUniform<f32, ArrayF32> for RepackedShapeSpace {
-    fn sample(&self, _rng: &mut rand::rngs::StdRng) -> GymnasiumResult<ArrayF32> {
+    fn sample(&self, _rng: &mut StdRng) -> GymnasiumResult<ArrayF32> {
         self.sample_calls.fetch_add(1, Ordering::SeqCst);
         Ok(array_f32(&[2, 3], vec![0.0; 6]))
     }
@@ -279,7 +284,7 @@ fn borrowed_tuple_space_iteration_matches_iter_order_and_keeps_space_usable() {
         via_into_iter
             .iter()
             .zip(&via_iter)
-            .all(|(from_into_iter, from_iter)| std::ptr::eq(*from_into_iter, *from_iter))
+            .all(|(from_into_iter, from_iter)| ptr::eq(*from_into_iter, *from_iter))
     );
     drop(via_into_iter);
     drop(via_iter);
@@ -364,7 +369,7 @@ fn composite_spaces_refuse_to_sample_variable_length_members_on_every_draw() {
     // A draw that happens to reach the capacity must not succeed either: the
     // outcome may not depend on the seed.
     for seed in 0..32 {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let mut rng = StdRng::seed_from_u64(seed);
         let error = SpaceSampleUniform::<u8, ArrayU8>::sample(&tuple, &mut rng).unwrap_err();
         assert!(
             error.to_string().contains("member 0 cannot be sampled"),
@@ -402,7 +407,7 @@ fn box_space_rejects_independent_bounds_with_wrong_element_count() {
 fn box_space_sampling_preserves_multidimensional_shape() {
     let space = BoxSpace::new_identical_bounds(vec![2, 3], -1.0, 1.0)
         .expect("identical bounds define a valid box space");
-    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+    let mut rng = StdRng::seed_from_u64(7);
     let sample: ArrayF32 = space
         .sample(&mut rng)
         .expect("the box space can sample within its bounds");
@@ -417,7 +422,7 @@ fn box_space_with_infinite_bounds_checks_but_does_not_sample() {
 
     assert!(space.contains(&array_f32(&[2], vec![-1.0, 1.0])));
 
-    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+    let mut rng = StdRng::seed_from_u64(7);
     let sample = <BoxSpace<f32> as SpaceSampleUniform<f32, ArrayF32>>::sample(&space, &mut rng);
 
     assert!(
@@ -546,7 +551,7 @@ fn multi_binary_space_checks_shape_values_and_sampling() {
         Some(&SpaceCheckIssue::InvalidValue { index: 2 })
     );
 
-    let mut rng = rand::rngs::StdRng::seed_from_u64(17);
+    let mut rng = StdRng::seed_from_u64(17);
     let sample: ArrayU8 = space.sample(&mut rng).unwrap();
 
     assert_eq!(sample.shape(), &[2, 2]);
@@ -577,7 +582,7 @@ fn multi_discrete_space_checks_shape_bounds_and_sampling() {
         })
     );
 
-    let mut rng = rand::rngs::StdRng::seed_from_u64(23);
+    let mut rng = StdRng::seed_from_u64(23);
     let sample: ArrayUsize = space.sample(&mut rng).unwrap();
 
     assert_eq!(sample.shape(), &[2]);
@@ -1000,7 +1005,7 @@ fn integer_box_sampling_reaches_the_inclusive_upper_bound() {
     assert!(space.contains(&array_u8(&[1], vec![1])));
 
     // ...so sampling must be able to produce it.
-    let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+    let mut rng = StdRng::seed_from_u64(0);
     let mut seen = [false; 2];
     for _ in 0..64 {
         let sample: ArrayU8 = space.sample(&mut rng).unwrap();
@@ -1017,9 +1022,9 @@ fn non_integer_box_dtypes_keep_the_legacy_half_open_uniform_stream() {
     use rand::distr::Distribution;
 
     let space = BoxSpace::new_identical_bounds(vec![1], 'a', 'd').unwrap();
-    let expected_distribution = rand::distr::Uniform::new('a', 'd').unwrap();
-    let mut actual_rng = rand::rngs::StdRng::seed_from_u64(17);
-    let mut expected_rng = rand::rngs::StdRng::seed_from_u64(17);
+    let expected_distribution = Uniform::new('a', 'd').unwrap();
+    let mut actual_rng = StdRng::seed_from_u64(17);
+    let mut expected_rng = StdRng::seed_from_u64(17);
 
     for _ in 0..32 {
         let sample: ArrayChar = space.sample(&mut actual_rng).unwrap();
@@ -1039,7 +1044,7 @@ fn text_space_shape_is_a_capacity_bound_not_a_realized_sample_shape() {
 
     // ...while realized samples are rank-1 tensors of variable length within
     // `min_len..=max_len`, so the capacity is not a realized sample shape.
-    let mut lengths = std::collections::BTreeSet::new();
+    let mut lengths = BTreeSet::new();
     for seed in 0..16 {
         let sample: ArrayU8 = space.sample_seeded(seed).unwrap();
         let len = sample.to_vec().unwrap().len();

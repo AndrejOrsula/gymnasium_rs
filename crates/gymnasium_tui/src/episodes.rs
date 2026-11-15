@@ -24,6 +24,7 @@ const WORKER_ROW_HEIGHT: u16 = 3;
 #[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum SparklineStripError {
+    /// The configured ring capacity is zero.
     #[error("sparkline capacity must be at least one")]
     CapacityTooSmall,
 }
@@ -32,7 +33,9 @@ pub enum SparklineStripError {
 #[must_use]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SparklineAppendOutcome {
+    /// The finite value was stored in the worker's ring.
     Accepted,
+    /// The non-finite value was rejected and counted as a warning.
     RejectedNonFinite,
 }
 
@@ -40,6 +43,7 @@ pub enum SparklineAppendOutcome {
 #[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum EpisodeLogError {
+    /// The configured episode capacity is zero.
     #[error("episode capacity must be at least one")]
     CapacityTooSmall,
 }
@@ -47,10 +51,15 @@ pub enum EpisodeLogError {
 /// One completed episode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EpisodeSummary {
+    /// Caller-defined identifier for the completed episode.
     pub episode: u64,
+    /// Worker that completed the episode.
     pub worker: usize,
+    /// Sum of rewards accumulated during the episode.
     pub episode_return: f64,
+    /// Number of environment steps in the episode.
     pub length: u64,
+    /// Termination and truncation flags recorded at the episode boundary.
     pub outcome: EpisodeOutcome,
 }
 
@@ -79,22 +88,26 @@ impl EpisodeLog {
         })
     }
 
+    /// Returns the maximum number of completed episodes retained.
     #[must_use]
     pub const fn capacity(&self) -> usize {
         self.capacity
     }
 
+    /// Returns the number of currently retained episodes.
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Reports whether the log contains no episodes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// Returns stored episodes in chronological oldest-to-newest order.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn entries(
         &self,
     ) -> impl DoubleEndedIterator<Item = &EpisodeSummary> + ExactSizeIterator + Clone {
@@ -222,17 +235,20 @@ impl SparklineStrip {
         })
     }
 
+    /// Returns the maximum number of values retained for each worker.
     #[must_use]
     pub const fn capacity(&self) -> usize {
         self.capacity
     }
 
+    /// Returns the number of workers with a row in this strip.
     #[must_use]
     pub fn worker_count(&self) -> usize {
         self.rows.len()
     }
 
     /// Returns worker identifiers in deterministic ascending order.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn workers(
         &self,
     ) -> impl DoubleEndedIterator<Item = usize> + ExactSizeIterator + Clone + '_ {
@@ -240,6 +256,7 @@ impl SparklineStrip {
     }
 
     /// Returns an immutable iterator over one worker's oldest-to-newest values.
+    #[must_use]
     pub fn values(
         &self,
         worker: usize,
@@ -247,11 +264,13 @@ impl SparklineStrip {
         self.rows.get(&worker).map(|row| row.values.iter().copied())
     }
 
+    /// Returns the number of rejected non-finite values for `worker`.
     #[must_use]
     pub fn warning_count(&self, worker: usize) -> Option<u64> {
         self.rows.get(&worker).map(|row| row.non_finite_warnings)
     }
 
+    /// Returns the sum of rejected non-finite values across workers.
     #[must_use]
     pub fn total_warning_count(&self) -> u64 {
         self.rows.values().fold(0_u64, |total, row| {

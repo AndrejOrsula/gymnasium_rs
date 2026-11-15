@@ -75,11 +75,11 @@ where
         update_host(observation, |values| self.apply(values))
     }
 
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, BoxSpace<T>>,
-    ) -> Cow<'a, BoxSpace<T>> {
+        _env: &'env E,
+        space: Cow<'env, BoxSpace<T>>,
+    ) -> Cow<'env, BoxSpace<T>> {
         clipped_box_space(space, self.min, self.max)
     }
 }
@@ -186,19 +186,19 @@ where
         observations.replace_from_vec(values)
     }
 
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a V,
-        space: Cow<'a, BoxSpace<T>>,
-    ) -> Cow<'a, BoxSpace<T>> {
+        _env: &'env V,
+        space: Cow<'env, BoxSpace<T>>,
+    ) -> Cow<'env, BoxSpace<T>> {
         clipped_box_space(space, self.clip.min, self.clip.max)
     }
 
-    fn batched_observation_space<'a>(
+    fn batched_observation_space<'env>(
         &self,
-        env: &'a V,
-        space: Cow<'a, BatchSpace<BoxSpace<T>>>,
-    ) -> Cow<'a, BatchSpace<BoxSpace<T>>> {
+        env: &'env V,
+        space: Cow<'env, BatchSpace<BoxSpace<T>>>,
+    ) -> Cow<'env, BatchSpace<BoxSpace<T>>> {
         let single = clipped_box_space(
             Cow::Borrowed(space.single_space()),
             self.clip.min,
@@ -381,11 +381,11 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
 impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
     /// Clipping accepts values outside a bounded inner space, so publish an unbounded counterpart
     /// when the inner space can provide one and otherwise preserve the existing metadata.
-    fn action_space<'a>(
+    fn action_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, E::ActionSpace>,
-    ) -> Cow<'a, E::ActionSpace>
+        _env: &'env E,
+        space: Cow<'env, E::ActionSpace>,
+    ) -> Cow<'env, E::ActionSpace>
     where
         E::ActionSpace: Clone,
     {
@@ -537,8 +537,9 @@ mod vector_integration_tests {
 
         fn stepping(terminates: bool, step_value: f32) -> Self {
             Self {
-                action_space: DiscreteSpace::new(1).unwrap(),
-                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0).unwrap(),
+                action_space: DiscreteSpace::new(1).expect("positive discrete action count"),
+                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)
+                    .expect("valid observation bounds fixture"),
                 state: false,
                 terminates,
                 step_value,
@@ -591,9 +592,13 @@ mod vector_integration_tests {
         WrappedVectorEnv<SyncVectorEnv<TerminalEnv>, VectorClipObservation<f32>>,
         VectorClipReward<f32>,
     > {
-        let base = SyncVectorEnv::from_envs(vec![TerminalEnv::make()], mode).unwrap();
-        WrappedVectorEnv::new(base, VectorClipObservation::try_new(-1.0, 1.0).unwrap())
-            .wrap(VectorClipReward::try_new(Some(-1.0), Some(1.0)).unwrap())
+        let base = SyncVectorEnv::from_envs(vec![TerminalEnv::make()], mode)
+            .expect("valid terminal environment fixture");
+        WrappedVectorEnv::new(
+            base,
+            VectorClipObservation::try_new(-1.0, 1.0).expect("ordered observation clip bounds"),
+        )
+        .wrap(VectorClipReward::try_new(Some(-1.0), Some(1.0)).expect("ordered reward clip bounds"))
     }
 
     fn action() -> Tensor<usize> {
@@ -668,8 +673,11 @@ mod vector_integration_tests {
             ],
             mode,
         )
-        .unwrap();
-        WrappedVectorEnv::new(base, VectorClipObservation::try_new(-1.0, 1.0).unwrap())
+        .expect("valid mixed terminal environment fixtures");
+        WrappedVectorEnv::new(
+            base,
+            VectorClipObservation::try_new(-1.0, 1.0).expect("ordered observation clip bounds"),
+        )
     }
 
     fn two_worker_action() -> Tensor<usize> {

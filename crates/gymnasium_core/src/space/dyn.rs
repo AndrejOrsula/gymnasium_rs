@@ -2,7 +2,8 @@ use crate::backend::{DType, TensorLike};
 use crate::space::{SpaceBatchabilityIssue, SpaceCheck, SpaceSampleUniform, SpaceSemantics};
 use crate::{Result, Space};
 use rand::rngs::StdRng;
-use std::fmt::{Debug, Formatter};
+use std::fmt::{self, Debug, Formatter};
+use std::result;
 use std::sync::Arc;
 
 /// Object-safe extension used to retain [`Space::unbounded_like`] through type erasure.
@@ -35,7 +36,7 @@ pub struct DynSpaceSampleUniform<A: DType, T: TensorLike<A>>(
 );
 
 impl<A: DType, T: TensorLike<A>> Debug for DynSpaceSampleUniform<A, T> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_tuple("DynSpaceSampleUniform")
             .finish_non_exhaustive()
     }
@@ -48,6 +49,7 @@ impl<A: DType, T: TensorLike<A>> Clone for DynSpaceSampleUniform<A, T> {
 }
 
 impl<A: DType, T: TensorLike<A>> DynSpaceSampleUniform<A, T> {
+    /// Erases a uniformly sampleable space behind a cloneable shared handle.
     #[must_use]
     pub fn new(space: impl SpaceSampleUniform<A, T> + 'static) -> Self {
         Self(Arc::new(space))
@@ -82,7 +84,7 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DynSpaceSampleUniform<A, T> {
         self.0.matches_semantics(other)
     }
 
-    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+    fn fixed_tensor_shape(&self) -> result::Result<&[usize], SpaceBatchabilityIssue> {
         self.0.fixed_tensor_shape()
     }
 

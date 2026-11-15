@@ -19,7 +19,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cubecl::wgpu::{RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup, init_device};
+use crate::software_adapter;
+use cubecl::server::Handle;
+use cubecl::wgpu::{AutoCompiler, RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup, init_device};
 use cubecl_runtime::runtime::Runtime;
 use gymnasium::envs::classic_control::flappy_params::FlappyParams;
 use gymnasium::envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
@@ -176,7 +178,7 @@ pub(crate) async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> 
             adapter.describe()
         )
     })?;
-    let software = crate::software_adapter::is_software_adapter(
+    let software = software_adapter::is_software_adapter(
         &seen_adapter_label(&seen),
         seen_adapter_fallback(&seen),
     );
@@ -436,11 +438,8 @@ impl ResidentBatch {
 }
 
 /// Read `handles` back in one provider round trip.
-async fn read(
-    device: &WgpuDevice,
-    handles: Vec<cubecl::server::Handle>,
-) -> GymnasiumResult<Vec<Vec<u8>>> {
-    let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device);
+async fn read(device: &WgpuDevice, handles: Vec<Handle>) -> GymnasiumResult<Vec<Vec<u8>>> {
+    let client = WgpuRuntime::<AutoCompiler>::client(device);
     let bytes = client.read_async(handles).await.map_err(|error| {
         GymnasiumError::EnvLifecycleError(format!("CubeCL readback failed: {error:?}"))
     })?;
@@ -535,7 +534,7 @@ fn lease(
     dtype: DeviceDType,
     device: &WgpuDevice,
 ) -> GymnasiumResult<CubeClWgpuBuffer> {
-    let handle = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(device).create_from_slice(bytes);
+    let handle = WgpuRuntime::<AutoCompiler>::client(device).create_from_slice(bytes);
     // SAFETY: `handle` was allocated just above by the CubeCL WGPU runtime's client for
     // `device`, the selector the lease records. The constructor checks the byte extent.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, device.clone()) }

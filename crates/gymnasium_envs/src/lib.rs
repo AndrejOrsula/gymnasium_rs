@@ -1,4 +1,6 @@
 //! Rust-native environments for `gymnasium_rs`.
+//! The crate exposes native task environments and their registration, rendering, and rollout
+//! support.
 
 #[cfg(feature = "ndarray")]
 use gymnasium_core::{GymnasiumResult, Registry};
@@ -23,6 +25,7 @@ pub mod device_tasks;
 pub mod masked;
 #[cfg(feature = "rapier")]
 pub mod physics;
+/// Deterministic text previews of native environments for terminals and logs.
 #[cfg(feature = "ndarray")]
 pub mod preview;
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
@@ -57,8 +60,9 @@ pub use catalog::{
     AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, AnyNativeVectorEnv, NativeActionKind,
     NativeBoxBounds, NativeCapability, NativeDiscreteDomain, NativeEnvCapabilities,
     NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeEnvOption,
-    NativeEnvVariant, NativeFamilyAction, NativeFamilyVectorReset, NativeFamilyVectorStep,
-    NativeResidentEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig, VectorizationMode,
+    NativeEnvVariant, NativeFamilyAction, NativeFamilyVectorReset, NativeFamilyVectorResetParts,
+    NativeFamilyVectorStep, NativeResidentEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig,
+    VectorizationMode,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::acrobot::{

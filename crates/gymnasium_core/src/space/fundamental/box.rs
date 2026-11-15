@@ -9,9 +9,10 @@ use num_traits::ConstZero;
 use rand::distr::uniform::SampleUniform;
 use rand::distr::{Distribution, Uniform};
 use rand::rngs::StdRng;
-use std::any::Any;
-use std::fmt::{Debug, Formatter};
+use std::any::{self, Any};
+use std::fmt::{self, Debug, Formatter};
 
+/// A Gymnasium `Box` space with a fixed tensor shape and validated value bounds.
 #[derive(Clone)]
 pub struct BoxSpace<V>
 where
@@ -117,7 +118,13 @@ where
             SpaceSemantics::Box { shape, bounds } => {
                 self.shape == *shape && self.bounds.accepts_same_values(bounds, self.num_elements)
             }
-            _ => false,
+            SpaceSemantics::Discrete { .. }
+            | SpaceSemantics::MultiBinary { .. }
+            | SpaceSemantics::MultiDiscrete { .. }
+            | SpaceSemantics::Text { .. }
+            | SpaceSemantics::Tuple { .. }
+            | SpaceSemantics::Dict { .. }
+            | SpaceSemantics::Batch { .. } => false,
         }
     }
 
@@ -299,11 +306,13 @@ where
         Self::new(shape, BoxBounds::Independent(bounds))
     }
 
+    /// Tensor dimensions shared by every value in the space.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
 
+    /// Bounds applied to every element or stored independently in row-major order.
     pub const fn bounds(&self) -> &BoxBounds<V> {
         &self.bounds
     }
@@ -408,9 +417,12 @@ where
     false
 }
 
+/// Lower and upper bounds for a [`BoxSpace`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoxBounds<V> {
+    /// One bound pair shared by every element.
     Identical((V, V)),
+    /// One bound pair per element in row-major order.
     Independent(Vec<(V, V)>),
 }
 
@@ -494,13 +506,13 @@ where
     V: DType + SampleUniform + PartialOrd + ConstZero + Debug,
     <V as SampleUniform>::Sampler: Clone,
 {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "BoxSpace {{ shape: {:?}, bounds: {:?} dtype: {} }}",
             self.shape,
             self.bounds,
-            std::any::type_name::<V>(),
+            any::type_name::<V>(),
         )
     }
 }
@@ -508,6 +520,7 @@ where
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
+    use crate::space::SpaceCompatibility;
 
     type F32Tensor = ndarray::Array<f32, ndarray::IxDyn>;
     type UsizeTensor = ndarray::Array<usize, ndarray::IxDyn>;
@@ -517,10 +530,10 @@ mod tests {
         let compatible = |left: &BoxSpace<f32>, right: &BoxSpace<f32>| {
             matches!(
                 Space::<f32, F32Tensor>::compatibility(left, right),
-                crate::space::SpaceCompatibility::Compatible
+                SpaceCompatibility::Compatible
             ) && matches!(
                 Space::<f32, F32Tensor>::compatibility(right, left),
-                crate::space::SpaceCompatibility::Compatible
+                SpaceCompatibility::Compatible
             )
         };
         let identical = BoxSpace::<f32>::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();

@@ -148,7 +148,9 @@ mod tests {
                 width,
                 height,
             } => (data, *width, *height),
-            other => panic!("expected an RGB frame, got {other:?}"),
+            other => {
+                panic!("expected an RGB frame, got {other:?}")
+            }
         }
     }
 

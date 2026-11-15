@@ -1,3 +1,4 @@
+//! Integration tests for vector environment behavior and wrappers.
 #![cfg(feature = "ndarray")]
 
 // Seam map: one integration-test binary (`--test vector_env`), split per owned contract:

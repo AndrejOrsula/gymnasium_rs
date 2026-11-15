@@ -1,13 +1,13 @@
 use super::tuple_space as composite_vec;
 use crate::backend::{DType, TensorLike};
-use crate::space::helpers as space_helpers;
 use crate::space::{
     DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
-    SpaceSemantics,
+    SpaceSemantics, helpers as space_helpers,
 };
 use crate::{GymnasiumError, Result, Space};
 use rand::rngs::StdRng;
 use std::collections::HashSet;
+use std::result;
 
 /// Ordered dict-style composite space backed by flattened homogeneous tensors.
 ///
@@ -66,26 +66,33 @@ impl<A: DType, T: TensorLike<A>> DictSpace<A, T> {
         })
     }
 
+    /// Return the number of named member spaces.
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Return whether the dictionary has no members.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// Iterate over member keys in insertion order.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn keys(&self) -> impl ExactSizeIterator<Item = &str> {
         self.entries.iter().map(|(key, _)| key.as_str())
     }
 
+    /// Iterate over member keys and spaces in insertion order.
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &DynSpaceSampleUniform<A, T>)> {
         self.entries
             .iter()
             .map(|(key, space)| (key.as_str(), space))
     }
 
+    /// Return the space for `key`, if the dictionary contains it.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&DynSpaceSampleUniform<A, T>> {
         self.entries
@@ -202,11 +209,17 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DictSpace<A, T> {
                         },
                     )
             }
-            _ => false,
+            SpaceSemantics::Box { .. }
+            | SpaceSemantics::Discrete { .. }
+            | SpaceSemantics::MultiBinary { .. }
+            | SpaceSemantics::MultiDiscrete { .. }
+            | SpaceSemantics::Text { .. }
+            | SpaceSemantics::Tuple { .. }
+            | SpaceSemantics::Batch { .. } => false,
         }
     }
 
-    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+    fn fixed_tensor_shape(&self) -> result::Result<&[usize], SpaceBatchabilityIssue> {
         for (key, member) in &self.entries {
             if let Err(issue) = member.fixed_tensor_shape() {
                 return Err(SpaceBatchabilityIssue::Nested {

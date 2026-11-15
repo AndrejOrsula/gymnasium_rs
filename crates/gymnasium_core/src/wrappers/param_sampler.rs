@@ -12,7 +12,7 @@
 
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::marker::PhantomData;
-use std::panic::AssertUnwindSafe;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use rand::RngExt;
@@ -395,18 +395,19 @@ impl<P: EnvParams> ParamSampler<P> {
             distribution.validate_distribution()?;
         }
         let mut values =
-            std::panic::catch_unwind(AssertUnwindSafe(|| base.to_values())).map_err(|_| {
+            panic::catch_unwind(AssertUnwindSafe(|| base.to_values())).map_err(|_| {
                 GymnasiumError::ValueError(
                     "parameter provider panicked while preparing base values".to_string(),
                 )
             })?;
         for (index, distribution) in &self.entries {
-            let draw = std::panic::catch_unwind(AssertUnwindSafe(|| distribution.draw(rng)))
-                .map_err(|_| {
+            let draw = panic::catch_unwind(AssertUnwindSafe(|| distribution.draw(rng))).map_err(
+                |_| {
                     GymnasiumError::ValueError(
                         "parameter distribution callback panicked".to_string(),
                     )
-                })??;
+                },
+            )??;
             let Some(value) = values.get_mut(*index) else {
                 return Err(GymnasiumError::ValueError(format!(
                     "parameter provider returned too few base values for sampled field index {index}"
@@ -416,13 +417,11 @@ impl<P: EnvParams> ParamSampler<P> {
         }
         // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
         // sampler that repaired the draw would hand back a level nobody asked for.
-        std::panic::catch_unwind(AssertUnwindSafe(|| P::from_values_checked(&values))).map_err(
-            |_| {
-                GymnasiumError::ValueError(
-                    "parameter provider panicked while reconstructing sampled values".to_string(),
-                )
-            },
-        )?
+        panic::catch_unwind(AssertUnwindSafe(|| P::from_values_checked(&values))).map_err(|_| {
+            GymnasiumError::ValueError(
+                "parameter provider panicked while reconstructing sampled values".to_string(),
+            )
+        })?
     }
 }
 
@@ -434,7 +433,7 @@ impl<P: EnvParams> ParamSampler<P> {
 /// golden-ratio constant is the same trick `SplitMix64` uses to decorrelate adjacent seeds.
 #[must_use]
 pub fn derived_sampler_seed(seed: u64) -> u64 {
-    seed ^ 0x9E37_79B9_7F4A_7C15
+    seed ^ 0x9e37_79b9_7f4a_7c15
 }
 
 /// A generator for a sampler, from an optional reset seed.

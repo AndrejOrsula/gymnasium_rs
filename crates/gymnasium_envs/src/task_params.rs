@@ -4,6 +4,10 @@
 //! mutability and doc, and expands to the parameter struct, its schema and its
 //! [`gymnasium_core::EnvParams`] transport.
 
+use std::fmt;
+
+use crate::classic_control::contract;
+
 /// An `f64`, `bool` or `u32` parameter field, transported as `f64` (`bool` as exactly `0` or
 /// `1`, `u32` as an integral value the schema has already bounded).
 pub(crate) trait ParamScalar: Copy {
@@ -129,7 +133,7 @@ pub(crate) use task_params;
 
 /// A task row's state as its reset options name it: the public face of the classic-control
 /// state contract, which the task-generic layers bound their task traits by.
-pub trait ResetState: Copy + PartialEq + std::fmt::Debug + Send + Sync + 'static {
+pub trait ResetState: Copy + PartialEq + fmt::Debug + Send + Sync + 'static {
     /// Parameter set the state is validated against.
     type Params: gymnasium_core::EnvParams;
 
@@ -150,7 +154,7 @@ pub trait ResetState: Copy + PartialEq + std::fmt::Debug + Send + Sync + 'static
     fn validate(&self, params: &Self::Params) -> gymnasium_core::GymnasiumResult<()>;
 }
 
-impl<S: ResetState> crate::classic_control::contract::ClassicState for S {
+impl<S: ResetState> contract::ClassicState for S {
     type Params = S::Params;
     const ENV_NAME: &'static str = S::ENV_NAME;
     const FIELD_NAMES: &'static [&'static str] = S::FIELD_NAMES;

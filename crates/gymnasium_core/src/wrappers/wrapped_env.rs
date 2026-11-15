@@ -1,13 +1,16 @@
 //! The scalar wrapper stack: one inner [`Env`] threaded through an ordered list of [`Wrapper`]s.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 
 use super::Wrapper;
 use super::lifecycle::{self, StackLifecycle};
 use crate::env::{Env, ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, StepReturn};
 use crate::utils::error;
-use crate::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition, Result};
+use crate::{
+    EnvironmentOperation, GymnasiumError, GymnasiumResult, InfoValue, MutationDisposition, Result,
+};
 
 /// Implementation of a wrapped [`Env`] with ordered sequence of [`Wrapper`] instances.
 ///
@@ -410,7 +413,11 @@ impl<E: Env> WrappedEnv<E> {
     /// [`MutationDisposition::Closed`] after a failed one.
     pub fn close(&mut self) -> Result<()> {
         // Every push registers its close stages, so no wrapper can be skipped below.
-        debug_assert_eq!(self.wrappers.len(), self.lifecycle.wrapper_count());
+        debug_assert_eq!(
+            self.wrappers.len(),
+            self.lifecycle.wrapper_count(),
+            "internal wrapper lifecycle bookkeeping lost a registered wrapper"
+        );
         let mut stack = (&mut self.wrappers, &mut self.env);
         self.lifecycle.run_close(
             &mut stack,
@@ -573,15 +580,14 @@ impl<E: Env + ParameterizedEnv> ParameterizedEnv for WrappedEnv<E> {
         self.set_params_checked(|_| Ok(params))
     }
 
-    fn set_params_map(
-        &mut self,
-        map: &std::collections::BTreeMap<String, crate::InfoValue>,
-    ) -> Result<()> {
+    fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> Result<()> {
+        use crate::ParamWritePolicy;
+
         use crate::EnvParams as _;
 
         self.set_params_checked(|env| {
             let mut params = env.params().clone();
-            params.apply_map(map, true)?;
+            params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
             Ok(params)
         })
     }
@@ -658,22 +664,22 @@ mod tests {
     struct PanickingObservationSpaceWrapper;
 
     impl Wrapper<TestEnv> for PanickingObservationSpaceWrapper {
-        fn action_space<'a>(
+        fn action_space<'env>(
             &self,
-            _env: &'a TestEnv,
-            _space: Cow<'a, BoxSpace<f32>>,
-        ) -> Cow<'a, BoxSpace<f32>> {
+            _env: &'env TestEnv,
+            _space: Cow<'env, BoxSpace<f32>>,
+        ) -> Cow<'env, BoxSpace<f32>> {
             Cow::Owned(
                 BoxSpace::new_identical_bounds(vec![1], -0.5, 0.5)
                     .expect("valid panicking-wrapper action bounds"),
             )
         }
 
-        fn observation_space<'a>(
+        fn observation_space<'env>(
             &self,
-            _env: &'a TestEnv,
-            _space: Cow<'a, BoxSpace<f32>>,
-        ) -> Cow<'a, BoxSpace<f32>> {
+            _env: &'env TestEnv,
+            _space: Cow<'env, BoxSpace<f32>>,
+        ) -> Cow<'env, BoxSpace<f32>> {
             panic!("injected observation-space panic");
         }
     }
@@ -682,22 +688,22 @@ mod tests {
     struct ShrinkingWrapper;
 
     impl Wrapper<TestEnv> for ShrinkingWrapper {
-        fn action_space<'a>(
+        fn action_space<'env>(
             &self,
-            _env: &'a TestEnv,
-            _space: Cow<'a, BoxSpace<f32>>,
-        ) -> Cow<'a, BoxSpace<f32>> {
+            _env: &'env TestEnv,
+            _space: Cow<'env, BoxSpace<f32>>,
+        ) -> Cow<'env, BoxSpace<f32>> {
             Cow::Owned(
                 BoxSpace::new_identical_bounds(vec![1], -0.25, 0.25)
                     .expect("valid shrinking-wrapper action bounds"),
             )
         }
 
-        fn observation_space<'a>(
+        fn observation_space<'env>(
             &self,
-            _env: &'a TestEnv,
-            _space: Cow<'a, BoxSpace<f32>>,
-        ) -> Cow<'a, BoxSpace<f32>> {
+            _env: &'env TestEnv,
+            _space: Cow<'env, BoxSpace<f32>>,
+        ) -> Cow<'env, BoxSpace<f32>> {
             Cow::Owned(
                 BoxSpace::new_identical_bounds(vec![1], -2.0, 2.0)
                     .expect("valid shrinking-wrapper observation bounds"),
@@ -714,8 +720,9 @@ mod tests {
 
     #[test]
     fn panicking_observation_space_hook_installs_nothing() {
+        use std::panic::{self, AssertUnwindSafe};
         let mut env = WrappedEnv::new(TestEnv::new(Config).expect("valid test environment config"));
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let caught = panic::catch_unwind(AssertUnwindSafe(|| {
             env.try_add_wrapper(PanickingObservationSpaceWrapper)
         }));
         assert!(caught.is_err(), "the observation-space hook must panic");

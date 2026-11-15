@@ -8,6 +8,7 @@ use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple};
 use pyo3::{Bound, IntoPyObject, Py, PyAny, Python};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::result;
 
 use super::super::limits::PythonConversionBudget;
 
@@ -83,7 +84,7 @@ fn info_value_to_py(
     }
 }
 
-fn infallible<T>(result: std::result::Result<T, Infallible>) -> T {
+fn infallible<T>(result: result::Result<T, Infallible>) -> T {
     match result {
         Ok(value) => value,
         Err(never) => match never {},

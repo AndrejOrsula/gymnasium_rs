@@ -5,6 +5,8 @@
 //! Every helper is deterministic and allocation-free so the scalar environment and its host batch
 //! lanes evaluate exactly the same arithmetic in the same order.
 
+use std::f64::consts::PI;
+
 use gymnasium_core::{GymnasiumError, GymnasiumResult};
 use rand::rngs::StdRng;
 
@@ -38,8 +40,6 @@ pub(crate) fn rk4_step<const N: usize>(
 /// Wrap an angle into the canonical half-open interval `[-pi, pi)`.
 #[must_use]
 pub(crate) fn wrap_angle(theta: f64) -> f64 {
-    use std::f64::consts::PI;
-
     (theta + PI).rem_euclid(2.0 * PI) - PI
 }
 
@@ -65,7 +65,7 @@ pub(crate) fn standard_normal(rng: &mut StdRng) -> f64 {
 
     let u1: f64 = rng.random_range(f64::MIN_POSITIVE..1.0);
     let u2: f64 = rng.random::<f64>();
-    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+    (-2.0 * u1.ln()).sqrt() * (2.0 * PI * u2).cos()
 }
 
 /// Extract an `N`-element continuous action in logical order. Validates shape, contiguity and

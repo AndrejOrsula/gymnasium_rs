@@ -1,15 +1,14 @@
 //! Arrow IPC trajectory writer and complete-file convenience method.
 
 use super::super::writer::{AtomicFilePublisher, TrajectoryWriter, Transaction};
-use super::TrajectoryBatch;
-use super::schema;
+use super::{TrajectoryBatch, schema};
 use crate::backend::DType;
 use crate::{GymnasiumError, GymnasiumResult};
 use arrow_array::RecordBatch;
 use arrow_ipc::writer::FileWriter;
 use arrow_schema::Schema;
 use serde::Serialize;
-use std::fmt::{Debug, Formatter};
+use std::fmt::{self, Debug, Formatter};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -22,7 +21,7 @@ pub struct ArrowIpcTrajectoryWriter<W: Write> {
 }
 
 impl<W: Write> Debug for ArrowIpcTrajectoryWriter<W> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("ArrowIpcTrajectoryWriter")
             .field("schema", &self.schema)
             .finish_non_exhaustive()

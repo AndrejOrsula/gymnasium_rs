@@ -10,6 +10,9 @@
 //! terminates; the catalog applies a 200-step time limit. This is a native
 //! Rapier task and makes no MuJoCo trajectory-parity claim.
 
+use std::any;
+use std::f32::consts as f32_consts;
+use std::f64::consts as f64_consts;
 use std::time::Duration;
 
 use gymnasium_core::backend::TensorLike;
@@ -154,6 +157,7 @@ pub struct ReacherState {
 }
 
 impl ReacherState {
+    /// Creates a state for pinning the two links, their rates, and the target on reset.
     #[must_use]
     pub const fn new(
         shoulder_angle: f64,
@@ -247,7 +251,7 @@ impl ReacherState {
             ("shoulder_angle", self.shoulder_angle),
             ("elbow_angle", self.elbow_angle),
         ] {
-            if !(-std::f64::consts::PI..=std::f64::consts::PI).contains(&angle) {
+            if !(-f64_consts::PI..=f64_consts::PI).contains(&angle) {
                 return Err(GymnasiumError::InvalidConfigError(format!(
                     "Reacher initial_state {field} must be in [-pi, pi], got {angle}"
                 )));
@@ -293,6 +297,7 @@ pub struct ReacherConfig {
 }
 
 impl ReacherConfig {
+    /// Replaces the parameters used to construct and reset this environment.
     #[must_use]
     pub fn with_params(mut self, params: ReacherParams) -> Self {
         self.params = params;
@@ -333,6 +338,7 @@ impl ReacherEnv {
     /// one P-core, stepping 1,024 random-action worlds.
     pub(crate) const LANE_STEP_NS: u64 = 31_500;
 
+    /// Returns the current episode state, or `None` before reset.
     #[must_use]
     pub const fn state(&self) -> Option<ReacherState> {
         match &self.episode {
@@ -361,7 +367,7 @@ impl ReacherEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(REACHER_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(REACHER_ID, any::type_name::<Self>())?
             .with_max_episode_steps(REACHER_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(DT))?
             .with_reward_range(Some(-2.0), Some(0.0))
@@ -378,7 +384,7 @@ impl ReacherEnv {
         if observation.as_chunks::<6>().0.iter().take(2).any(|body| {
             body[0].abs() > 2.0
                 || body[1].abs() > 2.0
-                || body[2].abs() > std::f32::consts::PI
+                || body[2].abs() > f32_consts::PI
                 || body[3..5]
                     .iter()
                     .any(|value| value.abs() > MAX_OBSERVATION_SPEED)
@@ -400,10 +406,10 @@ impl ReacherEnv {
     fn sample_state(params: &ReacherParams, rng: &mut StdRng) -> ReacherState {
         use rand::RngExt;
 
-        let angle1 = rng.random_range(-std::f64::consts::PI..std::f64::consts::PI);
-        let angle2 = rng.random_range(-std::f64::consts::PI..std::f64::consts::PI);
+        let angle1 = rng.random_range(-f64_consts::PI..f64_consts::PI);
+        let angle2 = rng.random_range(-f64_consts::PI..f64_consts::PI);
         let radial = params.goal_radius * rng.random::<f64>().sqrt();
-        let target_angle = rng.random_range(-std::f64::consts::PI..std::f64::consts::PI);
+        let target_angle = rng.random_range(-f64_consts::PI..f64_consts::PI);
         ReacherState::new(
             angle1,
             angle2,
@@ -610,7 +616,7 @@ impl Env for ReacherEnv {
             bounds.extend([
                 (-2.0_f32, 2.0_f32),
                 (-2.0, 2.0),
-                (-std::f64::consts::PI as f32, std::f64::consts::PI as f32),
+                (-f64_consts::PI as f32, f64_consts::PI as f32),
                 (-MAX_OBSERVATION_SPEED, MAX_OBSERVATION_SPEED),
                 (-MAX_OBSERVATION_SPEED, MAX_OBSERVATION_SPEED),
                 (-MAX_OBSERVATION_SPEED, MAX_OBSERVATION_SPEED),
@@ -772,7 +778,7 @@ impl ParameterizedEnv for ReacherEnv {
 }
 
 fn wrap_angle(value: f64) -> f64 {
-    (value + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI) - std::f64::consts::PI
+    (value + f64_consts::PI).rem_euclid(2.0 * f64_consts::PI) - f64_consts::PI
 }
 
 struct ReacherResetCandidate {
@@ -787,10 +793,12 @@ fn reacher_reset_candidate(
     current_params: ReacherParams,
     configured_state: Option<ReacherState>,
 ) -> GymnasiumResult<ReacherResetCandidate> {
+    use gymnasium_core::ParamWritePolicy;
+
     let request = options.native_scalar_reset()?;
     let mut params = current_params;
     if let Some(map) = request.params {
-        params.apply_map(map, true)?;
+        params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
     }
     params.validate()?;
     let requested = request
@@ -924,8 +932,8 @@ mod tests {
     fn forward_kinematics_and_observation_expose_both_links() {
         for (shoulder, elbow) in [
             (0.0, 0.0),
-            (std::f64::consts::FRAC_PI_2, 0.0),
-            (0.0, std::f64::consts::FRAC_PI_2),
+            (f64_consts::FRAC_PI_2, 0.0),
+            (0.0, f64_consts::FRAC_PI_2),
             (-0.4, 0.9),
         ] {
             let state = ReacherState::new(shoulder, elbow, 0.0, 0.0, 0.1, 0.0);

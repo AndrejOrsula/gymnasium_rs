@@ -1,18 +1,21 @@
 //! Run all python tests with pytest.
 #![cfg(feature = "python")]
 
+use std::error::Error;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
+use std::{env, fs, str};
 
 #[test]
-fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
+fn test_pytest() -> Result<(), Box<dyn Error>> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_dir = manifest_dir
         .parent()
         .and_then(Path::parent)
         .ok_or("gymnasium_py manifest does not have a crates directory and workspace parent")?;
     // Build and test with the same interpreter, including explicitly selected virtualenvs.
-    let python = std::env::var_os("PYO3_PYTHON").unwrap_or_else(|| "python3".into());
+    let python = env::var_os("PYO3_PYTHON").unwrap_or_else(|| "python3".into());
 
     let mut build_features = String::from("python,pyo3/extension-module");
     if cfg!(feature = "envs") {
@@ -47,8 +50,8 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
         .env("PYO3_PYTHON", &python)
         .env("CARGO_TARGET_DIR", build_target_dir.path())
         .output()?;
-    println!("{}", std::str::from_utf8(&build_output.stdout)?);
-    eprintln!("{}", std::str::from_utf8(&build_output.stderr)?);
+    println!("{}", str::from_utf8(&build_output.stdout)?);
+    eprintln!("{}", str::from_utf8(&build_output.stderr)?);
     assert!(build_output.status.success());
 
     let target_debug = build_target_dir.path().join("debug");
@@ -56,18 +59,18 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
 
     let python_path = TestTempDir::fresh("gymnasium_rs_pytest")?;
     let package_path = python_path.path().join("gymnasium_rs");
-    std::fs::create_dir_all(&package_path)?;
-    std::fs::copy(
+    fs::create_dir_all(&package_path)?;
+    fs::copy(
         manifest_dir
             .join("python")
             .join("gymnasium_rs")
             .join("__init__.py"),
         package_path.join("__init__.py"),
     )?;
-    std::fs::copy(source_extension, package_path.join(python_module_name()))?;
+    fs::copy(source_extension, package_path.join(python_module_name()))?;
 
     let mut pythonpath = python_path.path().as_os_str().to_os_string();
-    if let Some(existing) = std::env::var_os("PYTHONPATH") {
+    if let Some(existing) = env::var_os("PYTHONPATH") {
         pythonpath.push(if cfg!(windows) { ";" } else { ":" });
         pythonpath.push(existing);
     }
@@ -81,8 +84,8 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
             .current_dir(workspace_dir)
             .env("PYTHONPATH", &pythonpath)
             .output()?;
-        println!("{}", std::str::from_utf8(&preflight.stdout)?);
-        eprintln!("{}", std::str::from_utf8(&preflight.stderr)?);
+        println!("{}", str::from_utf8(&preflight.stdout)?);
+        eprintln!("{}", str::from_utf8(&preflight.stderr)?);
         assert!(preflight.status.success());
     }
 
@@ -95,8 +98,8 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
             .current_dir(workspace_dir)
             .env("PYTHONPATH", &pythonpath)
             .output()?;
-        println!("{}", std::str::from_utf8(&preflight.stdout)?);
-        eprintln!("{}", std::str::from_utf8(&preflight.stderr)?);
+        println!("{}", str::from_utf8(&preflight.stdout)?);
+        eprintln!("{}", str::from_utf8(&preflight.stderr)?);
         assert!(preflight.status.success());
     }
 
@@ -111,8 +114,8 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
             if cfg!(feature = "envs") { "1" } else { "0" },
         )
         .output()?;
-    println!("{}", std::str::from_utf8(&output.stdout)?);
-    eprintln!("{}", std::str::from_utf8(&output.stderr)?);
+    println!("{}", str::from_utf8(&output.stdout)?);
+    eprintln!("{}", str::from_utf8(&output.stderr)?);
     assert!(output.status.success());
 
     Ok(())
@@ -123,12 +126,12 @@ struct TestTempDir {
 }
 
 impl TestTempDir {
-    fn fresh(prefix: &str) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("{prefix}_{}", std::process::id()));
+    fn fresh(prefix: &str) -> io::Result<Self> {
+        let path = env::temp_dir().join(format!("{prefix}_{}", process::id()));
         if path.exists() {
-            std::fs::remove_dir_all(&path)?;
+            fs::remove_dir_all(&path)?;
         }
-        std::fs::create_dir_all(&path)?;
+        fs::create_dir_all(&path)?;
         Ok(Self { path })
     }
 
@@ -139,7 +142,7 @@ impl TestTempDir {
 
 impl Drop for TestTempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
 

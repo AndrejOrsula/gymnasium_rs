@@ -1,5 +1,3 @@
-#![cfg(feature = "rapier")]
-
 //! Pinned short-run trace digests for the Rapier physics environments.
 //!
 //! Each test makes one catalog row's scalar environment for every seed in [`SEEDS`], resets it,
@@ -13,6 +11,7 @@
 //! reached a trace (see the `physics` module documentation). Reacher seed 2 is included because
 //! x86_64 glibc and `libm` place its reset links differently, which this action stream carries
 //! into the published trace at step 110.
+#![cfg(feature = "rapier")]
 
 use gymnasium_core::Env;
 use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig, Observation};
@@ -26,13 +25,13 @@ struct Digest(u64);
 
 impl Digest {
     fn new() -> Self {
-        Self(0xCBF2_9CE4_8422_2325)
+        Self(0xcbf2_9ce4_8422_2325)
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.0 ^= u64::from(byte);
-            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01B3);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
 
@@ -58,14 +57,14 @@ struct Mix(u64);
 
 impl Mix {
     fn new(seed: u64, step: u64) -> Self {
-        Self(seed ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17))
+        Self(seed ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17))
     }
 
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
 

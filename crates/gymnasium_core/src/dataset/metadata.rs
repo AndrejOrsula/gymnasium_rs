@@ -2,6 +2,7 @@ use crate::{GymnasiumError, GymnasiumResult, Info, InfoValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Current version of the serialized dataset metadata schema.
 pub const DATASET_SCHEMA_VERSION: u32 = 1;
 
 pub(crate) fn validate_dataset_metadata_version(
@@ -84,11 +85,13 @@ impl DatasetMetadata {
         self
     }
 
+    /// Returns the dataset name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// Returns the registered environment identifier.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.identity.id()
@@ -102,36 +105,43 @@ impl DatasetMetadata {
         self
     }
 
+    /// Returns the resolved environment identity, including its options.
     #[must_use]
     pub const fn identity(&self) -> &crate::EnvIdentity {
         &self.identity
     }
 
+    /// Returns the resolved environment options recorded in the identity.
     #[must_use]
     pub const fn options(&self) -> &BTreeMap<String, String> {
         self.identity.options()
     }
 
+    /// Returns the gymnasium-rs version that wrote the dataset.
     #[must_use]
     pub fn gymnasium_rs_version(&self) -> &str {
         &self.gymnasium_rs_version
     }
 
+    /// Returns the producer package version, if one was recorded.
     #[must_use]
     pub fn package_version(&self) -> Option<&str> {
         self.package_version.as_deref()
     }
 
+    /// Returns the creation time as seconds since the Unix epoch.
     #[must_use]
     pub const fn created_unix_seconds(&self) -> u64 {
         self.created_unix_seconds
     }
 
+    /// Returns the serialized dataset schema version.
     #[must_use]
     pub const fn schema_version(&self) -> u32 {
         self.schema_version
     }
 
+    /// Returns the dataset's tags in key order.
     #[must_use]
     pub fn tags(&self) -> &BTreeMap<String, String> {
         &self.tags
@@ -148,9 +158,12 @@ fn current_unix_seconds() -> u64 {
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoResetMode {
+    /// Episodes are recorded without automatic environment resets.
     #[default]
     None,
+    /// The environment resets on the step after a terminal transition.
     NextStep,
+    /// The environment resets on the same step as a terminal transition.
     SameStep,
 }
 
@@ -271,36 +284,43 @@ impl RecorderOptions {
         self.with_max_active_episode_bytes(limit)
     }
 
+    /// Returns the info filter applied to reset and transition metadata.
     #[must_use]
     pub const fn info_filter(&self) -> &InfoFilter {
         &self.info_filter
     }
 
+    /// Returns the auto-reset behavior stored in each episode.
     #[must_use]
     pub const fn auto_reset_mode(&self) -> AutoResetMode {
         self.auto_reset_mode
     }
 
+    /// Returns whether terminal transitions retain their final observation.
     #[must_use]
     pub const fn store_final_observation(&self) -> bool {
         self.store_final_observation
     }
 
+    /// Returns the transition limit for one active episode.
     #[must_use]
     pub const fn max_active_episode_transitions(&self) -> usize {
         self.max_active_episode_transitions
     }
 
+    /// Returns the transition limit using dataset reader terminology.
     #[must_use]
     pub const fn max_transitions_per_episode(&self) -> usize {
         self.max_active_episode_transitions()
     }
 
+    /// Returns the logical byte limit for one active episode.
     #[must_use]
     pub const fn max_active_episode_bytes(&self) -> usize {
         self.max_active_episode_bytes
     }
 
+    /// Returns the episode byte limit using the shorter terminology.
     #[must_use]
     pub const fn max_bytes_per_episode(&self) -> usize {
         self.max_active_episode_bytes()
@@ -431,7 +451,17 @@ impl InfoFilter {
             }
             // Path selection names leaves: an ancestor of a selected path is traversed, never
             // kept whole.
-            _ if !self.leaf_selected(path) => None,
+            InfoValue::Null
+            | InfoValue::Bool(_)
+            | InfoValue::I64(_)
+            | InfoValue::U64(_)
+            | InfoValue::F64(_)
+            | InfoValue::String(_)
+            | InfoValue::List(_)
+                if !self.leaf_selected(path) =>
+            {
+                None
+            }
             InfoValue::List(values) => {
                 if !self.kind_allowed(InfoValueKind::List) {
                     return None;
@@ -473,13 +503,21 @@ impl InfoFilter {
     Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq, PartialOrd, Ord,
 )]
 pub enum InfoValueKind {
+    /// Null value.
     Null,
+    /// Boolean value.
     Bool,
+    /// Signed 64-bit integer value.
     I64,
+    /// Unsigned 64-bit integer value.
     U64,
+    /// 64-bit floating-point value.
     F64,
+    /// String value.
     String,
+    /// List value.
     List,
+    /// Map value.
     Map,
 }
 

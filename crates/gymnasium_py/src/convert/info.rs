@@ -246,6 +246,7 @@ fn info_value_to_py(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn vector_info_with_keys(keys: &[&str]) -> VectorInfo {
         let mut infos = VectorInfo::new(1);
@@ -287,7 +288,7 @@ mod tests {
         infos
             .insert_column(
                 "details",
-                vec![Some(InfoValue::Map(std::collections::BTreeMap::from([(
+                vec![Some(InfoValue::Map(BTreeMap::from([(
                     "final_info".to_owned(),
                     InfoValue::List(vec![InfoValue::String("kept".to_owned())]),
                 )])))],

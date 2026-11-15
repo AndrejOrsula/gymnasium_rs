@@ -4,6 +4,9 @@
 use crate::fixture_path;
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 use crate::temp_path;
+#[cfg(all(feature = "dataset", feature = "ratatui"))]
+use std::fs;
+
 use crate::{gymnasium, stderr, stdout};
 
 #[test]
@@ -195,7 +198,7 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
         recorded.contains("reset: shape=[1, 16, 16]"),
         "stdout: {recorded}"
     );
-    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
+    let contents = fs::read_to_string(&path).expect("failed to read recorded dataset");
     assert!(
         contents.contains("rs/classic_control/flappy"),
         "recording lacks the env ID: {contents}"
@@ -207,7 +210,7 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
         "--format",
         "trajectory",
     ]);
-    std::fs::remove_file(&path).expect("failed to remove temporary watch dataset");
+    fs::remove_file(&path).expect("failed to remove temporary watch dataset");
 
     assert!(!watch.status.success(), "stdout: {}", stdout(&watch));
     let error = stderr(&watch);
@@ -265,7 +268,7 @@ fn watch_arrow_is_summary_only_without_replay_affordances() {
     assert!(!output.contains("[.] step"), "stdout: {output}");
     assert!(!output.contains("scrub"), "stdout: {output}");
 
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]

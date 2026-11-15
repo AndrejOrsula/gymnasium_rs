@@ -14,14 +14,13 @@
 mod provenance;
 
 use provenance::{GeneratorLocation, ProvenanceInputs};
-use std::env;
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs;
-use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::io::{self, ErrorKind};
+use std::path::{self, Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs, process};
 
 #[derive(Debug)]
 struct Args {
@@ -50,7 +49,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "error: generated-binding provenance verification failed: {error}\n(no \
                  committed artifact was modified by this check)"
             );
-            std::process::exit(1);
+            process::exit(1);
         });
         println!(
             "checked generated Gymnasium registration provenance at {}: bytes, warnings, and \
@@ -67,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // revision (set PYO3_BINDGEN_BIN_REVISION when using PYO3_BINDGEN_BIN).
     let revision = generator.resolve_revision().unwrap_or_else(|error| {
         eprintln!("error: refusing to generate artifacts: {error}\n(no artifact was modified)");
-        std::process::exit(1);
+        process::exit(1);
     });
 
     let prepared = publish_transaction(|scratch| {
@@ -134,10 +133,8 @@ impl ScratchDir {
             let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
             let candidate = env::temp_dir().join(format!(
                 "gymnasium_sys_registration_{}_{}_{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_nanos(),
+                process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
                 nonce
             ));
             match fs::create_dir(&candidate) {
@@ -201,7 +198,7 @@ fn format_paths(paths: &[PathBuf]) -> String {
 fn publication_error(
     completed: &[PathBuf],
     failing: &Path,
-    error: std::io::Error,
+    error: io::Error,
     scratch: ScratchDir,
 ) -> Box<dyn Error> {
     let message = format!(
@@ -291,7 +288,7 @@ impl Args {
                 "--check" => check = true,
                 "--help" | "-h" => {
                     print_help();
-                    std::process::exit(0);
+                    process::exit(0);
                 }
                 other => {
                     return Err(
@@ -349,14 +346,14 @@ impl Args {
 /// `..` against the real tree) and the not-yet-existing remainder resolved lexically, the way
 /// publication's `create_dir_all` will create it. A dangling symlink on the way is followed to
 /// its target, since publication writes through it.
-fn normalized_artifact_path(path: &Path) -> std::io::Result<PathBuf> {
-    normalized_path_following(std::path::absolute(path)?, 0)
+fn normalized_artifact_path(path: &Path) -> io::Result<PathBuf> {
+    normalized_path_following(path::absolute(path)?, 0)
 }
 
 /// Symlink hops [`normalized_artifact_path`] follows before refusing, like the kernel's `ELOOP`.
 const MAX_DANGLING_SYMLINK_HOPS: usize = 40;
 
-fn normalized_path_following(absolute: PathBuf, hops: usize) -> std::io::Result<PathBuf> {
+fn normalized_path_following(absolute: PathBuf, hops: usize) -> io::Result<PathBuf> {
     let components: Vec<Component<'_>> = absolute.components().collect();
     for existing in (1..=components.len()).rev() {
         let prefix: PathBuf = components[..existing].iter().collect();
@@ -364,7 +361,7 @@ fn normalized_path_following(absolute: PathBuf, hops: usize) -> std::io::Result<
             && !fs::exists(&prefix)?
         {
             if hops == MAX_DANGLING_SYMLINK_HOPS {
-                return Err(std::io::Error::other(format!(
+                return Err(io::Error::other(format!(
                     "too many levels of symbolic links at '{}'",
                     prefix.display()
                 )));
@@ -416,15 +413,15 @@ Environment:\n  PYO3_BINDGEN_MANIFEST_DIR    Path to a pyo3_bindgen checkout's C
 #[cfg(test)]
 mod tests {
     use super::{Args, PreparedArtifacts, ScratchDir, provenance, publish_transaction};
+    use std::cell::RefCell;
+    use std::error::Error;
     use std::ffi::OsString;
-    use std::fs;
     use std::path::PathBuf;
+    use std::{env, fs, io, process};
 
     fn test_root(label: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "gymnasium_sys_generator_{label}_{}",
-            std::process::id()
-        ));
+        let path =
+            env::temp_dir().join(format!("gymnasium_sys_generator_{label}_{}", process::id()));
         if path.exists() {
             fs::remove_dir_all(&path).unwrap();
         }
@@ -440,13 +437,11 @@ mod tests {
         for destination in &destinations {
             fs::write(destination, b"existing").unwrap();
         }
-        let observed_scratch = std::cell::RefCell::new(None);
+        let observed_scratch = RefCell::new(None);
         let error = publish_transaction(|scratch| {
             *observed_scratch.borrow_mut() = Some(scratch.to_path_buf());
             fs::write(scratch.join("partial.rs"), b"prepared but incomplete")?;
-            Err::<PreparedArtifacts, Box<dyn std::error::Error>>(
-                "injected preparation failure".into(),
-            )
+            Err::<PreparedArtifacts, Box<dyn Error>>("injected preparation failure".into())
         })
         .unwrap_err()
         .to_string();
@@ -495,7 +490,7 @@ mod tests {
         let root = test_root("success");
         let destinations = ["generated.rs", "report.json", "package.txt", "revision.txt"]
             .map(|name| root.join("nested").join(name));
-        let observed_scratch = std::cell::RefCell::new(None);
+        let observed_scratch = RefCell::new(None);
         let result = publish_transaction(|scratch| {
             *observed_scratch.borrow_mut() = Some(scratch.to_path_buf());
             let contents: [&[u8]; 4] = [
@@ -512,7 +507,7 @@ mod tests {
                     fs::write(&source, contents[index])?;
                     Ok((source, destination.clone()))
                 })
-                .collect::<Result<Vec<_>, std::io::Error>>()?;
+                .collect::<Result<Vec<_>, io::Error>>()?;
             Ok(PreparedArtifacts {
                 files,
                 package_version: "1.2.3".to_owned(),
@@ -592,8 +587,10 @@ mod tests {
         ];
         #[cfg(unix)]
         {
+            use std::os::unix::fs as unix_fs;
+
             let link = root.join("link");
-            std::os::unix::fs::symlink(&root, &link).unwrap();
+            unix_fs::symlink(&root, &link).unwrap();
             cases.push((
                 vec![
                     "--output".into(),
@@ -606,7 +603,7 @@ mod tests {
             // Publication writes through a dangling symlink, so the link and its target are one
             // destination even though neither exists yet.
             let dangling = root.join("dangling");
-            std::os::unix::fs::symlink("pending.txt", &dangling).unwrap();
+            unix_fs::symlink("pending.txt", &dangling).unwrap();
             cases.push((
                 vec![
                     "--package-version".into(),

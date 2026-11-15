@@ -9,6 +9,8 @@ use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType};
 use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::{ResidentAcrobot, ResidentDiscreteEnv};
+use std::array;
+use std::f32::consts::{PI, TAU};
 
 type Dev = <Rt as Runtime>::Device;
 type Env = ResidentAcrobot<Rt>;
@@ -89,9 +91,9 @@ fn derivative(s: [f32; 4], torque: f32, p: &AcrobotParams) -> [f32; 4] {
     );
     let d1 = m1 * lc1 * lc1 + m2 * (l1 * l1 + lc2 * lc2 + 2.0 * l1 * lc2 * t2.cos()) + moi + moi;
     let d2 = m2 * (lc2 * lc2 + l1 * lc2 * t2.cos()) + moi;
-    let phi2 = m2 * lc2 * g * (t1 + t2 - std::f32::consts::PI / 2.0).cos();
+    let phi2 = m2 * lc2 * g * (t1 + t2 - PI / 2.0).cos();
     let phi1 = -m2 * l1 * lc2 * v2 * v2 * t2.sin() - 2.0 * m2 * l1 * lc2 * v2 * v1 * t2.sin()
-        + (m1 * lc1 + m2 * l1) * g * (t1 - std::f32::consts::PI / 2.0).cos()
+        + (m1 * lc1 + m2 * l1) * g * (t1 - PI / 2.0).cos()
         + phi2;
     let dd2 = (torque + d2 / d1 * phi1 - m2 * l1 * lc2 * v1 * v1 * t2.sin() - phi2)
         / (m2 * lc2 * lc2 + moi - d2 * d2 / d1);
@@ -100,7 +102,7 @@ fn derivative(s: [f32; 4], torque: f32, p: &AcrobotParams) -> [f32; 4] {
 }
 
 fn add_scaled(a: [f32; 4], b: [f32; 4], scale: f32) -> [f32; 4] {
-    std::array::from_fn(|i| a[i] + scale * b[i])
+    array::from_fn(|i| a[i] + scale * b[i])
 }
 
 /// One f32 scalar Acrobot step mirroring the host: RK4, additive angle wrap, velocity clamp, and
@@ -112,15 +114,14 @@ fn step_oracle(s: [f32; 4], a: u32, p: &AcrobotParams) -> ([f32; 4], bool) {
     let k2 = derivative(add_scaled(s, k1, dt / 2.0), torque, p);
     let k3 = derivative(add_scaled(s, k2, dt / 2.0), torque, p);
     let k4 = derivative(add_scaled(s, k3, dt), torque, p);
-    let mut n =
-        std::array::from_fn(|i| s[i] + dt / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]));
+    let mut n = array::from_fn(|i| s[i] + dt / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]));
     for x in &mut n[..2] {
         for _ in 0..16 {
-            if *x > std::f32::consts::PI {
-                *x -= std::f32::consts::TAU;
+            if *x > PI {
+                *x -= TAU;
             }
-            if *x < -std::f32::consts::PI {
-                *x += std::f32::consts::TAU;
+            if *x < -PI {
+                *x += TAU;
             }
         }
     }

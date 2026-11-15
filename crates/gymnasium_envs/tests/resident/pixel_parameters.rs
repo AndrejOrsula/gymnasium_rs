@@ -93,17 +93,17 @@ fn assert_close(actual: &[f32], expected: &[f32], epsilon: f32, label: &str) {
 }
 
 fn fold_seed(seed: u64) -> u32 {
-    (seed as u32) ^ ((seed >> 32) as u32).wrapping_mul(0x9E37_79B9)
+    (seed as u32) ^ ((seed >> 32) as u32).wrapping_mul(0x9e37_79b9)
 }
 
 fn hash_draw(counter: u32, low: f32, span: f32) -> f32 {
     let mut h = counter;
     h ^= h >> 16;
-    h = h.wrapping_mul(0x85EB_CA6B);
+    h = h.wrapping_mul(0x85eb_ca6b);
     h ^= h >> 13;
-    h = h.wrapping_mul(0xC2B2_AE35);
+    h = h.wrapping_mul(0xc2b2_ae35);
     h ^= h >> 16;
-    let masked = h & 0x00FF_FFFF;
+    let masked = h & 0x00ff_ffff;
     low + (masked as f32 / 16_777_216.0) * span
 }
 

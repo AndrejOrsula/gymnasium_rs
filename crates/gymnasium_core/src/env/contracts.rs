@@ -227,6 +227,7 @@ pub struct ResetOptions {
 }
 
 impl ResetOptions {
+    /// Create reset options with no seed or additional information.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -289,11 +290,13 @@ impl ResetOptions {
         self
     }
 
+    /// Return the seed requested for this reset, if one was set.
     #[must_use]
     pub const fn seed(&self) -> Option<u64> {
         self.seed
     }
 
+    /// Return the additional reset information and reserved options.
     #[must_use]
     pub const fn info(&self) -> &BTreeMap<String, InfoValue> {
         &self.info

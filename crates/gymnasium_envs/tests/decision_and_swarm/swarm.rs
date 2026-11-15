@@ -10,6 +10,7 @@ use gymnasium_envs::{
     NativeVectorEnvConfig, TARGET_TRACKING_AGENTS, TARGET_TRACKING_TARGETS, TargetTrackingConfig,
     TargetTrackingEnv, TargetTrackingParams,
 };
+use std::collections::BTreeMap;
 
 use super::{Mix, float_of, values};
 
@@ -234,18 +235,18 @@ fn target_tracking_rewards_recompute_from_the_published_state() {
 
 /// A threaded host batch against the serial sync catalog vector, bit for bit.
 fn batch_matches_vector(id: &str, lanes: usize, steps: usize) {
-    batch_matches_vector_with_options(id, std::collections::BTreeMap::new(), lanes, steps);
+    batch_matches_vector_with_options(id, BTreeMap::new(), lanes, steps);
 }
 
 fn batch_matches_vector_with_options(
     id: &str,
-    options: std::collections::BTreeMap<String, String>,
+    options: BTreeMap<String, String>,
     lanes: usize,
     steps: usize,
 ) {
     let catalog = NativeEnvCatalog::new().expect("catalog");
     let config = NativeVectorEnvConfig::new(id, lanes)
-        .with_options(options.clone())
+        .with_options(options)
         .with_seed(31)
         .with_auto_reset_mode(VectorAutoResetMode::NextStep);
     let mut batch = catalog.make_batch(config.clone()).expect("batch");
@@ -321,19 +322,19 @@ fn threaded_host_batches_reproduce_serial_vectors_bit_for_bit() {
     // The device-task rows cost far more per lane, so far fewer lanes split.
     batch_matches_vector_with_options(
         "rs/maze/maze",
-        std::collections::BTreeMap::from([("task".into(), "beacon".into())]),
+        BTreeMap::from([("task".into(), "beacon".into())]),
         256,
         12,
     );
     batch_matches_vector_with_options(
         "rs/maze/maze",
-        std::collections::BTreeMap::from([("task".into(), "keys".into())]),
+        BTreeMap::from([("task".into(), "keys".into())]),
         256,
         12,
     );
     batch_matches_vector_with_options(
         "rs/maze/maze",
-        std::collections::BTreeMap::from([("task".into(), "recall".into())]),
+        BTreeMap::from([("task".into(), "recall".into())]),
         256,
         12,
     );

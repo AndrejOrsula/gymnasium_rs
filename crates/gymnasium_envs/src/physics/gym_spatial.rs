@@ -372,7 +372,7 @@ impl LocomotionTask for Humanoid {
     ) -> Transition {
         let qpos = sim.qpos(model);
         let qvel = sim.qvel(model);
-        let after = sim.center_of_mass().0;
+        let after = sim.center_of_mass().center;
         healthy_transition(
             &Terms {
                 forward_weight: params.forward_reward_weight,

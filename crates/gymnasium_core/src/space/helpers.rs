@@ -1,7 +1,8 @@
 use crate::backend::{DType, TensorLike};
 use crate::{GymnasiumError, Result};
+use std::result;
 
-pub(crate) fn tensor_values<A, T>(value: &T) -> std::result::Result<Vec<A>, String>
+pub(crate) fn tensor_values<A, T>(value: &T) -> result::Result<Vec<A>, String>
 where
     A: DType,
     T: TensorLike<A>,

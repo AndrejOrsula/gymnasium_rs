@@ -30,6 +30,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::env::{MAX_DIAGNOSTIC_NAME_BYTES, validate_diagnostic_name};
 use num_traits::ToPrimitive;
 
 use crate::{
@@ -39,9 +40,13 @@ use crate::{
 
 /// Optional completed-episode diagnostic output key. Existing values are never overwritten.
 pub const EPISODE_METRICS_KEY: &str = "episode_metrics";
+/// Maximum metric definitions accepted in one catalog.
 pub const MAX_EPISODE_METRICS: usize = 256;
-pub const MAX_METRIC_NAME_BYTES: usize = crate::env::MAX_DIAGNOSTIC_NAME_BYTES;
+/// Maximum UTF-8 byte length for a metric name.
+pub const MAX_METRIC_NAME_BYTES: usize = MAX_DIAGNOSTIC_NAME_BYTES;
+/// Maximum number of literal Info keys in one metric path.
 pub const MAX_METRIC_PATH_SEGMENTS: usize = 8;
+/// Maximum UTF-8 byte length of each Info path segment.
 pub const MAX_METRIC_PATH_SEGMENT_BYTES: usize = 64;
 /// Total metric slots allowed across all lanes of one vector observer.
 pub const MAX_EPISODE_METRIC_ACCUMULATORS: usize = 1_048_576;
@@ -50,10 +55,15 @@ pub const MAX_EPISODE_METRIC_ACCUMULATORS: usize = 1_048_576;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum MetricReduction {
+    /// Add all observed samples.
     Sum,
+    /// Compute the mean of observed samples.
     Mean,
+    /// Keep the smallest observed sample.
     Min,
+    /// Keep the largest observed sample.
     Max,
+    /// Keep the most recently observed sample.
     Last,
 }
 
@@ -72,6 +82,7 @@ impl MetricReduction {
 /// Policy for an absent Info path or an explicit Null anywhere on that path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MissingMetric {
+    /// Reject a transition when the configured Info path is absent or null.
     Error,
     /// Skip the sample, including its contribution to a mean's denominator.
     Skip,
@@ -81,12 +92,15 @@ pub enum MissingMetric {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum MetricSource {
+    /// Read the reward returned for the actual transition.
     Reward,
     /// A sequence of literal Info map keys, not a dotted string or a list-index expression.
     /// Finite F64, exactly f64-representable I64/U64 and Bool (0/1) are accepted. A present
     /// wrong type or non-finite value is an error even with [`MissingMetric::Skip`].
     Info {
+        /// Literal map keys traversed from the top-level Info map.
         path: Vec<String>,
+        /// Policy applied when the path is absent or resolves to null.
         missing: MissingMetric,
     },
 }
@@ -114,7 +128,7 @@ impl EpisodeMetric {
         reduction: MetricReduction,
     ) -> Result<Self> {
         let name = name.into();
-        crate::env::validate_diagnostic_name(&name)?;
+        validate_diagnostic_name(&name)?;
         if let MetricSource::Info { path, .. } = &source
             && (path.is_empty()
                 || path.len() > MAX_METRIC_PATH_SEGMENTS
@@ -133,14 +147,17 @@ impl EpisodeMetric {
         })
     }
 
+    /// Returns the configured metric name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
+    /// Returns the value source sampled for each transition.
     #[must_use]
     pub const fn source(&self) -> &MetricSource {
         &self.source
     }
+    /// Returns the reduction applied to observed samples.
     #[must_use]
     pub const fn reduction(&self) -> MetricReduction {
         self.reduction
@@ -212,7 +229,9 @@ fn numeric(value: &InfoValue) -> Result<f64> {
             }
             Ok(converted)
         }
-        _ => Err(invalid("episode metric value must be numeric or boolean")),
+        InfoValue::Null | InfoValue::String(_) | InfoValue::List(_) | InfoValue::Map(_) => {
+            Err(invalid("episode metric value must be numeric or boolean"))
+        }
     }
 }
 
@@ -342,18 +361,22 @@ pub struct MetricValue {
 }
 
 impl MetricValue {
+    /// Returns the configured metric name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
+    /// Returns the reduction used for this value.
     #[must_use]
     pub const fn reduction(&self) -> MetricReduction {
         self.reduction
     }
+    /// Returns the number of samples included in the reduction.
     #[must_use]
     pub const fn count(&self) -> u64 {
         self.count
     }
+    /// Returns the reduced value, or `None` when no samples were included.
     #[must_use]
     pub const fn value(&self) -> Option<f64> {
         self.value
@@ -368,6 +391,7 @@ pub struct EpisodeMetricSummary {
 }
 
 impl EpisodeMetricSummary {
+    /// Returns the number of observed transitions in this episode.
     #[must_use]
     pub const fn length(&self) -> u64 {
         self.length
@@ -446,10 +470,12 @@ impl EpisodeMetrics {
         self.lane = Lane::default();
     }
 
+    /// Reports whether the final transition has been recorded.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.lane.complete
     }
+    /// Returns current values in metric catalog order.
     #[must_use]
     pub fn summary(&self) -> EpisodeMetricSummary {
         EpisodeMetricSummary::new(&self.metrics, &self.values, self.lane)
@@ -544,6 +570,7 @@ impl VectorEpisodeMetrics {
         })
     }
 
+    /// Returns the fixed number of worker lanes tracked by this observer.
     #[must_use]
     pub fn num_envs(&self) -> usize {
         self.lanes.len()

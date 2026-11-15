@@ -46,6 +46,7 @@ use gymnasium_envs::{
     ResidentAcrobot, ResidentContinuousEnv, ResidentMountainCar, ResidentMountainCarContinuous,
     ResidentPendulum, ResidentPointMass,
 };
+use std::f32::consts::{PI, TAU};
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
@@ -392,8 +393,8 @@ fn pendulum_expected_live(initial: &[f32], params: PendulumParams, action_value:
                 + 3.0_f32 / (mass * length * length) * torque)
                 * dt;
         let newthdot = clamp(newthdot0, -max_speed, max_speed);
-        let pi = std::f32::consts::PI;
-        let two_pi = std::f32::consts::TAU;
+        let pi = PI;
+        let two_pi = TAU;
         let nth0 = theta + newthdot * dt;
         let nth1 = if nth0 > pi { nth0 - two_pi } else { nth0 };
         let nth = if nth1 < -pi { nth1 + two_pi } else { nth1 };

@@ -4,6 +4,9 @@
 //! constructors. Every vector implementation proves its reset/step returns
 //! through this one rule set.
 
+use std::mem;
+use std::result;
+
 use crate::backend::{DType, TensorLike};
 use crate::env::ResetOptions;
 use crate::space::{SpaceCheck, try_reserve_space};
@@ -84,7 +87,7 @@ impl VectorResetOptions {
                     ))
                 })?;
                 if should_reset && options.seed().is_none() {
-                    *options = std::mem::take(options).with_seed(seed);
+                    *options = mem::take(options).with_seed(seed);
                 }
             }
         }
@@ -170,7 +173,7 @@ where
         &self,
         env: &V,
         batched_observation_space: &S,
-    ) -> std::result::Result<(), VectorReturnValidationError>
+    ) -> result::Result<(), VectorReturnValidationError>
     where
         S: Space<V::DType, V::BatchedTensorLike>,
     {
@@ -271,7 +274,7 @@ where
         &self,
         env: &V,
         batched_observation_space: &S,
-    ) -> std::result::Result<(), VectorReturnValidationError>
+    ) -> result::Result<(), VectorReturnValidationError>
     where
         S: Space<V::DType, V::BatchedTensorLike>,
     {

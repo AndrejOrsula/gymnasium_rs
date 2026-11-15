@@ -1,6 +1,5 @@
-#![cfg(feature = "ndarray")]
-
 //! Catalog-vector reset preflight must validate every lane before committing any lane.
+#![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
 
@@ -26,7 +25,7 @@ fn assert_invalid_later_lane_preserves_vector(
                     .map(|(name, value)| ((*name).into(), (*value).into()))
                     .collect(),
             )
-            .with_seed(0x5EED)
+            .with_seed(0x5eed)
             .with_auto_reset_mode(VectorAutoResetMode::Disabled)
     };
     let mut actual = catalog
@@ -47,7 +46,7 @@ fn assert_invalid_later_lane_preserves_vector(
 
     let invalid = VectorResetOptions::new().with_worker_options([
         ResetOptions::new()
-            .with_seed(0x0BAD_5EED)
+            .with_seed(0x0bad_5eed)
             .with_params(params)
             .with_initial_state(first_state),
         ResetOptions::new().with_initial_state(invalid_state),

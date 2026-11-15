@@ -35,11 +35,13 @@
 //! module keeps the one construction test that spans both adapter seams.
 #![cfg(feature = "python")]
 
-use pyo3::prelude::*;
+#[cfg(feature = "envs")]
+use std::collections::BTreeMap;
 
 use gymnasium::backend::python::{
     PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
 };
+use pyo3::prelude::*;
 
 #[cfg(feature = "envs")]
 mod convert;
@@ -55,11 +57,15 @@ mod vector;
 
 #[cfg(feature = "envs")]
 use convert::{gymnasium_error_to_py, numpy_array_bool, numpy_array_f32, numpy_array_object};
+#[cfg(feature = "envs")]
+use gymnasium::envs::NativeEnvCatalog;
+#[cfg(feature = "envs")]
+use gymnasium::envs::classic_control::Observation;
 use scalar::PyNativeEnv;
 use vector::PyNativeVectorEnv;
 
 #[cfg(feature = "envs")]
-type ClassicObservation = gymnasium::envs::classic_control::Observation;
+type ClassicObservation = Observation;
 
 #[pyfunction]
 #[cfg_attr(
@@ -72,7 +78,7 @@ type ClassicObservation = gymnasium::envs::classic_control::Observation;
 fn available_env_ids() -> PyResult<Vec<String>> {
     #[cfg(feature = "envs")]
     {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+        let catalog = NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
         Ok(catalog.ids().into_iter().map(str::to_string).collect())
     }
 
@@ -95,7 +101,7 @@ fn available_env_ids() -> PyResult<Vec<String>> {
 fn option_names(env_id: &str) -> PyResult<Vec<String>> {
     #[cfg(feature = "envs")]
     {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+        let catalog = NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
         let options = catalog.options(env_id).map_err(gymnasium_error_to_py)?;
         Ok(options
             .iter()
@@ -120,9 +126,9 @@ fn native_spec_field<T>(
 ) -> PyResult<T> {
     let options = match options {
         Some(options) => params::options_from_py(options)?,
-        None => std::collections::BTreeMap::new(),
+        None => BTreeMap::new(),
     };
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+    let catalog = NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
     let spec = catalog
         .spec_with_options(env_id, &options)
         .map_err(gymnasium_error_to_py)?;
@@ -229,10 +235,10 @@ mod tests {
         Python::attach(|py| {
             let Err(error) = make_native_env(
                 "rs/classic_control/cart_pole",
-                &std::collections::BTreeMap::new(),
+                &BTreeMap::new(),
                 None,
                 RenderMode::Other("holographic".to_owned()),
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 true,
             ) else {
                 panic!("undeclared render mode must fail before construction");
@@ -250,12 +256,12 @@ mod tests {
 
             let Err(error) = make_native_vector_env(
                 "rs/classic_control/pendulum",
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 2,
                 None,
                 RenderMode::Other("holographic".to_owned()),
                 VectorAutoResetMode::NextStep,
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 "sync",
             ) else {
                 panic!("undeclared vector render mode must fail before construction");

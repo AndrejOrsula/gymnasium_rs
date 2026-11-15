@@ -6,6 +6,7 @@ use gymnasium_core::{Env, ResetOptions};
 use gymnasium_envs::{
     KNAPSACK_ITEMS, KnapsackConfig, KnapsackEnv, TSP_CITIES, TspConfig, TspEnv, TspState,
 };
+use std::f64::consts::TAU;
 
 use super::{Mix, float_of, mask_of, values};
 
@@ -42,7 +43,7 @@ fn a_convex_tour_returns_minus_its_perimeter() {
     let order: Vec<usize> = (0..CITIES).map(|k| (k * 7) % CITIES).collect();
     let mut cities = vec![(0.0_f32, 0.0_f32); CITIES];
     for (angle_rank, city) in order.iter().enumerate() {
-        let angle = std::f64::consts::TAU * angle_rank as f64 / CITIES as f64;
+        let angle = TAU * angle_rank as f64 / CITIES as f64;
         cities[*city] = (
             (0.5 + 0.4 * angle.cos()) as f32,
             (0.5 + 0.4 * angle.sin()) as f32,

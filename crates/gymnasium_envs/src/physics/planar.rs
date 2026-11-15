@@ -26,6 +26,9 @@
 //!
 //! Trace-path math calls `libm` (see the module docs of [`super`]).
 
+use std::f64::consts;
+
+use rapier2d_f64::geometry::ContactPair;
 use rapier2d_f64::math::Vector;
 use rapier2d_f64::prelude::{
     CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, IntegrationParameters,
@@ -93,7 +96,7 @@ impl Capsule {
     pub(crate) fn mass(&self, density: f64) -> f64 {
         let length = libm::hypot(self.to[0] - self.from[0], self.to[1] - self.from[1]);
         let r = self.radius;
-        density * std::f64::consts::PI * r * r * (length + 4.0 / 3.0 * r)
+        density * consts::PI * r * r * (length + 4.0 / 3.0 * r)
     }
 }
 
@@ -677,7 +680,7 @@ impl PlanarSim {
             self.world
                 .narrow_phase
                 .contact_pair(ground, *collider)
-                .is_some_and(rapier2d_f64::geometry::ContactPair::has_any_active_contact)
+                .is_some_and(ContactPair::has_any_active_contact)
         })
     }
 
@@ -717,7 +720,7 @@ impl PlanarSim {
 
 /// Wrap an angle into `[-pi, pi)`.
 pub(crate) fn wrap(angle: f64) -> f64 {
-    use std::f64::consts::PI;
+    use consts::PI;
 
     (angle + PI).rem_euclid(2.0 * PI) - PI
 }
@@ -953,9 +956,9 @@ mod tests {
         let start = q[0];
         for step in 0..200 {
             let t = step as f64 * 0.05;
-            let phase = 2.0 * std::f64::consts::PI * 2.0 * t;
+            let phase = 2.0 * consts::PI * 2.0 * t;
             let ctrl: Vec<f64> = (0..6)
-                .map(|j| libm::sin(phase + if j < 3 { 0.0 } else { std::f64::consts::PI }) * 0.8)
+                .map(|j| libm::sin(phase + if j < 3 { 0.0 } else { consts::PI }) * 0.8)
                 .collect();
             sim.step(&model, &ctrl, 10);
         }

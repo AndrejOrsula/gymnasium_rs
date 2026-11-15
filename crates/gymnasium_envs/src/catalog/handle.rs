@@ -1,7 +1,12 @@
 //! Construction and public methods for the native environment catalog handle.
 
+#[cfg(feature = "dataset")]
+use std::collections::BTreeMap;
+
 use gymnasium_core::{EnvSpec, GymnasiumResult, Registry};
 
+#[cfg(feature = "dataset")]
+use crate::catalog;
 use crate::catalog::adapters;
 #[cfg(feature = "dataset")]
 use crate::catalog::descriptors::NativeActionKind;
@@ -85,7 +90,6 @@ impl NativeEnvCatalog {
         .map(NativeTextPreview::into_text_frames)
     }
 
-    #[cfg(feature = "dataset")]
     /// Records a discrete-action scalar rollout.
     ///
     /// The recorded action dtype is part of the returned type, so the two action families keep
@@ -98,6 +102,7 @@ impl NativeEnvCatalog {
     /// Returns [`gymnasium_core::GymnasiumError::ValueError`] if `cfg.env_id()` is not a known ID or alias, and
     /// [`gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability`] if the row is not discrete-action.
     /// Otherwise propagates [`NativeRolloutRecorder::record_rollout`] errors.
+    #[cfg(feature = "dataset")]
     pub fn record_rollout(
         &self,
         cfg: NativeRolloutConfig,
@@ -179,16 +184,13 @@ impl NativeEnvCatalog {
     fn require_action_kind(
         &self,
         id_or_alias: &str,
-        options: &std::collections::BTreeMap<String, String>,
+        options: &BTreeMap<String, String>,
         kind: NativeActionKind,
         capability: &'static str,
     ) -> GymnasiumResult<()> {
         let descriptor = self.descriptor_with_options(id_or_alias, options)?;
         if descriptor.action_kind() != kind {
-            return Err(crate::catalog::unsupported_capability(
-                descriptor.id(),
-                capability,
-            ));
+            return Err(catalog::unsupported_capability(descriptor.id(), capability));
         }
         Ok(())
     }

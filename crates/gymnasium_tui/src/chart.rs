@@ -34,6 +34,7 @@ pub struct TrendThreshold {
 }
 
 impl TrendThreshold {
+    /// Creates a labeled horizontal line at `value` in the chart's data units.
     #[must_use]
     pub fn new(label: impl Into<String>, value: f64) -> Self {
         Self {
@@ -42,11 +43,13 @@ impl TrendThreshold {
         }
     }
 
+    /// Returns the label shown beside the reference line.
     #[must_use]
     pub fn label(&self) -> &str {
         &self.label
     }
 
+    /// Returns the reference value in the chart's data units.
     #[must_use]
     pub const fn value(&self) -> f64 {
         self.value
@@ -61,6 +64,7 @@ pub struct TrendChart<'series> {
 }
 
 impl<'series> TrendChart<'series> {
+    /// Creates a chart from borrowed scalar series.
     #[must_use]
     pub fn new<I>(series: I) -> Self
     where
@@ -72,22 +76,26 @@ impl<'series> TrendChart<'series> {
         }
     }
 
+    /// Adds a labeled horizontal reference line in the series' value units.
     #[must_use]
     pub fn threshold(mut self, label: impl Into<String>, value: f64) -> Self {
         self.threshold = Some(TrendThreshold::new(label, value));
         self
     }
 
+    /// Returns the chart's borrowed series in input order.
     #[must_use]
     pub fn series(&self) -> &[&'series ScalarSeries] {
         &self.series
     }
 
+    /// Returns the optional horizontal reference line.
     #[must_use]
     pub fn threshold_ref(&self) -> Option<&TrendThreshold> {
         self.threshold.as_ref()
     }
 
+    /// Counts rejected samples and a non-finite reference line.
     #[must_use]
     pub fn warning_count(&self) -> u64 {
         self.series
@@ -351,6 +359,7 @@ fn format_axis_value(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use ratatui_core::style::Modifier;
+    use std::iter;
 
     use super::*;
     use crate::{PushOutcome, buffer_to_string};
@@ -406,7 +415,7 @@ mod tests {
 
     #[test]
     fn empty_constant_variable_and_threshold_bounds_are_defined() {
-        let empty = TrendChart::new(std::iter::empty()).prepare();
+        let empty = TrendChart::new(iter::empty()).prepare();
         assert_eq!(empty.x_bounds, [0.0, 1.0]);
         assert_eq!(empty.y_bounds, [0.0, 1.0]);
 

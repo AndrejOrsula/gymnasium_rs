@@ -198,12 +198,14 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
     /// [`ParameterizedEnv::set_params`]: crate::ParameterizedEnv::set_params
     /// [`ParameterizedEnv::validate_params`]: crate::ParameterizedEnv::validate_params
     pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> Result<()> {
+        use crate::ParamWritePolicy;
+
         self.ensure_params_allowed()?;
         let mut updated = Vec::with_capacity(self.envs.len());
         for (worker_index, env) in self.envs.iter().enumerate() {
             let params = catch_provider_call(EnvironmentOperation::SetParams, || {
                 let mut params = env.params().clone();
-                params.apply_map(map, true)?;
+                params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
                 Ok(params)
             })
             .map_err(|source| {
@@ -244,6 +246,8 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
         worker_index: usize,
         map: &BTreeMap<String, InfoValue>,
     ) -> Result<()> {
+        use crate::ParamWritePolicy;
+
         self.ensure_params_allowed()?;
         let current = self.envs.get(worker_index).ok_or_else(|| {
             super::refuse(
@@ -257,7 +261,7 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
         })?;
         let params = catch_provider_call(EnvironmentOperation::SetParams, || {
             let mut params = current.params().clone();
-            params.apply_map(map, true)?;
+            params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
             Ok(params)
         })
         .map_err(|source| super::refuse(VectorOperation::SetParams, Some(worker_index), source))?;

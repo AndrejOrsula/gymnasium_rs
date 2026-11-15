@@ -8,15 +8,15 @@ use gymnasium_core::{
     ScalarTrajectoryRecorder, TensorRecord, TrajectoryWriter, VectorTrajectoryRecorder,
     VectorWorkerStep,
 };
+use tracing::field;
 
 use super::driver::{self, RolloutSink};
 use super::family::RecordableInstanceMetadata;
-use super::metadata;
 use super::progress::{ChunkSource, StreamObserverMode, StreamProgress};
 use super::{
     NativeRecordedStep, NativeRecordedVectorStep, NativeRolloutChunking, NativeRolloutConfig,
     NativeRolloutRecorder, NativeStreamedRolloutReport, NativeVectorRolloutConfig,
-    RecordableScalarEnv, RecordableVectorEnv,
+    RecordableScalarEnv, RecordableVectorEnv, metadata,
 };
 use crate::catalog::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
@@ -280,8 +280,8 @@ impl NativeRolloutRecorder<'_> {
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             execution = "scalar",
             requested_steps = cfg.steps(),
             seed = cfg.seed(),
@@ -304,7 +304,7 @@ impl NativeRolloutRecorder<'_> {
         span.record("environment_id", registered_spec.id());
         span.record(
             "environment_options",
-            tracing::field::debug(registered_spec.options()),
+            field::debug(registered_spec.options()),
         );
         require_streaming(
             descriptor.capabilities().streaming_recording_scalar(),
@@ -536,8 +536,8 @@ impl NativeRolloutRecorder<'_> {
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             execution = "vector",
             requested_steps = cfg.steps(),
             num_envs = cfg.num_envs(),
@@ -567,7 +567,7 @@ impl NativeRolloutRecorder<'_> {
         span.record("environment_id", registered_spec.id());
         span.record(
             "environment_options",
-            tracing::field::debug(registered_spec.options()),
+            field::debug(registered_spec.options()),
         );
         require_streaming(
             descriptor.capabilities().streaming_recording_vector(),

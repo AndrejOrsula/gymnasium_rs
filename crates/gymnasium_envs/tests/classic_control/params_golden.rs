@@ -12,24 +12,26 @@
 //! To change the contract on purpose, rerun with `GYMNASIUM_BLESS_PARAMS_GOLDEN=1` to rewrite the
 //! fixture, then review the fixture diff as the contract change it is.
 
+use std::collections::BTreeSet;
+use std::env;
 use std::fmt::{Debug, Write as _};
+use std::fs;
+use std::iter;
 
 use gymnasium_core::{EnvParams, GymnasiumResult, ParamField, ParamKind, ParamSchema};
 use gymnasium_envs::NativeEnvCatalog;
-use gymnasium_envs::classic_control::acrobot_params as acrobot;
 use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
-use gymnasium_envs::classic_control::cart_pole_params as cart_pole;
 use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
-use gymnasium_envs::classic_control::flappy_params as flappy;
 use gymnasium_envs::classic_control::flappy_params::FlappyParams;
-use gymnasium_envs::classic_control::mountain_car_continuous_params as mountain_car_continuous;
 use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
-use gymnasium_envs::classic_control::mountain_car_params as mountain_car;
 use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
-use gymnasium_envs::classic_control::pendulum_params as pendulum;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
-use gymnasium_envs::classic_control::point_mass_params as point_mass;
 use gymnasium_envs::classic_control::point_mass_params::PointMassParams;
+use gymnasium_envs::classic_control::{
+    acrobot_params as acrobot, cart_pole_params as cart_pole, flappy_params as flappy,
+    mountain_car_continuous_params as mountain_car_continuous, mountain_car_params as mountain_car,
+    pendulum_params as pendulum, point_mass_params as point_mass,
+};
 
 const FIXTURE: &str = include_str!("../fixtures/classic_control_params.txt");
 const BLESS_VAR: &str = "GYMNASIUM_BLESS_PARAMS_GOLDEN";
@@ -148,7 +150,7 @@ where
         writeln!(out, "  index {name} = {index}").unwrap();
     }
     for (index, field) in P::schema().fields().iter().enumerate() {
-        for name in std::iter::once(&field.name).chain(field.aliases) {
+        for name in iter::once(&field.name).chain(field.aliases) {
             let found = P::schema().index_of(name);
             writeln!(out, "  lookup {name} -> {found:?}").unwrap();
             assert_eq!(found, Some(index), "{} lookup {name}", owner.label);
@@ -199,7 +201,7 @@ where
     let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ owner.count as u64;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let (mut validate_errors, mut checked_errors) = (0usize, 0usize);
-    let mut distinct = std::collections::BTreeSet::new();
+    let mut distinct = BTreeSet::new();
     for _ in 0..SWEEP_CASES {
         let values: Vec<f64> = schema
             .fields()
@@ -608,12 +610,12 @@ fn render() -> String {
 #[test]
 fn classic_control_parameter_owners_match_their_byte_golden() {
     let actual = render();
-    if std::env::var_os(BLESS_VAR).is_some() {
+    if env::var_os(BLESS_VAR).is_some() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/classic_control_params.txt"
         );
-        std::fs::write(path, &actual).expect("rewrite the parameter golden");
+        fs::write(path, &actual).expect("rewrite the parameter golden");
         return;
     }
     if actual != FIXTURE {

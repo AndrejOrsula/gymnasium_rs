@@ -285,7 +285,10 @@ pub(super) fn rasterize(
                     .collect::<Vec<_>>();
                 grid.fill_polygon(&points, |x, y| composite(&mut data, width, x, y, *color));
             }
-            _ => {}
+            Primitive::Line { .. }
+            | Primitive::Circle { .. }
+            | Primitive::Rect { .. }
+            | Primitive::Polygon { .. } => {}
         }
     }
     Ok(RenderFrame::RgbArray {

@@ -74,7 +74,8 @@
 #[cfg(all(test, feature = "cubecl-cpu"))]
 #[path = "."]
 mod failure_disposition_cpu {
-    type Rt = cubecl::cpu::CpuRuntime;
+    use cubecl::cpu;
+    type Rt = cpu::CpuRuntime;
     #[path = "failure_disposition.rs"]
     #[allow(
         clippy::duplicate_mod,
@@ -85,7 +86,8 @@ mod failure_disposition_cpu {
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 #[path = "."]
 mod failure_disposition_wgpu {
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    use cubecl::wgpu;
+    type Rt = wgpu::WgpuRuntime;
     #[path = "failure_disposition.rs"]
     #[allow(
         clippy::duplicate_mod,

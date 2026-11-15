@@ -11,6 +11,8 @@
 //! update mode, state validation and per-row transform, so the wrappers keep only their public
 //! API, state types and lane selection.
 
+use std::mem;
+
 use num_traits::Float;
 
 use crate::{GymnasiumError, Result};
@@ -467,14 +469,14 @@ impl StagedEstimator {
     /// The live statistics are only ever written from an already validated estimator, so the
     /// copy is not re-proven. Dropping the staged estimator (an error) only costs the spare.
     pub(crate) fn stage(&mut self) -> RunningMeanStd {
-        let mut staged = std::mem::take(&mut self.spare);
+        let mut staged = mem::take(&mut self.spare);
         staged.clone_from(&self.live);
         staged
     }
 
     /// Install validated statistics (staged or restored), keeping the outgoing ones as the spare.
     pub(crate) fn install(&mut self, staged: RunningMeanStd) {
-        self.spare = std::mem::replace(&mut self.live, staged);
+        self.spare = mem::replace(&mut self.live, staged);
     }
 }
 

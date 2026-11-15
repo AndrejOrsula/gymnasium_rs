@@ -28,17 +28,22 @@ pub const CELL_GARDEN_ID: &str = "rs/fields/cell_garden";
 pub const N: usize = 32;
 /// The last grid coordinate, signed.
 const LAST: i32 = 31;
-const _: () = assert!(LAST as usize + 1 == N);
+const _: () = assert!(
+    LAST as usize + 1 == N,
+    "LAST must identify the final coordinate in the N-cell grid"
+);
 /// Cells in the grid.
 pub const CELLS: usize = N * N;
 /// The garden's corners: cells `[GARDEN_LOW, GARDEN_HIGH)` on both axes.
 pub const GARDEN_LOW: usize = 10;
+/// Exclusive upper coordinate of the garden on both axes.
 pub const GARDEN_HIGH: usize = 22;
 /// The ring around the garden whose weeds cost reward: two cells wide.
 pub const RING: usize = 2;
 
 /// State slots after the header.
 pub const CURSOR_X: usize = HEADER;
+/// State slot for the cursor's vertical grid coordinate.
 pub const CURSOR_Y: usize = HEADER + 1;
 /// Decisions until the next tick (1 means the next decision ticks).
 pub const COUNTDOWN: usize = HEADER + 2;

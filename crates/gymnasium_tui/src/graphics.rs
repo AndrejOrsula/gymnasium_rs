@@ -17,9 +17,10 @@
 //! stating what was cleaned up and what was not.
 
 use std::fmt;
+use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -34,8 +35,7 @@ use ratatui_image::thread::{ResizeRequest, ResizeResponse, ThreadProtocol};
 use ratatui_image::{Resize, StatefulImage};
 use thiserror::Error;
 
-use crate::event;
-use crate::{FrameWidget, FrameWidgetError};
+use crate::{FrameWidget, FrameWidgetError, event};
 
 /// Per-worker shutdown join policy: after a worker's channels are closed,
 /// joins wait at most this long before detaching the thread. Channel teardown
@@ -258,8 +258,8 @@ impl Drop for GraphicsSessionInner {
         let states = self
             .states
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for state in std::mem::take(states) {
+            .unwrap_or_else(PoisonError::into_inner);
+        for state in mem::take(states) {
             if let Some(state) = state.upgrade() {
                 state.shutdown();
             }
@@ -286,7 +286,7 @@ impl Drop for GraphicsFrameShared {
     fn drop(&mut self) {
         self.inner
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .shutdown();
     }
 }

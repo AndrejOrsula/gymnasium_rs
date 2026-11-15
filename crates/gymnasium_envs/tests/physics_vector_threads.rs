@@ -1,5 +1,3 @@
-#![cfg(feature = "rapier")]
-
 //! Threaded Rapier vector steps against serial ones. Every worker owns its world, so
 //! `SyncVectorEnv::step_threaded` must return bit-identical outputs to `VectorEnv::step` for the
 //! same seeds and actions, at 1, 8, 64 and 1,024 lanes and through autoresets in both modes; the
@@ -7,8 +5,10 @@
 //! registry: Lander and Pusher, and one articulated row per mechanism (the planar Gymnasium
 //! Hopper, the analytic-chain Gymnasium Swimmer and, with `rapier3d`, the spatial Ant) at 64
 //! lanes in both autoreset modes.
+#![cfg(feature = "rapier")]
 
 use std::num::NonZeroUsize;
+use std::thread;
 
 use gymnasium_core::{
     Env, GymnasiumResult, Info, Registry, SyncVectorEnv, TimeLimit, VectorAutoResetMode, VectorEnv,
@@ -23,7 +23,7 @@ use ndarray::{ArrayD, IxDyn};
 
 type Obs = ArrayD<f32>;
 
-const SEED: u64 = 0x5EED_0B5E;
+const SEED: u64 = 0x5eed_0b5e;
 
 /// Everything a vector step returns, floats as bits.
 #[derive(Debug, PartialEq)]
@@ -65,10 +65,10 @@ struct Mix(u64);
 
 impl Mix {
     fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
 
@@ -249,7 +249,7 @@ fn threads(count: usize) -> NonZeroUsize {
 }
 
 fn available() -> NonZeroUsize {
-    std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
+    thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
 
 fn assert_row<E>(row: &Row<E>, huge_mode: VectorAutoResetMode)

@@ -1,6 +1,8 @@
 //! The planar models, transcribed from their MuJoCo sources into [`super::planar`]'s reference-pose
 //! description. Positions are world `(x, z)` in meters at the reference pose; angles are radians.
 
+use std::f64::consts;
+
 use super::planar::{Capsule, GRAVITY, Link, Model};
 
 const DEFAULT_DENSITY: f64 = 1000.0;
@@ -122,7 +124,7 @@ pub(crate) fn hopper() -> Model {
             vec![capsule],
         )
     };
-    let deg = std::f64::consts::PI / 180.0;
+    let deg = consts::PI / 180.0;
     Model {
         links: vec![
             Link::root(
@@ -166,7 +168,7 @@ pub(crate) fn hopper() -> Model {
 /// Walker2d (Gymnasium `walker2d.xml`, global coordinates): torso and two thigh-leg-foot chains;
 /// six actuated hinges about `-y` with gear 100. Root conventions match [`hopper`].
 pub(crate) fn walker() -> Model {
-    let deg = std::f64::consts::PI / 180.0;
+    let deg = consts::PI / 180.0;
     let mut links = vec![Link::root(
         "torso",
         [0.0, 1.25],
@@ -231,7 +233,7 @@ pub(crate) fn walker() -> Model {
 /// weighs; its fingertip capsule collides. The spinner is two 0.04 m capsules 0.04 m apart,
 /// symmetric about its hinge, with dry friction 0.1 and viscous damping `spinner_damping`.
 pub(crate) fn finger(spinner_damping: f64) -> Model {
-    let deg = std::f64::consts::PI / 180.0;
+    let deg = consts::PI / 180.0;
     Model {
         links: vec![
             Link::hinge(

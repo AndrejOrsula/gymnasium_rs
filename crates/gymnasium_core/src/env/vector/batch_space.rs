@@ -4,6 +4,7 @@ use rand::rngs::StdRng;
 
 use super::batching;
 use crate::backend::{DType, TensorLike};
+use crate::space;
 use crate::space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics};
 use crate::{GymnasiumError, Result, Space};
 
@@ -46,7 +47,7 @@ impl<S> BatchSpace<S> {
                 "Cannot represent a batched shape with this tensor rank".to_string(),
             )
         })?;
-        let mut shape = crate::space::try_reserve_space(shape_capacity, "a BatchSpace shape")?;
+        let mut shape = space::try_reserve_space(shape_capacity, "a BatchSpace shape")?;
         shape.push(num_envs);
         shape.extend_from_slice(single_shape);
         Ok(Self {
@@ -56,11 +57,13 @@ impl<S> BatchSpace<S> {
         })
     }
 
+    /// Number of sub-environments the batch spans.
     #[must_use]
     pub const fn num_envs(&self) -> usize {
         self.num_envs
     }
 
+    /// Space of one sub-environment.
     #[must_use]
     pub const fn single_space(&self) -> &S {
         &self.single
@@ -92,7 +95,13 @@ where
                     && single.matches_tensor_shape(self.single.shape())
                     && self.single.matches_semantics(single)
             }
-            _ => false,
+            SpaceSemantics::Box { .. }
+            | SpaceSemantics::Discrete { .. }
+            | SpaceSemantics::MultiBinary { .. }
+            | SpaceSemantics::MultiDiscrete { .. }
+            | SpaceSemantics::Text { .. }
+            | SpaceSemantics::Tuple { .. }
+            | SpaceSemantics::Dict { .. } => false,
         }
     }
 
@@ -184,7 +193,7 @@ where
 {
     fn sample(&self, rng: &mut StdRng) -> Result<T> {
         let mut worker_values =
-            crate::space::try_reserve_space(self.num_envs, "BatchSpace worker samples")?;
+            space::try_reserve_space(self.num_envs, "BatchSpace worker samples")?;
         for _ in 0..self.num_envs {
             worker_values.push(self.single.sample(rng)?);
         }

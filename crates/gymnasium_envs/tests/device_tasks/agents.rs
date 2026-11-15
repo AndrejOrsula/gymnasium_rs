@@ -8,6 +8,7 @@ use gymnasium_envs::{
     HiddenLanderConfig, HiddenLanderEnv, HiddenLanderState, ShepherdConfig, ShepherdEnv,
     ShepherdState,
 };
+use std::f32::consts::{PI, TAU};
 
 use super::values;
 
@@ -156,7 +157,7 @@ fn pinned_tilts_one_wrap_cannot_normalize_are_refused() {
         HiddenLanderEnv::new(HiddenLanderConfig::default().with_initial_state(state))
             .and_then(|mut env| env.reset().map(|_| ()))
     };
-    let turns = |count: f32| count * std::f32::consts::TAU;
+    let turns = |count: f32| count * TAU;
     assert!(pinned(hidden_lander::ANGLE, turns(2.0)).is_err());
     assert!(pinned(hidden_lander::ANGLE, -turns(2.0)).is_err());
     assert!(pinned(hidden_lander::SPIN, 1.0e6).is_err());
@@ -170,7 +171,7 @@ fn pinned_tilts_one_wrap_cannot_normalize_are_refused() {
         HiddenLanderEnv::new(HiddenLanderConfig::default().with_initial_state(state))
             .and_then(|mut env| env.reset().map(|_| ()))
     };
-    let limit = std::f32::consts::PI + std::f32::consts::TAU;
+    let limit = PI + TAU;
     assert!(both(limit, 0.0).is_ok());
     assert!(both(limit, 1.0).is_err());
     assert!(both(limit - 1.0, 1.0).is_ok());

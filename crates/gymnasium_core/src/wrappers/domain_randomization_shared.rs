@@ -62,6 +62,8 @@ pub(super) fn reset_candidate<E: ParameterizedEnv>(
     request: &NativeResetRequest<'_>,
     guard: Guard,
 ) -> Result<Option<E::Params>> {
+    use crate::ParamWritePolicy;
+
     let mut candidate = if sampler.is_empty() {
         env.params().clone()
     } else {
@@ -70,7 +72,7 @@ pub(super) fn reset_candidate<E: ParameterizedEnv>(
         })?
     };
     if let Some(map) = request.params {
-        candidate.apply_map(map, true)?;
+        candidate.apply_map(map, ParamWritePolicy::DynamicOnly)?;
     }
     guard.call(EnvironmentOperation::Reset, || {
         env.validate_reset_candidate(&candidate, request.initial_state.as_deref())

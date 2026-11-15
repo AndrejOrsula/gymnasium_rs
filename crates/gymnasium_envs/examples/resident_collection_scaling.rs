@@ -426,10 +426,16 @@ mod sweep {
 /// min/median/max, with the ratio and throughput columns taken from the medians.
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 fn main() {
+    #[cfg(feature = "cubecl-cpu")]
+    use cubecl::cpu;
+    #[cfg(feature = "cubecl-wgpu")]
+    use cubecl::wgpu;
+    use std::env;
+
     const USAGE: &str = "usage: resident_collection_scaling [--runtime cpu|wgpu] [--samples N]";
     let mut selected: Option<String> = None;
     let mut samples: Option<usize> = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = env::args().skip(1);
     while let Some(flag) = args.next() {
         let value = args.next().unwrap_or_else(|| panic!("{USAGE}"));
         match flag.as_str() {
@@ -448,12 +454,12 @@ fn main() {
     let mut ran = false;
     #[cfg(feature = "cubecl-wgpu")]
     if wants("wgpu") {
-        sweep::run::<cubecl::wgpu::WgpuRuntime>(samples);
+        sweep::run::<wgpu::WgpuRuntime>(samples);
         ran = true;
     }
     #[cfg(feature = "cubecl-cpu")]
     if wants("cpu") {
-        sweep::run::<cubecl::cpu::CpuRuntime>(samples);
+        sweep::run::<cpu::CpuRuntime>(samples);
         ran = true;
     }
     assert!(ran, "runtime {selected:?} is not enabled in this build");

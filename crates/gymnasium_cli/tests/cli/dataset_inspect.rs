@@ -7,6 +7,8 @@ use crate::temp_path;
 use crate::{gymnasium, stderr, stdout};
 #[cfg(feature = "arrow")]
 use gymnasium::{DatasetMetadata, TrajectoryBatch};
+#[cfg(feature = "arrow")]
+use std::fs;
 
 #[test]
 #[cfg(feature = "arrow")]
@@ -46,7 +48,7 @@ fn dataset_inspect_reports_arrow_ipc_summary() {
     assert!(stdout.contains("reset_rows: 1"), "stdout: {stdout}");
     assert!(stdout.contains("transition_rows: 2"), "stdout: {stdout}");
 
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -140,14 +142,14 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
         "human path error must contain no terminal controls: {stderr:?}"
     );
 
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
 #[cfg(feature = "arrow")]
 fn dataset_inspect_rejects_non_gymnasium_arrow_ipc_files() {
     let path = temp_path("gymnasium-invalid-arrow-inspect", "arrow");
-    std::fs::write(&path, b"not an arrow file").expect("failed to write dataset fixture");
+    fs::write(&path, b"not an arrow file").expect("failed to write dataset fixture");
 
     let inspect = gymnasium(&[
         "dataset",
@@ -163,7 +165,7 @@ fn dataset_inspect_rejects_non_gymnasium_arrow_ipc_files() {
         stderr(&inspect)
     );
 
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]

@@ -989,10 +989,12 @@ impl Env for LevelEnv {
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        use gymnasium_core::ParamWritePolicy;
+
         let request = options.native_scalar_reset()?;
         if let Some(map) = request.params {
             let mut params = self.params.clone();
-            params.apply_map(map, true)?;
+            params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
             self.set_params(params)?;
         }
         self.steps = 0;

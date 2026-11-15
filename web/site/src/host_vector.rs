@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use gymnasium::envs;
 use gymnasium::envs::{
     AnyNativeContinuousEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, Observation,
 };
@@ -154,6 +155,8 @@ impl HostVector {
         maps: &[BTreeMap<String, InfoValue>],
         seeds: Vec<Option<u64>>,
     ) -> GymnasiumResult<()> {
+        use gymnasium::ParamWritePolicy;
+
         if maps.len() != self.lanes.len() || seeds.len() != self.lanes.len() {
             return Err(GymnasiumError::ValueError(
                 "host scalar rebuild needs one parameter map and seed per lane".to_owned(),
@@ -165,7 +168,8 @@ impl HostVector {
         let mut complete_maps = Vec::with_capacity(maps.len());
         for (lane, map) in maps.iter().enumerate() {
             let mut values = self.params[lane].clone();
-            self.schema.apply_map(&mut values, map, true)?;
+            self.schema
+                .apply_map(&mut values, map, ParamWritePolicy::DynamicOnly)?;
             complete_maps.push(schema_map(self.schema, &values));
         }
         *self = Self::new_with_maps(&descriptor, seeds, &complete_maps)?;
@@ -176,6 +180,8 @@ impl HostVector {
         &mut self,
         maps: &[BTreeMap<String, InfoValue>],
     ) -> GymnasiumResult<()> {
+        use gymnasium::ParamWritePolicy;
+
         if maps.len() != self.lanes.len() {
             return Err(GymnasiumError::ValueError(
                 "host scalar parameter write needs one map per lane".to_owned(),
@@ -184,7 +190,8 @@ impl HostVector {
         let mut candidates = Vec::with_capacity(maps.len());
         for (lane, map) in maps.iter().enumerate() {
             let mut values = self.params[lane].clone();
-            self.schema.apply_map(&mut values, map, true)?;
+            self.schema
+                .apply_map(&mut values, map, ParamWritePolicy::DynamicOnly)?;
             candidates.push(values);
         }
 
@@ -214,7 +221,7 @@ impl HostVector {
         let observation = self
             .observation(lane)
             .ok_or_else(|| GymnasiumError::ValueError(format!("lane {lane} is out of range")))?;
-        gymnasium::envs::scene_from_identity(
+        envs::scene_from_identity(
             &self.identity,
             observation,
             Some(self.lane_params(lane).unwrap_or_default()),
@@ -310,10 +317,10 @@ fn set_lane_params(
     lane.set_params_map(map)
 }
 
-fn values_map<'a>(
+fn values_map<'name>(
     schema: ParamSchema,
     values: &[f64],
-    names: impl Iterator<Item = &'a String>,
+    names: impl Iterator<Item = &'name String>,
 ) -> BTreeMap<String, InfoValue> {
     names
         .filter_map(|name| {

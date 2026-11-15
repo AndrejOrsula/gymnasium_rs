@@ -1,3 +1,4 @@
+//! Smoke tests for the generated Gymnasium registration bindings.
 #![cfg(feature = "python")]
 
 // The shared module is compiled per target; each target uses a subset.
@@ -8,7 +9,7 @@
 #[path = "../examples/generate_registration/provenance.rs"]
 mod provenance;
 
-use gymnasium_sys::registration::VectorizeMode;
+use gymnasium_sys::registration::{self, VectorizeMode};
 use pyo3::exceptions::PyModuleNotFoundError;
 use pyo3::types::PyAnyMethods;
 use pyo3::{PyResult, Python};
@@ -47,20 +48,13 @@ fn generated_registration_bindings_run() -> PyResult<()> {
         let mode_name: String = mode.getattr("name")?.extract()?;
         assert_eq!(mode_name, "SYNC");
 
-        let env = gymnasium_sys::registration::make(py, "CartPole-v1", None, Some(true), None)?;
+        let env = registration::make(py, "CartPole-v1", None, Some(true), None)?;
         let action_space = env.getattr("action_space")?;
         let _sample = action_space.call_method0("sample")?;
         env.call_method0("close")?;
 
-        let vector_env = gymnasium_sys::registration::make_vec(
-            py,
-            "CartPole-v1",
-            2,
-            VectorizeMode::Sync,
-            None,
-            None,
-            None,
-        )?;
+        let vector_env =
+            registration::make_vec(py, "CartPole-v1", 2, VectorizeMode::Sync, None, None, None)?;
         let _reset = vector_env.call_method0("reset")?;
         vector_env.call_method0("close")?;
 

@@ -7,6 +7,9 @@
 //! center-of-mass speed sampled at that substep's start exceeds 2.0 m/s; exactly 2.0 m/s is
 //! admitted. The impact remains latched through the full decision even if the solver resolves it.
 
+use std::any;
+use std::f32::consts as f32_consts;
+use std::f64::consts;
 use std::time::Duration;
 
 use gymnasium_core::backend::TensorLike;
@@ -23,6 +26,7 @@ use rapier2d_f64::prelude::{
     ColliderBuilder, ColliderHandle, ContactPair, RigidBodyBuilder, RigidBodyHandle,
 };
 
+use crate::catalog::options;
 use crate::classic_control::contract::{
     ClassicState, decode_configured_reset, reset_info, validate_params_and_state,
 };
@@ -193,6 +197,7 @@ pub struct LanderState {
 }
 
 impl LanderState {
+    /// Creates a state that can pin the lander's reset position and velocity.
     #[must_use]
     pub const fn new(x: f64, height: f64, vx: f64, vy: f64, angle: f64, omega: f64) -> Self {
         Self {
@@ -251,7 +256,7 @@ impl ClassicState for LanderState {
             || !(-0.5..=15.0).contains(&self.height)
             || self.vx.abs() > 10.0
             || self.vy.abs() > 10.0
-            || self.angle.abs() > std::f64::consts::PI
+            || self.angle.abs() > consts::PI
             || self.omega.abs() > 2.0
         {
             return Err(GymnasiumError::InvalidConfigError(
@@ -658,17 +663,19 @@ impl LanderEnv {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         lander_spec(LANDER_ID, Self::type_name()).map(|spec| {
             spec.with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
         })
     }
     fn type_name() -> &'static str {
-        std::any::type_name::<Self>()
+        any::type_name::<Self>()
     }
+    /// Applies this environment's parameters to its registration spec.
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         instance_spec(spec, self.core.params)
     }
+    /// Current lander state, or `None` before the first reset.
     #[must_use]
     pub fn state(&self) -> Option<LanderState> {
         self.core.state
@@ -703,17 +710,19 @@ impl LanderContinuousEnv {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         lander_spec(LANDER_ID, Self::type_name()).map(|spec| {
             spec.with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
         })
     }
     fn type_name() -> &'static str {
-        std::any::type_name::<Self>()
+        any::type_name::<Self>()
     }
+    /// Applies this environment's parameters to its registration spec.
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         instance_spec(spec, self.core.params)
     }
+    /// Current lander state, or `None` before the first reset.
     #[must_use]
     pub fn state(&self) -> Option<LanderState> {
         self.core.state
@@ -1080,7 +1089,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
         const FOOT_SEGMENTS: usize = 24;
         (0..FOOT_SEGMENTS)
             .map(|index| {
-                let angle = std::f32::consts::TAU * index as f32 / FOOT_SEGMENTS as f32;
+                let angle = f32_consts::TAU * index as f32 / FOOT_SEGMENTS as f32;
                 let point = rotate_to_world(
                     offset_x + FOOT_RADIUS as f32 * angle.cos(),
                     FOOT_OFFSET_Y as f32 + FOOT_RADIUS as f32 * angle.sin(),

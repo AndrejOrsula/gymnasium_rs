@@ -20,11 +20,13 @@ pub use generated::gymnasium;
 pub const GYMNASIUM_PACKAGE_VERSION: &str =
     include_str!(concat!(env!("OUT_DIR"), "/gymnasium_package_version.txt"));
 
+/// Generated bindings for Gymnasium environment APIs.
 #[cfg(feature = "python")]
 pub mod envs {
     pub use crate::gymnasium::envs::*;
 }
 
+/// Generated helpers for Gymnasium environment registration.
 #[cfg(feature = "python")]
 pub mod registration {
     pub use crate::gymnasium::envs::registration::*;

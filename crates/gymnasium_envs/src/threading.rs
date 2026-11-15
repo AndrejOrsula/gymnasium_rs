@@ -21,6 +21,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
+use std::thread;
 
 /// The calling thread's cost of spawning and joining one scoped worker, in nanoseconds.
 pub(crate) const SPAWN_NS: u64 = 10_000;
@@ -52,7 +53,7 @@ pub(crate) fn split_workers(lanes: usize, lane_step_ns: u64) -> usize {
 #[must_use]
 pub(crate) fn available_threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
-    *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, NonZeroUsize::get))
+    *THREADS.get_or_init(|| thread::available_parallelism().map_or(1, NonZeroUsize::get))
 }
 
 #[cfg(test)]

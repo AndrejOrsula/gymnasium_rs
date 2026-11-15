@@ -28,6 +28,7 @@ pub enum VectorAutoResetMode {
 }
 
 impl VectorAutoResetMode {
+    /// Return the stable snake-case name used in diagnostics and serialized metadata.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -47,6 +48,7 @@ pub struct VectorResetOptions {
 }
 
 impl VectorResetOptions {
+    /// Create reset options with no mask, per-worker options, or base seed.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -56,12 +58,16 @@ impl VectorResetOptions {
         }
     }
 
+    /// Select the workers that `VectorEnv::reset` resets.
+    ///
+    /// The mask length must match the vector width; omitted masks select every worker.
     #[must_use]
     pub fn with_reset_mask(mut self, mask: impl Into<Vec<bool>>) -> Self {
         self.reset_mask = Some(mask.into());
         self
     }
 
+    /// Return the configured worker selection mask, if present.
     #[must_use]
     pub fn reset_mask(&self) -> Option<&[bool]> {
         self.reset_mask.as_deref()
@@ -106,6 +112,7 @@ impl VectorResetOptions {
         self
     }
 
+    /// Return the configured one-shot options for each worker, if present.
     #[must_use]
     pub fn worker_options(&self) -> Option<&[ResetOptions]> {
         self.worker_options.as_deref()
@@ -120,16 +127,19 @@ pub struct VectorResetPlan {
 }
 
 impl VectorResetPlan {
+    /// Return the validated worker selection mask.
     #[must_use]
     pub fn reset_mask(&self) -> &[bool] {
         &self.reset_mask
     }
 
+    /// Return the validated options, with one entry per worker.
     #[must_use]
     pub fn worker_options(&self) -> &[ResetOptions] {
         &self.worker_options
     }
 
+    /// Consume the plan and return its mask and per-worker options.
     #[must_use]
     pub fn into_parts(self) -> (Vec<bool>, Vec<ResetOptions>) {
         (self.reset_mask, self.worker_options)
@@ -146,6 +156,7 @@ pub struct VectorInfo {
 }
 
 impl VectorInfo {
+    /// Create empty info columns for a vector with `num_envs` workers.
     #[must_use]
     pub fn new(num_envs: usize) -> Self {
         Self {
@@ -206,26 +217,31 @@ impl VectorInfo {
         Ok(vector_info)
     }
 
+    /// Return the number of workers represented by this info batch.
     #[must_use]
     pub const fn num_envs(&self) -> usize {
         self.num_envs
     }
 
+    /// Return all per-key columns in key order.
     #[must_use]
     pub fn values(&self) -> &BTreeMap<String, Vec<Option<InfoValue>>> {
         &self.values
     }
 
+    /// Return one column by key, with one optional value per worker.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&[Option<InfoValue>]> {
         self.values.get(key).map(Vec::as_slice)
     }
 
+    /// Return the number of keys represented by columns.
     #[must_use]
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
+    /// Return whether this batch contains no info columns.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
@@ -305,6 +321,7 @@ impl VectorInfo {
     /// # Panics
     ///
     /// Does not panic: it only requests worker indices below [`Self::num_envs`].
+    #[must_use]
     pub fn to_infos(&self) -> Vec<Info> {
         (0..self.num_envs)
             .map(|worker_index| {
@@ -317,18 +334,27 @@ impl VectorInfo {
 
 /// Return value of [`VectorEnv::reset`].
 pub struct VectorResetReturn<V: VectorEnv> {
+    /// Batched observations produced by resetting the selected workers.
     pub observations: V::BatchedTensorLike,
+    /// Reset info, represented as one optional value per key and worker.
     pub infos: VectorInfo,
+    /// Mask identifying workers reset by this call.
     pub reset_mask: Vec<bool>,
 }
 
 /// Return value of [`VectorEnv::step`].
 pub struct VectorStepReturn<V: VectorEnv> {
+    /// Batched observations returned after stepping and any configured autoresets.
     pub observations: V::BatchedTensorLike,
+    /// Reward produced by each worker's step, in worker order.
     pub rewards: Vec<V::RewardType>,
+    /// Whether each worker's step ended its episode by termination.
     pub terminations: Vec<bool>,
+    /// Whether each worker's step ended its episode by truncation.
     pub truncations: Vec<bool>,
+    /// Step info, represented as one optional value per key and worker.
     pub infos: VectorInfo,
+    /// Workers reset automatically at the start of this step.
     pub auto_reset_mask: Vec<bool>,
     /// Workers whose episode ended (terminated or truncated) on this step.
     pub final_observation_mask: Vec<bool>,
@@ -389,6 +415,7 @@ pub enum VectorWorkerStepKind {
 }
 
 impl VectorWorkerStepKind {
+    /// Return the stable snake-case name for this step classification.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -402,14 +429,18 @@ impl VectorWorkerStepKind {
 /// Observation tensor source to use for a classified vector worker step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorStepObservationSource {
+    /// Use the observation in the ordinary step return.
     Observations,
+    /// Use the terminal observation saved separately from a same-step reset.
     FinalObservations,
 }
 
 /// Info source to use for a classified vector worker step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorStepInfoSource {
+    /// Use the info in the ordinary step return.
     Infos,
+    /// Use the terminal-step info saved separately from a same-step reset.
     FinalInfos,
 }
 
@@ -424,36 +455,43 @@ pub struct VectorWorkerStep {
 }
 
 impl VectorWorkerStep {
+    /// Return this worker's index in the vector batch.
     #[must_use]
     pub const fn worker_index(self) -> usize {
         self.worker_index
     }
 
+    /// Return the semantic kind of this worker's step result.
     #[must_use]
     pub const fn kind(self) -> VectorWorkerStepKind {
         self.kind
     }
 
+    /// Return whether the worker terminated naturally on this step.
     #[must_use]
     pub const fn terminated(self) -> bool {
         self.terminated
     }
 
+    /// Return whether the worker's episode was truncated on this step.
     #[must_use]
     pub const fn truncated(self) -> bool {
         self.truncated
     }
 
+    /// Return whether termination or truncation ended the worker's episode.
     #[must_use]
     pub const fn done(self) -> bool {
         self.terminated || self.truncated
     }
 
+    /// Return whether this result records an environment transition.
     #[must_use]
     pub const fn records_transition(self) -> bool {
         !matches!(self.kind, VectorWorkerStepKind::NextStepAutoReset)
     }
 
+    /// Return whether this result records an automatic reset.
     #[must_use]
     pub const fn records_reset(self) -> bool {
         matches!(
@@ -462,6 +500,7 @@ impl VectorWorkerStep {
         )
     }
 
+    /// Identify the observation field containing this transition's observation, if any.
     #[must_use]
     pub const fn transition_observation_source(self) -> Option<VectorStepObservationSource> {
         if !self.records_transition() {
@@ -473,6 +512,7 @@ impl VectorWorkerStep {
         }
     }
 
+    /// Identify the info field containing this transition's info, if any.
     #[must_use]
     pub const fn transition_info_source(self) -> Option<VectorStepInfoSource> {
         match self.kind {
@@ -482,6 +522,7 @@ impl VectorWorkerStep {
         }
     }
 
+    /// Identify the observation field containing the reset observation, if reset occurred.
     #[must_use]
     pub const fn reset_observation_source(self) -> Option<VectorStepObservationSource> {
         if self.records_reset() {
@@ -491,6 +532,7 @@ impl VectorWorkerStep {
         }
     }
 
+    /// Identify the info field containing the reset info, if reset occurred.
     #[must_use]
     pub const fn reset_info_source(self) -> Option<VectorStepInfoSource> {
         if self.records_reset() {
@@ -503,31 +545,48 @@ impl VectorWorkerStep {
 
 /// Common contract for wrapper-based and native batched vector environments.
 pub trait VectorEnv {
+    /// Scalar observation element type used by this environment.
     type DType: DType;
+    /// Observation tensor type for one worker.
     type TensorLike: TensorLike<Self::DType>;
+    /// Observation tensor type for a batch of workers.
     type BatchedTensorLike: TensorLike<Self::DType>;
 
+    /// Scalar action element type used by this environment.
     type ActionDType: DType;
+    /// Action tensor type for one worker.
     type ActionTensorLike: TensorLike<Self::ActionDType>;
+    /// Action tensor type for a batch of workers.
     type BatchedActionTensorLike: TensorLike<Self::ActionDType>;
 
+    /// Action space for one worker.
     type ActionSpace: Space<Self::ActionDType, Self::ActionTensorLike>;
+    /// Observation space for one worker.
     type ObservationSpace: Space<Self::DType, Self::TensorLike>;
+    /// Action space for a batch of workers.
     type BatchedActionSpace: Space<Self::ActionDType, Self::BatchedActionTensorLike>;
+    /// Observation space for a batch of workers.
     type BatchedObservationSpace: Space<Self::DType, Self::BatchedTensorLike>;
 
+    /// Floating-point reward type returned for each worker.
     type RewardType: Float;
 
+    /// Return the number of workers in the vector environment.
     fn num_envs(&self) -> usize;
 
+    /// Return the autoreset policy used after workers finish episodes.
     fn auto_reset_mode(&self) -> VectorAutoResetMode;
 
+    /// Return the action space of one worker.
     fn action_space(&self) -> &Self::ActionSpace;
 
+    /// Return the observation space of one worker.
     fn observation_space(&self) -> &Self::ObservationSpace;
 
+    /// Return the action space for batched actions.
     fn batched_action_space(&self) -> &Self::BatchedActionSpace;
 
+    /// Return the observation space for batched observations.
     fn batched_observation_space(&self) -> &Self::BatchedObservationSpace;
 
     /// Reset selected workers.

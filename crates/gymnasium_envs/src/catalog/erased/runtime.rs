@@ -11,6 +11,7 @@ use gymnasium_core::{
     VectorResetOptions, VectorResetReturn, VectorStepReturn, WrappedEnv,
 };
 use std::collections::BTreeMap;
+use std::fmt;
 #[cfg(feature = "rapier")]
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -24,8 +25,8 @@ pub(in crate::catalog) enum CatalogVector<E: Env<InfoType = Info> + 'static> {
         fps: Option<u32>,
     },
 }
-impl<E: Env<InfoType = Info> + 'static> std::fmt::Debug for CatalogVector<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<E: Env<InfoType = Info> + 'static> fmt::Debug for CatalogVector<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CatalogVector").finish_non_exhaustive()
     }
 }

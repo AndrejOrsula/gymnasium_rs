@@ -100,7 +100,7 @@ macro_rules! contract_tests {
                     let mut env = <$env>::new(
                         <$config>::default()
                             .with_seed(seed)
-                            .with_initial_state(<$state>::spawned(0xC0FFEE)),
+                            .with_initial_state(<$state>::spawned(0xc0ffee)),
                     )
                     .expect("pinned environment");
                     let first = values(&env.reset().expect("reset").observation);

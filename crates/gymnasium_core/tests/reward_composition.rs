@@ -1,7 +1,8 @@
-use gymnasium_core::reward::RewardContribution;
+//! Regression tests for composing reward terms and episode timing.
 use gymnasium_core::reward::{
     MAX_REWARD_COMPONENTS, MAX_REWARD_NAME_BYTES, REWARD_BREAKDOWN_KEY, RewardComponent,
-    RewardComposer, RewardInput, RewardNormalization, RewardShape, RewardTerm, RewardTiming,
+    RewardComposer, RewardContribution, RewardInput, RewardNormalization, RewardShape, RewardTerm,
+    RewardTiming,
 };
 use gymnasium_core::{GymnasiumError, Info, InfoValue};
 

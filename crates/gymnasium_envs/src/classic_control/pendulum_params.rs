@@ -142,6 +142,7 @@ impl PendulumParams {
 #[cfg(test)]
 mod tests {
     use gymnasium_core::EnvParams;
+    use std::f32::consts as f32_consts;
 
     use super::*;
 
@@ -201,7 +202,7 @@ mod tests {
         assert_eq!(device[IDX_MASS], 1.0_f32);
         assert_eq!(device[IDX_LENGTH], 1.0_f32);
         // The kernel baked `3.14159265f32`, which is exactly this cast of π.
-        assert_eq!(device[IDX_RESET_THETA_BOUND], std::f32::consts::PI);
+        assert_eq!(device[IDX_RESET_THETA_BOUND], f32_consts::PI);
         assert_eq!(device[IDX_RESET_THETADOT_BOUND], 1.0_f32);
         assert_eq!(device[IDX_DT], 0.05_f32);
         assert_eq!(device[IDX_MAX_SPEED], 8.0_f32);

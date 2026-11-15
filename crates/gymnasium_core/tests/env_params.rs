@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use gymnasium_core::space::BoxBounds;
 use gymnasium_core::{
     EnvParams, GymnasiumError, GymnasiumResult, INITIAL_STATE_KEY, IS_SUCCESS_KEY, InfoValue,
     PARAMS_KEY, ParamDistribution, ParamField, ParamKind, ParamMutability, ParamSampler,
@@ -215,6 +216,8 @@ fn schema_is_well_formed_and_default_ranges_are_box_valid() {
 
 #[test]
 fn every_codec_round_trips_through_the_public_api() {
+    use gymnasium_core::ParamWritePolicy;
+
     let params = CartParams {
         power: 0.002,
         reset_low: -0.5,
@@ -228,7 +231,7 @@ fn every_codec_round_trips_through_the_public_api() {
 
     via_values = CartParams::defaults();
     via_values
-        .apply_map(&params.to_map(), false)
+        .apply_map(&params.to_map(), ParamWritePolicy::AllowStatic)
         .expect("valid parameter map round trip");
     assert_eq!(via_values, params);
 
@@ -241,6 +244,8 @@ fn every_codec_round_trips_through_the_public_api() {
 
 #[test]
 fn cross_field_constraints_are_enforced_on_every_entry_point() {
+    use gymnasium_core::ParamWritePolicy;
+
     let inverted = [0.0015, -0.3, -0.5, 8.0];
     assert!(CartParams::from_values_checked(&inverted).is_err());
 
@@ -248,7 +253,7 @@ fn cross_field_constraints_are_enforced_on_every_entry_point() {
     let error = params
         .apply_map(
             &BTreeMap::from([("reset_low".to_string(), InfoValue::F64(0.0))]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .unwrap_err()
         .to_string();
@@ -304,6 +309,8 @@ fn reserved_keys_are_published_and_distinct() {
 
 #[test]
 fn strict_and_parameter_aware_reset_doors_differ_only_in_vocabulary() {
+    use gymnasium_core::ParamWritePolicy;
+
     use gymnasium_core::ResetOptions;
 
     let plain = ResetOptions::new().with_seed(7);
@@ -349,7 +356,9 @@ fn strict_and_parameter_aware_reset_doors_differ_only_in_vocabulary() {
     assert_eq!(decoded.tag, Some("trial-3"));
 
     let mut params = CartParams::defaults();
-    params.apply_map(decoded.params.unwrap(), true).unwrap();
+    params
+        .apply_map(decoded.params.unwrap(), ParamWritePolicy::DynamicOnly)
+        .unwrap();
     assert_eq!(params.power, 0.002);
 }
 
@@ -405,6 +414,8 @@ fn text_codec_rejects_wrong_length_before_assignment() {
 
 #[test]
 fn schema_edits_leave_the_flat_vector_unchanged_after_late_map_failure() {
+    use gymnasium_core::ParamWritePolicy;
+
     for rejected in [
         BTreeMap::from([
             ("power".to_owned(), InfoValue::F64(0.2)),
@@ -428,7 +439,11 @@ fn schema_edits_leave_the_flat_vector_unchanged_after_late_map_failure() {
     ] {
         let mut values = CartParams::defaults().to_values();
         let before = values.clone();
-        assert!(SCHEMA.apply_map(&mut values, &rejected, true).is_err());
+        assert!(
+            SCHEMA
+                .apply_map(&mut values, &rejected, ParamWritePolicy::DynamicOnly)
+                .is_err()
+        );
         assert_eq!(
             values, before,
             "rejected map published an earlier assignment"
@@ -458,6 +473,8 @@ fn schema_edits_leave_the_flat_vector_unchanged_after_late_text_failure() {
 
 #[test]
 fn schema_edits_preserve_alias_assignment_order_and_untouched_fields() {
+    use gymnasium_core::ParamWritePolicy;
+
     const FIELDS: &[ParamField] = &[
         ParamField::new("power", ParamKind::F64, 0.0, (0.0, 10.0)).with_aliases(&["p"]),
         ParamField::new("untouched", ParamKind::F64, 4.0, (0.0, 10.0)),
@@ -471,7 +488,7 @@ fn schema_edits_preserve_alias_assignment_order_and_untouched_fields() {
                 ("power".to_owned(), InfoValue::F64(2.0)),
                 ("p".to_owned(), InfoValue::F64(1.0)),
             ]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .unwrap();
     assert_eq!(values, [2.0, 4.0]); // Map iteration places "power" after "p".
@@ -529,6 +546,8 @@ fn default_distributions_keep_integer_samples_inside_fractional_ranges() {
 
 #[test]
 fn every_transport_kind_accepts_exact_values_and_rejects_lossy_values_atomically() {
+    use gymnasium_core::ParamWritePolicy;
+
     CODEC_SCHEMA.validate_schema().unwrap();
 
     for values in [
@@ -547,7 +566,7 @@ fn every_transport_kind_accepts_exact_values_and_rejects_lossy_values_atomically
                 ("count".to_string(), InfoValue::F64(4.0)),
                 ("enabled".to_string(), InfoValue::I64(1)),
             ]),
-            true,
+            ParamWritePolicy::DynamicOnly,
         )
         .unwrap();
     assert_eq!(
@@ -568,7 +587,9 @@ fn every_transport_kind_accepts_exact_values_and_rejects_lossy_values_atomically
     ] {
         let before = params.clone();
         assert!(
-            params.apply_map(&map, true).is_err(),
+            params
+                .apply_map(&map, ParamWritePolicy::DynamicOnly)
+                .is_err(),
             "map {map:?} was accepted"
         );
         assert_eq!(params, before, "rejected map changed the candidate");
@@ -751,9 +772,9 @@ fn a_default_range_narrower_than_an_f32_step_is_published_as_one_point() {
         .box_space()
         .expect("a pinned default range is a valid one-point box");
     match space.bounds() {
-        gymnasium_core::space::BoxBounds::Independent(bounds) => {
+        BoxBounds::Independent(bounds) => {
             assert_eq!(bounds, &vec![(0.1f32, 0.1f32)]);
         }
-        gymnasium_core::space::BoxBounds::Identical(bounds) => assert_eq!(*bounds, (0.1, 0.1)),
+        BoxBounds::Identical(bounds) => assert_eq!(*bounds, (0.1, 0.1)),
     }
 }

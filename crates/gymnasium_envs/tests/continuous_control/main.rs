@@ -1,3 +1,4 @@
+//! Mechanics and controllability checks for continuous-control environments.
 #![cfg(feature = "ndarray")]
 
 // Integration suite for the host-only continuous-control rows (BallBeam, FurutaPendulum,

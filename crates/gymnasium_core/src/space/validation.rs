@@ -1,8 +1,7 @@
 use crate::backend::{DType, TensorLike};
 use std::borrow::Cow;
 
-use super::helpers;
-use super::{SpaceCheck, SpaceCheckIssue};
+use super::{SpaceCheck, SpaceCheckIssue, helpers};
 
 /// Shared `check()` preamble: reject non-contiguous tensors, then read the values.
 ///

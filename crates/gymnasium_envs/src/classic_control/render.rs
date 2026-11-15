@@ -49,7 +49,8 @@ pub(crate) fn finish_spec(spec: EnvSpec) -> EnvSpec {
 pub(crate) fn render_mode_produces_text(render_mode: &RenderMode) -> bool {
     match render_mode {
         RenderMode::Text | RenderMode::Human => true,
-        other => is_ansi_alias(other),
+        RenderMode::None | RenderMode::Image | RenderMode::Scene => false,
+        other @ RenderMode::Other(_) => is_ansi_alias(other),
     }
 }
 

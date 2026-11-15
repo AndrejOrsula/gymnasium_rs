@@ -4,6 +4,8 @@ use crate::{GymnasiumError, RenderMode, Result};
 use pyo3::types::{IntoPyDict, PyAnyMethods};
 use pyo3::{Bound, Py, PyAny, Python};
 
+use gymnasium_sys::registration;
+
 use super::lifecycle;
 
 pub(crate) fn make_env<'py>(
@@ -22,9 +24,7 @@ pub(crate) fn make_env<'py>(
     } else {
         Some([("render_mode", render_mode.to_string_py())].into_py_dict(py)?)
     };
-    Ok(gymnasium_sys::registration::make(
-        py, env_id, None, None, kwargs,
-    )?)
+    Ok(registration::make(py, env_id, None, None, kwargs)?)
 }
 
 fn python_render_mode_label(render_mode: &RenderMode) -> &'static str {

@@ -1,3 +1,4 @@
+//! Integration tests for native classic-control environments.
 #![cfg(feature = "ndarray")]
 
 // Integration suite for the native classic-control environments, split by owned

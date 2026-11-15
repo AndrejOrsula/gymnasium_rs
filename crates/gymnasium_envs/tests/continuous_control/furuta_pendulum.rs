@@ -1,5 +1,6 @@
 //! Independent mechanics and controllability checks for native FurutaPendulum.
 
+use std::array;
 use std::f64::consts::PI;
 
 use gymnasium_core::{Env, EnvParams, Space};
@@ -66,7 +67,7 @@ fn invariants(params: &FurutaPendulumParams, s: FurutaPendulumState) -> (f64, f6
         let d_alpha = |sign: f64| pendulum_point(r, along, s.theta, s.alpha + sign * H);
         let (theta_plus, theta_minus) = (d_theta(1.0), d_theta(-1.0));
         let (alpha_plus, alpha_minus) = (d_alpha(1.0), d_alpha(-1.0));
-        let velocity: Vec3 = std::array::from_fn(|axis| {
+        let velocity: Vec3 = array::from_fn(|axis| {
             (theta_plus[axis] - theta_minus[axis]) / (2.0 * H) * s.theta_dot
                 + (alpha_plus[axis] - alpha_minus[axis]) / (2.0 * H) * s.alpha_dot
         });

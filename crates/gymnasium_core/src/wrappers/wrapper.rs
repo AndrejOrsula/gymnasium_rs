@@ -173,11 +173,11 @@ pub trait Wrapper<E: Env> {
     /// implementers are unaffected, and non-overriding wrappers elsewhere in the stack do not
     /// discard an earlier wrapper's override. Override this when a wrapper changes the
     /// shape/bounds of observations it produces (e.g. a clipping or normalizing wrapper).
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, E::ObservationSpace>,
-    ) -> Cow<'a, E::ObservationSpace>
+        _env: &'env E,
+        space: Cow<'env, E::ObservationSpace>,
+    ) -> Cow<'env, E::ObservationSpace>
     where
         E::ObservationSpace: Clone,
     {
@@ -193,11 +193,11 @@ pub trait Wrapper<E: Env> {
     /// implementers are unaffected, and non-overriding wrappers elsewhere in the stack do not
     /// discard an earlier wrapper's override. Override this when a wrapper changes the
     /// shape/bounds of actions it accepts (e.g. a clipping wrapper).
-    fn action_space<'a>(
+    fn action_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, E::ActionSpace>,
-    ) -> Cow<'a, E::ActionSpace>
+        _env: &'env E,
+        space: Cow<'env, E::ActionSpace>,
+    ) -> Cow<'env, E::ActionSpace>
     where
         E::ActionSpace: Clone,
     {

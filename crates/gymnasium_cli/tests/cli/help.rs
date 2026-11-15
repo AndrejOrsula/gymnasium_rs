@@ -1,6 +1,10 @@
 //! Top-level CLI help surface: the smoke-command listing.
 
 use crate::{gymnasium, stderr, stdout};
+#[cfg(target_os = "linux")]
+use std::fs::OpenOptions;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
 
 #[test]
 fn help_lists_smoke_commands() {
@@ -16,14 +20,14 @@ fn help_lists_smoke_commands() {
 #[cfg(target_os = "linux")]
 #[test]
 fn help_that_cannot_be_written_is_a_failure() {
-    let full = std::fs::OpenOptions::new()
+    let full = OpenOptions::new()
         .write(true)
         .open("/dev/full")
         .expect("/dev/full");
     let status = crate::gymnasium_command()
         .arg("--help")
         .stdout(full)
-        .stderr(std::process::Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .expect("gymnasium");
 

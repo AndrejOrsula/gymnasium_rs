@@ -1,3 +1,5 @@
+//! Stages the generated Gymnasium registration bindings and package-version pin for compilation.
+
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 

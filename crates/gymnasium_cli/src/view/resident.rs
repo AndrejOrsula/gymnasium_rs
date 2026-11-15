@@ -13,11 +13,13 @@
 //! lane, uploaded through the environment's own checked host-action door, so
 //! the viewer needs no device vocabulary of its own.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crate::args::ViewRender;
 use gymnasium::backend::CubeClBackend;
+use gymnasium::envs::NativeEnvCatalog;
 use gymnasium::envs::classic_control::{
     ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, ResidentSceneEnv,
 };
@@ -25,16 +27,15 @@ use gymnasium::envs::{
     ResidentAcrobot, ResidentCartPole, ResidentFlappy, ResidentMountainCar,
     ResidentMountainCarContinuous, ResidentPendulum, ResidentPointMass,
 };
+use gymnasium_tui::headless;
 use gymnasium_tui::rendering::{Buffer, Rect, Widget};
 use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
 use gymnasium_tui::{EnvGrid, EnvTile, TileVisual};
 use rand::rngs::StdRng;
 
-use crate::picture;
-use crate::{CliError, CliResult};
+use crate::{CliError, CliResult, picture};
 
-use super::ViewOptions;
-use super::support;
+use super::{ViewOptions, support};
 
 /// Frames per second a resident view falls back to.
 ///
@@ -64,11 +65,11 @@ impl<R: CubeClBackend> ResidentEnv<R> {
     /// `view --resident` and every other command name the same environments.
     fn try_new(
         env_id: &str,
-        env_options: &std::collections::BTreeMap<String, String>,
+        env_options: &BTreeMap<String, String>,
         lanes: usize,
         seed: u64,
     ) -> CliResult<Self> {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new()?;
+        let catalog = NativeEnvCatalog::new()?;
         let descriptor = catalog.descriptor_with_options(env_id, env_options)?;
         let discrete = descriptor
             .options()
@@ -246,7 +247,7 @@ pub(super) struct ResidentLiveApp<R: CubeClBackend> {
 impl<R: CubeClBackend> ResidentLiveApp<R> {
     pub(super) fn try_new(
         env_id: &str,
-        env_options: &std::collections::BTreeMap<String, String>,
+        env_options: &BTreeMap<String, String>,
         lanes: usize,
         base_seed: u64,
         fallback_fps: NonZeroU32,
@@ -375,7 +376,5 @@ pub(super) fn render_headless_resident_view<R: CubeClBackend>(
         .focused_index(Some(focus))
         .pixel_mode(picture::pixel_mode(options.pixels))
         .color_mode(picture::color_mode(options.color, false));
-    Ok(gymnasium_tui::headless::render_env_grid(
-        &grid, width, height,
-    ))
+    Ok(headless::render_env_grid(&grid, width, height))
 }

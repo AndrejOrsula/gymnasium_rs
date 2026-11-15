@@ -1,10 +1,9 @@
-#![cfg(feature = "ndarray")]
-
 //! Independent reset-contract regressions.
 //!
 //! These tests deliberately put a one-step `TimeLimit` around native Pendulum and CartPole
 //! workers.  A reset that is never reached cannot prove autoreset timing, parameter publication,
 //! or sampling scope.
+#![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

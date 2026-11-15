@@ -19,6 +19,12 @@ use crate::{
     DType, DynSpaceSampleUniform, GymnasiumError, RenderMode, RenderOutput, Result, Space,
 };
 use pyo3::types::PyAnyMethods;
+use pyo3::types::{PyAny, PyTuple};
+#[cfg(feature = "numpy")]
+use rand::distr::uniform::SampleUniform;
+use std::fmt;
+#[cfg(feature = "numpy")]
+use std::fmt::Debug;
 
 // ---------------------------------------------------------------------------
 // NumPy observation backend
@@ -41,9 +47,9 @@ impl<T: numpy::Element> ObsElement for T {}
 /// Extract observation `index` from a Gymnasium step/reset output tuple.
 #[cfg(feature = "numpy")]
 pub(crate) fn extract_obs<T>(
-    output: &pyo3::Bound<'_, pyo3::types::PyTuple>,
+    output: &pyo3::Bound<'_, PyTuple>,
     index: usize,
-    context: std::fmt::Arguments<'_>,
+    context: fmt::Arguments<'_>,
 ) -> Result<ObsTensor<T>>
 where
     T: numpy::Element + DType,
@@ -66,8 +72,8 @@ where
 /// Extract the `(low, high)` bound vectors of a Box space.
 #[cfg(feature = "numpy")]
 pub(crate) fn extract_box_bounds<T>(
-    low: &pyo3::Bound<'_, pyo3::PyAny>,
-    high: &pyo3::Bound<'_, pyo3::PyAny>,
+    low: &pyo3::Bound<'_, PyAny>,
+    high: &pyo3::Bound<'_, PyAny>,
 ) -> Result<(Vec<T>, Vec<T>)>
 where
     T: numpy::Element + Clone + 'static,
@@ -79,7 +85,7 @@ where
 }
 
 #[cfg(feature = "numpy")]
-fn extract_numpy_box_bound<T>(value: &pyo3::Bound<'_, pyo3::PyAny>, label: &str) -> Result<Vec<T>>
+fn extract_numpy_box_bound<T>(value: &pyo3::Bound<'_, PyAny>, label: &str) -> Result<Vec<T>>
 where
     T: numpy::Element + Clone + 'static,
 {
@@ -113,11 +119,11 @@ where
     T: Copy
         + num_traits::FromPrimitive
         + numpy::Element
-        + rand::distr::uniform::SampleUniform
+        + SampleUniform
         + PartialOrd
-        + std::fmt::Debug
+        + Debug
         + 'static,
-    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    <T as SampleUniform>::Sampler: Clone,
 {
     let observation_check = observation_space.check(observation);
     if let Some(issue) = observation_check.issue() {
@@ -137,7 +143,7 @@ where
 /// element type — so this is deliberately *not* generic over the adapter's `T`.
 #[cfg(feature = "numpy")]
 pub(crate) fn render_output(
-    env: &pyo3::Py<pyo3::types::PyAny>,
+    env: &pyo3::Py<PyAny>,
     render_mode: &RenderMode,
     adapter_name: &str,
 ) -> Result<RenderOutput> {
@@ -161,8 +167,8 @@ pub(crate) fn render_output(
 #[cfg(feature = "numpy")]
 pub(crate) fn action_to_py<'py, A>(
     action: &pyo3::Py<numpy::PyArray<A, numpy::IxDyn>>,
-    env: &pyo3::Bound<'py, pyo3::PyAny>,
-) -> Result<pyo3::Bound<'py, pyo3::PyAny>>
+    env: &pyo3::Bound<'py, PyAny>,
+) -> Result<pyo3::Bound<'py, PyAny>>
 where
     A: numpy::Element,
 {
@@ -216,25 +222,27 @@ pub(crate) type ObsTensor<T> = super::tensor::PyTensor<T>;
 /// struct bound.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) trait ObsElement:
-    for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>
+    for<'py> pyo3::IntoPyObject<'py> + for<'object, 'py> pyo3::FromPyObject<'object, 'py>
 {
 }
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 impl<T> ObsElement for T where
-    T: for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>
+    T: for<'py> pyo3::IntoPyObject<'py> + for<'object, 'py> pyo3::FromPyObject<'object, 'py>
 {
 }
 
 /// Extract observation `index` from a Gymnasium step/reset output tuple.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn extract_obs<T>(
-    output: &pyo3::Bound<'_, pyo3::types::PyTuple>,
+    output: &pyo3::Bound<'_, PyTuple>,
     index: usize,
-    context: std::fmt::Arguments<'_>,
+    context: fmt::Arguments<'_>,
 ) -> Result<ObsTensor<T>>
 where
-    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType
+        + for<'py> pyo3::IntoPyObject<'py>
+        + for<'object, 'py> pyo3::FromPyObject<'object, 'py>,
 {
     super::tensor::PyTensor::from_py_any_with_context(&output.get_item(index)?, context)
 }
@@ -242,11 +250,13 @@ where
 /// Extract the `(low, high)` bound vectors of a Box space.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn extract_box_bounds<T>(
-    low: &pyo3::Bound<'_, pyo3::PyAny>,
-    high: &pyo3::Bound<'_, pyo3::PyAny>,
+    low: &pyo3::Bound<'_, PyAny>,
+    high: &pyo3::Bound<'_, PyAny>,
 ) -> Result<(Vec<T>, Vec<T>)>
 where
-    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType
+        + for<'py> pyo3::IntoPyObject<'py>
+        + for<'object, 'py> pyo3::FromPyObject<'object, 'py>,
 {
     Ok((
         extract_tensor_box_bound(low, "Box.low")?,
@@ -255,9 +265,11 @@ where
 }
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
-fn extract_tensor_box_bound<T>(value: &pyo3::Bound<'_, pyo3::PyAny>, label: &str) -> Result<Vec<T>>
+fn extract_tensor_box_bound<T>(value: &pyo3::Bound<'_, PyAny>, label: &str) -> Result<Vec<T>>
 where
-    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType
+        + for<'py> pyo3::IntoPyObject<'py>
+        + for<'object, 'py> pyo3::FromPyObject<'object, 'py>,
 {
     use crate::backend::TensorLike;
 
@@ -291,7 +303,9 @@ pub(crate) fn validate_obs<T>(
     method_name: &str,
 ) -> Result<()>
 where
-    T: DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+    T: DType
+        + for<'py> pyo3::IntoPyObject<'py>
+        + for<'object, 'py> pyo3::FromPyObject<'object, 'py>,
 {
     let observation_check = observation_space.check(observation);
     if let Some(issue) = observation_check.issue() {
@@ -325,7 +339,7 @@ where
 /// Image rendering of frames that size needs the `numpy` feature.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn render_output(
-    env: &pyo3::Py<pyo3::types::PyAny>,
+    env: &pyo3::Py<PyAny>,
     render_mode: &RenderMode,
     adapter_name: &str,
 ) -> Result<RenderOutput> {
@@ -345,7 +359,7 @@ pub(crate) fn render_output(
 /// binding reads them.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 fn ensure_uint8_render_dtype(
-    render_output: &pyo3::Bound<'_, pyo3::types::PyAny>,
+    render_output: &pyo3::Bound<'_, PyAny>,
     adapter_name: &str,
 ) -> Result<()> {
     let dtype = render_output.getattr("dtype").map_err(|err| {
@@ -384,8 +398,8 @@ fn ensure_uint8_render_dtype(
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn action_to_py<'py, A>(
     action: &super::tensor::PyTensor<A>,
-    env: &pyo3::Bound<'py, pyo3::PyAny>,
-) -> Result<pyo3::Bound<'py, pyo3::PyAny>>
+    env: &pyo3::Bound<'py, PyAny>,
+) -> Result<pyo3::Bound<'py, PyAny>>
 where
     A: DType,
 {

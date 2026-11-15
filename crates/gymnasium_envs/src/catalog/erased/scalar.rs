@@ -16,7 +16,7 @@ use super::{
     observation_space_of, params_schema_of,
 };
 use crate::catalog::{NativeEnvCatalog, NativeEnvConfig, NativeEnvKind};
-use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
+use crate::classic_control::{self, ContinuousAction, DiscreteAction, Observation};
 
 /// Type-erased scalar Rust-native environment.
 #[derive(Debug)]
@@ -48,16 +48,19 @@ impl AnyNativeEnv {
         Ok(Self { spec, inner })
     }
 
+    /// The resolved registration spec for this environment instance.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// The public Gymnasium ID for this environment instance.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec.id()
     }
 
+    /// Action family selected by the resolved catalog row.
     #[must_use]
     pub const fn kind(&self) -> NativeEnvKind {
         self.inner.kind()
@@ -74,7 +77,7 @@ impl AnyNativeEnv {
     pub fn discrete_action(&self, action: usize) -> GymnasiumResult<DiscreteAction> {
         // Every discrete native env encodes actions identically, so there is no
         // per-env variance to dispatch on.
-        crate::classic_control::discrete_action(action)
+        classic_control::discrete_action(action)
     }
 
     /// Render one frame and convert it to text.
@@ -230,11 +233,13 @@ impl AnyNativeContinuousEnv {
         Ok(Self { spec, inner })
     }
 
+    /// The resolved registration spec for this environment instance.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// The public Gymnasium ID for this environment instance.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec.id()
@@ -250,7 +255,7 @@ impl AnyNativeContinuousEnv {
     /// tensor is one-dimensional whatever the action space's shape; use
     /// [`Self::continuous_action_values`] for multi-component actions.
     pub fn continuous_action(&self, action: f32) -> GymnasiumResult<ContinuousAction> {
-        crate::classic_control::continuous_action(action)
+        classic_control::continuous_action(action)
     }
 
     /// Build a continuous action tensor using this environment's advertised action shape.

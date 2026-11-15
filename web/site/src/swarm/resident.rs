@@ -3,16 +3,16 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::mem;
 use std::rc::Rc;
 
 use gymnasium::envs::NativeEnvCatalog;
 use gymnasium::{GymnasiumError, GymnasiumResult, InfoValue, ParamSchema};
 
-use super::Policy;
 use super::action::{self, ActionDomain};
-use super::lanes;
 use super::stats::{self, Signals};
 use super::swarm::{Simulator, Swarm};
+use super::{Policy, lanes};
 use crate::device::{self, Adapter, Connection, Readback, ResidentBatch};
 
 /// A resident batch and the host copy the page reads between steps. Browser builds only.
@@ -50,7 +50,7 @@ struct ResidentActionsLease {
 impl Drop for ResidentActionsLease {
     fn drop(&mut self) {
         if let Ok(mut swarm) = self.swarm.try_borrow_mut() {
-            swarm.resident_actions = std::mem::take(&mut self.buffer);
+            swarm.resident_actions = mem::take(&mut self.buffer);
         }
     }
 }
@@ -97,7 +97,7 @@ impl Resident {
         if matches!(&self.batch, ResidentBatchState::Busy) {
             return Err(busy());
         }
-        match std::mem::replace(&mut self.batch, ResidentBatchState::Busy) {
+        match mem::replace(&mut self.batch, ResidentBatchState::Busy) {
             ResidentBatchState::Ready(batch) => Ok(batch),
             ResidentBatchState::Busy | ResidentBatchState::Failed(_) => {
                 unreachable!("batch state was checked before taking")
@@ -127,10 +127,12 @@ impl Resident {
         schema: ParamSchema,
         maps: &[BTreeMap<String, InfoValue>],
     ) -> GymnasiumResult<()> {
+        use gymnasium::ParamWritePolicy;
+
         let mut updates = Vec::with_capacity(maps.len());
         for (lane, map) in maps.iter().enumerate() {
             let mut values = self.params[lane].clone();
-            schema.apply_map(&mut values, map, true)?;
+            schema.apply_map(&mut values, map, ParamWritePolicy::DynamicOnly)?;
             updates.push((lane, values));
         }
         if let Err(error) = self.batch()?.set_lanes_params(&updates) {
@@ -151,7 +153,7 @@ impl Swarm {
     ///
     /// # Errors
     ///
-    /// Fails like [`Swarm::new`] for an unknown `env`, an inadmissible `lanes`, or an error
+    /// Fails like [`Swarm::try_new`] for an unknown `env`, an inadmissible `lanes`, or an error
     /// from the catalog, the heuristic or the editable policy. Returns
     /// [`GymnasiumError::EnvLifecycleError`] if `adapter` cannot be connected or the device
     /// reports a failure after the first read, and [`GymnasiumError::ValueError`] for a
@@ -331,7 +333,7 @@ pub(crate) async fn step_resident(
         let batch = guard.take_batch()?;
         let actions = ResidentActionsLease {
             swarm: Rc::clone(swarm),
-            buffer: std::mem::take(&mut guard.resident_actions),
+            buffer: mem::take(&mut guard.resident_actions),
         };
         (batch, actions)
     };

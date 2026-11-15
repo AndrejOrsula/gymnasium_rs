@@ -13,7 +13,8 @@
 use std::collections::BTreeMap;
 
 use gymnasium::{InfoValue, ParamSchema};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 
@@ -113,7 +114,7 @@ fn parameter_name_from_py(
     let limit = budget.limits().max_string_bytes();
     if code_points > remaining {
         let observed = (limit - remaining).saturating_add(code_points);
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+        return Err(PyValueError::new_err(format!(
             "Python parameter map string byte budget exceeded: observed at least {observed}, \
              limit {limit}"
         )));
@@ -147,7 +148,7 @@ pub(crate) fn tag_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
     let tag = value.cast::<PyString>()?;
     let code_points = unicode_code_points(tag)?;
     if code_points > PYTHON_CONVERSION_MAX_STRING_BYTES {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+        return Err(PyValueError::new_err(format!(
             "Python reset tag string byte budget exceeded: observed at least {code_points}, \
              limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
         )));
@@ -155,7 +156,7 @@ pub(crate) fn tag_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
     let tag = tag.to_str()?;
     let byte_count = tag.len();
     if byte_count > PYTHON_CONVERSION_MAX_STRING_BYTES {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+        return Err(PyValueError::new_err(format!(
             "Python reset tag string byte budget exceeded: observed {byte_count}, limit \
              {PYTHON_CONVERSION_MAX_STRING_BYTES}"
         )));
@@ -171,7 +172,7 @@ pub(crate) fn tag_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
 fn unicode_code_points(value: &Bound<'_, PyString>) -> PyResult<usize> {
     // SAFETY: `PyString` establishes a live Unicode object under the attached
     // interpreter, and the checked C API prepares legacy strings itself.
-    let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(value.as_ptr()) };
+    let code_points = unsafe { ffi::PyUnicode_GetLength(value.as_ptr()) };
     usize::try_from(code_points).map_err(|_| PyErr::fetch(value.py()))
 }
 
@@ -180,7 +181,7 @@ fn decode_initial_state<'py>(
     mut get_item: impl FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
 ) -> PyResult<Vec<InfoValue>> {
     if len > PYTHON_CONVERSION_MAX_ELEMENTS {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+        return Err(PyValueError::new_err(format!(
             "Python reset initial_state element budget exceeded: observed {len}, limit \
              {PYTHON_CONVERSION_MAX_ELEMENTS}"
         )));

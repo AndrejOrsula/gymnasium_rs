@@ -48,7 +48,7 @@ pub(crate) fn param_value(
             InfoValue::Bool(value > 0.0)
         }
         ParamKind::F64 if value.is_finite() => InfoValue::F64(value),
-        _ => return Err(refuse()),
+        ParamKind::I64 | ParamKind::Bool | ParamKind::F64 => return Err(refuse()),
     };
     Ok((field.name, value))
 }

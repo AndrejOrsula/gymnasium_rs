@@ -1,6 +1,8 @@
 //! Tensor layout owners: stacking per-worker tensors into one batch and splitting a batch back
 //! into per-worker tensors along the leading dimension.
 
+use std::iter;
+
 use crate::backend::{DType, TensorLike};
 use crate::space::{checked_element_count, try_reserve_space};
 use crate::{GymnasiumError, Result};
@@ -14,10 +16,10 @@ use crate::{GymnasiumError, Result};
 /// wrong element count, or value storage cannot be reserved. Returns
 /// [`GymnasiumError::SpaceError`] when an element or worker count overflows `usize`. Propagates
 /// errors from [`TensorLike::from_shape_vec`] when building the batch.
-pub fn batch_tensors<'a, A, T>(tensors: impl IntoIterator<Item = &'a T>) -> Result<T>
+pub fn batch_tensors<'tensor, A, T>(tensors: impl IntoIterator<Item = &'tensor T>) -> Result<T>
 where
     A: DType,
-    T: TensorLike<A> + 'a,
+    T: TensorLike<A> + 'tensor,
 {
     let mut tensors = tensors.into_iter();
     let (minimum_tensor_count, maximum_tensor_count) = tensors.size_hint();
@@ -48,7 +50,7 @@ where
     let mut upper_capacity_reserved = false;
     let mut worker_count = 0usize;
 
-    let worker_tensors = std::iter::once(first).chain(tensors);
+    let worker_tensors = iter::once(first).chain(tensors);
     for tensor in worker_tensors {
         let worker_index = worker_count;
         worker_count = worker_count.checked_add(1).ok_or_else(|| {

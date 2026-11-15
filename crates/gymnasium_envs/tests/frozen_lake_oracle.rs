@@ -1,6 +1,5 @@
-#![cfg(feature = "ndarray")]
-
 //! Independent transition oracle for the native 4x4 FrozenLake implementation.
+#![cfg(feature = "ndarray")]
 
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::{Env, ResetOptions};

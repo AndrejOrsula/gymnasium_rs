@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fmt;
 use std::marker::PhantomData;
+use std::result;
 
 use num_traits::Zero;
 use rand::distr::uniform::SampleUniform;
@@ -52,7 +54,7 @@ pub struct FrameStackObservation<E: Env> {
     padding: FrameStackPadding<E::DType>,
     /// Fixed padding frame resolved against the wrapped space by the space hook, or the reason it
     /// could not be. `None` until the hook runs; also `None` for [`FrameStackPadding::Reset`].
-    resolved_padding: RefCell<Option<std::result::Result<Vec<E::DType>, String>>>,
+    resolved_padding: RefCell<Option<result::Result<Vec<E::DType>, String>>>,
     /// The `stack_size - 1` frames before the current one, oldest first.
     history: VecDeque<Vec<E::DType>>,
     reset_pending: bool,
@@ -153,7 +155,7 @@ pub(super) fn closest_to_zero_frame<V: Zero + PartialOrd + Copy>(
 impl<E> FrameStackObservation<E>
 where
     E: Env<ObservationSpace = BoxSpace<<E as Env>::DType>>,
-    <E as Env>::DType: Zero + SampleUniform + PartialOrd + std::fmt::Debug + Copy,
+    <E as Env>::DType: Zero + SampleUniform + PartialOrd + fmt::Debug + Copy,
     <<E as Env>::DType as SampleUniform>::Sampler: Clone,
 {
     /// The fixed padding frame for `space`, or `None` when padding repeats the reset observation.
@@ -202,7 +204,7 @@ where
 impl<E> Wrapper<E> for FrameStackObservation<E>
 where
     E: Env<ObservationSpace = BoxSpace<<E as Env>::DType>>,
-    <E as Env>::DType: Zero + SampleUniform + PartialOrd + std::fmt::Debug + Copy,
+    <E as Env>::DType: Zero + SampleUniform + PartialOrd + fmt::Debug + Copy,
     <<E as Env>::DType as SampleUniform>::Sampler: Clone,
 {
     /// Refuse a reset before the inner environment runs when the space hook recorded an invalid
@@ -273,11 +275,11 @@ where
 
     /// Publishes the stacked space and, as the earliest point the wrapped space is known, resolves
     /// the fixed padding frame against it (see [`FrameStackObservation`]).
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, E::ObservationSpace>,
-    ) -> Cow<'a, E::ObservationSpace> {
+        _env: &'env E,
+        space: Cow<'env, E::ObservationSpace>,
+    ) -> Cow<'env, E::ObservationSpace> {
         *self.resolved_padding.borrow_mut() = match self.padding_frame(&space) {
             Ok(Some(frame)) => Some(Ok(frame)),
             Ok(None) => None,
@@ -361,7 +363,8 @@ mod tests {
     }
 
     fn tensor(values: &[f32]) -> Tensor {
-        Tensor::from_shape_vec(ndarray::IxDyn(&[2]), values.to_vec()).unwrap()
+        Tensor::from_shape_vec(ndarray::IxDyn(&[2]), values.to_vec())
+            .expect("tensor shape matches two fixture values")
     }
 
     #[test]
@@ -614,10 +617,13 @@ mod tests {
 
     fn stacked_vector(mode: VectorAutoResetMode) -> SyncVectorEnv<WrappedEnv<CounterEnv>> {
         let worker = || {
-            WrappedEnv::new(CounterEnv::new(Config).unwrap())
-                .with_wrapper(FrameStackObservation::<CounterEnv>::new(2).unwrap())
+            WrappedEnv::new(CounterEnv::new(Config).expect("valid counter environment fixture"))
+                .with_wrapper(
+                    FrameStackObservation::<CounterEnv>::new(2).expect("positive frame stack size"),
+                )
         };
-        SyncVectorEnv::from_envs(vec![worker(), worker()], mode).unwrap()
+        SyncVectorEnv::from_envs(vec![worker(), worker()], mode)
+            .expect("valid wrapped worker fixtures")
     }
 
     fn vector_action() -> Tensor {

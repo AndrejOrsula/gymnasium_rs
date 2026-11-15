@@ -1,7 +1,6 @@
-use super::super::validation;
 use super::super::{
     BatchSpace, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn,
-    VectorStepReturn,
+    VectorStepReturn, validation,
 };
 use crate::env::{Env, RenderOutput};
 use crate::utils::error;

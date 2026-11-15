@@ -11,6 +11,7 @@
 //! Runge-Kutta step split into fixed substeps integrates the coupled equations; the fixed
 //! integration interval is part of the spec.
 
+use std::any;
 use std::time::Duration;
 
 use gymnasium_core::space::BoxSpace;
@@ -402,7 +403,7 @@ impl BallBeamEnv {
     /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
     /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(BALL_BEAM_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(BALL_BEAM_ID, any::type_name::<Self>())?
             .with_max_episode_steps(BALL_BEAM_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(20))?
             .with_reward_range(Some(-0.01), Some(1.0))

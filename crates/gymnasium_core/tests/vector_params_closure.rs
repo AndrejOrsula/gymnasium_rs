@@ -1,15 +1,15 @@
-#![cfg(feature = "ndarray")]
-
 //! Closure coverage for the per-worker parameter doors on [`SyncVectorEnv`] and the map doors on
 //! `AsyncVectorEnv`.
 //!
 //! The probe environment records provider writes and owns a deterministic reset stream. That
 //! makes preflight errors observable even when the candidate is rejected before a provider call,
 //! and makes a partial provider failure's committed prefix explicit.
+#![cfg(feature = "ndarray")]
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::thread;
 
 use gymnasium_core::space::{BoxSpace, SpaceSemantics};
 use gymnasium_core::{
@@ -200,10 +200,12 @@ impl Env for ProbeEnv {
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        use gymnasium_core::ParamWritePolicy;
+
         let request = options.native_scalar_reset()?;
         if let Some(map) = request.params {
             let mut params = self.params.clone();
-            params.apply_map(map, true)?;
+            params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
             self.params = params;
         }
 
@@ -336,7 +338,7 @@ fn assert_unchanged_vector_error(result: GymnasiumResult<()>) {
     }
 }
 
-fn assert_preparation_unwind(result: std::thread::Result<GymnasiumResult<()>>, worker: usize) {
+fn assert_preparation_unwind(result: thread::Result<GymnasiumResult<()>>, worker: usize) {
     let error = result
         .expect("parameter preparation unwind must be contained")
         .unwrap_err();
@@ -374,8 +376,7 @@ fn candidate_clone_unwind_precedes_every_parameter_write() {
             })
             .collect::<Vec<_>>();
         PREPARATION_FAULT.set(Some((PreparationFault::Clone, worker)));
-        let result =
-            std::panic::catch_unwind(AssertUnwindSafe(|| vector.set_all_params(&candidates)));
+        let result = catch_unwind(AssertUnwindSafe(|| vector.set_all_params(&candidates)));
         assert_eq!(PREPARATION_FAULT.get(), None);
         assert_eq!(
             snapshots(&vector),
@@ -414,7 +415,7 @@ fn parameter_map_preparation_unwinds_preserve_all_lanes() {
             let before = snapshots(&vector);
             let map = BTreeMap::from([("gain".to_owned(), InfoValue::F64(3.0))]);
             PREPARATION_FAULT.set(Some((stage, if all_workers { 2 } else { 0 })));
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let result = catch_unwind(AssertUnwindSafe(|| {
                 if all_workers {
                     vector.set_all_params_map(&map)
                 } else {

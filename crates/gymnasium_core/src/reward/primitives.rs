@@ -1,18 +1,25 @@
 use crate::{GymnasiumError, Result, RewardRange};
+use std::f64::consts::LN_2;
 
 /// Comparison used by a hard threshold. Equality is always an explicit choice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Comparison {
+    /// The value is strictly below the threshold.
     Less,
+    /// The value is below or equal to the threshold.
     LessEqual,
+    /// The value is strictly above the threshold.
     Greater,
+    /// The value is above or equal to the threshold.
     GreaterEqual,
 }
 
 /// Direction of a logistic soft threshold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
+    /// Reward increases as the metric rises above the threshold.
     Increasing,
+    /// Reward increases as the metric falls below the threshold.
     Decreasing,
 }
 
@@ -27,11 +34,22 @@ pub enum RewardInput {
     #[default]
     Value,
     /// `max(abs(value - target) - tolerance, 0)`. Tolerance must be finite and nonnegative.
-    Distance { target: f64, tolerance: f64 },
+    Distance {
+        /// Reference metric value from which distance is measured.
+        target: f64,
+        /// Nonnegative radius of the zero-distance tolerance band.
+        tolerance: f64,
+    },
     /// `max(value - threshold, 0)`: excess above an allowed upper bound.
-    Above { threshold: f64 },
+    Above {
+        /// Upper bound; only excess metric values produce a positive input.
+        threshold: f64,
+    },
     /// `max(threshold - value, 0)`: shortfall below an allowed lower bound.
-    Below { threshold: f64 },
+    Below {
+        /// Lower bound; only deficient metric values produce a positive input.
+        threshold: f64,
+    },
 }
 
 impl RewardInput {
@@ -77,34 +95,66 @@ pub enum RewardShape {
     /// `w`, independent of the metric (which must still be finite).
     Constant,
     /// `clamp(w * x, -limit, limit)`. Preserves the input's sign.
-    SignedLinear { limit: f64 },
+    SignedLinear {
+        /// Positive cap on the absolute weighted contribution.
+        limit: f64,
+    },
     /// `clamp(w * abs(x), -limit, limit)`.
-    AbsoluteLinear { limit: f64 },
+    AbsoluteLinear {
+        /// Positive cap on the weighted absolute distance cost.
+        limit: f64,
+    },
     /// `clamp(w * x², -limit, limit)`.
-    Quadratic { limit: f64 },
+    Quadratic {
+        /// Positive cap on the weighted squared distance cost.
+        limit: f64,
+    },
     /// `clamp(w * ln(cosh(x)), -limit, limit)`, evaluated without overflowing `cosh`.
-    LogCosh { limit: f64 },
+    LogCosh {
+        /// Positive cap on the weighted smooth distance cost.
+        limit: f64,
+    },
     /// `w * exp(-0.5 * (x / scale)²)`. Scale is the Gaussian standard deviation.
-    Gaussian { scale: f64 },
+    Gaussian {
+        /// Positive standard deviation controlling kernel width, in metric units.
+        scale: f64,
+    },
     /// `w * exp(-abs(x) / scale)`.
-    Laplacian { scale: f64 },
+    Laplacian {
+        /// Positive decay length, in metric units.
+        scale: f64,
+    },
     /// `w * (1 - tanh(abs(x) / scale))`; this is not the reciprocal-cosh kernel.
-    OneMinusTanh { scale: f64 },
+    OneMinusTanh {
+        /// Positive transition length, in metric units.
+        scale: f64,
+    },
     /// `w / (1 + (x / scale)²)`, a kernel with a slower tail than Gaussian.
-    Lorentzian { scale: f64 },
+    Lorentzian {
+        /// Positive width of the kernel, in metric units.
+        scale: f64,
+    },
     /// `w * (1 - (x / radius)²)²` inside `abs(x) < radius`, exactly zero outside.
     /// Compose with [`RewardInput::Distance`] for a flat tolerance band.
-    Tukey { radius: f64 },
+    Tukey {
+        /// Positive radius beyond which the reward is zero, in metric units.
+        radius: f64,
+    },
     /// `w` when the comparison holds, zero otherwise.
     Threshold {
+        /// Finite metric value used by the comparison.
         threshold: f64,
+        /// Inclusive or exclusive relation tested against the threshold.
         comparison: Comparison,
     },
     /// `w * sigmoid(sign * (x - threshold) * sharpness)`, using a stable logistic function.
     /// Increasing uses sign `+1`, decreasing uses `-1`; sharpness zero yields `w / 2`.
     SoftThreshold {
+        /// Finite metric value at the logistic midpoint.
         threshold: f64,
+        /// Nonnegative slope controlling transition steepness.
         sharpness: f64,
+        /// Side of the threshold that approaches the full reward.
         direction: Direction,
     },
 }
@@ -159,7 +209,7 @@ impl RewardShape {
                         // cosh(x) - 1 = 2*sinh(x/2)² avoids cancellation near zero.
                         (2.0 * (x * 0.5).sinh().powi(2)).ln_1p()
                     } else {
-                        x + (-2.0 * x).exp().ln_1p() - std::f64::consts::LN_2
+                        x + (-2.0 * x).exp().ln_1p() - LN_2
                     };
                     log_cosh * weight.abs()
                 };
@@ -291,16 +341,19 @@ impl RewardTerm {
         Ok(self)
     }
 
+    /// Return the signed multiplier applied to this term's reward shape.
     #[must_use]
     pub const fn weight(&self) -> f64 {
         self.weight
     }
 
+    /// Return the scalar reward function evaluated by this term.
     #[must_use]
     pub const fn shape(&self) -> RewardShape {
         self.shape
     }
 
+    /// Return the metric transformation applied before evaluating the shape.
     #[must_use]
     pub const fn input(&self) -> RewardInput {
         self.input
@@ -332,7 +385,13 @@ impl RewardTerm {
                         (0.0, limit)
                     }
                 }
-                _ => (self.weight.min(0.0), self.weight.max(0.0)),
+                RewardShape::Gaussian { .. }
+                | RewardShape::Laplacian { .. }
+                | RewardShape::OneMinusTanh { .. }
+                | RewardShape::Lorentzian { .. }
+                | RewardShape::Tukey { .. }
+                | RewardShape::Threshold { .. }
+                | RewardShape::SoftThreshold { .. } => (self.weight.min(0.0), self.weight.max(0.0)),
             }
         } else {
             (0.0, 0.0)

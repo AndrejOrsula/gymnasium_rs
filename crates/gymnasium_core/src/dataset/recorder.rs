@@ -15,8 +15,11 @@ use crate::{
     VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
     VectorWorkerStep, split_batched_tensor,
 };
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::mem;
 
+/// Records episodes from one environment and retains completed episodes in memory.
 #[derive(Clone, Debug)]
 pub struct ScalarTrajectoryRecorder<E>
 where
@@ -39,6 +42,7 @@ impl<E> ScalarTrajectoryRecorder<E>
 where
     E: Env<InfoType = Info>,
 {
+    /// Creates a recorder with the supplied retention and episode limits.
     #[must_use]
     pub fn new(options: RecorderOptions) -> Self {
         Self {
@@ -89,11 +93,13 @@ where
             .record_step(action, observation, reward, terminated, truncated, info)
     }
 
+    /// Returns completed episodes retained by this recorder.
     #[must_use]
     pub fn completed_episodes(&self) -> &[Episode<E::DType, E::ActionDType, E::RewardType>] {
         self.inner.completed_episodes()
     }
 
+    /// Removes and returns completed episodes retained by this recorder.
     pub fn take_completed(&mut self) -> Vec<Episode<E::DType, E::ActionDType, E::RewardType>> {
         self.inner.take_completed()
     }
@@ -131,6 +137,7 @@ where
         self.inner.active_episode_count()
     }
 
+    /// Converts completed and active episodes into a trajectory batch.
     #[must_use]
     pub fn into_trajectory_batch(
         self,
@@ -140,6 +147,7 @@ where
     }
 }
 
+/// Records episodes independently for each worker in a vector environment.
 #[derive(Clone, Debug)]
 pub struct VectorTrajectoryRecorder<O, A, R> {
     workers: Vec<WorkerTrajectoryRecorder<O, A, R>>,
@@ -155,6 +163,7 @@ where
     A: DType,
     R: Copy,
 {
+    /// Creates one recorder per worker with shared recording options.
     #[must_use]
     pub fn new(num_workers: usize, options: RecorderOptions) -> Self {
         Self {
@@ -394,12 +403,14 @@ where
         Ok(())
     }
 
+    /// Returns completed episodes across workers in worker order.
     pub fn completed_episodes(&self) -> impl Iterator<Item = &Episode<O, A, R>> {
         self.workers
             .iter()
             .flat_map(WorkerTrajectoryRecorder::completed_episodes)
     }
 
+    /// Removes and returns completed episodes across workers in worker order.
     pub fn take_completed(&mut self) -> Vec<Episode<O, A, R>> {
         self.workers
             .iter_mut()
@@ -459,6 +470,7 @@ where
             .count()
     }
 
+    /// Converts completed and active episodes into a trajectory batch.
     #[must_use]
     pub fn into_trajectory_batch(self, metadata: DatasetMetadata) -> TrajectoryBatch<O, A, R> {
         TrajectoryBatch::new(
@@ -789,7 +801,7 @@ where
     }
 
     fn take_completed(&mut self) -> Vec<Episode<O, A, R>> {
-        std::mem::take(&mut self.completed)
+        mem::take(&mut self.completed)
     }
 
     fn active_episode_transitions(&self) -> usize {
@@ -886,10 +898,7 @@ fn info_value_logical_bytes(value: &InfoValue) -> usize {
             }
         }
         InfoValue::Map(values) => {
-            saturating_add_bytes(
-                &mut total,
-                size_of::<std::collections::BTreeMap<String, InfoValue>>(),
-            );
+            saturating_add_bytes(&mut total, size_of::<BTreeMap<String, InfoValue>>());
             for (key, value) in values {
                 saturating_add_bytes(&mut total, size_of::<(String, InfoValue)>());
                 saturating_add_bytes(&mut total, key.len());

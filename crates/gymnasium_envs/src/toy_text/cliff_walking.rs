@@ -4,7 +4,7 @@
 //! explicit native encoding; it differs from Gymnasium's `Discrete(48)` observation.
 
 use super::GRID_WORLD_ID;
-use std::time::Duration;
+use std::{any, time::Duration};
 
 use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -14,6 +14,7 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+use crate::catalog::options;
 use crate::classic_control;
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
@@ -21,10 +22,15 @@ use crate::classic_control::{
     DiscreteAction, Observation, RenderSize, impl_classic_config, impl_classic_parameterized,
 };
 
+/// Maximum number of steps advertised for a CliffWalking episode.
 pub const CLIFF_WALKING_MAX_EPISODE_STEPS: u64 = 200;
+/// Presentation frame rate used for CliffWalking scenes.
 pub const CLIFF_WALKING_RENDER_FPS: u32 = 4;
+/// Number of cells in the row-major CliffWalking board.
 pub const CLIFF_WALKING_CELLS: usize = 48;
+/// Row-major cell index where the agent starts.
 pub const CLIFF_WALKING_START: usize = 36;
+/// Row-major cell index of the goal.
 pub const CLIFF_WALKING_GOAL: usize = 47;
 
 const ACTION_COUNT: usize = 4;
@@ -42,10 +48,13 @@ const FIELDS: &[ParamField] = &[
 /// Dynamic rewards for safe movement and falling into the cliff.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CliffWalkingParams {
+    /// Reward for each safe move, including reaching the goal.
     pub step_reward: f64,
+    /// Reward for entering the cliff before returning the agent to start.
     pub cliff_reward: f64,
 }
 
+/// Parameter schema for CliffWalking's movement and cliff rewards.
 pub const CLIFF_WALKING_PARAM_SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
 
 impl Default for CliffWalkingParams {
@@ -81,10 +90,12 @@ impl EnvParams for CliffWalkingParams {
 /// Row-major cell index, from 0 through 47.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CliffWalkingState {
+    /// Current row-major cell index on the 4-by-12 board.
     pub position: usize,
 }
 
 impl CliffWalkingState {
+    /// Creates a state at the given row-major board position.
     #[must_use]
     pub const fn new(position: usize) -> Self {
         Self { position }
@@ -101,6 +112,8 @@ impl CliffWalkingState {
         classic_control::observation([self.position as f64])
     }
 
+    /// Whether the flattened grid index `position` is a cliff cell: the bottom-row cells
+    /// strictly between the start and the goal.
     #[must_use]
     pub const fn is_cliff(position: usize) -> bool {
         position > CLIFF_WALKING_START && position < CLIFF_WALKING_GOAL
@@ -131,15 +144,21 @@ impl ClassicState for CliffWalkingState {
     }
 }
 
+/// Construction options for [`CliffWalkingEnv`].
 #[derive(Clone, Debug, Default)]
 pub struct CliffWalkingConfig {
+    /// Optional seed for reproducible environment randomness.
     pub seed: Option<u64>,
+    /// Rendering mode selected for the environment.
     pub render_mode: RenderMode,
+    /// Optional valid position used on ordinary resets.
     pub initial_state: Option<CliffWalkingState>,
+    /// Dynamic safe-move and cliff rewards.
     pub params: CliffWalkingParams,
 }
 
 impl CliffWalkingConfig {
+    /// Sets the dynamic rewards used by the environment.
     #[must_use]
     pub fn with_params(mut self, params: CliffWalkingParams) -> Self {
         self.params = params;
@@ -230,6 +249,7 @@ fn scene(state: CliffWalkingState, _params: &CliffWalkingParams) -> Scene {
     }
 }
 
+/// Native 4-by-12 CliffWalking environment.
 #[derive(Debug)]
 pub struct CliffWalkingEnv {
     cfg: CliffWalkingConfig,
@@ -243,6 +263,7 @@ pub struct CliffWalkingEnv {
 }
 
 impl CliffWalkingEnv {
+    /// Returns the current state, if the environment was reset.
     #[must_use]
     pub const fn state(&self) -> Option<CliffWalkingState> {
         self.state
@@ -267,10 +288,10 @@ impl CliffWalkingEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(GRID_WORLD_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(GRID_WORLD_ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_max_episode_steps(CLIFF_WALKING_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(250))?

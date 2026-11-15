@@ -28,14 +28,17 @@
 //!
 //! Trace-path math calls `libm` (see [`super`]).
 
+use std::f64::consts;
+use std::fmt;
+
+use rapier3d_f64::geometry::ContactPair;
 use rapier3d_f64::math::{Pose, Rotation, Vector};
-use rapier3d_f64::prelude::{BroadPhaseBvh, CCDSolver, ColliderSet, SoftBodySet};
 use rapier3d_f64::prelude::{
-    CoefficientCombineRule, ColliderBuilder, ColliderHandle, GenericJointBuilder, Group,
-    ImpulseJointSet, IntegrationParameters, InteractionGroups, InteractionTestMode, IslandManager,
-    JointAxesMask, JointAxis, MassProperties, MotorModel, MultibodyJointSet, NarrowPhase,
-    PhysicsPipeline, RevoluteJointBuilder, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
-    SphericalJointBuilder,
+    BroadPhaseBvh, CCDSolver, CoefficientCombineRule, ColliderBuilder, ColliderHandle, ColliderSet,
+    GenericJointBuilder, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
+    InteractionTestMode, IslandManager, JointAxesMask, JointAxis, MassProperties, MotorModel,
+    MultibodyJointSet, NarrowPhase, PhysicsPipeline, RevoluteJointBuilder, RigidBodyBuilder,
+    RigidBodyHandle, RigidBodySet, SoftBodySet, SphericalJointBuilder,
 };
 
 pub(crate) type V3 = [f64; 3];
@@ -179,7 +182,7 @@ impl Geom {
         let d = sub(self.to, self.from);
         let length = libm::sqrt(dot(d, d));
         let r = self.radius;
-        density * std::f64::consts::PI * r * r * (length + 4.0 / 3.0 * r)
+        density * consts::PI * r * r * (length + 4.0 / 3.0 * r)
     }
 }
 
@@ -205,7 +208,7 @@ impl Hinge {
         range_degrees: (f64, f64),
         (stiffness, damping, armature): (f64, f64, f64),
     ) -> Self {
-        let deg = std::f64::consts::PI / 180.0;
+        let deg = consts::PI / 180.0;
         Self {
             name,
             axis: normalize(axis),
@@ -232,12 +235,27 @@ pub(crate) struct Body {
     pub(crate) geoms: Vec<Geom>,
 }
 
+/// One actuator's body, hinge within that body, and torque multiplier.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Actuator {
+    body: usize,
+    hinge: usize,
+    gear: f64,
+}
+
+/// A world-space center of mass and its linear velocity.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CenterOfMass {
+    pub(crate) center: V3,
+    pub(crate) velocity: V3,
+}
+
 /// A spatial model: bodies in topological order, its actuators and world settings.
 #[derive(Clone, Debug)]
 pub struct SpatialModel {
     pub(crate) bodies: Vec<Body>,
-    /// `(body, hinge within the body, gear)` per actuator, in actuator order.
-    pub(crate) actuators: Vec<(usize, usize, f64)>,
+    /// Actuators in control-vector order.
+    pub(crate) actuators: Vec<Actuator>,
     /// The root frame origin at the reference pose (`qpos[0..3]`).
     pub(crate) root_origin: V3,
     pub(crate) density: f64,
@@ -467,8 +485,8 @@ pub struct SpatialSim {
     last_quat: Q,
 }
 
-impl std::fmt::Debug for SpatialSim {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SpatialSim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SpatialSim")
             .field("bodies", &self.handles.len())
             .finish_non_exhaustive()
@@ -672,31 +690,43 @@ impl SpatialSim {
     }
 
     /// World center of mass and its velocity of body `index`.
-    fn body_motion(&self, index: usize) -> (V3, V3) {
+    fn body_motion(&self, index: usize) -> CenterOfMass {
         let com = add(
             mat_vec(&self.rotation(index), self.local_coms[index]),
             self.translation(index),
         );
         let v = self.bodies[self.handles[index]].linvel();
-        (com, [v.x, v.y, v.z])
+        CenterOfMass {
+            center: com,
+            velocity: [v.x, v.y, v.z],
+        }
     }
 
     /// Velocity of the world point `point` attached to body `index`.
     fn point_velocity(&self, index: usize, point: V3) -> V3 {
-        let (com, v) = self.body_motion(index);
+        let CenterOfMass {
+            center: com,
+            velocity: v,
+        } = self.body_motion(index);
         add(v, cross(self.omega(index), sub(point, com)))
     }
 
     /// Mass-weighted center of mass and velocity over every body.
-    pub(crate) fn center_of_mass(&self) -> (V3, V3) {
+    pub(crate) fn center_of_mass(&self) -> CenterOfMass {
         let (mut c, mut v, mut mass) = ([0.0; 3], [0.0; 3], 0.0);
         for index in 0..self.handles.len() {
-            let (com, velocity) = self.body_motion(index);
+            let CenterOfMass {
+                center: com,
+                velocity,
+            } = self.body_motion(index);
             c = add(c, scale(com, self.masses[index]));
             v = add(v, scale(velocity, self.masses[index]));
             mass += self.masses[index];
         }
-        (scale(c, 1.0 / mass), scale(v, 1.0 / mass))
+        CenterOfMass {
+            center: scale(c, 1.0 / mass),
+            velocity: scale(v, 1.0 / mass),
+        }
     }
 
     fn root_quat(&self) -> Q {
@@ -760,8 +790,8 @@ impl SpatialSim {
         for (index, body) in model.bodies.iter().enumerate() {
             gear_torque[index] = vec![0.0; body.hinges.len()];
         }
-        for ((body, hinge, gear), u) in model.actuators.iter().zip(ctrl) {
-            gear_torque[*body][*hinge] = gear * u;
+        for (actuator, u) in model.actuators.iter().zip(ctrl) {
+            gear_torque[actuator.body][actuator.hinge] = actuator.gear * u;
         }
         for _ in 0..substeps {
             let qpos = self.qpos(model);
@@ -812,7 +842,7 @@ impl SpatialSim {
         self.geoms[index].iter().any(|collider| {
             self.narrow_phase
                 .contact_pair(self.ground, *collider)
-                .is_some_and(rapier3d_f64::geometry::ContactPair::has_any_active_contact)
+                .is_some_and(ContactPair::has_any_active_contact)
         })
     }
 }
@@ -864,7 +894,7 @@ impl super::locomotion::Mechanism for SpatialModel {
     }
 
     fn center_of_mass(&self, sim: &SpatialSim) -> [f64; 3] {
-        sim.center_of_mass().0
+        sim.center_of_mass().center
     }
 
     fn describe(&self, qpos: &[f64]) -> String {
@@ -1012,7 +1042,11 @@ pub(crate) fn ant() -> SpatialModel {
     // ankle_3 (bodies 1-2 are leg 1, ..., 7-8 leg 4).
     let actuators = [7, 8, 1, 2, 3, 4, 5, 6]
         .into_iter()
-        .map(|body| (body, 0, 150.0))
+        .map(|body| Actuator {
+            body,
+            hinge: 0,
+            gear: 150.0,
+        })
         .collect();
     SpatialModel {
         bodies,
@@ -1226,23 +1260,91 @@ pub(crate) fn humanoid() -> SpatialModel {
     // right knee, left hip x/z/y, left knee, right shoulder1/2, right elbow, left shoulder1/2,
     // left elbow.
     let actuators = vec![
-        (1, 1, 100.0),
-        (1, 0, 100.0),
-        (2, 0, 100.0),
-        (3, 0, 100.0),
-        (3, 1, 100.0),
-        (3, 2, 300.0),
-        (4, 0, 200.0),
-        (5, 0, 100.0),
-        (5, 1, 100.0),
-        (5, 2, 300.0),
-        (6, 0, 200.0),
-        (7, 0, 25.0),
-        (7, 1, 25.0),
-        (8, 0, 25.0),
-        (9, 0, 25.0),
-        (9, 1, 25.0),
-        (10, 0, 25.0),
+        Actuator {
+            body: 1,
+            hinge: 1,
+            gear: 100.0,
+        },
+        Actuator {
+            body: 1,
+            hinge: 0,
+            gear: 100.0,
+        },
+        Actuator {
+            body: 2,
+            hinge: 0,
+            gear: 100.0,
+        },
+        Actuator {
+            body: 3,
+            hinge: 0,
+            gear: 100.0,
+        },
+        Actuator {
+            body: 3,
+            hinge: 1,
+            gear: 100.0,
+        },
+        Actuator {
+            body: 3,
+            hinge: 2,
+            gear: 300.0,
+        },
+        Actuator {
+            body: 4,
+            hinge: 0,
+            gear: 200.0,
+        },
+        Actuator {
+            body: 5,
+            hinge: 0,
+            gear: 100.0,
+        },
+        Actuator {
+            body: 5,
+            hinge: 1,
+            gear: 100.0,
+        },
+        Actuator {
+            body: 5,
+            hinge: 2,
+            gear: 300.0,
+        },
+        Actuator {
+            body: 6,
+            hinge: 0,
+            gear: 200.0,
+        },
+        Actuator {
+            body: 7,
+            hinge: 0,
+            gear: 25.0,
+        },
+        Actuator {
+            body: 7,
+            hinge: 1,
+            gear: 25.0,
+        },
+        Actuator {
+            body: 8,
+            hinge: 0,
+            gear: 25.0,
+        },
+        Actuator {
+            body: 9,
+            hinge: 0,
+            gear: 25.0,
+        },
+        Actuator {
+            body: 9,
+            hinge: 1,
+            gear: 25.0,
+        },
+        Actuator {
+            body: 10,
+            hinge: 0,
+            gear: 25.0,
+        },
     ];
     SpatialModel {
         bodies,

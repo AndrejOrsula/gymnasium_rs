@@ -51,8 +51,10 @@ pub struct ScalarPoint {
 #[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum ScalarSeriesError {
+    /// The full-detail recent sample capacity is zero.
     #[error("recent capacity must be at least one")]
     RecentCapacityTooSmall,
+    /// The decimated history capacity cannot retain a pair of bucket endpoints.
     #[error("history capacity must be at least two")]
     HistoryCapacityTooSmall,
 }
@@ -61,9 +63,15 @@ pub enum ScalarSeriesError {
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushOutcome {
+    /// The finite sample with a strictly increasing coordinate was stored.
     Accepted,
+    /// The sample value was not finite and was discarded.
     RejectedNonFinite,
-    RejectedNonMonotone { last_x: u64 },
+    /// The coordinate did not exceed the previous accepted coordinate.
+    RejectedNonMonotone {
+        /// Coordinate of the previous accepted sample.
+        last_x: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

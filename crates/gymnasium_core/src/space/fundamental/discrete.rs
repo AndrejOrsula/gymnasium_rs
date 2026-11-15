@@ -6,9 +6,11 @@ use crate::space::{
 use crate::{GymnasiumError, Result};
 use rand::distr::{Distribution, Uniform};
 use rand::rngs::StdRng;
-use std::fmt::{Debug, Formatter};
+use std::any;
+use std::fmt::{self, Debug, Formatter};
 use std::ops::Range;
 
+/// A scalar integer space covering the half-open range `start..end`.
 #[derive(Clone)]
 pub struct DiscreteSpace {
     range: Range<usize>,
@@ -58,7 +60,13 @@ where
             SpaceSemantics::Discrete { n, start } => {
                 self.range.start == *start && self.range.end - self.range.start == *n
             }
-            _ => false,
+            SpaceSemantics::Box { .. }
+            | SpaceSemantics::MultiBinary { .. }
+            | SpaceSemantics::MultiDiscrete { .. }
+            | SpaceSemantics::Text { .. }
+            | SpaceSemantics::Tuple { .. }
+            | SpaceSemantics::Dict { .. }
+            | SpaceSemantics::Batch { .. } => false,
         }
     }
 }
@@ -207,16 +215,19 @@ impl DiscreteSpace {
         Ok(Self { range, dist })
     }
 
+    /// Inclusive lower endpoint of the represented discrete values.
     #[must_use]
     pub const fn start(&self) -> usize {
         self.range.start
     }
 
+    /// Exclusive upper endpoint of the represented discrete values.
     #[must_use]
     pub const fn end(&self) -> usize {
         self.range.end
     }
 
+    /// Tensor shape of a discrete sample, always `[1]`.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &[1]
@@ -239,13 +250,13 @@ impl TryFrom<Range<usize>> for DiscreteSpace {
 }
 
 impl Debug for DiscreteSpace {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "DiscreteSpace {{ start: {:?}, end: {:?}, dtype: {} }}",
             self.range.start,
             self.range.end,
-            std::any::type_name::<usize>(),
+            any::type_name::<usize>(),
         )
     }
 }

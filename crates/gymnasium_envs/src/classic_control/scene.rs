@@ -18,6 +18,7 @@
 //! Coordinate convention: normalized space with x,y in [-1, 1], origin at the center, +y up.
 //! Colors are straight RGBA bytes.
 
+use crate::catalog::options;
 use gymnasium_core::{EnvParams, Scene};
 use std::collections::BTreeMap;
 
@@ -82,7 +83,7 @@ pub fn scene_from_identity(
     obs: &[f32],
     params: Option<&[f64]>,
 ) -> Option<Scene> {
-    let options = crate::catalog::options::resolved_options(identity.id(), identity.options())?;
+    let options = options::resolved_options(identity.id(), identity.options())?;
     let value = |name: &str| options.get(name).map(String::as_str);
     let name = match identity.id() {
         "rs/classic_control/cart_pole" if value("action") == Some("continuous") => {
@@ -110,6 +111,10 @@ pub fn scene_from_identity(
 }
 
 fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    #[cfg(feature = "rapier")]
+    use crate::physics;
+    use crate::{arcade, board_games, combinatorial, control_suite, device_tasks, swarm, toy_text};
+
     match normalize_name(env).as_str() {
         "cartpole" => draw(obs, params, cart_pole_state, visual::cart_pole_scene),
         "pendulum" => draw(obs, params, pendulum_state, visual::pendulum_scene),
@@ -125,63 +130,61 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "ballbeam" => super::ball_beam::scene_from_observation(obs, params),
         "furutapendulum" => super::furuta_pendulum::scene_from_observation(obs, params),
         "quadrotor2d" => super::quadrotor_2d::scene_from_observation(obs, params),
-        "frozenlake" => crate::toy_text::frozen_lake::scene_from_observation(obs, params),
-        "cliffwalking" => crate::toy_text::cliff_walking::scene_from_observation(obs, params),
-        "taxi" => crate::toy_text::taxi::scene_from_observation(obs, params),
-        "blackjack" => crate::toy_text::blackjack::scene_from_observation(obs, params),
-        "gridworld" => crate::toy_text::grid_world::scene_from_observation(obs, params),
-        "fourinarow" => crate::board_games::four_in_a_row::scene_from_observation(obs, params),
-        "reversi" => crate::board_games::reversi::scene_from_observation(obs, params),
-        "tsp" => crate::combinatorial::tsp::scene_from_observation(obs, params),
-        "knapsack" => crate::combinatorial::knapsack::scene_from_observation(obs, params),
-        "blocktower" => crate::board_games::block_tower::scene_from_observation(obs, params),
-        "flocking" => crate::swarm::flocking::scene_from_observation(obs, params),
-        "targettracking" => crate::swarm::target_tracking::scene_from_observation(obs, params),
-        "volleyball" => crate::arcade::volleyball::scene_from_observation(obs, params),
-        "airhockey" => crate::arcade::air_hockey::scene_from_observation(obs, params),
-        "paddleball" => crate::arcade::paddle_ball::scene_from_observation(obs, params),
-        "mazebeacon" => crate::device_tasks::maze::beacon_scene_from_observation(obs, params),
-        "mazekeys" => crate::device_tasks::maze::keys_scene_from_observation(obs, params),
-        "mazerecall" => crate::device_tasks::maze::recall_scene_from_observation(obs, params),
-        "wildfire" => crate::device_tasks::wildfire::scene_from_observation(obs, params),
-        "cellgarden" => crate::device_tasks::cell_garden::scene_from_observation(obs, params),
-        "fluidherding" => crate::device_tasks::fluid_herding::scene_from_observation(obs, params),
-        "patternsculpting" => {
-            crate::device_tasks::pattern_sculpting::scene_from_observation(obs, params)
-        }
-        "echolocate" => crate::device_tasks::echo_locate::scene_from_observation(obs, params),
-        "shepherd" => crate::device_tasks::shepherd::scene_from_observation(obs, params),
-        "hiddenlander" => crate::device_tasks::hidden_lander::scene_from_observation(obs, params),
+        "frozenlake" => toy_text::frozen_lake::scene_from_observation(obs, params),
+        "cliffwalking" => toy_text::cliff_walking::scene_from_observation(obs, params),
+        "taxi" => toy_text::taxi::scene_from_observation(obs, params),
+        "blackjack" => toy_text::blackjack::scene_from_observation(obs, params),
+        "gridworld" => toy_text::grid_world::scene_from_observation(obs, params),
+        "fourinarow" => board_games::four_in_a_row::scene_from_observation(obs, params),
+        "reversi" => board_games::reversi::scene_from_observation(obs, params),
+        "tsp" => combinatorial::tsp::scene_from_observation(obs, params),
+        "knapsack" => combinatorial::knapsack::scene_from_observation(obs, params),
+        "blocktower" => board_games::block_tower::scene_from_observation(obs, params),
+        "flocking" => swarm::flocking::scene_from_observation(obs, params),
+        "targettracking" => swarm::target_tracking::scene_from_observation(obs, params),
+        "volleyball" => arcade::volleyball::scene_from_observation(obs, params),
+        "airhockey" => arcade::air_hockey::scene_from_observation(obs, params),
+        "paddleball" => arcade::paddle_ball::scene_from_observation(obs, params),
+        "mazebeacon" => device_tasks::maze::beacon_scene_from_observation(obs, params),
+        "mazekeys" => device_tasks::maze::keys_scene_from_observation(obs, params),
+        "mazerecall" => device_tasks::maze::recall_scene_from_observation(obs, params),
+        "wildfire" => device_tasks::wildfire::scene_from_observation(obs, params),
+        "cellgarden" => device_tasks::cell_garden::scene_from_observation(obs, params),
+        "fluidherding" => device_tasks::fluid_herding::scene_from_observation(obs, params),
+        "patternsculpting" => device_tasks::pattern_sculpting::scene_from_observation(obs, params),
+        "echolocate" => device_tasks::echo_locate::scene_from_observation(obs, params),
+        "shepherd" => device_tasks::shepherd::scene_from_observation(obs, params),
+        "hiddenlander" => device_tasks::hidden_lander::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
         "lander" => lander_scene(obs, params),
         #[cfg(feature = "rapier")]
         "landercontinuous" => lander_scene(obs, params),
         #[cfg(feature = "rapier")]
-        "reacher" => crate::physics::reacher::scene_from_observation(obs, params),
+        "reacher" => physics::reacher::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
-        "pusher" => crate::physics::pusher::scene_from_observation(obs, params),
+        "pusher" => physics::pusher::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
-        "halfcheetah" => crate::physics::HalfCheetahEnv::scene_from_observation(obs, params),
+        "halfcheetah" => physics::HalfCheetahEnv::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
-        "hopper" => crate::physics::HopperEnv::scene_from_observation(obs, params),
+        "hopper" => physics::HopperEnv::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
-        "walker2d" => crate::physics::Walker2dEnv::scene_from_observation(obs, params),
+        "walker2d" => physics::Walker2dEnv::scene_from_observation(obs, params),
         #[cfg(feature = "rapier3d")]
-        "ant" => crate::physics::AntEnv::scene_from_observation(obs, params),
+        "ant" => physics::AntEnv::scene_from_observation(obs, params),
         #[cfg(feature = "rapier3d")]
-        "humanoid" => crate::physics::HumanoidEnv::scene_from_observation(obs, params),
+        "humanoid" => physics::HumanoidEnv::scene_from_observation(obs, params),
         "controlsuitecartpoleswingup" | "controlsuitecartpolebalance" => {
-            crate::control_suite::cartpole::scene_from_observation(obs, params)
+            control_suite::cartpole::scene_from_observation(obs, params)
         }
         #[cfg(feature = "rapier")]
-        "swimmer" => crate::physics::SwimmerEnv::scene_from_observation(obs, params),
+        "swimmer" => physics::SwimmerEnv::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
         "controlsuiteacrobotswingup" => {
-            crate::control_suite::AcrobotSwingupEnv::scene_from_observation(obs, params)
+            control_suite::AcrobotSwingupEnv::scene_from_observation(obs, params)
         }
         #[cfg(feature = "rapier")]
         "controlsuitefingerspin" => {
-            crate::control_suite::FingerSpinEnv::scene_from_observation(obs, params)
+            control_suite::FingerSpinEnv::scene_from_observation(obs, params)
         }
         // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
         // pixels because the frame does not determine the state, and the four-value state row
@@ -200,10 +203,12 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
 
 #[cfg(feature = "rapier")]
 fn lander_scene(obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    use crate::physics;
+
     if let Some(values) = params {
         LanderParams::from_values_checked(values).ok()?;
     }
-    crate::physics::lander::scene_from_observation(obs, params)
+    physics::lander::scene_from_observation(obs, params)
 }
 
 /// The schema defaults when no values are given, else the checked values.
@@ -329,7 +334,11 @@ fn strip_version_suffix(name: &str) -> &str {
 mod tests {
     use super::super::cart_pole_params::{CartPoleParams, IDX_LENGTH};
     use super::*;
+    #[cfg(feature = "rapier")]
+    use crate::physics;
+    use crate::{arcade, board_games, combinatorial, control_suite, device_tasks, swarm, toy_text};
     use gymnasium_core::{Env, Primitive};
+    use std::array;
 
     /// Every coordinate a primitive carries must be finite and within a sane normalized
     /// bound. Returns the count of coordinates checked so callers can assert non-empty.
@@ -504,7 +513,9 @@ mod tests {
             .iter()
             .filter_map(|primitive| match primitive {
                 Primitive::Rect { x, y, .. } => Some((*x, *y)),
-                _ => None,
+                Primitive::Line { .. } | Primitive::Circle { .. } | Primitive::Polygon { .. } => {
+                    None
+                }
             })
             .collect();
         assert_eq!(rects.len(), lit, "one square per lit pixel");
@@ -525,8 +536,7 @@ mod tests {
 
     #[test]
     fn scene_routes_native_toy_text_ids_and_names() {
-        let frozen_lake: [f32; 16] =
-            std::array::from_fn(|index| if index == 0 { 1.0 } else { 0.0 });
+        let frozen_lake: [f32; 16] = array::from_fn(|index| if index == 0 { 1.0 } else { 0.0 });
         assert_eq!(
             scene_from_identity(
                 &gymnasium_core::EnvIdentity::new(
@@ -536,7 +546,7 @@ mod tests {
                 &frozen_lake,
                 None
             ),
-            crate::toy_text::frozen_lake::scene_from_observation(&frozen_lake, None)
+            toy_text::frozen_lake::scene_from_observation(&frozen_lake, None)
         );
         assert!(scene_from_obs("FrozenLake-v1", &frozen_lake).is_some());
         assert!(scene_from_obs("frozen_lake", &frozen_lake[..15]).is_none());
@@ -550,7 +560,7 @@ mod tests {
                 &[0.0],
                 None
             ),
-            crate::toy_text::cliff_walking::scene_from_observation(&[0.0], None)
+            toy_text::cliff_walking::scene_from_observation(&[0.0], None)
         );
         assert!(scene_from_obs("CliffWalking-v0", &[0.0]).is_some());
         assert!(scene_from_obs("cliff_walking", &[]).is_none());
@@ -558,7 +568,7 @@ mod tests {
         let taxi = [0.0, 0.0, 0.0, 0.0];
         assert_eq!(
             scene_from_obs("rs/toy_text/taxi", &taxi),
-            crate::toy_text::taxi::scene_from_observation(&taxi, None)
+            toy_text::taxi::scene_from_observation(&taxi, None)
         );
         assert!(scene_from_obs("Taxi-v3", &taxi).is_some());
         assert!(scene_from_obs("taxi", &taxi[..3]).is_none());
@@ -566,7 +576,7 @@ mod tests {
         let blackjack = [20.0, 10.0, 0.0];
         assert_eq!(
             scene_from_obs("rs/toy_text/blackjack", &blackjack),
-            crate::toy_text::blackjack::scene_from_observation(&blackjack, None)
+            toy_text::blackjack::scene_from_observation(&blackjack, None)
         );
         assert!(scene_from_obs("Blackjack-v1", &blackjack).is_some());
         assert!(scene_from_obs("blackjack", &blackjack[..2]).is_none());
@@ -581,7 +591,7 @@ mod tests {
             .expect("contiguous GridWorld observation");
         assert_eq!(
             scene_from_obs("rs/toy_text/grid_world", grid_world),
-            crate::toy_text::grid_world::scene_from_observation(grid_world, None)
+            toy_text::grid_world::scene_from_observation(grid_world, None)
         );
         assert!(scene_from_obs("GridWorld-v0", grid_world).is_some());
         assert!(scene_from_obs("grid_world", &grid_world[..grid_world.len() - 1]).is_none());
@@ -631,7 +641,7 @@ mod tests {
     #[test]
     fn control_suite_rows_keep_their_family_in_the_routing_key() {
         let cartpole = [0.0, -1.0, 0.0, 0.0, 0.0];
-        let suite = crate::control_suite::cartpole::scene_from_observation(&cartpole, None);
+        let suite = control_suite::cartpole::scene_from_observation(&cartpole, None);
         assert!(suite.is_some());
         assert_eq!(
             scene_from_obs("rs/classic_control/cart_pole", &cartpole),
@@ -657,7 +667,7 @@ mod tests {
     #[cfg(feature = "rapier")]
     #[test]
     fn scene_routes_the_locomotion_rows() {
-        use crate::physics::{HalfCheetahEnv, HopperEnv, Walker2dEnv};
+        use physics::{HalfCheetahEnv, HopperEnv, Walker2dEnv};
 
         let cheetah = [0.0_f32; 17];
         assert_eq!(
@@ -705,122 +715,122 @@ mod tests {
             (
                 "rs/board_games/four_in_a_row",
                 "FourInARow-v0",
-                first_observation::<crate::board_games::FourInARowEnv>(),
-                crate::board_games::four_in_a_row::scene_from_observation,
+                first_observation::<board_games::FourInARowEnv>(),
+                board_games::four_in_a_row::scene_from_observation,
             ),
             (
                 "rs/board_games/reversi",
                 "Reversi-v0",
-                first_observation::<crate::board_games::ReversiEnv>(),
-                crate::board_games::reversi::scene_from_observation,
+                first_observation::<board_games::ReversiEnv>(),
+                board_games::reversi::scene_from_observation,
             ),
             (
                 "rs/combinatorial/tsp",
                 "Tsp-v0",
-                first_observation::<crate::combinatorial::TspEnv>(),
-                crate::combinatorial::tsp::scene_from_observation,
+                first_observation::<combinatorial::TspEnv>(),
+                combinatorial::tsp::scene_from_observation,
             ),
             (
                 "rs/combinatorial/knapsack",
                 "Knapsack-v0",
-                first_observation::<crate::combinatorial::KnapsackEnv>(),
-                crate::combinatorial::knapsack::scene_from_observation,
+                first_observation::<combinatorial::KnapsackEnv>(),
+                combinatorial::knapsack::scene_from_observation,
             ),
             (
                 "rs/board_games/block_tower",
                 "BlockTower-v0",
-                first_observation::<crate::board_games::BlockTowerEnv>(),
-                crate::board_games::block_tower::scene_from_observation,
+                first_observation::<board_games::BlockTowerEnv>(),
+                board_games::block_tower::scene_from_observation,
             ),
             (
                 "rs/swarm/flocking",
                 "Flocking-v0",
-                first_observation::<crate::swarm::FlockingEnv>(),
-                crate::swarm::flocking::scene_from_observation,
+                first_observation::<swarm::FlockingEnv>(),
+                swarm::flocking::scene_from_observation,
             ),
             (
                 "rs/swarm/target_tracking",
                 "TargetTracking-v0",
-                first_observation::<crate::swarm::TargetTrackingEnv>(),
-                crate::swarm::target_tracking::scene_from_observation,
+                first_observation::<swarm::TargetTrackingEnv>(),
+                swarm::target_tracking::scene_from_observation,
             ),
             (
                 "rs/arcade/volleyball",
                 "Volleyball-v0",
-                first_observation::<crate::arcade::VolleyballEnv>(),
-                crate::arcade::volleyball::scene_from_observation,
+                first_observation::<arcade::VolleyballEnv>(),
+                arcade::volleyball::scene_from_observation,
             ),
             (
                 "rs/arcade/air_hockey",
                 "AirHockey-v0",
-                first_observation::<crate::arcade::AirHockeyEnv>(),
-                crate::arcade::air_hockey::scene_from_observation,
+                first_observation::<arcade::AirHockeyEnv>(),
+                arcade::air_hockey::scene_from_observation,
             ),
             (
                 "rs/arcade/paddle_ball",
                 "PaddleBall-v0",
-                first_observation::<crate::arcade::PaddleBallEnv>(),
-                crate::arcade::paddle_ball::scene_from_observation,
+                first_observation::<arcade::PaddleBallEnv>(),
+                arcade::paddle_ball::scene_from_observation,
             ),
             (
                 "rs/maze/maze",
                 "MazeBeacon-v0",
-                first_observation::<crate::device_tasks::MazeBeaconEnv>(),
-                crate::device_tasks::maze::beacon_scene_from_observation,
+                first_observation::<device_tasks::MazeBeaconEnv>(),
+                device_tasks::maze::beacon_scene_from_observation,
             ),
             (
                 "rs/maze/maze",
                 "MazeKeys-v0",
-                first_observation::<crate::device_tasks::MazeKeysEnv>(),
-                crate::device_tasks::maze::keys_scene_from_observation,
+                first_observation::<device_tasks::MazeKeysEnv>(),
+                device_tasks::maze::keys_scene_from_observation,
             ),
             (
                 "rs/maze/maze",
                 "MazeRecall-v0",
-                first_observation::<crate::device_tasks::MazeRecallEnv>(),
-                crate::device_tasks::maze::recall_scene_from_observation,
+                first_observation::<device_tasks::MazeRecallEnv>(),
+                device_tasks::maze::recall_scene_from_observation,
             ),
             (
                 "rs/fields/wildfire",
                 "Wildfire-v0",
-                first_observation::<crate::device_tasks::WildfireEnv>(),
-                crate::device_tasks::wildfire::scene_from_observation,
+                first_observation::<device_tasks::WildfireEnv>(),
+                device_tasks::wildfire::scene_from_observation,
             ),
             (
                 "rs/fields/cell_garden",
                 "CellGarden-v0",
-                first_observation::<crate::device_tasks::CellGardenEnv>(),
-                crate::device_tasks::cell_garden::scene_from_observation,
+                first_observation::<device_tasks::CellGardenEnv>(),
+                device_tasks::cell_garden::scene_from_observation,
             ),
             (
                 "rs/fields/fluid_herding",
                 "FluidHerding-v0",
-                first_observation::<crate::device_tasks::FluidHerdingEnv>(),
-                crate::device_tasks::fluid_herding::scene_from_observation,
+                first_observation::<device_tasks::FluidHerdingEnv>(),
+                device_tasks::fluid_herding::scene_from_observation,
             ),
             (
                 "rs/fields/pattern_sculpting",
                 "PatternSculpting-v0",
-                first_observation::<crate::device_tasks::PatternSculptingEnv>(),
-                crate::device_tasks::pattern_sculpting::scene_from_observation,
+                first_observation::<device_tasks::PatternSculptingEnv>(),
+                device_tasks::pattern_sculpting::scene_from_observation,
             ),
             (
                 "rs/fields/echo_locate",
                 "EchoLocate-v0",
-                first_observation::<crate::device_tasks::EchoLocateEnv>(),
-                crate::device_tasks::echo_locate::scene_from_observation,
+                first_observation::<device_tasks::EchoLocateEnv>(),
+                device_tasks::echo_locate::scene_from_observation,
             ),
             (
                 "rs/swarm/shepherd",
                 "Shepherd-v0",
-                first_observation::<crate::device_tasks::ShepherdEnv>(),
-                crate::device_tasks::shepherd::scene_from_observation,
+                first_observation::<device_tasks::ShepherdEnv>(),
+                device_tasks::shepherd::scene_from_observation,
             ),
             (
                 "rs/meta/hidden_lander",
                 "HiddenLander-v0",
-                first_observation::<crate::device_tasks::HiddenLanderEnv>(),
-                crate::device_tasks::hidden_lander::scene_from_observation,
+                first_observation::<device_tasks::HiddenLanderEnv>(),
+                device_tasks::hidden_lander::scene_from_observation,
             ),
         ];
         for (id, alias, observation, direct) in rows {
@@ -845,7 +855,7 @@ mod tests {
         let lander = [0.0, 5.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
         assert_eq!(
             scene_from_obs("rs/physics/lander", &lander),
-            crate::physics::lander::scene_from_observation(&lander, None)
+            physics::lander::scene_from_observation(&lander, None)
         );
         assert!(scene_from_obs("Lander-v0", &lander).is_some());
         assert!(scene_from_obs("lander", &lander[..8]).is_none());
@@ -853,14 +863,14 @@ mod tests {
 
         assert_eq!(
             scene_from_obs("rs/physics/lander", &lander),
-            crate::physics::lander::scene_from_observation(&lander, None)
+            physics::lander::scene_from_observation(&lander, None)
         );
         assert!(scene_from_obs("LanderContinuous-v0", &lander).is_some());
 
         let reacher = [0.0; 14];
         assert_eq!(
             scene_from_obs("rs/physics/reacher", &reacher),
-            crate::physics::reacher::scene_from_observation(&reacher, None)
+            physics::reacher::scene_from_observation(&reacher, None)
         );
         assert!(scene_from_obs("Reacher-v0", &reacher).is_some());
         assert!(scene_from_obs("reacher", &reacher[..13]).is_none());
@@ -868,7 +878,7 @@ mod tests {
         let pusher = [0.0; 10];
         assert_eq!(
             scene_from_obs("rs/physics/pusher", &pusher),
-            crate::physics::pusher::scene_from_observation(&pusher, None)
+            physics::pusher::scene_from_observation(&pusher, None)
         );
         assert!(scene_from_obs("Pusher-v0", &pusher).is_some());
         assert!(scene_from_obs("pusher", &pusher[..9]).is_none());

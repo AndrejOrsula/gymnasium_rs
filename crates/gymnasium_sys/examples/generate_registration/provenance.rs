@@ -22,12 +22,11 @@
 //! check has exactly one implementation.
 
 use std::collections::BTreeSet;
-use std::env;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
+use std::{env, fs};
 
 /// The Python module whose bindings are packaged by `gymnasium_sys`.
 pub(crate) const MODULE_NAME: &str = "gymnasium.envs.registration";
@@ -743,7 +742,7 @@ struct TempArtifacts {
 
 impl TempArtifacts {
     fn new() -> Self {
-        let id = std::process::id();
+        let id = process::id();
         Self {
             bindings: env::temp_dir().join(format!("gymnasium_sys_registration_{id}_generated.rs")),
             report: env::temp_dir().join(format!("gymnasium_sys_registration_{id}_report.json")),

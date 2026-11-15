@@ -6,9 +6,12 @@ use super::preflight;
 use crate::dataset::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch};
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
 use spool::Spool;
+use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
+use std::iter;
 use std::path::Path;
+use std::str;
 
 /// Writes trajectory batches as JSONL records, with transactional file creation and direct append modes.
 pub struct JsonlTrajectoryWriter<W: Write> {
@@ -20,8 +23,8 @@ pub struct JsonlTrajectoryWriter<W: Write> {
     pub(super) staged_batch_bytes: usize,
 }
 
-impl<W: Write> std::fmt::Debug for JsonlTrajectoryWriter<W> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<W: Write> fmt::Debug for JsonlTrajectoryWriter<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JsonlTrajectoryWriter")
             .field("needs_separator", &self.needs_separator)
             .field("limits", &self.limits)
@@ -93,6 +96,7 @@ impl<W> JsonlTrajectoryWriter<W>
 where
     W: Write,
 {
+    /// Creates a writer over an output stream without transactional publication.
     #[must_use]
     pub fn new(writer: W) -> Self {
         Self {
@@ -159,7 +163,7 @@ where
             })?;
 
             let records = || {
-                std::iter::once((
+                iter::once((
                     JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Metadata(batch.metadata()),
                     "metadata",
                 ))
@@ -220,10 +224,9 @@ where
                 let note = "the output may end in a partial record and the writer is closed";
                 Err(match error {
                     // An I/O failure keeps its type, so callers can still match on it.
-                    GymnasiumError::IoError(io) => GymnasiumError::IoError(std::io::Error::new(
-                        io.kind(),
-                        format!("{io}; {note}"),
-                    )),
+                    GymnasiumError::IoError(io) => {
+                        GymnasiumError::IoError(io::Error::new(io.kind(), format!("{io}; {note}")))
+                    }
                     other => GymnasiumError::ValueError(format!("{other}; {note}")),
                 })
             }
@@ -277,16 +280,16 @@ struct BoundedRecord<'buffer> {
 }
 
 impl Write for BoundedRecord<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.bytes.len().saturating_add(buf.len()) > self.limit {
             self.exceeded = true;
-            return Err(std::io::Error::other("dataset record byte budget exceeded"));
+            return Err(io::Error::other("dataset record byte budget exceeded"));
         }
         self.bytes.extend_from_slice(buf);
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -319,7 +322,7 @@ fn serialize_checked_record<T: serde::Serialize>(
     }
     serialized
         .map_err(|err| GymnasiumError::ValueError(format!("Failed to serialize {what}: {err}")))?;
-    let line = std::str::from_utf8(buffer.bytes).map_err(|err| {
+    let line = str::from_utf8(buffer.bytes).map_err(|err| {
         GymnasiumError::ValueError(format!("Serialized {what} is not UTF-8: {err}"))
     })?;
     preflight::preflight_json(line, limits, None)?;
@@ -379,7 +382,7 @@ impl CheckedStaging {
     }
 
     /// Copies the staged bytes, in order, to `writer`.
-    fn write_to(self, writer: &mut impl Write) -> std::io::Result<()> {
+    fn write_to(self, writer: &mut impl Write) -> io::Result<()> {
         match self.spool {
             Some(spool) => spool.write_to(writer),
             None => writer.write_all(&self.memory),
@@ -387,8 +390,8 @@ impl CheckedStaging {
     }
 }
 
-fn spool_error(error: std::io::Error) -> GymnasiumError {
-    GymnasiumError::IoError(std::io::Error::new(
+fn spool_error(error: io::Error) -> GymnasiumError {
+    GymnasiumError::IoError(io::Error::new(
         error.kind(),
         format!("Failed to stage checked dataset records in temporary storage: {error}"),
     ))
@@ -408,12 +411,16 @@ fn spool_error(error: std::io::Error) -> GymnasiumError {
 /// the bytes in memory.
 #[cfg(any(unix, windows))]
 mod spool {
+    use std::env;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
     use std::path::PathBuf;
+    use std::process;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(test)]
+    use std::cell::RefCell;
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -425,8 +432,8 @@ mod spool {
     #[cfg(test)]
     thread_local! {
         /// Spool directory override for tests on this thread.
-        pub(super) static DIRECTORY_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
-            const { std::cell::RefCell::new(None) };
+        pub(super) static DIRECTORY_OVERRIDE: RefCell<Option<PathBuf>> =
+            const { RefCell::new(None) };
     }
 
     pub(super) struct Spool {
@@ -442,7 +449,7 @@ mod spool {
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos());
-            let process_id = std::process::id();
+            let process_id = process::id();
             for attempt in 0..128_u64 {
                 let counter = SPOOL_COUNTER.fetch_add(1, Ordering::Relaxed);
                 let path = directory.join(format!(
@@ -507,7 +514,7 @@ mod spool {
         if let Some(directory) = DIRECTORY_OVERRIDE.with(|directory| directory.borrow().clone()) {
             return directory;
         }
-        std::env::temp_dir()
+        env::temp_dir()
     }
 
     /// The spool's file name while it still exists.
@@ -573,10 +580,12 @@ mod publication_failure_tests {
         AutoResetMode, DatasetMetadata, Episode, JsonlTrajectoryReader, ResetRecord, TensorRecord,
         TrajectoryBatch,
     };
+    use std::env;
     use std::fs;
     use std::fs::File;
     use std::io::{self, BufWriter, Write};
     use std::path::{Path, PathBuf};
+    use std::process;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -614,9 +623,9 @@ mod publication_failure_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!(
+        env::temp_dir().join(format!(
             "gymnasium-rs-jsonl-failure-{}-{timestamp}-{sequence}.jsonl",
-            std::process::id()
+            process::id()
         ))
     }
 
@@ -743,8 +752,11 @@ mod staging_tests {
     };
     use crate::{DatasetLimit, GymnasiumError};
     use std::cell::Cell;
+    use std::env;
     use std::fs;
+    use std::io;
     use std::path::PathBuf;
+    use std::process;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -840,9 +852,9 @@ mod staging_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!(
+        env::temp_dir().join(format!(
             "gymnasium-rs-jsonl-staging-{name}-{}-{timestamp}-{sequence}.jsonl",
-            std::process::id()
+            process::id()
         ))
     }
 
@@ -1026,10 +1038,16 @@ mod staging_tests {
             .write_batch(&batch("spooled", strings(&["x"])))
             .unwrap_err();
         match &error {
-            GymnasiumError::IoError(io) => {
-                assert_eq!(io.kind(), std::io::ErrorKind::NotFound, "{io}");
-                assert!(io.to_string().contains("temporary storage"), "{io}");
-                assert!(!io.to_string().contains("partial record"), "{io}");
+            GymnasiumError::IoError(io_error) => {
+                assert_eq!(io_error.kind(), io::ErrorKind::NotFound, "{io_error}");
+                assert!(
+                    io_error.to_string().contains("temporary storage"),
+                    "{io_error}"
+                );
+                assert!(
+                    !io_error.to_string().contains("partial record"),
+                    "{io_error}"
+                );
             }
             other => panic!("expected a typed I/O error, got {other:?}"),
         }

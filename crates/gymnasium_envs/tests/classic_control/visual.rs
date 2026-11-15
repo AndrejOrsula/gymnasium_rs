@@ -12,10 +12,9 @@ use std::collections::BTreeMap;
 use gymnasium_core::{
     Env, InfoValue, ParameterizedEnv, Primitive, RenderMode, RenderOutput, ResetOptions, Scene,
 };
-use gymnasium_envs::scene_from_identity;
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig, MountainCarEnv,
-    PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
+    PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv, scene_from_identity,
 };
 
 fn scene_of(output: RenderOutput) -> Scene {

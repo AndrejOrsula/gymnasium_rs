@@ -1,5 +1,3 @@
-#![cfg(feature = "ndarray")]
-
 //! Heap allocations of one `SyncVectorEnv` step at 1,024 lanes, counted by a global allocator
 //! (this binary holds a single test, and only the measuring thread counts).
 //!
@@ -9,6 +7,7 @@
 //! admission. The per-worker step buffers the vector does not publish (observations, infos,
 //! final infos, committed workers and same-step final observations) are kept across steps and
 //! allocate nothing once grown.
+#![cfg(feature = "ndarray")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -173,7 +172,7 @@ fn step_allocations(lanes: usize, mode: VectorAutoResetMode, measured: Measured)
     for _ in 1..measured_step {
         env.step(actions.clone()).unwrap();
     }
-    let batch = actions.clone();
+    let batch = actions;
     let (count, step) = allocations(|| env.step(batch));
     let step: VectorStepReturn<SyncVectorEnv<Tick>> = step.unwrap();
     let ending = matches!(measured, Measured::Ending);

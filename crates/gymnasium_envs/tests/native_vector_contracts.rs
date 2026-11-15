@@ -1,7 +1,6 @@
-#![cfg(feature = "ndarray")]
-
 //! Focused catalog-vector regressions for native tasks whose lane-local state or
 //! terminal records need an explicit oracle.
+#![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
 
@@ -31,7 +30,7 @@ fn reacher_partial_reset_isolates_other_world_and_preserves_the_200_step_limit()
     let catalog = catalog();
     let config = || {
         NativeVectorEnvConfig::new("rs/physics/reacher", 2)
-            .with_seed(0x5EA_CAFE)
+            .with_seed(0x5ea_cafe)
             .with_auto_reset_mode(VectorAutoResetMode::Disabled)
     };
     let mut actual = catalog
@@ -281,7 +280,7 @@ fn blackjack_lane_rules_are_reported_and_bad_lane_action_spends_no_card_rng() {
         catalog
             .make_discrete_vector(
                 NativeVectorEnvConfig::new("rs/toy_text/blackjack", 2)
-                    .with_worker_seeds([Some(0xCA4D), Some(0xCA4E)])
+                    .with_worker_seeds([Some(0xca4d), Some(0xca4e)])
                     .with_auto_reset_mode(VectorAutoResetMode::Disabled),
             )
             .expect("Blackjack vector for RNG check")

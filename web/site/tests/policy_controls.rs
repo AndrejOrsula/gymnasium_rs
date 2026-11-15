@@ -46,8 +46,8 @@ fn assert_policy_action(env: &str, swarm: &Swarm) {
 #[test]
 fn every_native_heuristic_steps_with_an_admitted_action() {
     for (env, _) in ENVIRONMENTS {
-        let mut swarm =
-            Swarm::new(env, 1, 0x51_7eed).expect("supported native environment should construct");
+        let mut swarm = Swarm::try_new(env, 1, 0x51_7eed)
+            .expect("supported native environment should construct");
         for step in 0..64 {
             swarm
                 .step(&Policy::Controller)
@@ -68,9 +68,9 @@ fn every_native_heuristic_steps_with_an_admitted_action() {
 #[test]
 fn rejected_policy_replacements_preserve_state_and_random_streams() {
     for (env, _) in ENVIRONMENTS {
-        let mut tested = Swarm::new(env, 1, 0xa11_0bad)
+        let mut tested = Swarm::try_new(env, 1, 0xa11_0bad)
             .expect("supported native environment should construct the tested swarm");
-        let mut control = Swarm::new(env, 1, 0xa11_0bad)
+        let mut control = Swarm::try_new(env, 1, 0xa11_0bad)
             .expect("supported native environment should construct the control swarm");
         tested
             .step(&Policy::Random)
@@ -173,9 +173,9 @@ fn rejected_policy_replacements_preserve_state_and_random_streams() {
 #[test]
 fn policy_settings_are_per_swarm_resettable_and_survive_environment_reset() {
     for (env, _) in ENVIRONMENTS {
-        let mut first = Swarm::new(env, 1, 23)
+        let mut first = Swarm::try_new(env, 1, 23)
             .expect("supported native environment should construct the first swarm");
-        let second = Swarm::new(env, 1, 23)
+        let second = Swarm::try_new(env, 1, 23)
             .expect("supported native environment should construct the second swarm");
         let heuristic_defaults = first.heuristic_values().to_vec();
         let info: Value = serde_json::from_str(&first.heuristic_info())
@@ -268,9 +268,9 @@ fn policy_settings_are_per_swarm_resettable_and_survive_environment_reset() {
 #[test]
 fn editable_defaults_match_all_shipped_actor_actions_through_swarm_api() {
     for env in ["pendulum", "pointmass"] {
-        let mut trained = Swarm::new(env, 1, 91)
+        let mut trained = Swarm::try_new(env, 1, 91)
             .expect("supported actor environment should construct trained swarm");
-        let mut editable = Swarm::new(env, 1, 91)
+        let mut editable = Swarm::try_new(env, 1, 91)
             .expect("supported actor environment should construct editable swarm");
         trained
             .step(&Policy::Pretrained)
@@ -294,7 +294,7 @@ fn editable_defaults_match_all_shipped_actor_actions_through_swarm_api() {
 
 #[test]
 fn flappy_editable_descriptor_names_raw_and_model_inputs() {
-    let swarm = Swarm::new("flappy", 1, 91).expect("Flappy swarm should construct");
+    let swarm = Swarm::try_new("flappy", 1, 91).expect("Flappy swarm should construct");
     let descriptor: Value = serde_json::from_str(&swarm.editable_policy_info())
         .expect("Flappy editable descriptor should be valid JSON");
     assert_eq!(descriptor["raw_input_dim"], 256);
@@ -340,7 +340,7 @@ fn seeded_heuristic_rollouts_report_task_progress() {
 fn collect_rollout_metrics(env: &str, seed: u64, policy_name: &str, policy: &Policy) -> Value {
     use serde_json::json;
 
-    let mut swarm = Swarm::new(env, 1, seed).expect("rollout environment should construct");
+    let mut swarm = Swarm::try_new(env, 1, seed).expect("rollout environment should construct");
     let initial = swarm
         .observation(0)
         .expect("constructed rollout lane should have an observation")

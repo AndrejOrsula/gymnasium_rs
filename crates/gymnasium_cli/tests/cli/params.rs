@@ -7,6 +7,18 @@ use crate::temp_path;
 use crate::{gymnasium, stderr};
 #[cfg(feature = "envs")]
 use crate::{gymnasium, stderr, stdout};
+#[cfg(feature = "envs")]
+use gymnasium::envs::NativeEnvCatalog;
+#[cfg(feature = "envs")]
+use std::collections::BTreeSet;
+#[cfg(feature = "envs")]
+use std::env;
+#[cfg(any(feature = "envs", feature = "dataset"))]
+use std::fs;
+#[cfg(feature = "dataset")]
+use std::io;
+#[cfg(feature = "envs")]
+use std::path::Path;
 
 /// `params <id>` prints the searchable axes as optimiser-DSL lines.
 #[test]
@@ -50,10 +62,10 @@ const BLESS_PARAMS_FIXTURES: &str = "GYMNASIUM_BLESS_PARAMS_FIXTURES";
 #[test]
 #[cfg(feature = "envs")]
 fn params_text_output_matches_its_byte_golden_for_every_native_row() {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/params");
-    let bless = std::env::var_os(BLESS_PARAMS_FIXTURES).is_some();
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().expect("native catalog");
-    let mut expected = std::collections::BTreeSet::new();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/params");
+    let bless = env::var_os(BLESS_PARAMS_FIXTURES).is_some();
+    let catalog = NativeEnvCatalog::new().expect("native catalog");
+    let mut expected = BTreeSet::new();
     let mut mismatched = Vec::new();
     for id in catalog.all_ids() {
         assert!(
@@ -75,9 +87,9 @@ fn params_text_output_matches_its_byte_golden_for_every_native_row() {
         }
         let path = directory.join(&name);
         if bless {
-            std::fs::create_dir_all(&directory).expect("create the params fixture directory");
-            std::fs::write(&path, &actual).expect("rewrite a params text fixture");
-        } else if std::fs::read(&path).ok().as_deref() != Some(actual.as_slice()) {
+            fs::create_dir_all(&directory).expect("create the params fixture directory");
+            fs::write(&path, &actual).expect("rewrite a params text fixture");
+        } else if fs::read(&path).ok().as_deref() != Some(actual.as_slice()) {
             mismatched.push(format!("{id} ({name})"));
         }
         expected.insert(name);
@@ -89,7 +101,7 @@ fn params_text_output_matches_its_byte_golden_for_every_native_row() {
          and review the fixture diff under tests/fixtures/params/ as a contract change.",
         mismatched.join(", ")
     );
-    let present: std::collections::BTreeSet<String> = std::fs::read_dir(&directory)
+    let present: BTreeSet<String> = fs::read_dir(&directory)
         .expect("read the params fixture directory")
         .map(|entry| {
             entry
@@ -222,12 +234,12 @@ fn every_constructing_command_accepts_a_parameter_override() {
         ]);
         assert!(recorded.status.success(), "stderr: {}", stderr(&recorded));
         assert!(stdout(&recorded).contains("params: gravity=5"));
-        let contents = std::fs::read_to_string(&path).expect("recorded dataset");
+        let contents = fs::read_to_string(&path).expect("recorded dataset");
         assert!(
             contents.contains("\"env_params\":\"gravity=5\""),
             "the recorded world is part of the dataset's identity: {contents}"
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
     }
 
     #[cfg(feature = "ratatui")]
@@ -299,8 +311,8 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                 assert!(output.status.success(), "stderr: {}", stderr(&output));
                 assert!(stdout(&output).contains(&format!("params: {expected}")));
 
-                let mut reader = gymnasium::JsonlTrajectoryReader::new(std::io::BufReader::new(
-                    std::fs::File::open(&path).expect("failed to open recorded JSONL dataset"),
+                let mut reader = gymnasium::JsonlTrajectoryReader::new(io::BufReader::new(
+                    fs::File::open(&path).expect("failed to open recorded JSONL dataset"),
                 ));
                 let batch = reader
                     .next_batch::<f32, serde_json::Value, f32>()
@@ -330,9 +342,9 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                         serde_json::from_str(&summary.metadata()["gymnasium_rs.dataset_metadata"])
                             .expect("failed to deserialize dataset metadata");
                     assert_eq!(&metadata, batch.metadata());
-                    std::fs::remove_file(arrow_path).expect("failed to remove temporary dataset");
+                    fs::remove_file(arrow_path).expect("failed to remove temporary dataset");
                 }
-                std::fs::remove_file(path).expect("failed to remove temporary dataset");
+                fs::remove_file(path).expect("failed to remove temporary dataset");
             }
         }
     }
@@ -448,7 +460,7 @@ fn a_rejected_override_fails_before_construction() {
 #[test]
 #[cfg(feature = "envs")]
 fn every_host_row_accepts_an_override_of_its_first_searchable_field() {
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().expect("native catalog");
+    let catalog = NativeEnvCatalog::new().expect("native catalog");
     for id in catalog.ids() {
         let schema = catalog.descriptor(id).expect("descriptor").params_schema();
         let (field, value) = if let Some(field) = schema.searchable_fields().next() {

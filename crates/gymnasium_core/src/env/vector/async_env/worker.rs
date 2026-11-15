@@ -1,5 +1,6 @@
 //! Persistent provider ownership and typed calls; no vector lifecycle policy lives here.
 
+use std::fmt;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -29,8 +30,8 @@ pub(super) struct Worker<E: Env<InfoType = Info> + 'static> {
     pub(super) close_result: Option<Result<()>>,
 }
 
-impl<E: Env<InfoType = Info> + 'static> std::fmt::Debug for Worker<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<E: Env<InfoType = Info> + 'static> fmt::Debug for Worker<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Worker")
             .field("running", &self.handle.is_some())
             .finish_non_exhaustive()

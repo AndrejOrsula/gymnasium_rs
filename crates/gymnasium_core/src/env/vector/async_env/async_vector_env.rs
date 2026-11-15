@@ -1,6 +1,6 @@
 //! Core type and public trait implementation for persistent asynchronous vectors.
 
-use std::fmt::{Debug, Formatter};
+use std::fmt::{self, Debug, Formatter};
 use std::time::{Duration, Instant};
 
 use super::super::autoreset::SyncVectorEnv;
@@ -35,7 +35,7 @@ pub struct AsyncVectorEnv<E: Env<InfoType = Info> + 'static> {
 }
 
 impl<E: Env<InfoType = Info> + 'static> Debug for AsyncVectorEnv<E> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("AsyncVectorEnv")
             .field("num_envs", &self.inner.envs.len())
             .field("pending", &self.pending)

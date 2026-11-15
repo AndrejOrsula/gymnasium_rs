@@ -1,3 +1,5 @@
+//! Integration tests for environment and wrapper lifecycle behavior.
+
 #![cfg(feature = "ndarray")]
 
 use std::borrow::Cow;

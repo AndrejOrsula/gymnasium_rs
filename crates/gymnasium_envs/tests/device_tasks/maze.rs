@@ -3,6 +3,7 @@
 //! raycast view shows the goal's colour on the way.
 
 use std::collections::VecDeque;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use gymnasium_core::Env;
 use gymnasium_envs::device_tasks::maze::{self, TILES, wall};
@@ -59,13 +60,13 @@ fn path(key: u32, from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
 fn steer([x, y, heading]: [f32; 3], tile: (i32, i32), turn: f32) -> usize {
     let target = (tile.0 as f32 + 0.5 - x).atan2(tile.1 as f32 + 0.5 - y);
     // `atan2(dx, dy)` measures from +y; convert to the heading convention (from +x).
-    let target = std::f32::consts::FRAC_PI_2 - target;
+    let target = FRAC_PI_2 - target;
     let mut error = target - heading;
-    while error > std::f32::consts::PI {
-        error -= std::f32::consts::TAU;
+    while error > PI {
+        error -= TAU;
     }
-    while error < -std::f32::consts::PI {
-        error += std::f32::consts::TAU;
+    while error < -PI {
+        error += TAU;
     }
     if error > 0.5 * turn {
         LEFT
@@ -146,7 +147,7 @@ fn shows(frames: &[Vec<f32>], colour: [f32; 3]) -> bool {
 #[test]
 fn the_solver_reaches_every_beacon_and_sees_it_glow() {
     let params = MazeBeaconParams::default();
-    for key in [1_u32, 99, 4_242, 0xBEEF, 7_777_777] {
+    for key in [1_u32, 99, 4_242, 0xbeef, 7_777_777] {
         let mut env = MazeBeaconEnv::new(
             MazeBeaconConfig::default().with_initial_state(MazeBeaconState::spawned(key)),
         )
@@ -179,7 +180,7 @@ fn the_solver_reaches_every_beacon_and_sees_it_glow() {
 #[test]
 fn the_exit_opens_only_with_the_key() {
     let params = MazeKeysParams::default();
-    for key in [5_u32, 31_337, 0xFACE] {
+    for key in [5_u32, 31_337, 0xface] {
         let config = || MazeKeysConfig::default().with_initial_state(MazeKeysState::spawned(key));
         let [_, key_cell, exit] = maze::layout(key);
         let action = |a| MazeKeysEnv::action(vec![a]).expect("action");

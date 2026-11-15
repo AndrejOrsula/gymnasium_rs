@@ -4,6 +4,8 @@
 use sha2::{Digest, Sha256};
 
 use crate::{gymnasium, stderr, stdout};
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use gymnasium::envs::NativeEnvCatalog;
 
 #[test]
 fn view_help_describes_live_mode_and_nonzero_fallback_fps() {
@@ -155,8 +157,7 @@ fn view_renders_headless_ratatui_grid() {
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn view_renders_headless_grid_for_every_catalog_family() {
-    let catalog = gymnasium::envs::NativeEnvCatalog::new()
-        .expect("native environment catalog should construct");
+    let catalog = NativeEnvCatalog::new().expect("native environment catalog should construct");
     for descriptor in catalog
         .host_descriptors()
         .expect("failed to load native host descriptors")

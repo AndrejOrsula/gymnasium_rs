@@ -1,8 +1,10 @@
 //! Lazily-indexed trajectory replay: a physical preflight, one validating ingress pass that keeps
 //! only a per-episode index, and on-demand decoding of at most one episode.
 
-use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 
+use gymnasium::envs;
 use gymnasium::{
     Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, Scene, TensorRecord,
 };
@@ -16,7 +18,7 @@ use serde_json::Value;
 
 use super::limits::{BoundedLineRead, WatchLimit, WatchLimits};
 use super::{limits, rendering};
-use crate::{CliError, CliResult, picture};
+use crate::{CliError, CliResult, formatting, picture};
 
 /// Index entry for one episode record: physical location plus the summary
 /// scalars needed for cursor math and charts. No tensor payloads are retained.
@@ -105,12 +107,12 @@ struct LogicalByteCounter {
 }
 
 impl Write for LogicalByteCounter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.bytes = self.bytes.saturating_add(bytes.len());
         Ok(bytes.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -167,7 +169,7 @@ pub(super) struct TrajectoryWatch<S> {
     source: S,
     limits: WatchLimits,
     pub(super) env_ids: Vec<String>,
-    env_options: Vec<std::collections::BTreeMap<String, String>>,
+    env_options: Vec<BTreeMap<String, String>>,
     episodes: Vec<EpisodeIndexEntry>,
     pub(super) total_frames: usize,
     episode_returns: ScalarSeries,
@@ -567,7 +569,7 @@ where
                     "env_id={} episode_return={:.6} options={}",
                     self.env_ids[frame.env_id_index],
                     frame.episode_return,
-                    crate::formatting::option_text(&self.env_options[frame.env_id_index])
+                    formatting::option_text(&self.env_options[frame.env_id_index])
                 ),
             );
         }
@@ -619,7 +621,7 @@ where
 
 fn scene_from_record(
     env_id: &str,
-    options: &std::collections::BTreeMap<String, String>,
+    options: &BTreeMap<String, String>,
     observation: &TensorRecord<Value>,
     batch_index: usize,
     episode_index: usize,
@@ -673,7 +675,7 @@ fn scene_from_record(
         })
         .collect::<CliResult<Vec<_>>>()?;
 
-    gymnasium::envs::scene_from_identity(&gymnasium::EnvIdentity::new(env_id, options.clone()), &values, None).ok_or_else(|| {
+    envs::scene_from_identity(&gymnasium::EnvIdentity::new(env_id, options.clone()), &values, None).ok_or_else(|| {
         CliError::unsupported(format!(
             "trajectory {} cannot reconstruct a supported scene for env ID '{env_id}' from observation shape {:?}",
             context(),

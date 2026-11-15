@@ -33,15 +33,20 @@ pub const WILDFIRE_ID: &str = "rs/fields/wildfire";
 pub const N: usize = 32;
 /// The last grid coordinate, signed.
 const LAST: i32 = 31;
-const _: () = assert!(LAST as usize + 1 == N);
+const _: () = assert!(
+    LAST as usize + 1 == N,
+    "LAST must identify the final coordinate in the N-cell grid"
+);
 /// Cells in the grid.
 pub const CELLS: usize = N * N;
 
 /// State slots after the header.
 pub const CREW_X: usize = HEADER;
+/// State slot for the crew's vertical grid coordinate.
 pub const CREW_Y: usize = HEADER + 1;
 /// The wind's unit direction.
 pub const WIND_X: usize = HEADER + 2;
+/// State slot for the wind's vertical direction component.
 pub const WIND_Y: usize = HEADER + 3;
 /// Cells burning after the previous step.
 pub const BURNING: usize = HEADER + 4;
@@ -49,6 +54,7 @@ pub const BURNING: usize = HEADER + 4;
 pub const IGNITED: usize = HEADER + 5;
 /// Field offsets: fuel, then remaining burn time.
 pub const FUEL: usize = 12;
+/// Offset of the remaining burn-time field.
 pub const FIRE: usize = FUEL + CELLS;
 /// Width of a wildfire state row.
 pub const STATE_DIM: usize = FIRE + CELLS;

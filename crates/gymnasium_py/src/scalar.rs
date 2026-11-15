@@ -8,20 +8,23 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 #[cfg(feature = "envs")]
-use gymnasium::envs::AnyNativeFamilyEnv;
-#[cfg(feature = "envs")]
 use gymnasium::envs::catalog::NativeFamilyAction;
 #[cfg(feature = "envs")]
 use gymnasium::envs::classic_control::Observation;
+#[cfg(feature = "envs")]
+use gymnasium::envs::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig};
 #[cfg(feature = "envs")]
 use gymnasium::{DynResetReturn, Env, GymnasiumResult, InfoValue};
 use gymnasium::{EnvSpec, RenderMode};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use std::panic;
 
 #[cfg(feature = "envs")]
 use crate::convert;
 use crate::modes;
+#[cfg(feature = "envs")]
+use crate::params;
 #[cfg(not(feature = "envs"))]
 use crate::unavailable::{self, NativeEnv};
 
@@ -103,7 +106,7 @@ where
         self.close_attempted = true;
         if let Some(resource) = self.resource.as_mut() {
             let close = &mut self.close;
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
                 let _ = close(resource);
             }));
         }
@@ -209,11 +212,11 @@ impl PyNativeEnv {
     ) -> PyResult<Self> {
         let render_mode = modes::parse_render_mode(render_mode.as_deref())?;
         let overrides = match params {
-            Some(params) => crate::params::params_from_py(params)?,
+            Some(params) => params::params_from_py(params)?,
             None => BTreeMap::new(),
         };
         let options = match options {
-            Some(options) => crate::params::options_from_py(options)?,
+            Some(options) => params::options_from_py(options)?,
             None => BTreeMap::new(),
         };
         let (inner, spec) = make_native_env(
@@ -329,7 +332,7 @@ impl PyNativeEnv {
             let construct_native_env = make_native_env;
             #[cfg(not(feature = "envs"))]
             let construct_native_env = unavailable::make_native_env;
-            let Ok(transfer) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Ok(transfer) = panic::catch_unwind(panic::AssertUnwindSafe(|| {
                 transfer_replacement(
                     &mut self.inner,
                     construct_native_env(
@@ -442,15 +445,15 @@ impl NativeEnv {
         tag: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<ResetRequest> {
         let params = match params {
-            Some(params) => crate::params::params_from_py(params)?,
+            Some(params) => params::params_from_py(params)?,
             None => BTreeMap::new(),
         };
         let initial_state = match initial_state {
-            Some(initial_state) => Some(crate::params::initial_state_from_py(initial_state)?),
+            Some(initial_state) => Some(params::initial_state_from_py(initial_state)?),
             None => None,
         };
         let tag = match tag {
-            Some(tag) => Some(crate::params::tag_from_py(tag)?),
+            Some(tag) => Some(params::tag_from_py(tag)?),
             None => None,
         };
         Ok(ResetRequest {
@@ -481,15 +484,15 @@ impl NativeEnv {
     }
 
     fn params_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        crate::params::params_to_py(py, &self.params_map_raw())
+        params::params_to_py(py, &self.params_map_raw())
     }
 
     fn params_schema_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        crate::params::schema_to_py(py, &self.0.params_schema())
+        params::schema_to_py(py, &self.0.params_schema())
     }
 
     fn set_params_py(&mut self, params: &Bound<'_, PyAny>) -> PyResult<()> {
-        let map = crate::params::params_from_py(params)?;
+        let map = params::params_from_py(params)?;
         self.0
             .set_params_map(&map)
             .map_err(convert::gymnasium_error_to_py)
@@ -569,13 +572,12 @@ pub(crate) fn make_native_env(
     params: BTreeMap<String, InfoValue>,
     time_limit: bool,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
-    let catalog =
-        gymnasium::envs::NativeEnvCatalog::new().map_err(convert::gymnasium_error_to_py)?;
+    let catalog = NativeEnvCatalog::new().map_err(convert::gymnasium_error_to_py)?;
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
     // and surface as Python ValueError. The family door refuses an unknown or
     // resident-only ID with the same errors as the typed doors it selects.
-    let mut cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
+    let mut cfg = NativeEnvConfig::new(env_id)
         .with_options(options.clone())
         .with_optional_seed(seed)
         .with_render_mode(render_mode)
@@ -835,7 +837,7 @@ mod replacement_tests {
         let mut old = Probe::new("old", Rc::clone(&events));
         let constructed = Ok((Probe::new("new", Rc::clone(&events)), "new-spec"));
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             transfer_replacement(
                 &mut old,
                 constructed,
@@ -856,7 +858,7 @@ mod replacement_tests {
         let mut old = Probe::new("old", Rc::clone(&events));
         let constructed = Ok((Probe::new("new", Rc::clone(&events)), "new-spec"));
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             transfer_replacement(
                 &mut old,
                 constructed,
@@ -877,7 +879,7 @@ mod replacement_tests {
         let mut old = Probe::new("old", Rc::clone(&events));
         let constructed = Ok((Probe::new("new", Rc::clone(&events)), "new-spec"));
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             transfer_replacement(
                 &mut old,
                 constructed,
@@ -901,7 +903,7 @@ mod replacement_tests {
         let mut old = Probe::new("old", Rc::clone(&events));
         let constructed = Ok((Probe::new("new", Rc::clone(&events)), "new-spec"));
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             transfer_replacement(
                 &mut old,
                 constructed,

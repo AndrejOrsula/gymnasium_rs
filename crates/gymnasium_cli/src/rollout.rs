@@ -1,11 +1,14 @@
 //! The unrecorded random-action rollout and environment-check reports shared by the native and
 //! Python providers.
 
-use gymnasium::{CheckReport, Env, RenderMode};
+use std::fmt::Debug;
 
-use crate::CliResult;
-use crate::formatting;
+use gymnasium::space::SpaceSampleUniform;
+use gymnasium::{CheckReport, Env, RenderMode};
+use rand::rngs::StdRng;
+
 use crate::pacing::{self, Pacer};
+use crate::{CliResult, formatting};
 
 /// Prints one environment-checker report.
 ///
@@ -45,13 +48,12 @@ pub(crate) fn print_random_rollout<E>(
 ) -> CliResult<()>
 where
     E: Env<RewardType = f32>,
-    E::DType: std::fmt::Debug,
-    E::ActionSpace: gymnasium::space::SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+    E::DType: Debug,
+    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
-    use gymnasium::space::SpaceSampleUniform;
     use rand::SeedableRng;
 
-    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let mut rng = StdRng::seed_from_u64(seed);
     let frame_interval = pacing::frame_interval(env.render_fps(), render_mode);
     let mut pacer = Pacer::new(frame_interval);
 

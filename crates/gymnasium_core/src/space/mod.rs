@@ -1,3 +1,5 @@
+//! Space traits, validation contracts, sampling, and Gymnasium space implementations.
+
 pub mod composite;
 mod contracts;
 mod r#dyn;

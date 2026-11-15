@@ -1,6 +1,12 @@
+//! Integration tests for cleanup after environment lifecycle failures.
+
 #![cfg(feature = "ndarray")]
 
+use std::env;
+use std::error::Error;
+use std::panic;
 use std::panic::AssertUnwindSafe;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace, TextSpace};
@@ -181,7 +187,7 @@ fn vector_factory_failure_combines_primary_and_cleanup_errors() {
         panic!("factory must fail")
     };
     // The primary failure is the error's cause; the cleanup failure stays in the message.
-    let cause = std::error::Error::source(&error).expect("primary failure is the source");
+    let cause = Error::source(&error).expect("primary failure is the source");
     assert!(cause.to_string().contains("factory failed"));
     match error {
         GymnasiumError::PrimaryAndCleanupError { primary, cleanup } => {
@@ -779,7 +785,7 @@ fn nested_vector_wrapper_close_preserves_inner_and_outer_stage_failures() {
 #[test]
 fn construction_drop_closes_acquired_workers_after_factory_panic() {
     let close_log = Arc::new(Mutex::new(Vec::new()));
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
         let factories = (0..2).map({
             let close_log = Arc::clone(&close_log);
             move |worker| {
@@ -806,19 +812,17 @@ const DOUBLE_PANIC_PROBE_MARKER: &str = "double-panic probe close log:";
 /// status and output instead of killing the whole test binary.
 #[test]
 fn construction_drop_catches_a_close_panic_and_continues() {
-    let output = std::process::Command::new(
-        std::env::current_exe().expect("test executable should resolve"),
-    )
-    .args([
-        "--exact",
-        "construction_drop_close_panic_probe_child",
-        "--ignored",
-        "--nocapture",
-        "--test-threads=1",
-    ])
-    .env(DOUBLE_PANIC_PROBE_CHILD, "1")
-    .output()
-    .expect("double-panic probe subprocess should start");
+    let output = Command::new(env::current_exe().expect("test executable should resolve"))
+        .args([
+            "--exact",
+            "construction_drop_close_panic_probe_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(DOUBLE_PANIC_PROBE_CHILD, "1")
+        .output()
+        .expect("double-panic probe subprocess should start");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let details = format!(
@@ -846,11 +850,11 @@ fn construction_drop_catches_a_close_panic_and_continues() {
 #[test]
 #[ignore = "internal probe child; construction_drop_catches_a_close_panic_and_continues runs it in an isolated process"]
 fn construction_drop_close_panic_probe_child() {
-    if std::env::var_os(DOUBLE_PANIC_PROBE_CHILD).is_none() {
+    if env::var_os(DOUBLE_PANIC_PROBE_CHILD).is_none() {
         return;
     }
     let close_log = Arc::new(Mutex::new(Vec::new()));
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
         let factories = (0..3).map({
             let close_log = Arc::clone(&close_log);
             move |worker| {

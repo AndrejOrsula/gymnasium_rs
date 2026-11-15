@@ -1,7 +1,9 @@
 //! Ant and Humanoid semantics: reward decomposition, health, action bounds and the quaternion.
 
 use gymnasium_core::{Env, Info, InfoValue, Space};
-use gymnasium_envs::*;
+use gymnasium_envs::{
+    AntConfig, AntEnv, AntParams, AntState, HumanoidConfig, HumanoidEnv, HumanoidParams,
+};
 
 fn info(info: &Info, key: &str) -> f64 {
     match info.get(key) {

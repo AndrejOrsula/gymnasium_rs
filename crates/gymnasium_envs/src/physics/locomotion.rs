@@ -8,6 +8,8 @@
 //! module: callers name the concrete task environments (`HalfCheetahEnv`, ...), never implement
 //! or call the trait.
 
+use std::any;
+use std::f64::consts;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -20,8 +22,10 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
-use crate::classic_control::contract;
-use crate::classic_control::{self, ClassicConfig, ContinuousAction, Observation, RenderSize};
+use crate::catalog::options;
+use crate::classic_control::{
+    self, ClassicConfig, ContinuousAction, Observation, RenderSize, contract,
+};
 
 /// Largest magnitude any published generalized coordinate or rate may take in a reset state.
 const STATE_MAGNITUDE_MAX: f64 = 1.0e3;
@@ -337,10 +341,10 @@ impl<T: LocomotionTask> LocomotionEnv<T> {
     /// Propagates the [`EnvSpec`] builders' validation errors; the task's constant metadata
     /// satisfies them.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(T::ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(T::ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_max_episode_steps(T::MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(Self::dt()))?
@@ -437,10 +441,12 @@ impl<T: LocomotionTask> LocomotionEnv<T> {
 
     /// Decode and validate a whole reset request before anything is reseeded or published.
     fn reset_candidate(&self, options: &ResetOptions) -> GymnasiumResult<ResetCandidate<T>> {
+        use gymnasium_core::ParamWritePolicy;
+
         let request = options.native_scalar_reset()?;
         let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            params.apply_map(map, true)?;
+            params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
         }
         params.validate()?;
         <T::Params as EnvParams>::schema().check_values(&params.to_values())?;
@@ -728,7 +734,7 @@ pub(crate) fn standard_normal(rng: &mut StdRng) -> f64 {
 
     let u1: f64 = rng.random_range(f64::MIN_POSITIVE..1.0);
     let u2: f64 = rng.random::<f64>();
-    libm::sqrt(-2.0 * libm::log(u1)) * libm::cos(2.0 * std::f64::consts::PI * u2)
+    libm::sqrt(-2.0 * libm::log(u1)) * libm::cos(2.0 * consts::PI * u2)
 }
 
 /// One uniform draw from `[-scale, scale)`, or zero (and no draw) when `scale` is zero.

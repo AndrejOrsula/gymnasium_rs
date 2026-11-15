@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
@@ -24,7 +24,9 @@ pub enum DrainState {
 #[must_use]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DrainReport {
+    /// Number of events consumed by the drain.
     pub drained: usize,
+    /// Why draining stopped.
     pub state: DrainState,
 }
 
@@ -32,8 +34,11 @@ pub struct DrainReport {
 #[must_use]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PublishOutcome {
+    /// The event entered the bounded channel.
     Enqueued,
+    /// The event was dropped because the channel was full.
     DroppedFull,
+    /// The event was dropped because the receiver was gone.
     DroppedDisconnected,
 }
 
@@ -41,6 +46,7 @@ pub enum PublishOutcome {
 #[must_use]
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum ViewerChannelError {
+    /// A bounded channel requires a positive capacity.
     #[error("viewer channel capacity must be non-zero")]
     ZeroCapacity,
 }
@@ -48,8 +54,11 @@ pub enum ViewerChannelError {
 /// The terminal reason for an episode ending.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EpisodeOutcome {
+    /// The episode ended by termination.
     Terminated,
+    /// The episode ended by truncation.
     Truncated,
+    /// Both terminal flags were set at the episode boundary.
     TerminatedAndTruncated,
 }
 
@@ -65,6 +74,7 @@ impl EpisodeOutcome {
         }
     }
 
+    /// Returns the stable lowercase label used by the episode table.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -80,26 +90,44 @@ impl EpisodeOutcome {
 /// This type deliberately has no serialization contract.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewerEvent {
+    /// One environment step a worker took.
     Step {
+        /// Worker that produced the environment step.
         worker: usize,
+        /// Reward returned by the step.
         reward: f64,
+        /// Whether the step terminated the episode.
         terminated: bool,
+        /// Whether the step truncated the episode.
         truncated: bool,
     },
+    /// A worker finished an episode.
     EpisodeEnd {
+        /// Worker that completed the episode.
         worker: usize,
+        /// Sum of rewards accumulated during the episode.
         episode_return: f64,
+        /// Number of environment steps in the episode.
         length: u64,
+        /// Terminal outcome reported by the environment.
         outcome: EpisodeOutcome,
     },
+    /// One scalar sample of a named metric series.
     Metric {
+        /// Environment step associated with the metric.
         step: u64,
+        /// Structural identity of the metric series.
         key: SeriesKey,
+        /// Human-readable label shown in the viewer.
         label: String,
+        /// Metric value at `step`.
         value: f64,
     },
+    /// A change in the viewer's phase or status text.
     Status {
+        /// Current viewer phase.
         phase: String,
+        /// Human-readable status detail.
         message: String,
     },
 }
@@ -254,6 +282,7 @@ impl<T> Default for FrameSlot<T> {
 }
 
 impl<T> FrameSlot<T> {
+    /// Creates an empty latest-value slot.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -289,15 +318,20 @@ impl<T> FrameSlot<T> {
 /// Producer-stamped progress state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProgressSnapshot {
+    /// Number of completed steps at this observation.
     pub completed: u64,
+    /// Target number of steps for the invocation.
     pub target: u64,
+    /// Monotonic timestamp when the producer created this snapshot.
     pub produced_at: Instant,
 }
 
 /// Bounded invocation baseline plus the latest producer state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProgressWindow {
+    /// First snapshot observed for the current invocation.
     pub first: ProgressSnapshot,
+    /// Most recently stored snapshot for the invocation.
     pub latest: ProgressSnapshot,
 }
 
@@ -308,11 +342,13 @@ pub struct ProgressSlot {
 }
 
 impl ProgressSlot {
+    /// Creates an empty progress slot.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Stores a snapshot while preserving the invocation's first snapshot.
     pub fn store(&self, snapshot: ProgressSnapshot) {
         let mut window = lock_recover(&self.inner);
         match window.as_mut() {
@@ -326,11 +362,13 @@ impl ProgressSlot {
         }
     }
 
+    /// Returns the invocation baseline and latest progress snapshot.
     #[must_use]
     pub fn latest(&self) -> Option<ProgressWindow> {
         *lock_recover(&self.inner)
     }
 
+    /// Clears the current invocation window.
     pub fn clear(&self) {
         *lock_recover(&self.inner) = None;
     }
@@ -338,9 +376,7 @@ impl ProgressSlot {
 
 /// Locks `mutex`, recovering the guard when a panicking holder poisoned it.
 pub(crate) fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

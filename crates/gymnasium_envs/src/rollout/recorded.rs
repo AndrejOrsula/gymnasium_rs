@@ -27,11 +27,13 @@ pub struct NativeRecordedRollout<A = usize> {
 }
 
 impl<A: DType> NativeRecordedRollout<A> {
+    /// Return the environment specification used for this rollout.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// Return the observation captured immediately after the initial reset.
     #[must_use]
     pub const fn reset_observation(&self) -> &TensorRecord<f32> {
         &self.reset_observation
@@ -45,16 +47,19 @@ impl<A: DType> NativeRecordedRollout<A> {
         &self.reset_render_text
     }
 
+    /// Return the per-step summaries captured during recording.
     #[must_use]
     pub fn steps(&self) -> &[NativeRecordedStep<A>] {
         &self.steps
     }
 
+    /// Return the complete trajectory batch captured during recording.
     #[must_use]
     pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, A, f32> {
         &self.batch
     }
 
+    /// Consume the rollout and return its trajectory batch.
     #[must_use]
     pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, A, f32> {
         self.batch
@@ -79,31 +84,37 @@ pub struct NativeRecordedStep<A = usize> {
 }
 
 impl<A: DType> NativeRecordedStep<A> {
+    /// Return this summary's one-based rollout step index.
     #[must_use]
     pub const fn step_index(&self) -> u64 {
         self.step_index
     }
 
+    /// Return the action sampled for this step.
     #[must_use]
     pub const fn action(&self) -> &TensorRecord<A> {
         &self.action
     }
 
+    /// Return the observation produced by this step.
     #[must_use]
     pub const fn observation(&self) -> &TensorRecord<f32> {
         &self.observation
     }
 
+    /// Return the reward produced by this step.
     #[must_use]
     pub const fn reward(&self) -> f32 {
         self.reward
     }
 
+    /// Return whether this step ended the episode by termination.
     #[must_use]
     pub const fn terminated(&self) -> bool {
         self.terminated
     }
 
+    /// Return whether this step ended the episode by truncation.
     #[must_use]
     pub const fn truncated(&self) -> bool {
         self.truncated
@@ -145,21 +156,25 @@ pub struct NativeRecordedVectorRollout<A = usize> {
 }
 
 impl<A: DType> NativeRecordedVectorRollout<A> {
+    /// Return the environment specification used for this rollout.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// Return the number of worker environments in this rollout.
     #[must_use]
     pub const fn num_envs(&self) -> usize {
         self.num_envs
     }
 
+    /// Return the auto-reset policy used for this rollout.
     #[must_use]
     pub const fn auto_reset_mode(&self) -> VectorAutoResetMode {
         self.auto_reset_mode
     }
 
+    /// Return the observations captured after the initial reset, in lane order.
     #[must_use]
     pub const fn reset_observations(&self) -> &TensorRecord<f32> {
         &self.reset_observations
@@ -174,16 +189,19 @@ impl<A: DType> NativeRecordedVectorRollout<A> {
         &self.reset_render_texts
     }
 
+    /// Return the per-step summaries captured during recording.
     #[must_use]
     pub fn steps(&self) -> &[NativeRecordedVectorStep<A>] {
         &self.steps
     }
 
+    /// Return the complete trajectory batch captured during recording.
     #[must_use]
     pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, A, f32> {
         &self.batch
     }
 
+    /// Consume the rollout and return its trajectory batch.
     #[must_use]
     pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, A, f32> {
         self.batch
@@ -215,47 +233,56 @@ pub struct NativeRecordedVectorStep<A = usize> {
 }
 
 impl<A: DType> NativeRecordedVectorStep<A> {
+    /// Return this summary's one-based rollout step index.
     #[must_use]
     pub const fn step_index(&self) -> u64 {
         self.step_index
     }
 
+    /// Return the actions sampled for this step, in lane order.
     #[must_use]
     pub const fn actions(&self) -> &TensorRecord<A> {
         &self.actions
     }
 
+    /// Return the observations produced by this step, in lane order.
     #[must_use]
     pub const fn observations(&self) -> &TensorRecord<f32> {
         &self.observations
     }
 
+    /// Return the rewards produced by this step, in lane order.
     #[must_use]
     pub fn rewards(&self) -> &[f32] {
         &self.rewards
     }
 
+    /// Return the termination flags, in lane order.
     #[must_use]
     pub fn terminations(&self) -> &[bool] {
         &self.terminations
     }
 
+    /// Return the truncation flags, in lane order.
     #[must_use]
     pub fn truncations(&self) -> &[bool] {
         &self.truncations
     }
 
+    /// Return the auto-reset flags, in lane order.
     #[must_use]
     pub fn auto_reset_mask(&self) -> &[bool] {
         &self.auto_reset_mask
     }
 
+    /// Return the flags identifying lanes with terminal observations.
     #[must_use]
     pub fn final_observation_mask(&self) -> &[bool] {
         &self.final_observation_mask
     }
 
     /// Unfiltered per-worker primary infos for this step.
+    /// Return the worker-step classifications, in lane order.
     #[must_use]
     pub fn infos(&self) -> &[Info] {
         &self.infos
@@ -276,6 +303,7 @@ impl<A: DType> NativeRecordedVectorStep<A> {
         &self.final_infos
     }
 
+    /// Per-worker interpretation of this step, in worker order.
     #[must_use]
     pub fn worker_steps(&self) -> &[VectorWorkerStep] {
         &self.worker_steps

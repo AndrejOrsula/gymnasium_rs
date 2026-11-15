@@ -49,8 +49,11 @@ pub const SPONGE: f32 = 4.0;
 
 /// State slots after the header.
 pub const PROBE_X: usize = HEADER;
+/// State slot for the probe's vertical grid coordinate.
 pub const PROBE_Y: usize = HEADER + 1;
+/// State slot for the reflector's horizontal grid coordinate.
 pub const REFLECTOR_X: usize = HEADER + 2;
+/// State slot for the reflector's vertical grid coordinate.
 pub const REFLECTOR_Y: usize = HEADER + 3;
 /// Decisions until the next ping is allowed.
 pub const COOLDOWN: usize = HEADER + 4;
@@ -60,6 +63,7 @@ pub const PHASE: usize = HEADER + 5;
 pub const READINGS: usize = 12;
 /// The two pressure time levels.
 pub const P_A: usize = READINGS + 4 * HISTORY;
+/// Offset of the second pressure time level.
 pub const P_B: usize = P_A + CELLS;
 /// Width of an echo-location state row.
 pub const STATE_DIM: usize = P_B + CELLS;

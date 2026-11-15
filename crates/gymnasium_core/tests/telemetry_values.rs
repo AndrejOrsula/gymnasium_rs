@@ -6,9 +6,13 @@
 //! admitted values.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::fmt;
+use std::mem;
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::thread;
 
 use gymnasium_core::telemetry::FORBIDDEN_TELEMETRY_FIELDS;
+use tracing::{Dispatch, Event, Metadata, Subscriber, field, span, subscriber};
 
 /// A second dispatcher kept alive for the whole test binary.
 ///
@@ -19,36 +23,32 @@ use gymnasium_core::telemetry::FORBIDDEN_TELEMETRY_FIELDS;
 /// and the capture would miss it. With this one alive too, interest is combined across every live
 /// dispatcher instead. One window remains upstream: a registration that read the single-dispatcher
 /// state just before the first capture started can still store its stale interest afterwards.
-static INTEREST_KEEPER: LazyLock<tracing::Dispatch> =
-    LazyLock::new(|| tracing::Dispatch::new(InterestKeeper));
+static INTEREST_KEEPER: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(InterestKeeper));
 
 struct InterestKeeper;
 
-impl tracing::Subscriber for InterestKeeper {
-    fn register_callsite(
-        &self,
-        _metadata: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
+impl Subscriber for InterestKeeper {
+    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> subscriber::Interest {
+        subscriber::Interest::sometimes()
     }
 
-    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
         false
     }
 
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
+    fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
+        span::Id::from_u64(1)
     }
 
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
 
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
 
-    fn event(&self, _event: &tracing::Event<'_>) {}
+    fn event(&self, _event: &Event<'_>) {}
 
-    fn enter(&self, _span: &tracing::span::Id) {}
+    fn enter(&self, _span: &span::Id) {}
 
-    fn exit(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &span::Id) {}
 }
 
 #[derive(Clone, Default)]
@@ -73,49 +73,49 @@ struct CapturedSpan {
 
 struct FieldMap<'fields>(&'fields mut BTreeMap<String, String>);
 
-impl tracing::field::Visit for FieldMap<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+impl field::Visit for FieldMap<'_> {
+    fn record_debug(&mut self, field: &field::Field, value: &dyn fmt::Debug) {
         self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+    fn record_str(&mut self, field: &field::Field, value: &str) {
         self.0.insert(field.name().to_owned(), value.to_owned());
     }
 
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+    fn record_bool(&mut self, field: &field::Field, value: bool) {
         self.0.insert(field.name().to_owned(), value.to_string());
     }
 
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+    fn record_i64(&mut self, field: &field::Field, value: i64) {
         self.0.insert(field.name().to_owned(), value.to_string());
     }
 
-    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
+    fn record_i128(&mut self, field: &field::Field, value: i128) {
         self.0.insert(field.name().to_owned(), value.to_string());
     }
 
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+    fn record_u64(&mut self, field: &field::Field, value: u64) {
         self.0.insert(field.name().to_owned(), value.to_string());
     }
 
-    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
+    fn record_u128(&mut self, field: &field::Field, value: u128) {
         self.0.insert(field.name().to_owned(), value.to_string());
     }
 
-    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+    fn record_f64(&mut self, field: &field::Field, value: f64) {
         self.0.insert(field.name().to_owned(), value.to_string());
     }
 }
 
-impl tracing::Subscriber for CaptureSubscriber {
-    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+impl Subscriber for CaptureSubscriber {
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
         true
     }
 
-    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+    fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
         let mut state = self.state.lock().unwrap();
         state.next_span_id += 1;
-        let id = tracing::span::Id::from_u64(state.next_span_id);
+        let id = span::Id::from_u64(state.next_span_id);
         let mut fields = BTreeMap::new();
         span.record(&mut FieldMap(&mut fields));
         let index = state.spans.len();
@@ -129,7 +129,7 @@ impl tracing::Subscriber for CaptureSubscriber {
         id
     }
 
-    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+    fn record(&self, span: &span::Id, values: &span::Record<'_>) {
         let mut state = self.state.lock().unwrap();
         let Some(index) = state.span_indexes.get(&span.clone().into_u64()).copied() else {
             return;
@@ -139,17 +139,17 @@ impl tracing::Subscriber for CaptureSubscriber {
         captured.updates += 1;
     }
 
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
 
-    fn event(&self, event: &tracing::Event<'_>) {
+    fn event(&self, event: &Event<'_>) {
         let mut fields = BTreeMap::new();
         event.record(&mut FieldMap(&mut fields));
         self.state.lock().unwrap().events.push(fields);
     }
 
-    fn enter(&self, _span: &tracing::span::Id) {}
+    fn enter(&self, _span: &span::Id) {}
 
-    fn exit(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &span::Id) {}
 }
 
 impl CaptureSubscriber {
@@ -157,10 +157,10 @@ impl CaptureSubscriber {
         let subscriber = Self::default();
         let state = Arc::clone(&subscriber.state);
         LazyLock::force(&INTEREST_KEEPER);
-        let output = tracing::subscriber::with_default(subscriber, run);
+        let output = subscriber::with_default(subscriber, run);
         // Not `Arc::try_unwrap`: registering a callsite on another test thread briefly upgrades
         // every live dispatcher's weak reference, so the count can still read two here.
-        let state = std::mem::take(&mut *state.lock().unwrap());
+        let state = mem::take(&mut *state.lock().unwrap());
         (state, output)
     }
 }
@@ -210,10 +210,7 @@ fn assert_payload_free(captured: &CaptureState) {
 #[test]
 fn capture_records_later_span_field_updates_by_span_id() {
     let (captured, ()) = CaptureSubscriber::run(|| {
-        let span = tracing::debug_span!(
-            "telemetry.value_update",
-            environment_id = tracing::field::Empty
-        );
+        let span = tracing::debug_span!("telemetry.value_update", environment_id = field::Empty);
         span.record("environment_id", "rs/canonical/id");
         let _entered = span.enter();
     });
@@ -238,9 +235,9 @@ fn reach_probe_callsite() {
 /// The callsite is reached first on a thread with no subscriber, while this capture is running.
 #[test]
 fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
-    let captured = std::thread::scope(|scope| {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (reached_tx, reached_rx) = mpsc::channel();
+    let captured = thread::scope(|scope| {
         let capture = scope.spawn(move || {
             CaptureSubscriber::run(|| {
                 entered_tx
@@ -408,6 +405,8 @@ mod dataset_values {
     #[cfg(feature = "arrow")]
     #[test]
     fn arrow_metadata_round_trip_keeps_env_id_in_data_only() {
+        use std::{env, fs, process};
+
         use gymnasium_core::{ArrowIpcTrajectoryWriter, TrajectoryWriter, summarize_arrow_ipc};
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -419,9 +418,9 @@ mod dataset_values {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path: PathBuf = std::env::temp_dir().join(format!(
+        let path: PathBuf = env::temp_dir().join(format!(
             "gymnasium-core-telemetry-arrow-{}-{nanos}-{sequence}.arrow",
-            std::process::id()
+            process::id()
         ));
         let batch = TrajectoryBatch::<f32, usize, f32>::new(metadata(), Vec::new());
 
@@ -438,7 +437,7 @@ mod dataset_values {
             )
             .unwrap()
         });
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
 
         assert_eq!(restored, *batch.metadata());
         assert_no_field(&captured, "env_id");
@@ -570,10 +569,8 @@ def fake_make(id, max_episode_steps=None, disable_env_checker=None, **kwargs):
                         render_mode: mode.clone(),
                     })
                 };
-                let disabled = tracing::subscriber::with_default(
-                    tracing::subscriber::NoSubscriber::default(),
-                    construct,
-                );
+                let disabled =
+                    subscriber::with_default(subscriber::NoSubscriber::default(), construct);
                 let (captured, traced) = CaptureSubscriber::run(construct);
                 registration
                     .setattr("make", original_make.bind(py))

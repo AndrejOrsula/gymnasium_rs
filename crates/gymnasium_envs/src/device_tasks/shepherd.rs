@@ -36,10 +36,15 @@ pub const SHEEP_WIDTH: usize = 5;
 
 /// State slots after the header.
 pub const DOG_X: usize = HEADER;
+/// State slot for the dog's vertical position.
 pub const DOG_Y: usize = HEADER + 1;
+/// State slot for the dog's horizontal velocity.
 pub const DOG_VX: usize = HEADER + 2;
+/// State slot for the dog's vertical velocity.
 pub const DOG_VY: usize = HEADER + 3;
+/// State slot for the pen's horizontal coordinate.
 pub const PEN_X: usize = HEADER + 4;
+/// State slot for the pen's vertical coordinate.
 pub const PEN_Y: usize = HEADER + 5;
 /// Penned sheep.
 pub const PENNED: usize = HEADER + 6;

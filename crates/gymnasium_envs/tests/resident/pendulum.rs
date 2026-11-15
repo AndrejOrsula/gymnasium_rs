@@ -8,6 +8,7 @@ use cubecl::server::Handle;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult, VectorAutoResetMode};
 use gymnasium_envs::{ResidentContinuousEnv, ResidentPendulum};
+use std::f64::consts::PI;
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
@@ -86,7 +87,7 @@ fn wide_pendulum_reset_angles_preserve_reward_geometry() {
     use gymnasium_core::EnvParams;
     use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 
-    for bound in [0.0, std::f64::consts::PI, 4.0 * std::f64::consts::PI, 1.0e6] {
+    for bound in [0.0, PI, 4.0 * PI, 1.0e6] {
         let params = PendulumParams {
             gravity: 0.0,
             reset_theta_bound: bound,

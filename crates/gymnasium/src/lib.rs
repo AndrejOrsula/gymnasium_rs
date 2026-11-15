@@ -30,13 +30,14 @@ pub use gymnasium_core::{
     DynEnvExt, DynResetReturn, DynStepReturn, ELAPSED_STEPS_KEY, Env, EnvCheckMode, EnvConfig,
     EnvExt, EnvLifecycleState, EnvParams, INIT_PREFIX, INITIAL_STATE_KEY, IS_SUCCESS_KEY, Info,
     InfoValue, IntoInfo, NativeResetRequest, OpaqueRenderOutput, PARAMS_KEY, ParamField, ParamKind,
-    ParamMutability, ParamSchema, ParameterizedEnv, Primitive, RenderFrame, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scale, Scene, SplitLevel, StepReturn, SyncVectorEnv,
-    TAG_KEY, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
-    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_env, check_env_with_factory,
-    check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
-    check_vector_env, check_vector_env_with_factory, split_batched_tensor,
+    ParamMutability, ParamSchema, ParamWritePolicy, ParameterizedEnv, Primitive, RenderFrame,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, Scale, Scene, SplitLevel, StepReturn,
+    SyncVectorEnv, TAG_KEY, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
+    VectorResetPlan, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
+    VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_env,
+    check_env_with_factory, check_parameterized_env, check_parameterized_env_with_probes,
+    check_params_reset_stability, check_vector_env, check_vector_env_with_factory,
+    split_batched_tensor,
 };
 
 // Real-time pacing.
@@ -44,9 +45,9 @@ pub use gymnasium_core::Pacer;
 
 // Registration.
 pub use gymnasium_core::{
-    EnvFactory, EnvIdentity, EnvSource, EnvSpec, Registry, RewardRange, RewardSemantics,
-    global_registry, make, make_dyn, make_raw, register, register_with_factory, register_with_spec,
-    spec, validate_rust_env_id,
+    EnvFactory, EnvIdentity, EnvSource, EnvSpec, OptionsRole, Registry, RewardRange,
+    RewardSemantics, global_registry, make, make_dyn, make_raw, register, register_with_factory,
+    register_with_spec, spec, validate_rust_env_id,
 };
 
 // Spaces.

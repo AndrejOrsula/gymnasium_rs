@@ -1,5 +1,7 @@
 use std::path::Path;
 
+#[cfg(feature = "arrow")]
+use crate::formatting;
 use crate::{CliError, CliResult};
 
 #[cfg(feature = "arrow")]
@@ -13,10 +15,7 @@ pub(super) fn inspect_dataset(path: &Path) -> CliResult<()> {
             err,
         )
     })?;
-    out!(
-        "{}",
-        crate::formatting::format_arrow_summary(path, &summary)
-    );
+    out!("{}", formatting::format_arrow_summary(path, &summary));
 
     Ok(())
 }

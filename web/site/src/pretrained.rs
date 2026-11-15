@@ -3,6 +3,8 @@
 //! The build script validates artifacts and writes plain Rust constants to `OUT_DIR`. This
 //! module only evaluates those constants; it has no runtime file, JSON, or tensor dependency.
 
+use gymnasium::envs;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     dead_code,
@@ -133,8 +135,8 @@ impl PretrainedPolicy {
             if observation.len() != 4 {
                 return false;
             }
-            match gymnasium::envs::taxi_state_index(observation) {
-                Ok(state) if state < gymnasium::envs::TAXI_STATE_COUNT => Some(state),
+            match envs::taxi_state_index(observation) {
+                Ok(state) if state < envs::TAXI_STATE_COUNT => Some(state),
                 Err(_) | Ok(_) => return false,
             }
         } else {
@@ -165,7 +167,7 @@ impl PretrainedPolicy {
         for (layer_index, layer) in self.layers.iter().enumerate() {
             if layer.input
                 != if layer_index == 0 {
-                    taxi_state.map_or(observation.len(), |_| gymnasium::envs::TAXI_STATE_COUNT)
+                    taxi_state.map_or(observation.len(), |_| envs::TAXI_STATE_COUNT)
                 } else {
                     self.layers[layer_index - 1].output
                 }
@@ -286,17 +288,13 @@ pub(crate) fn for_env(short_name: &str) -> Option<&'static PretrainedPolicy> {
 mod artifact_validation;
 
 #[cfg(test)]
-#[expect(
-    clippy::float_cmp,
-    reason = "producer outputs and exact arithmetic must reproduce bit for bit"
-)]
 mod tests {
     use super::{
         ActionRule, Activation, DenseLayer, ObsNorm, Preprocessing, PretrainedPolicy,
         artifact_validation,
     };
-    use std::collections::BTreeSet;
     use std::path::Path;
+    use std::{collections::BTreeSet, env, fs, iter, process, time};
 
     type Mutation = (&'static str, fn(&mut serde_json::Value));
 
@@ -349,7 +347,7 @@ mod tests {
         let mut action = [0.0];
         assert!(policy.act(&[2.0, 1.0], &mut scratch, &mut action));
         // Hidden values [2.5, 0], final scores [2.5, 0].
-        assert_eq!(action, [0.0]);
+        assert_eq!(action.map(f32::to_bits), [0.0_f32.to_bits()], "{action:?}");
     }
 
     #[test]
@@ -366,7 +364,7 @@ mod tests {
         let mut action = [0.0];
         assert!(policy.act(&[4.0, 0.0], &mut scratch, &mut action));
         // Clipped normalized observation [1, -1] yields [1, 0] after the hidden ReLU.
-        assert_eq!(action, [0.0]);
+        assert_eq!(action.map(f32::to_bits), [0.0_f32.to_bits()], "{action:?}");
     }
 
     #[test]
@@ -495,30 +493,30 @@ mod tests {
             ("schema", bad_schema),
         ];
         for (name, mutate) in cases {
-            let scratch = std::env::temp_dir().join(format!(
+            let scratch = env::temp_dir().join(format!(
                 "gymnasium-web-policy-test-{}-{name}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                process::id(),
+                time::SystemTime::now()
+                    .duration_since(time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos()
             ));
-            std::fs::create_dir_all(&scratch).unwrap();
-            std::fs::copy(
+            fs::create_dir_all(&scratch).unwrap();
+            fs::copy(
                 source.parent().unwrap().join("cartpole.safetensors"),
                 scratch.join("cartpole.safetensors"),
             )
             .unwrap();
             let mut manifest: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+                serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
             mutate(&mut manifest);
             let malformed = scratch.join("cartpole.policy.json");
-            std::fs::write(&malformed, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            fs::write(&malformed, serde_json::to_vec(&manifest).unwrap()).unwrap();
             assert!(
                 artifact_validation::validate_policy(&malformed).is_err(),
                 "mutated {name} fixture was accepted"
             );
-            std::fs::remove_dir_all(scratch).unwrap();
+            fs::remove_dir_all(scratch).unwrap();
         }
     }
 
@@ -580,44 +578,44 @@ mod tests {
             ("v1-layer-dimensions", v1_wrong_layer_dimensions),
         ];
         for (name, mutate) in cases {
-            let scratch = std::env::temp_dir().join(format!(
+            let scratch = env::temp_dir().join(format!(
                 "gymnasium-web-preprocessing-test-{}-{name}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                process::id(),
+                time::SystemTime::now()
+                    .duration_since(time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos()
             ));
-            std::fs::create_dir_all(&scratch).unwrap();
-            std::fs::copy(
+            fs::create_dir_all(&scratch).unwrap();
+            fs::copy(
                 source.parent().unwrap().join("cartpole.safetensors"),
                 scratch.join("cartpole.safetensors"),
             )
             .unwrap();
             let mut manifest: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+                serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
             mutate(&mut manifest);
             let malformed = scratch.join("cartpole.policy.json");
-            std::fs::write(&malformed, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            fs::write(&malformed, serde_json::to_vec(&manifest).unwrap()).unwrap();
             assert!(
                 artifact_validation::validate_policy(&malformed).is_err(),
                 "mutated {name} fixture was accepted"
             );
-            std::fs::remove_dir_all(scratch).unwrap();
+            fs::remove_dir_all(scratch).unwrap();
         }
     }
 
     #[test]
     fn valid_flappy_v1_metadata_loads_with_raw_and_feature_dimensions() {
-        let scratch = std::env::temp_dir().join(format!(
+        let scratch = env::temp_dir().join(format!(
             "gymnasium-web-preprocessing-valid-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
         let weights_path = scratch.join("flappy.safetensors");
         let header = serde_json::json!({
             "layer.weight": {"dtype": "F32", "shape": [6, 2], "data_offsets": [0, 48]},
@@ -627,13 +625,13 @@ mod tests {
         let mut weights = Vec::with_capacity(8 + header.len() + 56);
         weights.extend_from_slice(&(header.len() as u64).to_le_bytes());
         weights.extend_from_slice(&header);
-        weights.extend(std::iter::repeat_n(0_u8, 56));
-        std::fs::write(&weights_path, &weights).unwrap();
+        weights.extend(iter::repeat_n(0_u8, 56));
+        fs::write(&weights_path, &weights).unwrap();
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/policies/cartpole.policy.json");
         let mut manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
         manifest["schema"] = serde_json::Value::String("oniro.policy/1-draft".into());
         manifest["env_id"] = serde_json::Value::String("rs/classic_control/flappy".into());
         manifest["preprocessing"] = serde_json::json!({
@@ -655,7 +653,7 @@ mod tests {
             "bytes": 56
         });
         let manifest_path = scratch.join("flappy.policy.json");
-        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
         let loaded = artifact_validation::validate_policy(&manifest_path).unwrap();
         assert_eq!(
@@ -680,7 +678,7 @@ mod tests {
         assert_eq!(info["preprocessing"]["id"], "gymnasium.flappy_pixels_v1");
         assert_eq!(info["preprocessing"]["raw_input"], 256);
         assert_eq!(info["preprocessing"]["model_input"], 6);
-        std::fs::remove_dir_all(scratch).unwrap();
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     /// Validate an artifact and build the same policy the build script would embed.
@@ -759,6 +757,8 @@ mod tests {
     /// weights are seeded and untrained, so they check this reader, not shippable policies.
     #[test]
     fn oniro_golden_fixtures_validate_and_reproduce_the_producer_outputs() {
+        use gymnasium::envs::classic_control::pendulum_params::PendulumParams;
+
         for name in [
             "dqn",
             "ppo_discrete",
@@ -770,8 +770,7 @@ mod tests {
                 .join(name);
             let policy = load_policy(&directory.join(format!("{name}.policy.json")), "fixture");
             let golden: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(directory.join("golden.json")).unwrap())
-                    .unwrap();
+                serde_json::from_slice(&fs::read(directory.join("golden.json")).unwrap()).unwrap();
             let floats = |key: &str| -> Vec<f32> {
                 golden[key]
                     .as_array()
@@ -818,15 +817,18 @@ mod tests {
                 ActionRule::Argmax => 1.0,
                 ActionRule::TanhMean => {
                     assert_eq!(policy.env_id, "rs/classic_control/pendulum", "{name} env");
-                    gymnasium::envs::classic_control::pendulum_params::PendulumParams::default()
-                        .max_torque_f32()
+                    PendulumParams::default().max_torque_f32()
                 }
             };
             let expected = floats("greedy_actions");
             assert_eq!(action.len(), expected.len(), "{name} greedy action");
             for (got, want) in action.iter().zip(&expected) {
                 match policy.action_rule {
-                    ActionRule::Argmax => assert_eq!(got, want, "{name} greedy action"),
+                    ActionRule::Argmax => assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "{name} greedy action {got} != {want}"
+                    ),
                     ActionRule::TanhMean => {
                         let got = got * scale;
                         assert!(close(got, *want), "{name} greedy action {got} != {want}");
@@ -874,12 +876,17 @@ mod tests {
             returns.push(episode_return);
         }
         let held_out_return = returns.iter().sum::<f32>() / returns.len() as f32;
-        assert_eq!(f64::from(held_out_return), policy.held_out_return);
+        assert_eq!(
+            f64::from(held_out_return).to_bits(),
+            policy.held_out_return.to_bits(),
+            "held-out return {held_out_return} != {}",
+            policy.held_out_return
+        );
     }
 
     /// One greedy episode of `policy` in this site's environment from `seed`.
     fn site_episode(policy: &PretrainedPolicy, seed: u64) -> (f64, Option<bool>) {
-        let mut swarm = crate::Swarm::new(policy.short_name, 1, seed).unwrap();
+        let mut swarm = crate::Swarm::try_new(policy.short_name, 1, seed).unwrap();
         for _ in 0..10_000 {
             swarm.step(&crate::Policy::Pretrained).unwrap();
             if swarm.episodes() > 0 {
@@ -1108,9 +1115,11 @@ mod tests {
             assert_episode_returns(policy, floor, bar, &gate_returns, &held_out_returns);
             if new_task_mean_bar(policy.short_name).is_some() {
                 assert_eq!(
-                    policy.solve_bar, bar,
-                    "{} artifact solve bar differs from preregistration",
-                    policy.short_name
+                    policy.solve_bar.to_bits(),
+                    bar.to_bits(),
+                    "{} artifact solve bar {} differs from preregistration {bar}",
+                    policy.short_name,
+                    policy.solve_bar
                 );
             }
             if required_completions(policy.short_name, gate.len()).is_some() {

@@ -8,7 +8,11 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use gymnasium::RenderMode;
+#[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
+use gymnasium::backend::CubeClBackend;
 use gymnasium::envs::NativeEnvCatalog;
+use gymnasium::envs::{AnyNativeFamilyEnv, NativeEnvConfig, NativeTextPreview};
+use gymnasium_tui::headless;
 use gymnasium_tui::rendering::{Buffer, Rect};
 use gymnasium_tui::runner::{RunnerConfig, RunnerMode, RunnerState, TerminalApp};
 use gymnasium_tui::{EnvTile, HeadlessTextTile};
@@ -19,8 +23,7 @@ use super::support::{self, Presentation};
 use super::vector::VectorLiveApp;
 use crate::args::ViewRender;
 use crate::formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines};
-use crate::picture;
-use crate::{CliError, CliResult};
+use crate::{CliError, CliResult, cleanup, picture};
 
 /// Both variants are boxed: each live model owns per-tile or per-lane state whose size is
 /// unrelated to the other's, so keeping the dispatch enum one pointer wide means neither model
@@ -152,7 +155,7 @@ pub(super) fn render_headless_view(
     if state.render.is_some() || state.pixels.is_some() || state.color.is_some() {
         return render_configured_headless_view(catalog, state, width, height);
     }
-    let preview = gymnasium::envs::NativeTextPreview::render(catalog, state.preview_config())?;
+    let preview = NativeTextPreview::render(catalog, state.preview_config())?;
     // One pass over the frames produces both escaped fields; the previous form
     // walked the frame list three times and built two separate collections.
     let escaped = preview
@@ -186,14 +189,14 @@ fn render_configured_headless_view(
     for index in 0..state.count {
         let seed = support::tile_seed(state.seed, index)?;
         let env = catalog.make_family(
-            gymnasium::envs::NativeEnvConfig::new(&state.env_id)
+            NativeEnvConfig::new(&state.env_id)
                 .with_options(state.options.clone())
                 .with_seed(seed)
                 .with_render_mode(presentation.render.clone())
                 .with_params_map(state.params.clone()),
         )?;
         // The rendered visual owns its data, so each environment closes before the next opens.
-        let visual = crate::cleanup::run_with_cleanup(
+        let visual = cleanup::run_with_cleanup(
             env,
             |env| {
                 env.reset()?;
@@ -201,7 +204,7 @@ fn render_configured_headless_view(
                     CliError::context(format!("headless view render failed: {error}"), error)
                 })
             },
-            gymnasium::envs::AnyNativeFamilyEnv::close,
+            AnyNativeFamilyEnv::close,
         )?;
         titles.push(support::tile_title(
             &gymnasium::EnvIdentity::new(&state.env_id, state.options.clone()),
@@ -220,9 +223,7 @@ fn render_configured_headless_view(
         })
         .collect::<Vec<_>>();
     let grid = gymnasium_tui::EnvGrid::new(&tiles).focused_index(Some(state.focus));
-    Ok(gymnasium_tui::headless::render_env_grid(
-        &grid, width, height,
-    ))
+    Ok(headless::render_env_grid(&grid, width, height))
 }
 
 pub(super) fn run_interactive_view(
@@ -246,7 +247,7 @@ pub(super) fn run_interactive_view(
 /// share tile mutation and close semantics, and a resident environment has neither. Sharing the
 /// RUNNER is the part that matters, and that is what this does.
 #[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
-pub(super) fn run_resident_view<R: gymnasium::backend::CubeClBackend>(
+pub(super) fn run_resident_view<R: CubeClBackend>(
     app: super::resident::ResidentLiveApp<R>,
     focus: usize,
 ) -> CliResult<()> {

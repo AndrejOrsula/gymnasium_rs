@@ -11,6 +11,9 @@
 
 use crate::utils::error::catch_provider_call;
 use crate::{EnvironmentOperation, GymnasiumError, GymnasiumResult};
+use std::marker;
+use std::panic;
+use std::thread;
 
 /// Caller-owned rules for [`run_with_cleanup`].
 ///
@@ -50,7 +53,7 @@ where
     close: C,
     close_attempted: bool,
     close_succeeded: bool,
-    policy: std::marker::PhantomData<fn() -> P>,
+    policy: marker::PhantomData<fn() -> P>,
 }
 
 impl<P, R, C> CleanupGuard<P, R, C>
@@ -64,7 +67,7 @@ where
             close,
             close_attempted: false,
             close_succeeded: false,
-            policy: std::marker::PhantomData,
+            policy: marker::PhantomData,
         }
     }
 
@@ -86,7 +89,11 @@ where
 
     fn finish<T>(mut self, primary: Result<T, P::Error>) -> Result<T, P::Error> {
         let cleanup = self.close_once();
-        debug_assert_eq!(self.close_succeeded, cleanup.is_ok());
+        debug_assert_eq!(
+            self.close_succeeded,
+            cleanup.is_ok(),
+            "close success state must match the close result"
+        );
         match (primary, cleanup) {
             (Ok(value), Ok(())) => Ok(value),
             (Err(primary), Ok(())) => Err(primary),
@@ -107,7 +114,7 @@ where
         }
 
         self.close_attempted = true;
-        if !std::thread::panicking() {
+        if !thread::panicking() {
             match (self.close)(&mut self.resource) {
                 Ok(()) => self.close_succeeded = true,
                 Err(error) => P::report_drop_failure(P::close_failure(error)),
@@ -123,7 +130,7 @@ where
         }) {
             Ok(()) => self.close_succeeded = true,
             Err(error) => {
-                let _report_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _report_panic = panic::catch_unwind(panic::AssertUnwindSafe(|| {
                     P::report_drop_failure(P::close_failure(error));
                 }));
             }
@@ -158,6 +165,8 @@ where
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::env;
+    use std::process;
     use std::rc::Rc;
 
     thread_local! {
@@ -260,7 +269,7 @@ mod tests {
     #[test]
     fn unwinding_operation_still_closes_once() {
         let (resource, attempts) = make_resource(false);
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             run_with_cleanup::<TestPolicy, _, (), _, _>(
                 resource,
                 |_| panic!("injected primary panic"),
@@ -309,7 +318,7 @@ mod tests {
         close: fn(&mut Resource) -> GymnasiumResult<()>,
     ) -> (String, usize) {
         let (resource, attempts) = make_resource(fail_close);
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             run_with_cleanup::<P, _, (), _, _>(
                 resource,
                 |_| panic!("injected primary panic"),
@@ -334,7 +343,7 @@ mod tests {
         ignore = "Miri cannot re-execute the test binary as a child process"
     )]
     fn panicking_close_during_unwinding_is_contained_and_reported() {
-        if std::env::var_os(PANICKING_CLOSE_CHILD).is_some() {
+        if env::var_os(PANICKING_CLOSE_CHILD).is_some() {
             assert_eq!(
                 unwind_through::<TestPolicy>(false, panicking_close),
                 ("injected primary panic".to_string(), 1)
@@ -358,8 +367,8 @@ mod tests {
             return;
         }
 
-        let output = std::process::Command::new(
-            std::env::current_exe().expect("cleanup test executable must be available"),
+        let output = process::Command::new(
+            env::current_exe().expect("cleanup test executable must be available"),
         )
         .arg("--exact")
         .arg("utils::cleanup::tests::panicking_close_during_unwinding_is_contained_and_reported")

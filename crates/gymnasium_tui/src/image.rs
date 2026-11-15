@@ -1,13 +1,14 @@
 //! Validated packed-image views and terminal pixel widgets.
 
+use std::array;
+
 use gymnasium::RenderFrame;
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::widgets::Widget;
 use thiserror::Error;
 
-use crate::ColorMode;
-use crate::{frame, rendering, scene};
+use crate::{ColorMode, frame, rendering, scene};
 
 /// A borrowed packed RGB8 or Gray8 image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -194,10 +195,14 @@ impl Gray8Image {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum PixelMode {
+    /// Selects a mode from the terminal color capability.
     #[default]
     Auto,
+    /// Renders two vertical pixels in each terminal cell.
     HalfBlock,
+    /// Encodes pixels as Braille dots.
     Braille,
+    /// Renders luminance using ASCII characters.
     Ascii,
 }
 
@@ -418,7 +423,7 @@ fn render_ascii(
             // features visible.
             let upper = sample(image, area, x, y, (0, 0), (1, 2));
             let lower = sample(image, area, x, y, (0, 1), (1, 2));
-            let rgb: [u8; 3] = std::array::from_fn(|i| upper[i].midpoint(lower[i]));
+            let rgb: [u8; 3] = array::from_fn(|i| upper[i].midpoint(lower[i]));
             let index = ((luminance(rgb) / 255.0) * (RAMP.len() - 1) as f32).round() as usize;
             let cell = &mut buf[(x, y)];
             cell.set_symbol(&RAMP[index..=index]);
@@ -436,19 +441,42 @@ fn render_ascii(
 pub enum ImageViewError {
     /// The frame was not RGB.
     #[error("image requires RenderFrame::RgbArray, got {actual}")]
-    WrongVariant { actual: &'static str },
+    WrongVariant {
+        /// Name of the render-frame variant that was supplied.
+        actual: &'static str,
+    },
     /// A dimension was zero.
     #[error("image dimensions must be non-zero, got {width}x{height}")]
-    ZeroDimensions { width: usize, height: usize },
+    ZeroDimensions {
+        /// Supplied image width in pixels.
+        width: usize,
+        /// Supplied image height in pixels.
+        height: usize,
+    },
     /// Dimension arithmetic overflowed.
     #[error("image dimensions overflow packed byte length: {width}x{height}")]
-    DimensionOverflow { width: usize, height: usize },
+    DimensionOverflow {
+        /// Supplied image width in pixels.
+        width: usize,
+        /// Supplied image height in pixels.
+        height: usize,
+    },
     /// A dimension exceeds the supported coordinate range.
     #[error("image dimensions exceed supported size: {width}x{height}")]
-    UnsupportedDimensions { width: usize, height: usize },
+    UnsupportedDimensions {
+        /// Supplied image width in pixels.
+        width: usize,
+        /// Supplied image height in pixels.
+        height: usize,
+    },
     /// Packed storage length does not match the dimensions.
     #[error("image byte length mismatch: expected {expected}, got {actual}")]
-    LengthMismatch { expected: usize, actual: usize },
+    LengthMismatch {
+        /// Required packed byte count for the image dimensions and format.
+        expected: usize,
+        /// Number of bytes in the supplied image data.
+        actual: usize,
+    },
 }
 
 #[cfg(test)]

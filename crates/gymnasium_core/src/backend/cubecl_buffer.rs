@@ -6,12 +6,17 @@
 //! supports (WGPU with feature `cubecl-wgpu`, CubeCL CPU with feature `cubecl-cpu`);
 //! `CubeClWgpuBuffer` and `CubeClCpuBuffer` are the lease for each.
 
-use core::fmt::{Debug, Formatter};
+use core::fmt::{self, Debug, Formatter};
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
 use cubecl::server::Handle;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
+#[cfg(all(test, feature = "cubecl-wgpu"))]
+use cubecl::wgpu::{AutoCompiler, WgpuDeviceKind};
 use cubecl_runtime::runtime::Runtime;
 
-use super::common;
-use super::{BackendKind, DeviceKind, TensorMetadata};
+use super::{BackendKind, DeviceKind, TensorMetadata, common};
 use crate::{GymnasiumError, Result};
 
 /// A CubeCL runtime whose buffers gymnasium leases and whose resident environments it builds.
@@ -28,23 +33,23 @@ pub trait CubeClBackend: Runtime<Device: PartialEq> + super::cubecl_sealed::Seal
 }
 
 #[cfg(feature = "cubecl-wgpu")]
-impl super::cubecl_sealed::Sealed for cubecl::wgpu::WgpuRuntime {}
+impl super::cubecl_sealed::Sealed for WgpuRuntime {}
 
 /// CubeCL's WGPU runtime (feature `cubecl-wgpu`): WebGPU, Vulkan, Metal or DirectX adapters.
 #[cfg(feature = "cubecl-wgpu")]
-impl CubeClBackend for cubecl::wgpu::WgpuRuntime {
+impl CubeClBackend for WgpuRuntime {
     const LABEL: &'static str = "CubeCL/WGPU";
     const PROVIDER: &'static str = "cubecl-wgpu";
     const BACKEND: BackendKind = BackendKind::CubeClWgpu;
 }
 
 #[cfg(feature = "cubecl-cpu")]
-impl super::cubecl_sealed::Sealed for cubecl::cpu::CpuRuntime {}
+impl super::cubecl_sealed::Sealed for CpuRuntime {}
 
 /// CubeCL's CPU runtime (feature `cubecl-cpu`): kernels JIT-compiled through MLIR/LLVM and run on
 /// host threads. Native targets only.
 #[cfg(feature = "cubecl-cpu")]
-impl CubeClBackend for cubecl::cpu::CpuRuntime {
+impl CubeClBackend for CpuRuntime {
     const LABEL: &'static str = "CubeCL/CPU";
     const PROVIDER: &'static str = "cubecl-cpu";
     const BACKEND: BackendKind = BackendKind::CubeClCpu;
@@ -54,11 +59,14 @@ impl CubeClBackend for cubecl::cpu::CpuRuntime {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DeviceDType {
+    /// 32-bit floating-point elements.
     F32,
+    /// 32-bit unsigned integer elements.
     U32,
 }
 
 impl DeviceDType {
+    /// Returns the canonical Rust-style element name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -67,6 +75,7 @@ impl DeviceDType {
         }
     }
 
+    /// Returns the storage size of one element in bytes.
     #[must_use]
     pub const fn size_bytes(self) -> usize {
         match self {
@@ -99,11 +108,11 @@ pub struct CubeClBuffer<R: CubeClBackend> {
 
 /// Typed lease over one CubeCL/WGPU allocation (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type CubeClWgpuBuffer = CubeClBuffer<cubecl::wgpu::WgpuRuntime>;
+pub type CubeClWgpuBuffer = CubeClBuffer<WgpuRuntime>;
 
 /// Typed lease over one CubeCL CPU allocation (feature `cubecl-cpu`).
 #[cfg(feature = "cubecl-cpu")]
-pub type CubeClCpuBuffer = CubeClBuffer<cubecl::cpu::CpuRuntime>;
+pub type CubeClCpuBuffer = CubeClBuffer<CpuRuntime>;
 
 // Manual impls: a derive would bound `R` itself rather than its device.
 impl<R: CubeClBackend> Clone for CubeClBuffer<R> {
@@ -118,7 +127,7 @@ impl<R: CubeClBackend> Clone for CubeClBuffer<R> {
 }
 
 impl<R: CubeClBackend> Debug for CubeClBuffer<R> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("CubeClBuffer")
             .field("handle", &self.handle)
             .field("shape", &self.shape)
@@ -197,12 +206,14 @@ impl<R: CubeClBackend> CubeClBuffer<R> {
     }
 
     /// Logical row-major shape.
+    /// Returns the logical row-major dimensions.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
 
     /// Element representation.
+    /// Returns the element representation.
     #[must_use]
     pub const fn dtype(&self) -> DeviceDType {
         self.dtype
@@ -289,13 +300,13 @@ impl<R: CubeClBackend> CubeClBuffer<R> {
 
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 mod tests {
-    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    use cubecl::wgpu::WgpuDevice;
 
     use super::*;
 
     /// Allocates a real CubeCL/WGPU handle of the requested shape/dtype and wraps it.
     fn buffer(shape: Vec<usize>, dtype: DeviceDType, device: WgpuDevice) -> CubeClWgpuBuffer {
-        let client = WgpuRuntime::<cubecl::wgpu::AutoCompiler>::client(&device);
+        let client = WgpuRuntime::<AutoCompiler>::client(&device);
         let elements = shape.iter().product::<usize>();
         let bytes = vec![0u8; elements * dtype.size_bytes()];
         let handle = client.create_from_slice(&bytes);
@@ -370,7 +381,7 @@ mod tests {
         let device = WgpuDevice::default();
         let buf = buffer(vec![4], DeviceDType::U32, device);
 
-        let other_device = WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::Cpu);
+        let other_device = WgpuDevice::new(WgpuDeviceKind::Cpu);
         let error = buf
             .expect(&[4], DeviceDType::U32, &other_device)
             .expect_err("mismatched device must be rejected");
@@ -385,7 +396,7 @@ mod tests {
 
 #[cfg(all(test, feature = "cubecl-cpu"))]
 mod cpu_tests {
-    use cubecl::cpu::{CpuDevice, CpuRuntime};
+    use cubecl::cpu::CpuDevice;
 
     use super::*;
 

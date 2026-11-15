@@ -264,11 +264,11 @@ where
     /// unbounded counterpart when the space has one ([`Space::unbounded_like`]; float boxes do).
     /// A space without an unbounded counterpart is left unchanged — the pre-existing behavior,
     /// in which the inner env's declared bounds may reject normalized values.
-    fn observation_space<'a>(
+    fn observation_space<'env>(
         &self,
-        _env: &'a V,
-        space: Cow<'a, V::ObservationSpace>,
-    ) -> Cow<'a, V::ObservationSpace>
+        _env: &'env V,
+        space: Cow<'env, V::ObservationSpace>,
+    ) -> Cow<'env, V::ObservationSpace>
     where
         V::ObservationSpace: Clone,
     {
@@ -276,11 +276,11 @@ where
     }
 
     /// Batched counterpart of the [`VectorWrapper::observation_space`] override above.
-    fn batched_observation_space<'a>(
+    fn batched_observation_space<'env>(
         &self,
-        _env: &'a V,
-        space: Cow<'a, V::BatchedObservationSpace>,
-    ) -> Cow<'a, V::BatchedObservationSpace>
+        _env: &'env V,
+        space: Cow<'env, V::BatchedObservationSpace>,
+    ) -> Cow<'env, V::BatchedObservationSpace>
     where
         V::BatchedObservationSpace: Clone,
     {

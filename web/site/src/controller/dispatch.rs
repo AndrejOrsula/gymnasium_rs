@@ -1,21 +1,23 @@
 use super::config::{Config, Parameter};
-use super::flappy;
 use super::flappy::{
     FLAPPY_FRAME, FLAPPY_MARGIN, FLAPPY_SEARCH_BUDGET, FailedStates, FlappyMemory, FlappyTurn,
 };
-use super::{physics, toy};
+use super::{flappy, physics, toy};
 
 /// A lane's controller state, carried across its steps and cleared when its episode resets. Steps
 /// another policy chooses still reach it through [`follow`], so the controller can take over in
 /// the middle of an episode. Only controllers that cannot act on one observation keep any.
 #[derive(Clone, Debug, Default)]
 pub enum Memory {
+    /// No controller state needs to persist between decisions.
     #[default]
     Empty,
+    /// State retained by the Flappy controller across frames.
     Flappy(FlappyMemory),
 }
 
 impl Memory {
+    /// Clear any state retained from the current episode.
     pub fn clear(&mut self) {
         *self = Self::Empty;
     }
@@ -38,11 +40,13 @@ pub struct Scratch {
 }
 
 /// Whether `env` has a controller.
+#[must_use]
 pub fn covers(env: &str) -> bool {
     schema(env).is_some()
 }
 
 /// Ordered heuristic settings for an environment.
+#[must_use]
 pub fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
         "mountaincar" => Some(MOUNTAIN_CAR_CONTINUOUS),

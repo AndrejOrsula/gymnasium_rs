@@ -19,15 +19,18 @@
 //! instead of panicking.
 
 use crate::backend::{DType, TensorLike};
-use crate::space::{AlphanumericSpace, BoxSpace, TextAlphabet};
-use crate::space::{DictSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace, TupleSpace};
-use crate::space::{Space, SpaceSemantics, checked_element_count, try_reserve_space};
+use crate::space::{
+    AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, MultiBinarySpace,
+    MultiDiscreteSpace, Space, SpaceSemantics, TextAlphabet, TupleSpace, checked_element_count,
+    try_reserve_space,
+};
 use crate::{GymnasiumError, Result};
 use num_traits::{ConstZero, FromPrimitive, One, PrimInt, ToPrimitive, Zero};
 use rand::distr::uniform::SampleUniform;
 #[cfg(all(test, feature = "ndarray"))]
 use rand::rngs::StdRng;
 use std::fmt::{Debug, Display};
+use std::iter;
 
 /// Numeric tensor element supported by flat conversions.
 pub trait FlatElement:
@@ -275,7 +278,7 @@ where
         let padding = S::Element::from_usize(TEXT_CHARSET_SIZE)
             .ok_or_else(|| unsupported("text charset size does not fit the element type"))?;
         let mut bounds = try_reserve_space(max_len, "flattened space bounds")?;
-        bounds.extend(std::iter::repeat_n((S::Element::zero(), padding), max_len));
+        bounds.extend(iter::repeat_n((S::Element::zero(), padding), max_len));
         return BoxSpace::new_independent_bounds(vec![max_len], bounds);
     }
     let dim = flatdim_semantics(&semantics)?;
@@ -338,7 +341,7 @@ fn flatten_text<A: FlatElement, T: TensorLike<A>>(max_len: usize, value: &T) -> 
             })?;
         output.push(index);
     }
-    output.extend(std::iter::repeat_n(padding, max_len - values.len()));
+    output.extend(iter::repeat_n(padding, max_len - values.len()));
     Ok(output)
 }
 
@@ -474,12 +477,12 @@ fn flatten_into<A: FlatElement>(
 
 fn push_one_hot<A: FlatElement>(out: &mut Vec<A>, n: usize, index: usize) {
     let base = out.len();
-    out.extend(std::iter::repeat_n(A::zero(), n));
+    out.extend(iter::repeat_n(A::zero(), n));
     out[base + index] = A::one();
 }
 
-fn flatten_members<'a, A: FlatElement + 'a>(
-    members: impl Iterator<Item = &'a SpaceSemantics<A>> + Clone,
+fn flatten_members<'member, A: FlatElement + 'member>(
+    members: impl Iterator<Item = &'member SpaceSemantics<A>> + Clone,
     values: &[A],
     out: &mut Vec<A>,
 ) -> Result<()> {
@@ -549,8 +552,8 @@ fn unflatten_into<A: FlatElement>(
     }
 }
 
-fn unflatten_members<'a, A: FlatElement + 'a>(
-    members: impl Iterator<Item = &'a SpaceSemantics<A>>,
+fn unflatten_members<'member, A: FlatElement + 'member>(
+    members: impl Iterator<Item = &'member SpaceSemantics<A>>,
     values: &[A],
     out: &mut Vec<A>,
 ) -> Result<()> {
@@ -628,20 +631,20 @@ fn push_flat_bounds<A: FlatElement>(
             shape,
             bounds: box_bounds,
         } => match box_bounds {
-            crate::space::BoxBounds::Identical(pair) => {
+            BoxBounds::Identical(pair) => {
                 let n = checked_element_count(shape).ok_or_else(dimension_overflow)?;
-                bounds.extend(std::iter::repeat_n(*pair, n));
+                bounds.extend(iter::repeat_n(*pair, n));
             }
-            crate::space::BoxBounds::Independent(pairs) => bounds.extend_from_slice(pairs),
+            BoxBounds::Independent(pairs) => bounds.extend_from_slice(pairs),
         },
         SpaceSemantics::MultiBinary { shape, .. } => {
             let n = checked_element_count(shape).ok_or_else(dimension_overflow)?;
-            bounds.extend(std::iter::repeat_n(unit, n));
+            bounds.extend(iter::repeat_n(unit, n));
         }
-        SpaceSemantics::Discrete { n, .. } => bounds.extend(std::iter::repeat_n(unit, *n)),
+        SpaceSemantics::Discrete { n, .. } => bounds.extend(iter::repeat_n(unit, *n)),
         SpaceSemantics::MultiDiscrete { nvec, .. } => {
             for count in nvec {
-                bounds.extend(std::iter::repeat_n(unit, count_to_usize(count)?));
+                bounds.extend(iter::repeat_n(unit, count_to_usize(count)?));
             }
         }
         SpaceSemantics::Tuple { members } => {
@@ -665,7 +668,7 @@ fn push_flat_bounds<A: FlatElement>(
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
-    use crate::space::{DynSpaceSampleUniform, SpaceSampleUniform};
+    use crate::space::{DynSpaceSampleUniform, SpaceSampleUniform, TextSpace};
     use ndarray::{ArrayD, IxDyn};
 
     fn tensor<T>(shape: &[usize], values: Vec<T>) -> ArrayD<T> {
@@ -771,13 +774,13 @@ mod tests {
     /// `PYTHONHASHSEED`.
     #[test]
     fn text_flattens_to_sorted_charset_indices_like_gymnasium() {
-        let space = crate::space::TextSpace::<u8>::new(5).expect("valid text space");
+        let space = TextSpace::<u8>::new(5).expect("valid text space");
         assert_eq!(flatdim(&space).expect("flatdim"), 5);
         let flat_space = flatten_space(&space).expect("flatten_space");
         assert_eq!(Space::<u8, ArrayD<u8>>::shape(&flat_space), &[5]);
         assert_eq!(
             flat_space.bounds(),
-            &crate::space::BoxBounds::Independent(vec![(0, 62); 5])
+            &BoxBounds::Independent(vec![(0, 62); 5])
         );
 
         let text = tensor(&[3], b"a0Z".to_vec());
@@ -807,7 +810,7 @@ mod tests {
             .chain(b'A'..=b'Z')
             .chain(b'a'..=b'z')
             .collect::<Vec<u8>>();
-        let wide = crate::space::TextSpace::<u8>::new(62).expect("valid text space");
+        let wide = TextSpace::<u8>::new(62).expect("valid text space");
         let flat = flatten(&wide, &tensor(&[62], charset.clone())).expect("charset");
         assert_eq!(values(&flat), (0..62).collect::<Vec<u8>>());
         assert_eq!(
@@ -818,7 +821,7 @@ mod tests {
 
     #[test]
     fn text_flattening_refuses_values_outside_the_encoding() {
-        let space = crate::space::TextSpace::<u8>::new(3).expect("valid text space");
+        let space = TextSpace::<u8>::new(3).expect("valid text space");
         for bad in [
             tensor(&[4], b"abcd".to_vec()),
             tensor(&[2], b"a-".to_vec()),
@@ -845,7 +848,7 @@ mod tests {
     #[test]
     fn text_inside_a_composite_keeps_a_typed_unsupported_error() {
         let tuple = TupleSpace::<u8, ArrayD<u8>>::new(vec![DynSpaceSampleUniform::new(
-            crate::space::TextSpace::<u8>::new(4).expect("valid text space"),
+            TextSpace::<u8>::new(4).expect("valid text space"),
         )])
         .expect("tuple");
         assert!(matches!(
@@ -978,14 +981,11 @@ mod tests {
         let multi = MultiDiscreteSpace::new(vec![2u8, 3]).expect("space");
         let flat = flatten_space(&multi).expect("flat space");
         assert_eq!(flat.shape(), &[5]);
-        assert_eq!(
-            flat.bounds(),
-            &crate::space::BoxBounds::Independent(vec![(0, 1); 5])
-        );
+        assert_eq!(flat.bounds(), &BoxBounds::Independent(vec![(0, 1); 5]));
         let boxed = BoxSpace::new_identical_bounds(vec![2], -2.0f32, 3.0).expect("box");
         assert_eq!(
             flatten_space(&boxed).expect("flat space").bounds(),
-            &crate::space::BoxBounds::Independent(vec![(-2.0, 3.0); 2])
+            &BoxBounds::Independent(vec![(-2.0, 3.0); 2])
         );
     }
 

@@ -1,8 +1,7 @@
 //! Non-materializing JSON preflight that applies the dataset budget to one
 //! JSONL record before `serde_json` allocates it.
 
-use crate::dataset::DatasetLimits;
-use crate::dataset::limits;
+use crate::dataset::{DatasetLimits, limits};
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
 
 pub(super) fn limit_error(
@@ -431,7 +430,7 @@ impl<'line> JsonPreflightScanner<'line> {
             }
             b'u' => {
                 let first = self.parse_hex_quad()?;
-                let code_point = if (0xD800..=0xDBFF).contains(&first) {
+                let code_point = if (0xd800..=0xdbff).contains(&first) {
                     let marker_end = self
                         .position
                         .checked_add(2)
@@ -442,11 +441,11 @@ impl<'line> JsonPreflightScanner<'line> {
                     }
                     self.position = marker_end;
                     let second = self.parse_hex_quad()?;
-                    if !(0xDC00..=0xDFFF).contains(&second) {
+                    if !(0xdc00..=0xdfff).contains(&second) {
                         return self.syntax_error("invalid low surrogate in a JSON string");
                     }
-                    0x1_0000 + ((u32::from(first) - 0xD800) << 10) + u32::from(second) - 0xDC00
-                } else if (0xDC00..=0xDFFF).contains(&first) {
+                    0x1_0000 + ((u32::from(first) - 0xd800) << 10) + u32::from(second) - 0xdc00
+                } else if (0xdc00..=0xdfff).contains(&first) {
                     return self.syntax_error("unpaired low surrogate in a JSON string");
                 } else {
                     u32::from(first)

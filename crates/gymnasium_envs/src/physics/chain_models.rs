@@ -3,8 +3,9 @@
 //! are radians.
 
 use super::chain::{Body, Chain, Fluid, Geom, Joint, Plane, Role};
+use std::f64::consts as f64_consts;
 
-const DEG: f64 = std::f64::consts::PI / 180.0;
+const DEG: f64 = f64_consts::PI / 180.0;
 /// Gravitational acceleration of every vertical chain, in meters per second squared.
 const GRAVITY: f64 = 9.81;
 

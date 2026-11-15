@@ -1,8 +1,10 @@
+//! Catalog-derived schema and capability conformance for all native registrations.
 #![cfg(feature = "ndarray")]
 
-//! Catalog-derived schema and capability conformance for all native registrations.
-
 use std::collections::BTreeMap;
+#[cfg(feature = "rapier")]
+use std::f32::consts as f32_consts;
+use std::f64::consts as f64_consts;
 use std::time::Duration;
 
 use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
@@ -1034,13 +1036,13 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
                 bounds: &[
                     (-2.0, 2.0),
                     (-2.0, 2.0),
-                    (-std::f32::consts::PI, std::f32::consts::PI),
+                    (-f32_consts::PI, f32_consts::PI),
                     (-1.0e6, 1.0e6),
                     (-1.0e6, 1.0e6),
                     (-1.0e6, 1.0e6),
                     (-2.0, 2.0),
                     (-2.0, 2.0),
-                    (-std::f32::consts::PI, std::f32::consts::PI),
+                    (-f32_consts::PI, f32_consts::PI),
                     (-1.0e6, 1.0e6),
                     (-1.0e6, 1.0e6),
                     (-1.0e6, 1.0e6),
@@ -1174,11 +1176,11 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
                     ("dt".to_string(), InfoValue::F64(0.1)),
                     (
                         "max_vel_1".to_string(),
-                        InfoValue::F64(2.0 * std::f64::consts::PI),
+                        InfoValue::F64(2.0 * f64_consts::PI),
                     ),
                     (
                         "max_vel_2".to_string(),
-                        InfoValue::F64(4.0 * std::f64::consts::PI),
+                        InfoValue::F64(4.0 * f64_consts::PI),
                     ),
                     ("reset_bound".to_string(), InfoValue::F64(0.2)),
                 ])),
@@ -1201,12 +1203,12 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
             (-1.0, 1.0),
             (-1.0, 1.0),
             (
-                -(2.0 * std::f64::consts::PI) as f32,
-                (2.0 * std::f64::consts::PI) as f32,
+                -(2.0 * f64_consts::PI) as f32,
+                (2.0 * f64_consts::PI) as f32,
             ),
             (
-                -(4.0 * std::f64::consts::PI) as f32,
-                (4.0 * std::f64::consts::PI) as f32,
+                -(4.0 * f64_consts::PI) as f32,
+                (4.0 * f64_consts::PI) as f32,
             ),
         ],
         "custom Acrobot observation",
@@ -1678,8 +1680,11 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-type PinnedIdentity<'a> = (&'a str, &'a [(&'a str, &'a str)]);
-type PinnedParams<'a> = (PinnedIdentity<'a>, &'a [PinnedField]);
+type PinnedIdentity<'identity> = (
+    &'identity str,
+    &'identity [(&'identity str, &'identity str)],
+);
+type PinnedParams<'params> = (PinnedIdentity<'params>, &'params [PinnedField]);
 
 const EXPECTED_PARAM_SCHEMAS: [PinnedParams<'static>; 37] = [
     (

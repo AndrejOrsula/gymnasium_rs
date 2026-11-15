@@ -1,3 +1,4 @@
+use std::error;
 use std::fmt::{self, Display};
 use std::time::Duration;
 
@@ -14,11 +15,16 @@ use crate::GraphicsContext;
 /// Rendering receives Ratatui's backend-independent buffer, so the same path
 /// works with a real Crossterm terminal and `TestBackend`.
 pub trait TerminalApp {
+    /// Error returned by application callbacks when the runner must stop.
     type Error: Display;
 
+    /// Returns the session's scalar or vector interaction mode.
     fn mode(&self) -> RunnerMode;
+    /// Returns the number of scalar tiles currently managed by the app.
     fn tile_count(&self) -> usize;
+    /// Returns the interval between paced application steps.
     fn step_interval(&self) -> Duration;
+    /// Draws the current application state into the supplied buffer area.
     fn render(&self, state: &RunnerState, area: Rect, buf: &mut Buffer);
     /// Services app-owned background work and returns whether to redraw.
     ///
@@ -120,8 +126,11 @@ pub trait TerminalApp {
 /// Runtime tuning for one terminal session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RunnerConfig {
+    /// Tile focused when the terminal session starts.
     pub focus: usize,
+    /// Maximum time to wait for input before servicing the application.
     pub max_poll: Duration,
+    /// Maximum queued input events processed in one loop iteration.
     pub max_immediate_events: usize,
 }
 
@@ -166,11 +175,13 @@ impl RunnerError {
         }
     }
 
+    /// Returns the main session failure message.
     #[must_use]
     pub fn primary_message(&self) -> &str {
         &self.primary
     }
 
+    /// Returns failures encountered while restoring or closing the session.
     #[must_use]
     pub fn cleanup_errors(&self) -> &[String] {
         &self.cleanup
@@ -187,4 +198,4 @@ impl Display for RunnerError {
     }
 }
 
-impl std::error::Error for RunnerError {}
+impl error::Error for RunnerError {}

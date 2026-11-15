@@ -58,6 +58,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::{panic, thread};
 
 use gymnasium_core::{
     EnvParams, GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, Scene, VectorAutoResetMode,
@@ -197,6 +198,7 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
         E::ACTION_DIM
     }
 
+    /// Reset policy applied when a lane terminates or truncates.
     #[must_use]
     pub fn auto_reset_mode(&self) -> VectorAutoResetMode {
         self.auto_reset_mode
@@ -391,11 +393,13 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
         &self.rewards
     }
 
+    /// Whether each lane terminated on the last step.
     #[must_use]
     pub fn terminations(&self) -> &[bool] {
         &self.terminations
     }
 
+    /// Whether each lane was truncated on the last step.
     #[must_use]
     pub fn truncations(&self) -> &[bool] {
         &self.truncations
@@ -480,9 +484,11 @@ impl<E: LaneDynamics> HostBatchEnv<E> {
         lane: usize,
         map: &BTreeMap<String, InfoValue>,
     ) -> GymnasiumResult<()> {
+        use gymnasium_core::ParamWritePolicy;
+
         self.check_lane(lane)?;
         let mut params = self.params[lane];
-        params.apply_map(map, true)?;
+        params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
         self.set_lane_params(lane, params)
     }
 
@@ -641,7 +647,7 @@ impl<E: LaneDynamics> DynamicsPass<'_, E> {
         scratch: &mut [Option<ComputedLane<E>>],
     ) -> GymnasiumResult<()> {
         let chunk = scratch.len().div_ceil(workers).max(1);
-        std::thread::scope(|scope| {
+        thread::scope(|scope| {
             let mut ranges = rngs.chunks_mut(chunk).zip(scratch.chunks_mut(chunk));
             let Some((first_rngs, first_scratch)) = ranges.next() else {
                 return Ok(());
@@ -659,7 +665,7 @@ impl<E: LaneDynamics> DynamicsPass<'_, E> {
             for handle in handles {
                 let range_result = handle
                     .join()
-                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+                    .unwrap_or_else(|payload| panic::resume_unwind(payload));
                 result = result.and(range_result);
             }
             result
@@ -723,10 +729,10 @@ mod tests {
 
     impl Mix {
         fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
             let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             z ^ (z >> 31)
         }
     }

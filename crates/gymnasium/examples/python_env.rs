@@ -9,7 +9,14 @@
 //! actually construct.
 
 use gymnasium::{Env, GymnasiumResult, PythonEnv, PythonEnvConfig, RenderMode};
+use rand::rngs::StdRng;
 
+/// Runs 1,000 seeded Pendulum-v1 steps through the Python environment adapter.
+///
+/// # Errors
+///
+/// Returns the error from creating the environment, resetting it, sampling an action or
+/// stepping it.
 pub fn main() -> GymnasiumResult<()> {
     use gymnasium::space::SpaceSampleUniform;
 
@@ -19,7 +26,7 @@ pub fn main() -> GymnasiumResult<()> {
         seed: Some(0),
     })?;
 
-    let mut rng = rand::make_rng::<rand::rngs::StdRng>();
+    let mut rng = rand::make_rng::<StdRng>();
 
     let _reset_return = env.reset()?;
     let mut episodes = 0_usize;

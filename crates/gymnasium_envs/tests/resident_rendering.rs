@@ -7,7 +7,9 @@
 #[cfg(feature = "cubecl-cpu")]
 #[path = "resident"]
 mod cpu {
-    type Rt = cubecl::cpu::CpuRuntime;
+    use cubecl::cpu::CpuRuntime;
+
+    type Rt = CpuRuntime;
     type HostCartPole = gymnasium_envs::CpuHostCartPoleVectorEnv;
     #[path = "rendering.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
@@ -17,7 +19,9 @@ mod cpu {
 #[cfg(feature = "cubecl-wgpu")]
 #[path = "resident"]
 mod wgpu {
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    use cubecl::wgpu::WgpuRuntime;
+
+    type Rt = WgpuRuntime;
     type HostCartPole = gymnasium_envs::WgpuHostCartPoleVectorEnv;
     #[path = "rendering.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
@@ -28,6 +32,7 @@ mod wgpu {
     mod external_host_helpers_device {
         use super::suite::external_host_helpers::{self, Continuous, Pixel};
         use cubecl::wgpu::WgpuDevice;
+        use cubecl::wgpu::WgpuDeviceKind;
         use gymnasium_core::DeviceDType;
         use gymnasium_envs::{ResidentContinuousEnv, ResidentPixelEnv};
 
@@ -36,7 +41,7 @@ mod wgpu {
             let mut env = Continuous::<2, 1>::try_new_on(
                 2,
                 0,
-                WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::DiscreteGpu(usize::MAX)),
+                WgpuDevice::new(WgpuDeviceKind::DiscreteGpu(usize::MAX)),
             )
             .expect("construct continuous test environment");
             env.0.output = Some(external_host_helpers::lease(vec![2, 2], DeviceDType::F32));
@@ -47,7 +52,7 @@ mod wgpu {
             let mut env = Pixel::<1, 1, 2>::try_new_on(
                 2,
                 0,
-                WgpuDevice::new(cubecl::wgpu::WgpuDeviceKind::DiscreteGpu(usize::MAX)),
+                WgpuDevice::new(WgpuDeviceKind::DiscreteGpu(usize::MAX)),
             )
             .expect("construct pixel test environment");
             env.0.output = Some(external_host_helpers::lease(

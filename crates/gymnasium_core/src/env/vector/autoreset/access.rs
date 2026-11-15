@@ -13,6 +13,7 @@ where
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
 {
+    /// Borrows the scalar environments owned by this vector.
     #[must_use]
     pub fn envs(&self) -> &[E] {
         &self.envs
@@ -164,6 +165,7 @@ where
         Ok(())
     }
 
+    /// Consumes the vector and returns its scalar environments.
     #[must_use]
     pub fn into_envs(self) -> Vec<E> {
         self.envs

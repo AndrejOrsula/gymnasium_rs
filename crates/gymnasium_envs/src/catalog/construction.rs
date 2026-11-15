@@ -10,16 +10,25 @@
 
 use std::collections::BTreeMap;
 
+use tracing::field;
+
+#[cfg(feature = "cubecl-wgpu")]
+use crate::classic_control::WgpuResidentFlappy;
+#[cfg(feature = "cubecl-wgpu")]
+use crate::classic_control::flappy_params::FlappyParams;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuDevice;
 use gymnasium_core::{
     EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, RenderMode, VectorAutoResetMode,
 };
 
 use super::{
     AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
-    AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog,
+    AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog, adapters, descriptors,
 };
-use super::{adapters, descriptors};
 use crate::cleanup;
+#[cfg(feature = "dataset")]
+use crate::rollout::{NativeRolloutConfig, NativeVectorRolloutConfig};
 
 /// Construction config for a scalar Rust-native environment.
 #[derive(Clone, Debug)]
@@ -33,6 +42,7 @@ pub struct NativeEnvConfig {
 }
 
 impl NativeEnvConfig {
+    /// Create a config for the given environment ID or registered alias.
     #[must_use]
     pub fn new(env_id: impl Into<String>) -> Self {
         Self {
@@ -63,18 +73,21 @@ impl NativeEnvConfig {
         self.time_limit
     }
 
+    /// Set the environment seed.
     #[must_use]
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
         self
     }
 
+    /// Set or clear the environment seed.
     #[must_use]
     pub fn with_optional_seed(mut self, seed: Option<u64>) -> Self {
         self.seed = seed;
         self
     }
 
+    /// Set the requested rendering mode.
     #[must_use]
     pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
         self.render_mode = render_mode;
@@ -111,16 +124,19 @@ impl NativeEnvConfig {
 
     crate::catalog::options::row_option_builders!();
 
+    /// Return the configured environment ID or alias.
     #[must_use]
     pub fn env_id(&self) -> &str {
         &self.env_id
     }
 
+    /// Return the optional environment seed.
     #[must_use]
     pub const fn seed(&self) -> Option<u64> {
         self.seed
     }
 
+    /// Return the requested rendering mode.
     #[must_use]
     pub const fn render_mode(&self) -> &RenderMode {
         &self.render_mode
@@ -140,8 +156,10 @@ impl EnvConfig for NativeEnvConfig {
 /// Native vector execution strategy. Persistent workers require native threads.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum VectorizationMode {
+    /// Run vector lanes sequentially on the calling thread.
     #[default]
     Sync,
+    /// Run vector lanes on persistent worker threads.
     Async,
 }
 
@@ -160,17 +178,20 @@ pub struct NativeVectorEnvConfig {
 }
 
 impl NativeVectorEnvConfig {
+    /// Set the vector execution strategy.
     #[must_use]
     pub const fn with_vectorization_mode(mut self, mode: VectorizationMode) -> Self {
         self.vectorization_mode = mode;
         self
     }
 
+    /// Return the vector execution strategy.
     #[must_use]
     pub const fn vectorization_mode(&self) -> VectorizationMode {
         self.vectorization_mode
     }
 
+    /// Create a config for `num_envs` lanes of the given environment ID or alias.
     #[must_use]
     pub fn new(env_id: impl Into<String>, num_envs: usize) -> Self {
         Self {
@@ -186,6 +207,7 @@ impl NativeVectorEnvConfig {
         }
     }
 
+    /// Set a base seed used to derive a distinct seed for each lane.
     #[must_use]
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.base_seed = Some(seed);
@@ -203,12 +225,14 @@ impl NativeVectorEnvConfig {
         self
     }
 
+    /// Set the requested rendering mode for every lane.
     #[must_use]
     pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
         self.render_mode = render_mode;
         self
     }
 
+    /// Set the policy used to reset lanes after episode completion.
     #[must_use]
     pub const fn with_auto_reset_mode(mut self, auto_reset_mode: VectorAutoResetMode) -> Self {
         self.auto_reset_mode = auto_reset_mode;
@@ -245,21 +269,25 @@ impl NativeVectorEnvConfig {
 
     crate::catalog::options::row_option_builders!();
 
+    /// Return the configured environment ID or alias.
     #[must_use]
     pub fn env_id(&self) -> &str {
         &self.env_id
     }
 
+    /// Return the number of lanes requested for construction.
     #[must_use]
     pub const fn num_envs(&self) -> usize {
         self.num_envs
     }
 
+    /// Return the requested rendering mode.
     #[must_use]
     pub const fn render_mode(&self) -> &RenderMode {
         &self.render_mode
     }
 
+    /// Return the policy used to reset lanes after episode completion.
     #[must_use]
     pub const fn auto_reset_mode(&self) -> VectorAutoResetMode {
         self.auto_reset_mode
@@ -310,6 +338,7 @@ pub struct NativeResidentEnvConfig {
 }
 
 impl NativeResidentEnvConfig {
+    /// Create a config for `num_envs` lanes of the given row, initialized with `seed`.
     #[must_use]
     pub fn new(env_id: impl Into<String>, num_envs: usize, seed: u64) -> Self {
         Self {
@@ -339,21 +368,25 @@ impl NativeResidentEnvConfig {
         self
     }
 
+    /// Return the configured environment ID or alias.
     #[must_use]
     pub fn env_id(&self) -> &str {
         &self.env_id
     }
 
+    /// Return the number of resident lanes requested for construction.
     #[must_use]
     pub const fn num_envs(&self) -> usize {
         self.num_envs
     }
 
+    /// Return the seed used to initialize resident lanes.
     #[must_use]
     pub const fn seed(&self) -> u64 {
         self.seed
     }
 
+    /// Return the construction-time parameter overrides carried by this config.
     #[must_use]
     pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
         &self.params
@@ -376,6 +409,8 @@ impl NativeEnvCatalog {
         &self,
         cfg: &NativeResidentEnvConfig,
     ) -> GymnasiumResult<P> {
+        use gymnasium_core::ParamWritePolicy;
+
         let descriptor = self.descriptor_with_options(cfg.env_id(), cfg.options())?;
         if matches!(
             descriptor.capabilities().resident_execution(),
@@ -388,7 +423,7 @@ impl NativeEnvCatalog {
             )));
         }
         let mut values = P::defaults().to_values();
-        P::schema().apply_map(&mut values, cfg.params(), false)?;
+        P::schema().apply_map(&mut values, cfg.params(), ParamWritePolicy::AllowStatic)?;
         P::from_values_checked(&values)
     }
 
@@ -410,29 +445,23 @@ impl NativeEnvCatalog {
     pub fn make_resident_flappy(
         &self,
         cfg: &NativeResidentEnvConfig,
-        device: cubecl::wgpu::WgpuDevice,
-    ) -> GymnasiumResult<crate::classic_control::WgpuResidentFlappy> {
+        device: WgpuDevice,
+    ) -> GymnasiumResult<WgpuResidentFlappy> {
+        use crate::classic_control::FLAPPY_ID;
         // Checked against the ONE row this door builds, not merely against "is resident-only":
         // the parameter type is chosen here, so a different resident row would have its override
         // map resolved against Flappy's schema and would silently get a Flappy environment.
         let requested = self
             .descriptor_with_options(cfg.env_id(), cfg.options())?
             .id();
-        if requested != crate::classic_control::FLAPPY_ID {
+        if requested != FLAPPY_ID {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "Environment '{requested}' is not '{}'; this door builds only the resident Flappy \
-                 environment",
-                crate::classic_control::FLAPPY_ID
+                "Environment '{requested}' is not '{FLAPPY_ID}'; this door builds only the resident \
+                 Flappy environment"
             )));
         }
-        let params =
-            self.resident_params::<crate::classic_control::flappy_params::FlappyParams>(cfg)?;
-        crate::classic_control::WgpuResidentFlappy::try_new_with_params_on(
-            cfg.num_envs(),
-            cfg.seed(),
-            params,
-            device,
-        )
+        let params = self.resident_params::<FlappyParams>(cfg)?;
+        WgpuResidentFlappy::try_new_with_params_on(cfg.num_envs(), cfg.seed(), params, device)
     }
 }
 
@@ -462,8 +491,8 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             action_kind = "discrete",
             execution = "scalar",
         );
@@ -495,8 +524,8 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             action_kind = "continuous",
             execution = "scalar",
         );
@@ -571,8 +600,8 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             action_kind = "discrete",
             execution = "vector",
             num_envs = cfg.num_envs(),
@@ -613,8 +642,8 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
             action_kind = "continuous",
             execution = "vector",
             num_envs = cfg.num_envs(),
@@ -665,9 +694,9 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = tracing::field::Empty,
-            environment_options = tracing::field::Empty,
-            action_kind = tracing::field::Empty,
+            environment_id = field::Empty,
+            environment_options = field::Empty,
+            action_kind = field::Empty,
             execution = "batch",
             num_envs = cfg.num_envs(),
             auto_reset_mode = cfg.auto_reset_mode().as_str(),
@@ -708,7 +737,7 @@ impl NativeEnvCatalog {
         span.record("environment_id", registered_spec.id());
         span.record(
             "environment_options",
-            tracing::field::debug(registered_spec.options()),
+            field::debug(registered_spec.options()),
         );
         Ok(registered_spec)
     }
@@ -762,7 +791,7 @@ fn validate_render_support(spec: &EnvSpec, requested: &RenderMode) -> GymnasiumR
 }
 
 #[cfg(feature = "dataset")]
-impl crate::rollout::NativeRolloutConfig {
+impl NativeRolloutConfig {
     /// The catalog construction config this rollout records from.
     pub(crate) fn env_config(&self) -> NativeEnvConfig {
         NativeEnvConfig::new(self.env_id())
@@ -774,7 +803,7 @@ impl crate::rollout::NativeRolloutConfig {
 }
 
 #[cfg(feature = "dataset")]
-impl crate::rollout::NativeVectorRolloutConfig {
+impl NativeVectorRolloutConfig {
     /// The catalog construction config this rollout records from.
     pub(crate) fn vector_env_config(&self) -> NativeVectorEnvConfig {
         NativeVectorEnvConfig::new(self.env_id(), self.num_envs())

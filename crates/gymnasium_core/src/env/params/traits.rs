@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use super::ParamSchema;
+use super::{ParamSchema, ParamWritePolicy};
 use crate::env::InfoValue;
+use crate::space::BoxSpace;
 use crate::{GymnasiumError, Result};
 
 /// A typed environment parameter set.
@@ -114,7 +115,7 @@ pub trait EnvParams: Clone + Sized {
         Self::schema().values_to_non_default_map(&self.to_values())
     }
 
-    /// Apply a partial map, rejecting unknown names and, when `require_dynamic`, static writes.
+    /// Apply a partial map, rejecting unknown names and, when `policy` is [`ParamWritePolicy::DynamicOnly`], static writes.
     ///
     /// # Errors
     ///
@@ -125,10 +126,10 @@ pub trait EnvParams: Clone + Sized {
     fn apply_map(
         &mut self,
         map: &BTreeMap<String, InfoValue>,
-        require_dynamic: bool,
+        policy: ParamWritePolicy,
     ) -> Result<()> {
         let mut values = self.to_values();
-        Self::schema().apply_map(&mut values, map, require_dynamic)?;
+        Self::schema().apply_map(&mut values, map, policy)?;
         *self = Self::from_values_checked(&values)?;
         Ok(())
     }
@@ -264,11 +265,11 @@ pub trait ParameterizedEnv {
     ///
     /// # Errors
     ///
-    /// Propagates errors from [`EnvParams::apply_map`] with `require_dynamic` set (so a `Static`
+    /// Propagates errors from [`EnvParams::apply_map`] with [`ParamWritePolicy::DynamicOnly`] (so a `Static`
     /// field is refused) and from [`ParameterizedEnv::set_params`].
     fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> Result<()> {
         let mut params = self.params().clone();
-        params.apply_map(map, true)?;
+        params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
         self.set_params(params)
     }
 
@@ -279,7 +280,7 @@ pub trait ParameterizedEnv {
     /// # Errors
     ///
     /// Propagates errors from [`ParamSchema::box_space`].
-    fn param_space() -> Result<crate::space::BoxSpace<f32>>
+    fn param_space() -> Result<BoxSpace<f32>>
     where
         Self: Sized,
     {
@@ -295,7 +296,7 @@ pub trait ParameterizedEnv {
     /// # Errors
     ///
     /// Propagates errors from [`ParamSchema::box_space`] over [`EnvParams::level_schema`].
-    fn level_space() -> Result<crate::space::BoxSpace<f32>>
+    fn level_space() -> Result<BoxSpace<f32>>
     where
         Self: Sized,
     {

@@ -2,8 +2,19 @@
 
 use super::{INIT_PREFIX, ParamField, ParamKind, SplitLevel};
 use crate::env::InfoValue;
+use crate::space::BoxSpace;
 use crate::{GymnasiumError, Result};
 use std::collections::BTreeMap;
+use std::iter;
+
+/// Which parameter mutability classes a map write may change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParamWritePolicy {
+    /// Permit construction-time writes to static and dynamic fields.
+    AllowStatic,
+    /// Permit only dynamic fields, as required between environment steps.
+    DynamicOnly,
+}
 
 /// An ordered, `const`-constructible set of [`ParamField`] descriptors.
 ///
@@ -70,7 +81,7 @@ impl ParamSchema {
     /// NaN, which a schema passing [`Self::validate_schema`] never has, and
     /// [`GymnasiumError::ValueError`] when storage for the per-dimension bound samplers cannot be
     /// reserved.
-    pub fn box_space(&self) -> Result<crate::space::BoxSpace<f32>> {
+    pub fn box_space(&self) -> Result<BoxSpace<f32>> {
         let bounds: Vec<(f32, f32)> = self
             .searchable_fields()
             .map(|field| {
@@ -93,7 +104,7 @@ impl ParamSchema {
                 }
             })
             .collect();
-        crate::space::BoxSpace::new_independent_bounds(vec![bounds.len()], bounds)
+        BoxSpace::new_independent_bounds(vec![bounds.len()], bounds)
     }
 
     /// The fields [`Self::box_space`] covers, in schema order.
@@ -238,7 +249,7 @@ impl ParamSchema {
     pub fn validate_schema(&self) -> Result<()> {
         let mut seen: Vec<&str> = Vec::with_capacity(self.fields.len());
         for field in self.fields {
-            for name in std::iter::once(field.name).chain(field.aliases.iter().copied()) {
+            for name in iter::once(field.name).chain(field.aliases.iter().copied()) {
                 if name.is_empty() {
                     return Err(GymnasiumError::InvalidConfigError(
                         "parameter schema declares an empty name".to_string(),
@@ -313,21 +324,21 @@ impl ParamSchema {
     /// Apply a partial map onto a flat vector in place.
     ///
     /// Unknown names are rejected with the schema listed, because a silently ignored parameter is
-    /// the failure mode this contract exists to prevent. `require_dynamic` refuses writes to
-    /// `Static` fields, which is what the between-step and reset-time doors pass.
+    /// the failure mode this contract exists to prevent. [`ParamWritePolicy::DynamicOnly`] refuses
+    /// writes to `Static` fields, as required by the between-step and reset-time doors.
     /// Any error leaves `values` unchanged. Aliases assigning the same field retain map iteration
     /// order (last assignment wins); cross-field validation still belongs to [`EnvParams`](super::EnvParams).
     ///
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] when `values.len()` differs from the field count,
-    /// a map key names no field or alias, `require_dynamic` is set and a key names a `Static`
+    /// a map key names no field or alias, `policy` is [`ParamWritePolicy::DynamicOnly`] and a key names a `Static`
     /// field, or a value fails [`ParamField::decode`].
     pub fn apply_map(
         &self,
         values: &mut [f64],
         map: &BTreeMap<String, InfoValue>,
-        require_dynamic: bool,
+        policy: ParamWritePolicy,
     ) -> Result<()> {
         if values.len() != self.fields.len() {
             return Err(GymnasiumError::ValueError(format!(
@@ -345,7 +356,7 @@ impl ParamSchema {
                 ))
             })?;
             let field = &self.fields[index];
-            if require_dynamic && !field.mutability.is_dynamic() {
+            if policy == ParamWritePolicy::DynamicOnly && !field.mutability.is_dynamic() {
                 return Err(GymnasiumError::ValueError(format!(
                     "parameter `{}` is static and is fixed at construction",
                     field.name

@@ -475,7 +475,7 @@ fn python_object_snapshot_survives_wrapper_and_sync_vector_ingress() {
         TensorLike, VectorAutoResetMode, VectorEnv, VectorResetOptions, WrappedEnv,
     };
     use pyo3::ffi::c_str;
-    use pyo3::types::{PyAny, PyAnyMethods, PyDict, PyDictMethods, PyListMethods};
+    use pyo3::types::{PyAny, PyAnyMethods, PyDict, PyDictMethods, PyList, PyListMethods};
 
     pyo3::Python::initialize();
 
@@ -547,7 +547,7 @@ vector_action = ChangingAction([[0.0], [0.0]], [[99.0], [99.0]], (2, 1))
         assert_eq!(calls(&wrapped_action), 1);
 
         let vector_objects = locals.get_item("vector_envs").unwrap().unwrap();
-        let vector_objects = vector_objects.cast::<pyo3::types::PyList>().unwrap();
+        let vector_objects = vector_objects.cast::<PyList>().unwrap();
         let vector_envs = vector_objects
             .iter()
             .enumerate()
@@ -1463,7 +1463,7 @@ env = Env()
 fn python_object_multibinary_array_dimensions_enforce_conversion_budget() {
     use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
     use pyo3::ffi::c_str;
-    use pyo3::types::{PyDict, PyDictMethods};
+    use pyo3::types::{PyAny, PyDict, PyDictMethods};
 
     pyo3::Python::initialize();
 
@@ -1494,7 +1494,7 @@ tuple_env = Env((usize_max,))
         )
         .unwrap();
 
-        let assert_rejected = |env_name: &str, env: pyo3::Py<pyo3::types::PyAny>| {
+        let assert_rejected = |env_name: &str, env: pyo3::Py<PyAny>| {
             let Err(error) = PythonMultiBinaryActionEnv::<f32>::from_py_env(
                 PythonEnvConfig {
                     env_id: format!("object-multibinary-{env_name}-dimension-budget"),

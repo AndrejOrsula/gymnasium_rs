@@ -19,10 +19,12 @@ pub(super) fn recorded_params_tag<C: NativeRolloutMetadata>(
     cfg: &C,
     schema: &ParamSchema,
 ) -> GymnasiumResult<String> {
+    use gymnasium_core::ParamWritePolicy;
+
     use std::fmt::Write as _;
 
     let mut values = schema.default_values();
-    schema.apply_map(&mut values, cfg.params(), false)?;
+    schema.apply_map(&mut values, cfg.params(), ParamWritePolicy::AllowStatic)?;
     let mut summary = String::new();
     let mut has_entry = false;
     for (field, value) in schema.fields().iter().zip(values) {

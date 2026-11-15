@@ -80,12 +80,13 @@ mod tests {
     use super::{
         escape_terminal_text, escape_terminal_text_preserving_newlines, is_format_character,
     };
+    use std::iter;
 
     #[test]
     fn terminal_escape_covers_all_c0_c1_and_del_boundaries() {
         let controls = (0..=0x1f)
             .chain(0x80..=0x9f)
-            .chain(std::iter::once(0x7f))
+            .chain(iter::once(0x7f))
             .map(|code| char::from_u32(code).expect("test code point is valid"))
             .collect::<String>();
         let expected_controls = controls

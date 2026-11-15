@@ -107,26 +107,31 @@ impl NativeRolloutChunking {
         self.with_max_active_episode_bytes(limit)
     }
 
+    /// Returns the completed-episode threshold for writing a chunk.
     #[must_use]
     pub const fn completed_episodes_per_chunk(&self) -> usize {
         self.completed_episodes_per_chunk
     }
 
+    /// Returns the maximum retained transitions for one active episode.
     #[must_use]
     pub const fn max_active_episode_transitions(&self) -> usize {
         self.max_active_episode_transitions
     }
 
+    /// Returns the transition limit using dataset-reader terminology.
     #[must_use]
     pub const fn max_transitions_per_episode(&self) -> usize {
         self.max_active_episode_transitions()
     }
 
+    /// Returns the maximum logical retained bytes for one active episode.
     #[must_use]
     pub const fn max_active_episode_bytes(&self) -> usize {
         self.max_active_episode_bytes
     }
 
+    /// Returns the logical byte limit using the shorter episode terminology.
     #[must_use]
     pub const fn max_bytes_per_episode(&self) -> usize {
         self.max_active_episode_bytes()
@@ -160,21 +165,25 @@ pub struct NativeStreamedRolloutReport {
 }
 
 impl NativeStreamedRolloutReport {
+    /// Returns the specification of the recorded environment.
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// Returns the number of environment transitions written.
     #[must_use]
     pub const fn recorded_steps(&self) -> u64 {
         self.recorded_steps
     }
 
+    /// Returns the number of chunks written to the trajectory writer.
     #[must_use]
     pub const fn chunks_written(&self) -> usize {
         self.chunks_written
     }
 
+    /// Returns the number of episodes written to the trajectory writer.
     #[must_use]
     pub const fn episodes_written(&self) -> usize {
         self.episodes_written

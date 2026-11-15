@@ -1,5 +1,5 @@
-#![cfg(all(feature = "ndarray", not(target_arch = "wasm32")))]
 //! Catalog execution strategies must preserve complete seeded outputs for every native row.
+#![cfg(all(feature = "ndarray", not(target_arch = "wasm32")))]
 
 use gymnasium_core::{VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorStepReturn};
 use gymnasium_envs::NativeFamilyVectorStep::{Continuous, Discrete};

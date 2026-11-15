@@ -75,7 +75,11 @@ where
 {
     /// Adopts the incoming box's bounds and publishes its unbounded counterpart, or the box
     /// itself when it has none.
-    fn action_space<'a>(&self, _env: &'a E, space: Cow<'a, BoxSpace<V>>) -> Cow<'a, BoxSpace<V>> {
+    fn action_space<'env>(
+        &self,
+        _env: &'env E,
+        space: Cow<'env, BoxSpace<V>>,
+    ) -> Cow<'env, BoxSpace<V>> {
         *self.target.borrow_mut() = (
             Space::<V, E::ActionTensorLike>::shape(space.as_ref()).to_vec(),
             space.bounds().clone(),
@@ -141,8 +145,9 @@ mod tests {
                     vec![3],
                     vec![(-2.0, 4.0), (1.0, 5.0), (0.0, 0.5)],
                 )
-                .unwrap(),
-                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0).unwrap(),
+                .expect("valid action bounds fixture"),
+                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)
+                    .expect("valid observation bounds fixture"),
                 received: Vec::new(),
                 steps: 0,
             }
@@ -189,7 +194,8 @@ mod tests {
     }
 
     fn tensor(values: Vec<f32>) -> Tensor {
-        Array::from_shape_vec(IxDyn(&[values.len()]), values).unwrap()
+        Array::from_shape_vec(IxDyn(&[values.len()]), values)
+            .expect("tensor shape matches fixture values")
     }
 
     #[test]

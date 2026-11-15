@@ -25,7 +25,12 @@
 //! remainder). Constructors check element/byte extents and the u32 index limit; kernels tile
 //! across a `CubeCount` grid, and provider memory limits still apply.
 
+use core::f32::consts;
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
 
 use super::acrobot_params as param_layout;
@@ -43,9 +48,12 @@ use super::resident::{
 /// The step cap at which a non-terminating lane autoresets, derived from the host env's
 /// registered TimeLimit so the two cannot drift apart.
 const AC_STEP_CAP: u32 = super::acrobot::ACROBOT_MAX_EPISODE_STEPS as u32;
-const _: () = assert!(super::acrobot::ACROBOT_MAX_EPISODE_STEPS <= u32::MAX as u64);
-const PI_F32: f32 = core::f32::consts::PI;
-const TAU_F32: f32 = core::f32::consts::TAU;
+const _: () = assert!(
+    super::acrobot::ACROBOT_MAX_EPISODE_STEPS <= u32::MAX as u64,
+    "Acrobot episode limit must fit the resident u32 step counter"
+);
+const PI_F32: f32 = consts::PI;
+const TAU_F32: f32 = consts::TAU;
 
 /// Acrobot's per-lane scene, decoded from the packed observation and drawn with the lane's own
 /// link geometry.
@@ -344,12 +352,12 @@ pub struct ResidentAcrobot<R: CubeClBackend> {
 
 /// [`ResidentAcrobot`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type WgpuResidentAcrobot = ResidentAcrobot<cubecl::wgpu::WgpuRuntime>;
+pub type WgpuResidentAcrobot = ResidentAcrobot<WgpuRuntime>;
 
 /// [`ResidentAcrobot`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
 /// through MLIR/LLVM and run on host threads.
 #[cfg(feature = "cubecl-cpu")]
-pub type CpuResidentAcrobot = ResidentAcrobot<cubecl::cpu::CpuRuntime>;
+pub type CpuResidentAcrobot = ResidentAcrobot<CpuRuntime>;
 
 impl<R: CubeClBackend> ResidentAcrobot<R> {
     /// One checked step driven by a HOST action row (`[N]` actions in `0..3`).

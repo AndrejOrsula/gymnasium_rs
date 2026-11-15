@@ -305,6 +305,12 @@ pub struct Chain {
 /// Soft joint-limit time constant, MuJoCo's default `solref`.
 const LIMIT_TIME_CONSTANT: f64 = 0.02;
 
+/// One dynamics evaluation, including the generalized joint-limit forces.
+struct Accelerations {
+    accelerations: Vec<f64>,
+    joint_limit_forces: Vec<f64>,
+}
+
 impl Chain {
     /// Assemble a model; bodies must be listed parents first.
     pub(crate) fn new(
@@ -462,7 +468,7 @@ impl Chain {
     }
 
     /// Accelerations and joint-limit forces at `q`, `qd` under actuator controls `ctrl`.
-    fn accelerations(&self, q: &[f64], qd: &[f64], ctrl: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    fn accelerations(&self, q: &[f64], qd: &[f64], ctrl: &[f64]) -> Accelerations {
         let n = q.len();
         let frames = self.kinematics(q, qd);
         let mut mass = vec![0.0; n * n];
@@ -546,7 +552,10 @@ impl Chain {
             };
             rhs[k] += limits[k];
         }
-        (solve(&factor, n, &rhs), limits)
+        Accelerations {
+            accelerations: solve(&factor, n, &rhs),
+            joint_limit_forces: limits,
+        }
     }
 
     /// Whole-model center of mass in plane coordinates.
@@ -750,7 +759,7 @@ impl ChainSim {
     pub(crate) fn constraint_forces(&self, model: &Chain) -> Vec<f64> {
         model
             .accelerations(&self.qpos, &self.qvel, &vec![0.0; model.nu()])
-            .1
+            .joint_limit_forces
     }
 }
 
@@ -789,7 +798,11 @@ impl super::locomotion::Mechanism for Chain {
         let h = sim.substep_dt;
         for _ in 0..substeps {
             let (q0, v0) = (sim.qpos.clone(), sim.qvel.clone());
-            let eval = |q: &[f64], v: &[f64]| self.accelerations(q, v, ctrl).0;
+            let eval = |q: &[f64], v: &[f64]| {
+                let result = self.accelerations(q, v, ctrl);
+                drop(result.joint_limit_forces);
+                result.accelerations
+            };
             let shifted = |base: &[f64], rate: &[f64], scale: f64| -> Vec<f64> {
                 base.iter().zip(rate).map(|(b, r)| b + scale * r).collect()
             };
@@ -930,6 +943,7 @@ impl super::locomotion::Mechanism for Chain {
 mod tests {
     use super::super::locomotion::Mechanism;
     use super::*;
+    use std::f64::consts as f64_consts;
 
     /// A frictionless point mass on a massless rod: the small-angle period is `2 pi sqrt(l/g)`.
     fn pendulum(plane: Plane) -> Chain {
@@ -953,7 +967,7 @@ mod tests {
     fn a_hanging_point_pendulum_keeps_its_period_and_energy() {
         let model = pendulum(Plane::Xz);
         let mut sim = model.build(&[0.05], &[0.0], 0.001);
-        let period = 2.0 * std::f64::consts::PI * (1.0_f64 / 9.81).sqrt();
+        let period = 2.0 * f64_consts::PI * (1.0_f64 / 9.81).sqrt();
         let steps = (period / 0.001).round() as usize;
         model.step(&mut sim, &[], steps);
         assert!((sim.qpos[0] - 0.05).abs() < 2.0e-4, "{:?}", sim.qpos);
@@ -968,7 +982,7 @@ mod tests {
         let mut sim = model.build(&[0.3], &[0.0], 0.01);
         model.step(&mut sim, &[], 100);
         assert!((sim.qpos[0] - 0.3).abs() < 1.0e-12);
-        let tip = model.point(&[std::f64::consts::FRAC_PI_2], 0, [1.0, 0.0]);
+        let tip = model.point(&[f64_consts::FRAC_PI_2], 0, [1.0, 0.0]);
         assert!(tip[0].abs() < 1.0e-12 && (tip[1] - 1.0).abs() < 1.0e-12);
     }
 
@@ -1032,7 +1046,7 @@ mod tests {
         assert!((axial - 0.3).abs() < 1.0e-12 && (perpendicular - 0.3).abs() < 1.0e-12);
         // Density-derived capsule mass: pi r^2 (h + 4 r / 3).
         let (mass, _, _) = Geom::capsule([0.0, 0.0], [0.0, 0.6], 0.045).inertial(1000.0);
-        let expected = 1000.0 * std::f64::consts::PI * 0.045 * 0.045 * (0.6 + 0.06);
+        let expected = 1000.0 * f64_consts::PI * 0.045 * 0.045 * (0.6 + 0.06);
         assert!((mass - expected).abs() < 1.0e-9);
     }
 
@@ -1057,7 +1071,7 @@ mod tests {
             "{v:?}"
         );
         assert!((frames[0].omega() - 2.0).abs() < 1.0e-12);
-        let quarter = model.kinematics(&[std::f64::consts::FRAC_PI_2], &[0.0]);
+        let quarter = model.kinematics(&[f64_consts::FRAC_PI_2], &[0.0]);
         let local = quarter[0].to_local([0.0, 1.0]);
         assert!((local[0] - 1.0).abs() < 1.0e-12 && local[1].abs() < 1.0e-12);
     }

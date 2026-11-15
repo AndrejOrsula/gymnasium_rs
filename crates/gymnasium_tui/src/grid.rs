@@ -1,14 +1,13 @@
 //! Deterministic, aspect-aware layout for borrowed environment tiles.
 
 use core::cmp::Ordering;
+use core::ops::Range;
 
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::widgets::Widget;
 
-use crate::rendering;
-use crate::tile;
-use crate::{ColorMode, EnvTile, PixelMode};
+use crate::{ColorMode, EnvTile, PixelMode, rendering, tile};
 
 /// A reusable grid of borrowed environment tiles.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -260,11 +259,7 @@ fn consider_layout(
     }
 }
 
-fn visible_range(
-    tile_count: usize,
-    area: Rect,
-    focused_index: Option<usize>,
-) -> core::ops::Range<usize> {
+fn visible_range(tile_count: usize, area: Rect, focused_index: Option<usize>) -> Range<usize> {
     let capacity = usize::from(area.width)
         .saturating_mul(usize::from(area.height))
         .max(1);

@@ -9,8 +9,7 @@
 use gymnasium::{RenderFrame, RenderOutput, Scene};
 use thiserror::Error;
 
-use crate::text;
-use crate::{Gray8Image, ImageView, ImageViewError, TileContent, TileStatus};
+use crate::{Gray8Image, ImageView, ImageViewError, TileContent, TileStatus, text};
 
 /// Episode counters behind one tile's [`TileStatus`] footer.
 ///
@@ -153,7 +152,10 @@ pub enum TileVisualError {
     NoOutput,
     /// The environment produced a provider-specific value.
     #[error("unsupported opaque render output '{type_name}'")]
-    Opaque { type_name: &'static str },
+    Opaque {
+        /// Rust type name reported by the provider.
+        type_name: &'static str,
+    },
     /// The environment produced a render variant newer than this crate.
     #[error("unsupported render output variant")]
     Unsupported,

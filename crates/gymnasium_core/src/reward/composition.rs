@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{RewardTerm, primitives};
+use crate::env::{MAX_DIAGNOSTIC_NAME_BYTES, validate_diagnostic_name};
 use crate::{GymnasiumError, Info, InfoValue, Result, RewardRange};
 
 /// Maximum components in one immutable reward catalog.
 pub const MAX_REWARD_COMPONENTS: usize = 256;
 /// Maximum ASCII bytes in a component name, matching `[a-z][a-z0-9_]*`.
-pub const MAX_REWARD_NAME_BYTES: usize = crate::env::MAX_DIAGNOSTIC_NAME_BYTES;
+pub const MAX_REWARD_NAME_BYTES: usize = MAX_DIAGNOSTIC_NAME_BYTES;
 /// Optional diagnostic key written by [`RewardOutcome::write_info`].
 pub const REWARD_BREAKDOWN_KEY: &str = "reward_breakdown";
 
@@ -60,13 +61,19 @@ pub enum RewardNormalization {
     /// The undiscounted episode magnitude is bounded by one only if the caller evaluates at
     /// most `max_steps` actual transitions and at most one final transition. Early termination
     /// does not rescale earlier rewards. This stateless helper does not enforce the horizon.
-    EpisodeBound { max_steps: u32 },
+    EpisodeBound {
+        /// Episode horizon in reward evaluations; must be positive.
+        max_steps: u32,
+    },
     /// Divide every-step contributions by `max_steps`, leaving event terms unchanged.
     ///
     /// This changes the relative weighting of dense and event terms; it is not a
     /// policy-invariant transformation. The horizon counts evaluations, not seconds or
     /// [`crate::ELAPSED_STEPS_KEY`] sub-steps, and must be positive.
-    DenseHorizon { max_steps: u32 },
+    DenseHorizon {
+        /// Episode horizon in reward evaluations; must be positive.
+        max_steps: u32,
+    },
 }
 
 impl RewardNormalization {
@@ -125,20 +132,23 @@ impl RewardComponent {
     /// [`MAX_REWARD_NAME_BYTES`] bytes.
     pub fn new(name: impl Into<String>, term: RewardTerm, timing: RewardTiming) -> Result<Self> {
         let name = name.into();
-        crate::env::validate_diagnostic_name(&name)?;
+        validate_diagnostic_name(&name)?;
         Ok(Self { name, term, timing })
     }
 
+    /// Returns the component's diagnostic name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// Returns the weighted reward term.
     #[must_use]
     pub const fn term(&self) -> &RewardTerm {
         &self.term
     }
 
+    /// Returns the transitions on which this component is active.
     #[must_use]
     pub const fn timing(&self) -> RewardTiming {
         self.timing
@@ -243,11 +253,13 @@ impl RewardComposer {
         })
     }
 
+    /// Weighted terms in evaluation order.
     #[must_use]
     pub fn components(&self) -> &[RewardComponent] {
         &self.components
     }
 
+    /// Scaling applied to the summed terms.
     #[must_use]
     pub const fn normalization(&self) -> RewardNormalization {
         self.normalization
@@ -398,14 +410,17 @@ pub struct RewardContribution {
 }
 
 impl RewardContribution {
+    /// Returns the component's diagnostic name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
+    /// Returns the component's configured activation timing.
     #[must_use]
     pub const fn timing(&self) -> RewardTiming {
         self.timing
     }
+    /// Reports whether timing activated this component for the transition.
     #[must_use]
     pub const fn active(&self) -> bool {
         self.active
@@ -431,10 +446,12 @@ pub struct RewardOutcome {
 }
 
 impl RewardOutcome {
+    /// Returns the sum of contributions before static normalization.
     #[must_use]
     pub const fn raw_total(&self) -> f64 {
         self.raw_total
     }
+    /// Returns the sum of contributions after static normalization.
     #[must_use]
     pub const fn total(&self) -> f64 {
         self.total

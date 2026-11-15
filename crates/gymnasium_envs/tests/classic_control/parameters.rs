@@ -5,12 +5,17 @@
 //! trajectory, because a whole-trajectory comparison tells you something changed without telling
 //! you what.
 
+use std::env;
+use std::f64::consts as f64_consts;
+use std::time::Duration;
+
 use gymnasium_core::{
     CheckOptions, Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions,
     check_parameterized_env, check_params_reset_stability,
 };
 use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
+use gymnasium_envs::classic_control::{ContinuousAction, DiscreteAction};
 use gymnasium_envs::{PendulumConfig, PendulumEnv};
 
 use std::collections::BTreeMap;
@@ -183,7 +188,7 @@ fn acrobot_rejects_nonfinite_integration_without_changing_state() {
     }
 }
 
-fn torque(value: f32) -> gymnasium_envs::classic_control::ContinuousAction {
+fn torque(value: f32) -> ContinuousAction {
     PendulumEnv::action(value).unwrap()
 }
 
@@ -954,7 +959,7 @@ mod acrobot {
         params.max_vel_1 = 1.0;
         let error = env.set_params(params).unwrap_err().to_string();
         assert!(error.contains("static"), "{error}");
-        assert_eq!(env.params().max_vel_1, 4.0 * std::f64::consts::PI);
+        assert_eq!(env.params().max_vel_1, 4.0 * f64_consts::PI);
     }
 
     /// The torque behind each discrete action is a dynamics knob, not a space: the action space
@@ -1001,7 +1006,7 @@ mod flappy {
         FlappyEnv::new(FlappyConfig::default().with_seed(53)).unwrap()
     }
 
-    fn act(action: usize) -> gymnasium_envs::classic_control::DiscreteAction {
+    fn act(action: usize) -> DiscreteAction {
         FlappyEnv::action(action).unwrap()
     }
 
@@ -1172,7 +1177,7 @@ fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
     }
     assert_eq!(
         PendulumEnv::spec().unwrap().decision_interval(),
-        Some(std::time::Duration::from_millis(50)),
+        Some(Duration::from_millis(50)),
         "registered EnvSpec keeps the type-level default interval"
     );
 }
@@ -1277,7 +1282,7 @@ fn acrobot_extreme_finite_angles_finish_in_bounded_time() {
     use std::thread;
     use std::time::{Duration, Instant};
     const CHILD: &str = "GYMNASIUM_ACROBOT_EXTREME_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if env::var_os(CHILD).is_some() {
         use gymnasium_envs::{AcrobotConfig, AcrobotEnv, AcrobotState};
         for angle in [f64::MAX, -f64::MAX, 1e20, -1e20] {
             let mut env = AcrobotEnv::new(
@@ -1291,15 +1296,14 @@ fn acrobot_extreme_finite_angles_finish_in_bounded_time() {
         }
         return;
     }
-    let mut child =
-        Command::new(std::env::current_exe().expect("resolve the test executable path"))
-            .args([
-                "--exact",
-                "parameters::acrobot_extreme_finite_angles_finish_in_bounded_time",
-            ])
-            .env(CHILD, "1")
-            .spawn()
-            .expect("spawn the bounded Acrobot child test");
+    let mut child = Command::new(env::current_exe().expect("resolve the test executable path"))
+        .args([
+            "--exact",
+            "parameters::acrobot_extreme_finite_angles_finish_in_bounded_time",
+        ])
+        .env(CHILD, "1")
+        .spawn()
+        .expect("spawn the bounded Acrobot child test");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(status) = child

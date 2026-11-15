@@ -30,7 +30,11 @@
 //! use the per-lane device buffer. Constructors admit lane counts against element/byte extents
 //! and the u32 kernel-index limit; provider memory limits still apply.
 
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
 };
@@ -70,7 +74,10 @@ use super::resident::{ActionValidationSpec, DeviceStep, ResidentContinuousEnv, R
 /// host env's [`super::pendulum::PENDULUM_MAX_EPISODE_STEPS`], so the resident cap and the
 /// registered TimeLimit cannot drift apart either.
 const PENDULUM_STEP_CAP: u32 = super::pendulum::PENDULUM_MAX_EPISODE_STEPS as u32;
-const _: () = assert!(super::pendulum::PENDULUM_MAX_EPISODE_STEPS <= u32::MAX as u64);
+const _: () = assert!(
+    super::pendulum::PENDULUM_MAX_EPISODE_STEPS <= u32::MAX as u64,
+    "Pendulum episode limit must fit the resident u32 step counter"
+);
 
 /// Fully on-device Pendulum step WITH step-cap autoreset. A live lane steps the physics (torque
 /// clamped to `[-2, 2]`, `θ̇` clamped to `[-8, 8]`) + the dense cost reward `-(θ² + 0.1·θ̇² +
@@ -222,12 +229,12 @@ pub struct ResidentPendulum<R: CubeClBackend> {
 
 /// [`ResidentPendulum`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type WgpuResidentPendulum = ResidentPendulum<cubecl::wgpu::WgpuRuntime>;
+pub type WgpuResidentPendulum = ResidentPendulum<WgpuRuntime>;
 
 /// [`ResidentPendulum`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
 /// through MLIR/LLVM and run on host threads.
 #[cfg(feature = "cubecl-cpu")]
-pub type CpuResidentPendulum = ResidentPendulum<cubecl::cpu::CpuRuntime>;
+pub type CpuResidentPendulum = ResidentPendulum<CpuRuntime>;
 
 impl<R: CubeClBackend> ResidentPendulum<R> {
     /// Build on the default device selector, retaining the original panic-on-invalid-config
@@ -591,9 +598,9 @@ mod tests {
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    type Rt = WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
-    type Rt = cubecl::cpu::CpuRuntime;
+    type Rt = CpuRuntime;
     type Lease = CubeClBuffer<Rt>;
     type TestEnv = ResidentPendulum<Rt>;
 

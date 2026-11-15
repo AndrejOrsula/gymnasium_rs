@@ -17,6 +17,9 @@
 //! applied by `make`; the resident kernel has no step counter, so a resident episode runs until
 //! a collision, as resident CartPole does.
 
+use std::any;
+use std::time::Duration;
+
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -44,7 +47,7 @@ pub const FLAPPY_MAX_EPISODE_STEPS: u64 = 500;
 /// Edge of the square observation frame, in pixels; one pixel per world unit.
 const FRAME: usize = WORLD_HEIGHT as usize;
 // `pixels_into` keeps one bit per column in a `u32`.
-const _: () = assert!(FRAME <= 32);
+const _: () = assert!(FRAME <= 32, "Flappy pixel columns must fit the u32 mask");
 /// Largest bird speed an initial state may carry; matches the schema's magnitude domain.
 const MAX_INITIAL_SPEED: f64 = MAGNITUDE_MAX;
 
@@ -62,6 +65,7 @@ pub struct FlappyState {
 }
 
 impl FlappyState {
+    /// Creates a Flappy state from the bird and pipe coordinates and bird velocity.
     #[must_use]
     pub const fn new(bird_y: f64, bird_vy: f64, pipe_x: f64, gap_y: f64) -> Self {
         Self {
@@ -216,10 +220,10 @@ impl FlappyEnv {
     /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
     /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(FLAPPY_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(FLAPPY_ID, any::type_name::<Self>())?
             .with_max_episode_steps(FLAPPY_MAX_EPISODE_STEPS)?
             // One decision per rendered frame, at the row's 30 frames per second.
-            .with_decision_interval(std::time::Duration::from_secs_f64(1.0 / 30.0))?
+            .with_decision_interval(Duration::from_secs_f64(1.0 / 30.0))?
             .with_reward_range(Some(STEP_REWARD), Some(STEP_REWARD))
             .map(finish_spec)
     }
@@ -597,8 +601,7 @@ mod tests {
 
     #[test]
     fn the_frame_lights_exactly_the_pixels_the_kernel_tests_light() {
-        use rand::RngExt;
-        use rand::SeedableRng;
+        use rand::{RngExt, SeedableRng};
         // `render_flappy`'s per-pixel test, written out pixel by pixel.
         let reference = |state: FlappyState, params: &FlappyParams| -> Vec<f32> {
             let mut frame = Vec::with_capacity(FRAME * FRAME);

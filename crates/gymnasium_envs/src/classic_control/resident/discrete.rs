@@ -1,3 +1,6 @@
+use core::future;
+use std::any;
+
 use super::{CubeClBuffer, DeviceStep, GymnasiumError, GymnasiumResult, VectorAutoResetMode};
 
 runtime_generic! {
@@ -40,6 +43,7 @@ pub trait ResidentDiscreteEnv {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use]
     fn new(num_envs: usize, seed: u64) -> Self
     where
         Self: Sized,
@@ -159,8 +163,8 @@ pub trait ResidentDiscreteEnv {
         &mut self,
         _action: CubeClBuffer<R>,
     ) -> impl Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
-        core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
-            environment_id: std::any::type_name::<Self>().to_string(),
+        future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id: any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
         }))
     }

@@ -1,5 +1,7 @@
 //! Numeric observation helpers shared by classic-control environments.
 
+use std::hint;
+
 use gymnasium_core::GymnasiumResult;
 
 use super::Observation;
@@ -9,14 +11,14 @@ use super::Observation;
 /// The opaque exponent keeps LLVM from folding the call into a multiplication.
 #[must_use]
 pub(crate) fn scalar_square(x: f64) -> f64 {
-    x.powf(std::hint::black_box(2.0))
+    x.powf(hint::black_box(2.0))
 }
 
 /// `(sin x, cos x)` as two separate libm calls, as the reference makes them. Optimized builds
 /// otherwise fuse the pair into one `sincos` call, which glibc does not round identically.
 #[must_use]
 pub(crate) fn separate_sin_cos(x: f64) -> (f64, f64) {
-    (x.sin(), std::hint::black_box(x).cos())
+    (x.sin(), hint::black_box(x).cos())
 }
 
 /// Narrow `values` into `out` exactly as [`observation`] narrows them.

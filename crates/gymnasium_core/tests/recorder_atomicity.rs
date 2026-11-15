@@ -1,3 +1,4 @@
+//! Regression tests for atomic recorder publication and failure cleanup.
 #![cfg(all(feature = "dataset", feature = "ndarray"))]
 
 use std::borrow::Cow;

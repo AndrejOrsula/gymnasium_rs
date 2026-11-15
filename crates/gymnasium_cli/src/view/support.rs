@@ -4,10 +4,11 @@
 //! cleanup composition, and the render-cadence rule that turns a native or
 //! fallback FPS into a step interval.
 
-use std::fmt::Display;
 use std::num::NonZeroU32;
 use std::time::Duration;
+use std::{collections::BTreeMap, fmt::Display};
 
+use gymnasium::envs::AnyNativeFamilyEnv;
 use gymnasium::{GymnasiumResult, RenderOutput};
 use gymnasium_tui::rendering::{Buffer, Rect};
 use gymnasium_tui::runner::RunnerState;
@@ -15,8 +16,7 @@ use gymnasium_tui::{
     ColorMode, EnvGrid, EnvTile, PixelMode, TileStatus, TileVisual, TileVisualError,
 };
 
-use crate::formatting;
-use crate::{CliError, CliResult, cleanup};
+use crate::{CliError, CliResult, cleanup, formatting};
 
 #[cfg(test)]
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 =
@@ -27,14 +27,11 @@ pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 =
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ViewEnv {
     pub(super) id: String,
-    pub(super) options: std::collections::BTreeMap<String, String>,
+    pub(super) options: BTreeMap<String, String>,
 }
 
 impl ViewEnv {
-    pub(super) fn new(
-        id: impl Into<String>,
-        options: std::collections::BTreeMap<String, String>,
-    ) -> Self {
+    pub(super) fn new(id: impl Into<String>, options: BTreeMap<String, String>) -> Self {
         Self {
             id: id.into(),
             options,
@@ -82,8 +79,8 @@ pub(super) fn tile_title(identity: &gymnasium::EnvIdentity, index: usize) -> Str
 /// Draws the live grid of host tiles shared by the scalar and vector models: each tile shows its
 /// title, visual and episode status in the presentation's picture modes, and the grid follows
 /// the runner's focus and zoom.
-pub(super) fn render_tiles<'a>(
-    tiles: impl IntoIterator<Item = (&'a str, &'a TileVisual, TileStatus)>,
+pub(super) fn render_tiles<'tile>(
+    tiles: impl IntoIterator<Item = (&'tile str, &'tile TileVisual, TileStatus)>,
     presentation: &Presentation,
     state: &RunnerState,
     area: Rect,
@@ -106,7 +103,7 @@ pub(super) fn render_tiles<'a>(
         .render(area, buffer);
 }
 
-pub(super) fn visual_for(env: &mut gymnasium::envs::AnyNativeFamilyEnv) -> CliResult<TileVisual> {
+pub(super) fn visual_for(env: &mut AnyNativeFamilyEnv) -> CliResult<TileVisual> {
     visual_from_output(env.render()?, "scalar environment")
 }
 
@@ -199,6 +196,7 @@ pub(super) fn render_interval(fps: Option<u32>, fallback_fps: NonZeroU32) -> Dur
 
 #[cfg(test)]
 mod tests {
+    use gymnasium::envs::NativeEnvCatalog;
     use gymnasium_tui::runner::TerminalApp;
 
     use super::*;
@@ -207,7 +205,7 @@ mod tests {
 
     #[test]
     fn live_view_scalar_and_vector_cadence_match_native_fps_and_configured_fallback() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let fallback = NonZeroU32::new(17).unwrap();
         let cases = [
             ("rs/classic_control/cart_pole", Duration::from_millis(20)),
@@ -219,15 +217,14 @@ mod tests {
         ];
 
         // The Gymnasium forms these rates belong to are each row's action=discrete combination.
-        let discrete =
-            std::collections::BTreeMap::from([("action".to_owned(), "discrete".to_owned())]);
+        let discrete = BTreeMap::from([("action".to_owned(), "discrete".to_owned())]);
         for (env_id, expected) in cases {
             let mut scalar = ScalarLiveApp::new_with_presentation(
                 catalog.clone(),
                 ViewEnv::new(env_id, discrete.clone()),
                 1,
                 13,
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 fallback,
                 Presentation::default(),
             )
@@ -237,7 +234,7 @@ mod tests {
                 ViewEnv::new(env_id, discrete.clone()),
                 2,
                 13,
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 fallback,
                 Presentation::default(),
             )

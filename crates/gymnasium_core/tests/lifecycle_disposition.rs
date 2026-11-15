@@ -1,6 +1,9 @@
+//! Regression tests for environment and vector lifecycle mutation outcomes.
 #![cfg(feature = "ndarray")]
 
+use std::borrow;
 use std::cell::{Cell, RefCell};
+use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -45,8 +48,8 @@ impl Clone for CloneAction {
 }
 
 impl TensorLike<f32> for CloneAction {
-    fn shape(&self) -> std::borrow::Cow<'_, [usize]> {
-        std::borrow::Cow::Borrowed(self.tensor.shape())
+    fn shape(&self) -> borrow::Cow<'_, [usize]> {
+        borrow::Cow::Borrowed(self.tensor.shape())
     }
 
     fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
@@ -139,8 +142,7 @@ fn first_action_clone_unwind_preserves_healthy_repeat_without_provider_call() {
         .reset()
         .expect("environment resets before injected clone failure");
     clones.fail_at.set(Some(1));
-    let result =
-        std::panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
+    let result = panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
     assert_eq!(control.borrow().steps, 0);
     let error = result
         .expect("first action clone unwind must be contained")
@@ -175,8 +177,7 @@ fn later_action_clone_unwind_requires_repeat_recovery() {
             .reset()
             .expect("the environment reset succeeds before the injected clone failure");
         clones.fail_at.set(Some(failed_clone));
-        let result =
-            std::panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
+        let result = panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
         assert_eq!(control.borrow().steps, failed_clone - 1);
         let error = result
             .expect("later action clone unwind must be contained")
@@ -738,7 +739,7 @@ fn checked_env_failed_close_is_terminal_and_not_retried() {
         MutationDisposition::Closed,
     );
     assert_eq!(control.borrow().close_attempts, 1);
-    let panic = match std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let panic = match panic::catch_unwind(AssertUnwindSafe(|| {
         let _inner = checked.inner_mut();
     })) {
         Ok(()) => panic!("legacy inner_mut must reject a closed owner"),

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "numpy")]
 use gymnasium_core::{BackendKind, DeviceKind, TensorLike};
+#[cfg(feature = "numpy")]
+use std::any::type_name;
 
 #[cfg(feature = "numpy")]
 #[test]
@@ -356,7 +358,7 @@ fn numpy_scalar_metadata_and_dtype_mismatch_are_explicit() {
     let metadata = scalar.metadata();
     assert_eq!(metadata.backend, BackendKind::NumPy);
     assert_eq!(metadata.device, DeviceKind::Cpu);
-    assert_eq!(metadata.dtype, std::any::type_name::<f32>());
+    assert_eq!(metadata.dtype, type_name::<f32>());
     assert_eq!(metadata.shape, Vec::<usize>::new());
     assert!(metadata.is_contiguous);
 

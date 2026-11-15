@@ -16,6 +16,8 @@
 //! than `collision_distance`) and `mean_nearest_distance` (each target's distance to its nearest
 //! tracker, averaged).
 
+use std::array;
+
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
 
@@ -74,15 +76,19 @@ task_params! {
 pub struct TargetTrackingState {
     /// Tracker positions.
     pub x: [f32; AGENTS],
+    /// Tracker vertical positions.
     pub y: [f32; AGENTS],
     /// Tracker velocities.
     pub vx: [f32; AGENTS],
+    /// Tracker vertical velocities.
     pub vy: [f32; AGENTS],
     /// Target positions.
     pub target_x: [f32; TARGETS],
+    /// Target vertical positions.
     pub target_y: [f32; TARGETS],
     /// Target unit headings.
     pub target_hx: [f32; TARGETS],
+    /// Target vertical unit headings.
     pub target_hy: [f32; TARGETS],
     /// Each tracker's reward of the step that produced this state (zero after a reset).
     pub rewards: [f32; AGENTS],
@@ -104,7 +110,7 @@ impl TargetTrackingState {
 
     /// Each target's squared distance to its nearest tracker.
     fn nearest_tracker(&self) -> [f32; TARGETS] {
-        std::array::from_fn(|target| {
+        array::from_fn(|target| {
             (0..AGENTS)
                 .map(|agent| self.target_distance(agent, target))
                 .fold(f32::INFINITY, f32::min)

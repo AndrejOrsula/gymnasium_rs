@@ -1,3 +1,4 @@
+//! Integration tests for the native arcade environments.
 #![cfg(feature = "ndarray")]
 
 // Integration suite for the two-player arcade rows (Volleyball, AirHockey, PaddleBall). Each row

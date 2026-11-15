@@ -1,3 +1,4 @@
+//! Regression tests for mutation disposition after provider failures.
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};

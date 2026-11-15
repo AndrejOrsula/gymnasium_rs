@@ -1,6 +1,5 @@
-#![cfg(feature = "ndarray")]
-
 //! Independent transition oracle for the native 5x5 GridWorld contract.
+#![cfg(feature = "ndarray")]
 
 use gymnasium_core::{Env, ResetOptions};
 use gymnasium_envs::{GridWorldConfig, GridWorldEnv, GridWorldParams, GridWorldState, Observation};

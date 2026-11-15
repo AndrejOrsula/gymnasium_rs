@@ -17,6 +17,7 @@ pub struct NativeTextPreviewConfig {
 }
 
 impl NativeTextPreviewConfig {
+    /// Creates a preview configuration for the selected catalog environment ID.
     #[must_use]
     pub fn new(env_id: impl Into<String>) -> Self {
         Self {
@@ -44,39 +45,46 @@ impl NativeTextPreviewConfig {
 
     crate::catalog::options::row_option_builders!();
 
+    /// Sets the number of independently seeded environment tiles to render.
     #[must_use]
     pub const fn with_count(mut self, count: usize) -> Self {
         self.count = count;
         self
     }
 
+    /// Sets the base seed; each tile uses this seed plus its index.
     #[must_use]
     pub const fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
         self
     }
 
+    /// Selects the tile index marked as focused, if any.
     #[must_use]
     pub const fn with_focus(mut self, focus: Option<usize>) -> Self {
         self.focus = focus;
         self
     }
 
+    /// Returns the catalog environment ID used for each tile.
     #[must_use]
     pub fn env_id(&self) -> &str {
         &self.env_id
     }
 
+    /// Returns the number of configured preview tiles.
     #[must_use]
     pub const fn count(&self) -> usize {
         self.count
     }
 
+    /// Returns the configured base seed.
     #[must_use]
     pub const fn seed(&self) -> u64 {
         self.seed
     }
 
+    /// Returns the focused tile index, if configured.
     #[must_use]
     pub const fn focus(&self) -> Option<usize> {
         self.focus
@@ -111,16 +119,19 @@ pub struct NativeTextFrame {
 }
 
 impl NativeTextFrame {
+    /// Returns the rendered frame's environment title.
     #[must_use]
     pub fn title(&self) -> &str {
         &self.title
     }
 
+    /// Returns the terminal text for this frame.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
+    /// Returns whether the frame is the configured focus tile.
     #[must_use]
     pub const fn focused(&self) -> bool {
         self.focused
@@ -207,16 +218,19 @@ impl NativeTextPreview {
         })
     }
 
+    /// Returns the environment specification shared by the previewed tiles.
     #[must_use]
     pub const fn spec(&self) -> &EnvSpec {
         &self.spec
     }
 
+    /// Returns all rendered frames in tile order.
     #[must_use]
     pub fn frames(&self) -> &[NativeTextFrame] {
         &self.frames
     }
 
+    /// Consumes the preview and returns its frame texts in tile order.
     #[must_use]
     pub fn into_text_frames(self) -> Vec<String> {
         self.frames.into_iter().map(|frame| frame.text).collect()

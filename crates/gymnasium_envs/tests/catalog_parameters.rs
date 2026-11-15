@@ -1,11 +1,10 @@
-#![cfg(feature = "ndarray")]
-
 //! Parameters through the erased catalog handles.
 //!
 //! A catalog consumer never names a typed environment: it holds an erased handle and an ID. If
 //! the parameter doors stopped at the typed environments, every randomization or level-design
 //! loop would have to defeat the erasure to use them, which is the same as not having them. These
 //! tests drive the doors through the erased handles only.
+#![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
 

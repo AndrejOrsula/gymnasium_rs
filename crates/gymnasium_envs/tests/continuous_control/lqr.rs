@@ -10,7 +10,7 @@
 pub(crate) type Matrix = Vec<Vec<f64>>;
 
 /// A one-step plant map: `(state, action) -> next state`.
-pub(crate) type StepMap<'a> = dyn Fn(&[f64], &[f64]) -> Vec<f64> + 'a;
+pub(crate) type StepMap<'plant> = dyn Fn(&[f64], &[f64]) -> Vec<f64> + 'plant;
 
 fn zeros(rows: usize, columns: usize) -> Matrix {
     vec![vec![0.0; columns]; rows]

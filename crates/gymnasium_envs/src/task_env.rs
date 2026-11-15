@@ -15,6 +15,7 @@
 //! The trait is public so it can bound the public environment type, but callers name the
 //! concrete row types (`VolleyballEnv`, ...), never implement or call it.
 
+use std::any;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -27,6 +28,7 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+use crate::catalog::options;
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
 use crate::classic_control::{
@@ -228,12 +230,14 @@ impl<T: HostTask> Default for HostTaskConfig<T> {
 }
 
 impl<T: HostTask> HostTaskConfig<T> {
+    /// Set the seed used to sample reset states and task dynamics.
     #[must_use]
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
         self
     }
 
+    /// Select the render mode for this environment.
     #[must_use]
     pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
         self.render_mode = render_mode;
@@ -320,10 +324,10 @@ impl<T: HostTask> HostTaskEnv<T> {
     /// Propagates the [`EnvSpec`] builders' errors; the fixed inputs satisfy them.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         let (low, high) = T::REWARD_RANGE;
-        EnvSpec::new_rs(T::ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(T::ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_max_episode_steps(T::MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(1.0 / f64::from(T::FRAME_RATE)))?
@@ -424,7 +428,8 @@ impl<T: HostTask> Env for HostTaskEnv<T> {
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
         debug_assert_eq!(
             T::OBSERVATION_SHAPE.iter().product::<usize>(),
-            T::OBSERVATION_LEN
+            T::OBSERVATION_LEN,
+            "task observation shape must match its declared value count"
         );
         contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let (low, high) = T::OBSERVATION_BOUNDS;

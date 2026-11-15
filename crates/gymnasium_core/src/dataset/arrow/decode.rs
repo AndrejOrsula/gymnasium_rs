@@ -1,19 +1,18 @@
 //! Row-by-row validation of decoded Arrow record batches.
 
-use super::ArrowIpcSummary;
 use super::json_scan::{self, JsonBudget};
-use super::schema;
 use super::schema::{
     ACTION_SHAPE, ACTION_VALUES, AUTO_RESET_MODE, COLUMNS, ColumnRole, ColumnType, EPISODE_INDEX,
     FINAL_OBSERVATION_SHAPE, FINAL_OBSERVATION_VALUES, INFO, OBSERVATION_SHAPE, OBSERVATION_VALUES,
     RESET_INFO, RESET_OBSERVATION_SHAPE, RESET_OBSERVATION_VALUES, REWARD, ROW_TYPE, STEP_INDEX,
     TERMINATED, TRUNCATED, WORKER_INDEX,
 };
-use crate::dataset;
-use crate::dataset::limits;
-use crate::dataset::{AutoResetMode, DatasetLimits, EpisodeContinuity};
-use crate::{DatasetLimit, GymnasiumError, GymnasiumResult, Info};
+use super::{ArrowIpcSummary, schema};
+use crate::dataset::{AutoResetMode, DatasetLimits, EpisodeContinuity, limits};
+use crate::{DatasetLimit, GymnasiumError, GymnasiumResult, Info, dataset};
 use arrow_array::{Array, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array};
+use serde::de::{DeserializeOwned, SeqAccess, Visitor};
+use std::fmt;
 
 /// Typed access to the canonical column at `index` of a schema-validated batch.
 fn arrow_column<T: 'static>(batch: &RecordBatch, index: usize) -> GymnasiumResult<&T> {
@@ -61,13 +60,13 @@ fn require_null(
     }
 }
 
-fn require_utf8<'a>(
-    column: &'a StringArray,
+fn require_utf8<'string>(
+    column: &'string StringArray,
     name: &str,
     batch_index: usize,
     row_index: usize,
     row_type: &str,
-) -> GymnasiumResult<&'a str> {
+) -> GymnasiumResult<&'string str> {
     if column.is_null(row_index) {
         return Err(GymnasiumError::ValueError(format!(
             "Arrow batch {batch_index} {row_type} row {row_index}: column `{name}` must not be null"
@@ -86,7 +85,7 @@ fn parse_json_column<T>(
     json_budget: &mut JsonBudget,
 ) -> GymnasiumResult<T>
 where
-    T: serde::de::DeserializeOwned,
+    T: DeserializeOwned,
 {
     json_scan::scan_json_payload(
         payload,
@@ -178,17 +177,17 @@ impl<'de> serde::Deserialize<'de> for JsonArrayLen {
     {
         struct LenVisitor;
 
-        impl<'de> serde::de::Visitor<'de> for LenVisitor {
+        impl<'de> Visitor<'de> for LenVisitor {
             type Value = JsonArrayLen;
 
             // `Vec`'s own expectation, so a payload that is not an array gets the same refusal.
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a sequence")
             }
 
             fn visit_seq<S>(self, mut seq: S) -> Result<JsonArrayLen, S::Error>
             where
-                S: serde::de::SeqAccess<'de>,
+                S: SeqAccess<'de>,
             {
                 let mut len = 0_usize;
                 while seq.next_element::<serde_json::Value>()?.is_some() {

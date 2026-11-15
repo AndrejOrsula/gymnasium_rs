@@ -1,3 +1,6 @@
+use core::future;
+use std::any;
+
 use super::lease::upload_action_lease;
 use super::{
     CubeClBuffer, DeviceDType, DeviceStep, GymnasiumError, GymnasiumResult, VectorAutoResetMode,
@@ -303,8 +306,8 @@ pub trait ResidentContinuousEnv {
         &mut self,
         _action: CubeClBuffer<R>,
     ) -> impl Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
-        core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
-            environment_id: std::any::type_name::<Self>().to_string(),
+        future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id: any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
         }))
     }

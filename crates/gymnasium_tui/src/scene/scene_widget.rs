@@ -1,8 +1,7 @@
 use super::primitives::{self, SceneShape};
 use super::raster::RasterTransform;
-use crate::ImageView;
-use crate::ImageWidget;
-use crate::PixelMode;
+use crate::rendering;
+use crate::{ImageView, ImageWidget, PixelMode};
 use gymnasium::Scene;
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
@@ -10,6 +9,7 @@ use ratatui_core::style::Style;
 use ratatui_core::symbols::Marker;
 use ratatui_core::widgets::Widget;
 use ratatui_widgets::canvas::Canvas;
+use std::env;
 
 /// Pseudo-pixel marker used to rasterize a scene.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -96,7 +96,7 @@ impl ColorMode {
     /// Detects terminal color support from `COLORTERM`, `TERM`, and `NO_COLOR`.
     #[must_use]
     pub fn detect() -> Self {
-        let var = |name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+        let var = |name| env::var_os(name).map(|value| value.to_string_lossy().into_owned());
         Self::from_env_values(
             var("COLORTERM").as_deref(),
             var("TERM").as_deref(),
@@ -239,7 +239,7 @@ impl<'scene> SceneWidget<'scene> {
                 .render(area, buf);
         } else {
             // An unallocatable raster leaves a blank area rather than stale cells.
-            crate::rendering::clear_area(visible, buf);
+            rendering::clear_area(visible, buf);
         }
     }
 }
@@ -254,7 +254,7 @@ impl Widget for &SceneWidget<'_> {
             PixelMode::HalfBlock => options.marker = SceneMarker::HalfBlock,
             PixelMode::Braille => options.marker = SceneMarker::Braille,
             PixelMode::Ascii => return self.render_ascii(area, buf),
-            _ => {}
+            PixelMode::Auto => {}
         }
         let visible = area.intersection(*buf.area());
         if visible.is_empty() {
@@ -262,7 +262,7 @@ impl Widget for &SceneWidget<'_> {
         }
 
         let background = super::terminal_color(options.background, options.color_mode);
-        crate::rendering::clear_area(visible, buf);
+        rendering::clear_area(visible, buf);
         buf.set_style(visible, Style::new().bg(background));
         let draw_area = primitives::letterboxed_area(area, self.scene.aspect_ratio);
         let visible_draw_area = draw_area.intersection(*buf.area());

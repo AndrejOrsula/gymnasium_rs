@@ -216,61 +216,73 @@ impl DatasetLimits {
         self
     }
 
+    /// Returns the maximum physical JSONL line size, including its newline.
     #[must_use]
     pub const fn max_line_bytes(&self) -> usize {
         self.max_record_bytes
     }
 
+    /// Returns the maximum physical size of one JSONL record.
     #[must_use]
     pub const fn max_record_bytes(&self) -> usize {
         self.max_record_bytes
     }
 
+    /// Returns the maximum physical bytes read from one dataset stream.
     #[must_use]
     pub const fn max_total_bytes(&self) -> u64 {
         self.max_total_bytes
     }
 
+    /// Returns the maximum non-blank records read from one dataset stream.
     #[must_use]
     pub const fn max_records(&self) -> usize {
         self.max_records
     }
 
+    /// Returns the maximum Arrow record batches read from one file or stream.
     #[must_use]
     pub const fn max_batches(&self) -> usize {
         self.max_batches
     }
 
+    /// Returns the maximum Arrow rows read from one file or stream.
     #[must_use]
     pub const fn max_rows(&self) -> usize {
         self.max_rows
     }
 
+    /// Returns the maximum episode records read from one dataset stream.
     #[must_use]
     pub const fn max_episodes(&self) -> usize {
         self.max_episodes
     }
 
+    /// Returns the maximum transitions accepted in one episode record.
     #[must_use]
     pub const fn max_transitions_per_episode(&self) -> usize {
         self.max_transitions_per_episode
     }
 
+    /// Returns the maximum nesting depth of JSON arrays and objects in one record.
     #[must_use]
     pub const fn max_json_depth(&self) -> usize {
         self.max_json_depth
     }
 
+    /// Returns the aggregate maximum of JSON array elements and object members in one record.
     #[must_use]
     pub const fn max_json_elements(&self) -> usize {
         self.max_json_elements
     }
 
+    /// Returns the maximum elements accepted in one tensor's `values` array.
     #[must_use]
     pub const fn max_tensor_elements(&self) -> usize {
         self.max_tensor_elements
     }
 
+    /// Returns the maximum UTF-8 byte length of a decoded JSON string.
     #[must_use]
     pub const fn max_string_bytes(&self) -> usize {
         self.max_string_bytes

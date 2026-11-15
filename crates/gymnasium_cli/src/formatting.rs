@@ -1,7 +1,9 @@
-use std::fmt::Arguments;
+use std::{fmt::Arguments, io};
 
 #[cfg(feature = "arrow")]
 use gymnasium::{ArrowIpcSummary, DatasetMetadata};
+#[cfg(any(feature = "envs", feature = "arrow"))]
+use std::collections::BTreeMap;
 #[cfg(feature = "arrow")]
 use std::collections::HashMap;
 #[cfg(feature = "arrow")]
@@ -14,8 +16,8 @@ use std::path::Path;
 pub(super) fn write_stdout(arguments: Arguments<'_>) {
     use std::io::Write as _;
 
-    if let Err(error) = std::io::stdout().lock().write_fmt(arguments)
-        && error.kind() != std::io::ErrorKind::BrokenPipe
+    if let Err(error) = io::stdout().lock().write_fmt(arguments)
+        && error.kind() != io::ErrorKind::BrokenPipe
     {
         panic!("failed printing to stdout: {error}");
     }
@@ -101,7 +103,7 @@ const fn is_format_character(character: char) -> bool {
 /// without options. The one text form of options in CLI output.
 #[cfg(any(feature = "envs", feature = "arrow"))]
 #[must_use]
-pub(super) fn option_text(options: &std::collections::BTreeMap<String, String>) -> String {
+pub(super) fn option_text(options: &BTreeMap<String, String>) -> String {
     if options.is_empty() {
         return "none".to_owned();
     }
@@ -272,15 +274,19 @@ fn unavailable_tensor_values(error: &impl Display) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use super::{
         escape_terminal_text, escape_terminal_text_preserving_newlines, is_format_character,
     };
+    #[cfg(feature = "ratatui")]
+    use gymnasium_tui::text;
 
     #[test]
     fn terminal_escape_covers_all_c0_c1_and_del_boundaries() {
         let controls = (0..=0x1f)
             .chain(0x80..=0x9f)
-            .chain(std::iter::once(0x7f))
+            .chain(iter::once(0x7f))
             .map(|code| char::from_u32(code).expect("test code point is valid"))
             .collect::<String>();
         let expected_controls = controls
@@ -466,7 +472,7 @@ mod tests {
         let samples = (0..=0x10_ffff_u32)
             .filter_map(char::from_u32)
             .map(String::from)
-            .chain(std::iter::once(
+            .chain(iter::once(
                 "frame\nnext\r\u{1b}[31m\u{85}\u{7f}\u{202e}\u{2066}-é中😀".to_string(),
             ));
 
@@ -474,12 +480,12 @@ mod tests {
             let sample = sample.as_str();
             assert_eq!(
                 escape_terminal_text(sample),
-                gymnasium_tui::text::escape_terminal_text(sample),
+                text::escape_terminal_text(sample),
                 "{sample:?}"
             );
             assert_eq!(
                 escape_terminal_text_preserving_newlines(sample),
-                gymnasium_tui::text::escape_terminal_text_preserving_newlines(sample),
+                text::escape_terminal_text_preserving_newlines(sample),
                 "{sample:?}"
             );
         }

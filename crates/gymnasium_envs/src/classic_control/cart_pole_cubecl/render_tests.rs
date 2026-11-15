@@ -6,7 +6,12 @@
 //! length — including the exact pixel-boundary ties where a fused multiply-add or reordered
 //! operation would flip a pixel.
 
+use core::f32::consts::PI;
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::EnvParams;
 
@@ -57,8 +62,8 @@ const ANGLES: [f32; 16] = [
     -0.0625,
     1.0,
     -1.0,
-    core::f32::consts::PI,
-    -core::f32::consts::PI,
+    PI,
+    -PI,
     1.0e3,
     -1.0e3,
     f32::MAX,
@@ -110,10 +115,10 @@ struct SplitMix64(u64);
 
 impl SplitMix64 {
     fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
 
@@ -264,7 +269,7 @@ fn assert_render_matches_reference<R: Runtime>() {
     // The three lane counts the contract names, plus one wide batch for pseudo-random coverage.
     for (case, num_envs) in [1usize, 37, 1000, 65_536].into_iter().enumerate() {
         for (pass, offset) in [0usize, 11, 523].into_iter().enumerate() {
-            let seed = 0x5EED_0000 + (case * 16 + pass) as u64;
+            let seed = 0x5eed_0000 + (case * 16 + pass) as u64;
             let (state, params) = scenario(num_envs, offset, seed);
             let (reference, shapes) = render_all(&client, &state, &params);
             assert_eq!(reference.len(), num_envs * PIXELS_PER_LANE * 4);
@@ -321,11 +326,11 @@ fn assert_render_matches_reference<R: Runtime>() {
 #[cfg(feature = "cubecl-cpu")]
 #[test]
 fn render_is_bit_identical_to_per_pixel_reference_on_cubecl_cpu() {
-    assert_render_matches_reference::<cubecl::cpu::CpuRuntime>();
+    assert_render_matches_reference::<CpuRuntime>();
 }
 
 #[cfg(feature = "cubecl-wgpu")]
 #[test]
 fn render_is_bit_identical_to_per_pixel_reference_on_wgpu() {
-    assert_render_matches_reference::<cubecl::wgpu::WgpuRuntime>();
+    assert_render_matches_reference::<WgpuRuntime>();
 }

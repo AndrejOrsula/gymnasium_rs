@@ -21,16 +21,19 @@
 //! and gap parameters use each lane's parameter buffer. Constructors check element/byte extents
 //! and the u32 index limit; tiled kernels length-guard lanes, and provider memory limits apply.
 
+#[cfg(any(feature = "cubecl-cpu", all(test, not(feature = "cubecl-wgpu"))))]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
 #[cfg(test)]
 use cubecl::server::Handle;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
 };
 
-use super::flappy_params as param_layout;
 use super::flappy_params::{FLAPPY_PARAM_COUNT, FlappyParams};
-use super::resident;
+use super::{flappy_params as param_layout, resident};
 
 /// Flappy's per-lane scene, drawn from the resident state rather than from the rendered pixels.
 ///
@@ -280,12 +283,12 @@ pub struct ResidentFlappy<R: CubeClBackend> {
 
 /// [`ResidentFlappy`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type WgpuResidentFlappy = ResidentFlappy<cubecl::wgpu::WgpuRuntime>;
+pub type WgpuResidentFlappy = ResidentFlappy<WgpuRuntime>;
 
 /// [`ResidentFlappy`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
 /// through MLIR/LLVM and run on host threads.
 #[cfg(feature = "cubecl-cpu")]
-pub type CpuResidentFlappy = ResidentFlappy<cubecl::cpu::CpuRuntime>;
+pub type CpuResidentFlappy = ResidentFlappy<CpuRuntime>;
 
 impl<R: CubeClBackend> ResidentFlappy<R> {
     /// Flappy observation dimensionality (`bird_y, bird_vy, pipe_x, gap_y`).
@@ -666,9 +669,9 @@ mod tests {
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    type Rt = WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
-    type Rt = cubecl::cpu::CpuRuntime;
+    type Rt = CpuRuntime;
     type Dev = <Rt as Runtime>::Device;
     type TestEnv = ResidentFlappy<Rt>;
 
@@ -683,7 +686,7 @@ mod tests {
         h ^= h >> 13;
         h = h.wrapping_mul(0xc2b2ae35);
         h ^= h >> 16;
-        let masked = h & 0x00FF_FFFF;
+        let masked = h & 0x00ff_ffff;
         3.0f32 + (masked as f32 / 16_777_216.0f32) * 10.0f32
     }
 

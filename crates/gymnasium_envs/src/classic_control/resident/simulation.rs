@@ -13,10 +13,10 @@ use gymnasium_core::{
     MutationDisposition,
 };
 use std::collections::HashSet;
+use std::mem;
 
-use super::DeviceStep;
 use super::lease::{ActionValidationCache, ActionValidationSpec};
-use super::runtime;
+use super::{DeviceStep, runtime};
 
 /// A nominal uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
 /// WGSL has no u64), drawing a fresh on-device init/respawn value at each episode reset (or, for
@@ -36,7 +36,7 @@ pub(crate) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
     h ^= h >> 13u32;
     h *= 0xc2b2ae35u32;
     h ^= h >> 16u32;
-    let masked = h & 0x00FFFFFFu32;
+    let masked = h & 0x00ffffffu32;
     lo + (f32::cast_from(masked) / 16777216.0f32) * span
 }
 
@@ -949,8 +949,8 @@ impl<R: CubeClBackend> ResidentCore<R> {
         // are packed copies and never alias it.
         // The consumed `done` becomes this transition's `first`: the kernel reset exactly the
         // lanes it flags. No kernel writes a `done` buffer after the step that produced it.
-        self.spare_state = Some(std::mem::replace(&mut self.state, out_state));
-        let first = std::mem::replace(&mut self.done, out_terminated.clone());
+        self.spare_state = Some(mem::replace(&mut self.state, out_state));
+        let first = mem::replace(&mut self.done, out_terminated.clone());
         let step = DeviceStep::from_signals(
             out_reward,
             out_terminated,
@@ -984,15 +984,20 @@ impl<R: CubeClBackend> ResidentCore<R> {
 #[cfg(test)]
 mod tests {
     use super::{ActionValidationSpec, ResidentCore};
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    use cubecl::cpu;
     use cubecl::prelude::*;
     use cubecl::server::Handle;
+    #[cfg(feature = "cubecl-wgpu")]
+    use cubecl::wgpu;
     use cubecl_runtime::runtime::Runtime;
+    use std::thread;
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    type Rt = wgpu::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
-    type Rt = cubecl::cpu::CpuRuntime;
+    type Rt = cpu::CpuRuntime;
     type Dev = <Rt as Runtime>::Device;
 
     fn core() -> ResidentCore<Rt> {
@@ -1096,7 +1101,7 @@ mod tests {
     fn a_step_taken_on_another_thread_reads_the_state_it_was_given() {
         let mut core = core();
         let elements = core.num_envs * core.state_dim;
-        std::thread::scope(|scope| {
+        thread::scope(|scope| {
             scope
                 .spawn(|| {
                     // SAFETY: the test core's `in_state` and `out_state` each hold `num_envs ·

@@ -1,5 +1,8 @@
+use core::future;
+use std::any;
+
 use super::{DeviceStep, lease, read_lease_f32, runtime};
-use crate::classic_control::pixels::LeaseLayout;
+use crate::classic_control::pixels::{self, LeaseLayout};
 use gymnasium_core::{
     CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult, RenderFrame, VectorAutoResetMode,
 };
@@ -40,6 +43,7 @@ pub trait ResidentPixelEnv {
     ///
     /// Panics when configuration validation or the underlying provider cannot construct the
     /// environment. Use [`Self::try_new`] when the caller needs a typed error.
+    #[must_use]
     fn new(num_envs: usize, seed: u64) -> Self
     where
         Self: Sized,
@@ -173,7 +177,7 @@ pub trait ResidentPixelEnv {
         runtime::validate_host_shape(&shape, DeviceDType::F32, "render")?;
         let buffer = self.render_packed_buffer()?;
         let values = read_lease_f32(&buffer, &shape, self.device(), "render")?;
-        crate::classic_control::pixels::lease_frames(
+        pixels::lease_frames(
             &values,
             num_envs,
             Self::RENDER_C,
@@ -273,8 +277,8 @@ pub trait ResidentPixelEnv {
         &mut self,
         _action: CubeClBuffer<R>,
     ) -> impl Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
-        core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
-            environment_id: std::any::type_name::<Self>().to_string(),
+        future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id: any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
         }))
     }

@@ -2,7 +2,10 @@ use super::BoxBounds;
 use crate::backend::{DType, TensorLike};
 use crate::{GymnasiumError, Result};
 use rand::rngs::StdRng;
+use std::error;
+use std::fmt;
 use std::fmt::{Display, Formatter};
+use std::result;
 
 /// The alphabet used by a text space.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,38 +23,67 @@ pub enum TextAlphabet {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpaceSemantics<A: DType> {
     /// A space that exposes only its tensor shape through the default interface.
-    Shape { shape: Vec<usize> },
+    Shape {
+        /// Maximum extent of each tensor dimension.
+        shape: Vec<usize>,
+    },
     /// A bounded tensor space.
     Box {
+        /// Maximum extent of each tensor dimension.
         shape: Vec<usize>,
+        /// Bounds applied to each element of the tensor.
         bounds: BoxBounds<A>,
     },
     /// A scalar discrete space.
-    Discrete { n: usize, start: usize },
+    Discrete {
+        /// Number of values in the discrete range.
+        n: usize,
+        /// First value in the discrete range.
+        start: usize,
+    },
     /// A binary tensor space, retaining both its element count and layout.
-    MultiBinary { count: usize, shape: Vec<usize> },
+    MultiBinary {
+        /// Number of binary elements.
+        count: usize,
+        /// Tensor dimensions of the binary space.
+        shape: Vec<usize>,
+    },
     /// A tensor product of discrete ranges.
     MultiDiscrete {
+        /// Tensor dimensions of the discrete values.
         shape: Vec<usize>,
+        /// Number of values available at each tensor position.
         nvec: Vec<A>,
+        /// Starting value at each tensor position.
         start: Vec<A>,
     },
     /// A variable-length text space.
     Text {
+        /// Minimum permitted character count.
         min_len: usize,
+        /// Maximum permitted character count and tensor capacity.
         max_len: usize,
+        /// Character set accepted by the space.
         alphabet: TextAlphabet,
     },
     /// An ordered tuple of nested spaces.
-    Tuple { members: Vec<Self> },
+    Tuple {
+        /// Child spaces in tuple order.
+        members: Vec<Self>,
+    },
     /// An ordered dictionary of named nested spaces.
-    Dict { entries: Vec<(String, Self)> },
+    Dict {
+        /// Named child spaces in dictionary order.
+        entries: Vec<(String, Self)>,
+    },
     /// A fixed-tensor batch, retaining the complete realized layout and one child witness.
     ///
     /// The leading dimension in `shape` is the worker count. The child is stored once,
     /// independent of that count; its declared capacity may differ from its fixed sample shape.
     Batch {
+        /// Realized batch tensor dimensions, including the worker count.
         shape: Vec<usize>,
+        /// Semantic witness for one worker's space.
         single: Box<Self>,
     },
 }
@@ -110,17 +142,21 @@ pub enum SpaceCompatibility<A: DType> {
     Compatible,
     /// The spaces differ in shape or another membership-defining semantic.
     Incompatible {
+        /// Semantic witness for the space on which compatibility was called.
         expected: SpaceSemantics<A>,
+        /// Semantic witness for the compared space.
         actual: SpaceSemantics<A>,
     },
 }
 
 impl<A: DType> SpaceCompatibility<A> {
+    /// Returns whether the compared spaces have matching semantics.
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
         matches!(self, Self::Compatible)
     }
 
+    /// Returns whether the compared spaces differ in shape or membership semantics.
     #[must_use]
     pub const fn is_incompatible(&self) -> bool {
         !self.is_compatible()
@@ -133,16 +169,24 @@ impl<A: DType> SpaceCompatibility<A> {
 pub enum SpaceBatchabilityIssue {
     /// Text samples have lengths in a range rather than one fixed tensor shape.
     VariableLengthText {
+        /// Minimum permitted character count.
         min_len: usize,
+        /// Maximum permitted character count.
         max_len: usize,
+        /// Character set accepted by the text space.
         alphabet: TextAlphabet,
     },
     /// A nested member cannot participate in a fixed-tensor batch.
-    Nested { path: String, issue: Box<Self> },
+    Nested {
+        /// Location of the nested space within its composite parent.
+        path: String,
+        /// Batchability issue reported by that child space.
+        issue: Box<Self>,
+    },
 }
 
 impl Display for SpaceBatchabilityIssue {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::VariableLengthText {
                 min_len,
@@ -162,8 +206,8 @@ impl Display for SpaceBatchabilityIssue {
     }
 }
 
-impl std::error::Error for SpaceBatchabilityIssue {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl error::Error for SpaceBatchabilityIssue {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::VariableLengthText { .. } => None,
             Self::Nested { issue, .. } => Some(issue.as_ref()),
@@ -313,7 +357,7 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     /// shape: [`SpaceBatchabilityIssue::VariableLengthText`] for a variable-length
     /// text space, or [`SpaceBatchabilityIssue::Nested`] when a composite member
     /// cannot be batched. The default implementation never fails.
-    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+    fn fixed_tensor_shape(&self) -> result::Result<&[usize], SpaceBatchabilityIssue> {
         Ok(self.shape())
     }
 
@@ -336,6 +380,7 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     }
 }
 
+/// Sampling interface for spaces that can draw values from a random generator.
 pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {
     /// Uniformly sample a random value from the space.
     ///
@@ -372,24 +417,30 @@ pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {
     }
 }
 
+/// Outcome of validating a tensor against a space.
 #[must_use]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SpaceCheck {
+    /// The tensor satisfies the space's membership rules.
     Valid,
+    /// The tensor failed validation with a diagnostic issue.
     Invalid(SpaceCheckIssue),
 }
 
 impl SpaceCheck {
+    /// Returns whether validation succeeded.
     #[must_use]
     pub const fn is_valid(&self) -> bool {
         matches!(self, Self::Valid)
     }
 
+    /// Returns whether validation failed.
     #[must_use]
     pub const fn is_invalid(&self) -> bool {
         !self.is_valid()
     }
 
+    /// Returns the diagnostic issue when validation failed.
     #[must_use]
     pub const fn issue(&self) -> Option<&SpaceCheckIssue> {
         match self {
@@ -412,44 +463,69 @@ impl SpaceCheck {
     }
 }
 
+/// Diagnostic reason that a tensor does not satisfy a space.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SpaceCheckIssue {
+    /// The tensor's dimensions differ from the space's shape.
     WrongShape {
+        /// Required tensor dimensions.
         expected: Vec<usize>,
+        /// Actual tensor dimensions.
         actual: Vec<usize>,
     },
+    /// The tensor has a different number of dimensions than the space.
     WrongRank {
+        /// Required number of dimensions.
         expected: usize,
+        /// Actual number of dimensions.
         actual: usize,
     },
+    /// The tensor holds a different number of elements than the space.
     WrongElementCount {
+        /// Required number of elements.
         expected: usize,
+        /// Actual number of elements.
         actual: usize,
     },
+    /// A variable-length value's element count lies outside `min..=max`.
     WrongLength {
+        /// Minimum permitted number of elements.
         min: usize,
+        /// Maximum permitted number of elements.
         max: usize,
+        /// Actual number of elements.
         actual: usize,
     },
+    /// The tensor layout is strided or otherwise not contiguous.
     NonContiguous,
+    /// A value lies outside the space's declared bounds.
     OutOfBounds {
+        /// Position of the value outside the declared bounds.
         index: usize,
     },
+    /// A value violates a space rule other than its bounds.
     InvalidValue {
+        /// Position of the value that violates a space rule.
         index: usize,
     },
+    /// The tensor's values could not be read from its backend.
     TensorReadError {
+        /// Backend error returned while reading tensor values.
         reason: String,
     },
+    /// A child of a composite space rejected its part of the value.
     Nested {
+        /// Location of the invalid child within its composite parent.
         path: String,
+        /// Diagnostic returned by that child space.
         issue: Box<Self>,
     },
+    /// The space's membership check rejected the value without a more specific issue.
     Rejected,
 }
 
 impl Display for SpaceCheckIssue {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongShape { expected, actual } => {
                 write!(f, "wrong shape: expected {expected:?}, got {actual:?}")

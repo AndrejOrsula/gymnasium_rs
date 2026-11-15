@@ -397,6 +397,8 @@ fn owner_schemas(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::env;
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -430,13 +432,13 @@ mod tests {
     #[test]
     fn every_native_row_matches_its_params_json_fixture() {
         let directory = fixture_directory();
-        let bless = std::env::var_os(BLESS_PARAMS_FIXTURES).is_some();
+        let bless = env::var_os(BLESS_PARAMS_FIXTURES).is_some();
         let catalog = NativeEnvCatalog::new().expect("native catalog");
         if bless {
-            for entry in std::fs::read_dir(&directory).expect("fixture directory") {
+            for entry in fs::read_dir(&directory).expect("fixture directory") {
                 let path = entry.expect("fixture entry").path();
                 if path.to_string_lossy().ends_with(".v2.json") {
-                    std::fs::remove_file(path).expect("remove superseded generated v2 fixture");
+                    fs::remove_file(path).expect("remove superseded generated v2 fixture");
                 }
             }
         }
@@ -452,10 +454,9 @@ mod tests {
                 });
                 let path = directory.join(&name);
                 if bless {
-                    std::fs::create_dir_all(&directory)
-                        .expect("create the params fixture directory");
-                    std::fs::write(&path, &actual).expect("rewrite a params JSON fixture");
-                } else if std::fs::read_to_string(&path).ok().as_deref() != Some(actual.as_str()) {
+                    fs::create_dir_all(&directory).expect("create the params fixture directory");
+                    fs::write(&path, &actual).expect("rewrite a params JSON fixture");
+                } else if fs::read_to_string(&path).ok().as_deref() != Some(actual.as_str()) {
                     mismatched.push(format!("{id} ({name})"));
                 }
                 expected.insert(name);
@@ -468,7 +469,7 @@ mod tests {
              tests/fixtures/params/ as a schema contract change.",
             mismatched.join(", ")
         );
-        let present: BTreeSet<String> = std::fs::read_dir(&directory)
+        let present: BTreeSet<String> = fs::read_dir(&directory)
             .expect("read the params fixture directory")
             .map(|entry| {
                 entry

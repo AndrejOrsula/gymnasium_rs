@@ -16,7 +16,7 @@ use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     CheckOptions, CheckReport, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info,
     InfoValue, ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, RenderOutput,
-    ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv, VectorAutoResetMode,
+    ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv, VectorAutoResetMode, WrappedEnv,
     check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
 };
 
@@ -178,6 +178,8 @@ impl Env for DropEnv {
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        use gymnasium_core::ParamWritePolicy;
+
         if self.fault == Fault::RefusesReset {
             return Err(GymnasiumError::EnvironmentOperationError {
                 operation: gymnasium_core::EnvironmentOperation::Reset,
@@ -188,7 +190,7 @@ impl Env for DropEnv {
         let request = options.native_scalar_reset()?;
         if let Some(map) = request.params {
             let mut params = self.params.clone();
-            params.apply_map(map, true)?;
+            params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
             self.params = params;
         }
 
@@ -286,9 +288,18 @@ impl ParameterizedEnv for DropEnv {
     }
 
     fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        use gymnasium_core::ParamWritePolicy;
+
         let mut params = self.params.clone();
         // The faulty variant permits static writes; the correct one demands dynamic-only.
-        params.apply_map(map, self.fault != Fault::AcceptsStaticWrites)?;
+        params.apply_map(
+            map,
+            if self.fault == Fault::AcceptsStaticWrites {
+                ParamWritePolicy::AllowStatic
+            } else {
+                ParamWritePolicy::DynamicOnly
+            },
+        )?;
         self.set_params(params)
     }
 }
@@ -612,7 +623,7 @@ fn parameters_reach_through_wrapper_and_checker_stacks() {
         .unwrap();
     assert_eq!(checked.params().gravity, 5.0);
 
-    let mut wrapped = gymnasium_core::wrappers::WrappedEnv::new(DropEnv::new(DropConfig).unwrap());
+    let mut wrapped = WrappedEnv::new(DropEnv::new(DropConfig).unwrap());
     wrapped
         .set_params_map(&BTreeMap::from([(
             "gravity".to_string(),
@@ -698,7 +709,7 @@ fn domain_randomization_recovers_from_a_provider_failure_with_a_reset() {
 fn a_panic_while_staging_a_parameter_write_is_contained() {
     use gymnasium_core::{EnvironmentOperation, MutationDisposition};
 
-    let mut wrapped = gymnasium_core::wrappers::WrappedEnv::new(DropEnv::new(DropConfig).unwrap());
+    let mut wrapped = WrappedEnv::new(DropEnv::new(DropConfig).unwrap());
     wrapped.reset().unwrap();
     for result in [
         wrapped.set_params_map(&BTreeMap::from([(

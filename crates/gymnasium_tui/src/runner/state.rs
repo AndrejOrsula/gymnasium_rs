@@ -21,19 +21,33 @@ impl RunnerMode {
 /// Backend-independent runner action.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunnerAction {
+    /// Stops the runner and restores its terminal session.
     Quit,
+    /// Pauses or resumes environment stepping.
     TogglePause,
+    /// Advances one environment step while paused.
     StepOnce,
+    /// Moves focus to the next tile.
     FocusNext,
+    /// Moves focus to the previous tile.
     FocusPrevious,
+    /// Moves focus to the first tile.
     FocusFirst,
+    /// Moves focus to the last tile.
     FocusLast,
+    /// Toggles the focused tile between normal and zoomed views.
     ToggleZoom,
+    /// Requests one additional scalar environment tile.
     IncreaseCount,
+    /// Requests removal of one scalar environment tile.
     DecreaseCount,
+    /// Increases the environment stepping speed.
     Faster,
+    /// Decreases the environment stepping speed.
     Slower,
+    /// Toggles the runner help overlay.
     ToggleHelp,
+    /// Redraws after the terminal dimensions change.
     Resize,
 }
 
@@ -46,21 +60,25 @@ pub struct ActionEffect {
 }
 
 impl ActionEffect {
+    /// Reports whether the transition requires a terminal redraw.
     #[must_use]
     pub const fn should_redraw(self) -> bool {
         self.redraw
     }
 
+    /// Reports whether the stepping timer must be recalculated.
     #[must_use]
     pub const fn should_reschedule(self) -> bool {
         self.reschedule
     }
 
+    /// Reports whether the transition requests runner shutdown.
     #[must_use]
     pub const fn should_quit(self) -> bool {
         matches!(self.command, AppCommand::Quit)
     }
 
+    /// Reports whether the transition requests one environment step.
     #[must_use]
     pub const fn should_step(self) -> bool {
         matches!(self.command, AppCommand::Step)
@@ -109,31 +127,37 @@ impl RunnerState {
         }
     }
 
+    /// Reports whether automatic environment stepping is paused.
     #[must_use]
     pub const fn is_paused(&self) -> bool {
         self.paused
     }
 
+    /// Returns the index of the focused tile.
     #[must_use]
     pub const fn focus(&self) -> usize {
         self.focus
     }
 
+    /// Reports whether the focused tile is zoomed.
     #[must_use]
     pub const fn is_zoomed(&self) -> bool {
         self.zoomed
     }
 
+    /// Reports whether the help overlay is visible.
     #[must_use]
     pub const fn is_help_visible(&self) -> bool {
         self.help_visible
     }
 
+    /// Returns the current diagnostic shown in the runner footer.
     #[must_use]
     pub fn status(&self) -> Option<&str> {
         self.diagnostic.as_deref()
     }
 
+    /// Returns the multiplier applied to the base stepping interval.
     #[must_use]
     pub fn speed_multiplier(&self) -> f64 {
         Self::SPEEDS[self.speed_index]

@@ -4,6 +4,8 @@
 use crate::temp_path;
 #[cfg(any(feature = "envs", feature = "arrow"))]
 use crate::{gymnasium, stderr, stdout};
+#[cfg(feature = "arrow")]
+use std::fs;
 
 #[test]
 #[cfg(feature = "envs")]
@@ -129,9 +131,9 @@ fn rollout_writes_arrow_ipc_dataset() {
         "stdout: {}",
         stdout(&output)
     );
-    let bytes = std::fs::read(&path).expect("failed to read recorded dataset");
+    let bytes = fs::read(&path).expect("failed to read recorded dataset");
     assert!(bytes.starts_with(b"ARROW1"));
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -161,24 +163,24 @@ fn rollout_writes_both_recording_outputs_with_default_bounds() {
     assert!(jsonl_path.exists());
     assert!(arrow_path.exists());
     assert!(
-        std::fs::read_to_string(&jsonl_path)
+        fs::read_to_string(&jsonl_path)
             .expect("failed to read recorded dataset")
             .contains("\"type\":\"metadata\"")
     );
     assert!(
-        std::fs::read(&arrow_path)
+        fs::read(&arrow_path)
             .expect("failed to read recorded dataset")
             .starts_with(b"ARROW1")
     );
-    std::fs::remove_file(jsonl_path).expect("failed to remove temporary dataset");
-    std::fs::remove_file(arrow_path).expect("failed to remove temporary dataset");
+    fs::remove_file(jsonl_path).expect("failed to remove temporary dataset");
+    fs::remove_file(arrow_path).expect("failed to remove temporary dataset");
 }
 
 #[test]
 #[cfg(feature = "arrow")]
 fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
     let path = temp_path("gymnasium-rollout-alias", "data");
-    std::fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
+    fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
     let output = gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
@@ -198,17 +200,17 @@ fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
         "stderr: {diagnostic}"
     );
     assert_eq!(
-        std::fs::read(&path).expect("failed to read recorded dataset"),
+        fs::read(&path).expect("failed to read recorded dataset"),
         b"existing destination"
     );
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
 #[cfg(all(feature = "arrow", unix))]
 fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
     let path = temp_path("gymnasium-rollout-normalized-alias", "data");
-    std::fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
+    fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
     let alternate = path
         .parent()
         .expect("temporary destination must have a parent directory")
@@ -238,8 +240,8 @@ fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
         "stderr: {diagnostic}"
     );
     assert_eq!(
-        std::fs::read(&path).expect("failed to read recorded dataset"),
+        fs::read(&path).expect("failed to read recorded dataset"),
         b"existing destination"
     );
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }

@@ -125,6 +125,7 @@ pub(crate) fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
 #[cfg(all(test, feature = "envs"))]
 mod tests {
     use super::*;
+    use std::io;
 
     #[test]
     fn version_mismatch_maps_to_python_runtime_error() {
@@ -146,7 +147,7 @@ mod tests {
             assert!(error.is_instance_of::<PyTypeError>(py));
             assert_eq!(error.value(py).to_string(), "bad");
 
-            let io = std::io::Error::other("disk gone");
+            let io = io::Error::other("disk gone");
             let error = gymnasium_error_to_py(GymnasiumError::IoError(io));
             assert!(error.is_instance_of::<PyRuntimeError>(py));
             assert_eq!(error.value(py).to_string(), "disk gone");

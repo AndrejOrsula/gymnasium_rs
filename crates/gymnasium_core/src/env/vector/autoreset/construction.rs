@@ -1,6 +1,8 @@
 //! Worker assembly: the construction guard that closes acquired workers when construction fails,
 //! and the shared-space derivation construction and space refresh both prove.
 
+use std::mem;
+
 use super::step::StepScratch;
 use super::{BatchSpace, SyncVectorEnv, VectorAutoResetMode, WorkerState, vector_operation_error};
 use crate::env::Env;
@@ -49,7 +51,7 @@ impl<E: Env> ConstructionGuard<E> {
 
     fn complete(mut self) -> Vec<E> {
         self.active = false;
-        std::mem::take(&mut self.envs)
+        mem::take(&mut self.envs)
     }
 
     fn close_all(&mut self) -> Result<()> {

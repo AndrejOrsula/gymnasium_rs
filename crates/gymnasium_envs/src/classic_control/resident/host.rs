@@ -5,10 +5,14 @@
 //! provider read, [`read_device_bytes_batch`]. Both contain provider panics and reject
 //! byte-extent mismatches instead of reinterpreting short reads.
 
+#[cfg(test)]
+use core::cell;
 use core::fmt::Display;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 use cubecl::bytes::Bytes;
+use cubecl::future;
+use cubecl::future::reader;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
@@ -19,7 +23,7 @@ use super::runtime;
 
 #[cfg(test)]
 thread_local! {
-    static PROVIDER_READS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    static PROVIDER_READS: cell::Cell<usize> = const { cell::Cell::new(0) };
 }
 
 /// Count one provider read (one host synchronization) on this thread. Test-only evidence for the
@@ -32,7 +36,7 @@ fn record_provider_read() {
 /// Provider reads requested from this thread through this module's read doors.
 #[cfg(test)]
 pub(crate) fn provider_read_count() -> usize {
-    PROVIDER_READS.with(core::cell::Cell::get)
+    PROVIDER_READS.with(cell::Cell::get)
 }
 
 fn provider_read_error<R: CubeClBackend, E: Display>(label: &str, error: E) -> GymnasiumError {
@@ -130,7 +134,7 @@ pub(crate) fn read_device_bytes_batch<R: CubeClBackend>(
             .into_iter()
             .map(|read| (read.handle, (read.expected_bytes, read.label)))
             .unzip();
-        let results = cubecl::future::reader::read_sync(client.read_async(handles))
+        let results = reader::read_sync(client.read_async(handles))
             .map_err(|error| provider_read_error::<R, _>(label, error))?;
         if results.len() != extents.len() {
             return Err(GymnasiumError::DependencyError(format!(
@@ -299,7 +303,7 @@ where
         if !self.started {
             return;
         }
-        cubecl::future::spawn_detached(DrainFuture {
+        future::spawn_detached(DrainFuture {
             pending: Some(future),
         });
     }
@@ -367,6 +371,10 @@ mod tests {
     use super::{ObserveProviderRead, ReadDrainGuard, provider_read_error};
     use core::pin::Pin;
     use core::task::{Context, Poll, Waker};
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    use cubecl::cpu;
+    #[cfg(feature = "cubecl-wgpu")]
+    use cubecl::wgpu;
     use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::GymnasiumError;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -375,9 +383,9 @@ mod tests {
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    type Rt = wgpu::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
-    type Rt = cubecl::cpu::CpuRuntime;
+    type Rt = cpu::CpuRuntime;
 
     #[derive(Clone, Copy)]
     enum FakeOutcome {
@@ -663,7 +671,11 @@ mod tests {
                         FakeOutcome::Panic => error
                             .to_string()
                             .contains("CubeCL provider fake provider read panicked"),
-                        _ => false,
+                        FakeOutcome::PendingThenReady
+                        | FakeOutcome::PendingThenError
+                        | FakeOutcome::PendingThenPanic
+                        | FakeOutcome::PendingUntilReleased
+                        | FakeOutcome::Ready => false,
                     }
             ));
             receive(
@@ -671,7 +683,11 @@ mod tests {
                 match outcome {
                     FakeOutcome::Error => "error",
                     FakeOutcome::Panic => "panic",
-                    _ => unreachable!(),
+                    FakeOutcome::PendingThenReady
+                    | FakeOutcome::PendingThenError
+                    | FakeOutcome::PendingThenPanic
+                    | FakeOutcome::PendingUntilReleased
+                    | FakeOutcome::Ready => unreachable!(),
                 },
             );
             assert!(provider_failed.load(Ordering::Acquire));
@@ -713,7 +729,11 @@ mod tests {
                 match outcome {
                     FakeOutcome::PendingThenError => "drain-error",
                     FakeOutcome::PendingThenPanic => "drain-panic",
-                    _ => unreachable!(),
+                    FakeOutcome::PendingThenReady
+                    | FakeOutcome::PendingUntilReleased
+                    | FakeOutcome::Ready
+                    | FakeOutcome::Error
+                    | FakeOutcome::Panic => unreachable!(),
                 },
             );
             receive(&observed_receiver, "observed");

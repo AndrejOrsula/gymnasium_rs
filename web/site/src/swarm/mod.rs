@@ -27,10 +27,6 @@ pub use stats::Transition;
 pub use swarm::Swarm;
 
 #[cfg(test)]
-#[expect(
-    clippy::float_cmp,
-    reason = "mapped actions and packed values are exact by construction"
-)]
 mod tests {
     use super::*;
     use crate::pack_scene;
@@ -41,7 +37,7 @@ mod tests {
     fn every_environment_builds_steps_and_renders() {
         for (short, id) in ENVIRONMENTS {
             for policy in [Policy::Random, Policy::Controller, Policy::Editable] {
-                let mut swarm = Swarm::new(short, 3, 7).unwrap();
+                let mut swarm = Swarm::try_new(short, 3, 7).unwrap();
                 assert_eq!(swarm.env_id(), *id);
                 for _ in 0..50 {
                     swarm.step(&policy).unwrap();
@@ -68,12 +64,12 @@ mod tests {
         let mut direct = catalog
             .make_continuous_vector(
                 NativeVectorEnvConfig::new("rs/physics/reacher", lanes)
-                    .with_worker_seeds(seeds.clone())
+                    .with_worker_seeds(seeds)
                     .with_auto_reset_mode(VectorAutoResetMode::SameStep),
             )
             .unwrap();
         let initial = direct.reset(gymnasium::VectorResetOptions::new()).unwrap();
-        let mut swarm = Swarm::new("reacher", lanes, 73).unwrap();
+        let mut swarm = Swarm::try_new("reacher", lanes, 73).unwrap();
         assert_eq!(
             initial.observations.to_vec().unwrap(),
             (0..lanes)
@@ -91,7 +87,7 @@ mod tests {
             let observed = output.observations.to_vec().unwrap();
             for lane in 0..lanes {
                 let transition = swarm.last_transition(lane).unwrap();
-                assert_eq!(transition.reward, output.rewards[lane]);
+                assert_eq!(transition.reward.to_bits(), output.rewards[lane].to_bits());
                 assert_eq!(transition.terminated, output.terminations[lane]);
                 assert_eq!(transition.truncated, output.truncations[lane]);
                 let start = lane * 14;
@@ -119,7 +115,7 @@ mod tests {
         );
         assert!(saw_registered_truncation, "Reacher did not truncate");
 
-        let mut pusher = Swarm::new("pusher", 1, 5).unwrap();
+        let mut pusher = Swarm::try_new("pusher", 1, 5).unwrap();
         let mut pusher_truncated = false;
         for _ in 0..900 {
             pusher.step(&Policy::Manual(vec![0.0, 0.0])).unwrap();
@@ -142,14 +138,14 @@ mod tests {
             )
             .unwrap();
         direct.reset(gymnasium::VectorResetOptions::new()).unwrap();
-        let mut swarm = Swarm::new("lander", 1, 31).unwrap();
+        let mut swarm = Swarm::try_new("lander", 1, 31).unwrap();
         let mut saw_terminal_reset = false;
         for _ in 0..100 {
             let input = ContinuousAction::from_shape_vec(&[1, 2][..], vec![0.0, 0.0]).unwrap();
             let output = direct.step(input).unwrap();
             swarm.step(&Policy::Manual(vec![0.0, 0.0])).unwrap();
             let transition = swarm.last_transition(0).unwrap();
-            assert_eq!(transition.reward, output.rewards[0]);
+            assert_eq!(transition.reward.to_bits(), output.rewards[0].to_bits());
             assert_eq!(transition.terminated, output.terminations[0]);
             assert_eq!(transition.truncated, output.truncations[0]);
             assert_eq!(
@@ -175,7 +171,7 @@ mod tests {
 
     #[test]
     fn lanes_are_fresh_until_their_episode_takes_a_step() {
-        let mut swarm = Swarm::new("mountaincar", 4, 3).unwrap();
+        let mut swarm = Swarm::try_new("mountaincar", 4, 3).unwrap();
         assert!((0..4).all(|lane| swarm.fresh(lane) == Some(true)));
         swarm.step(&Policy::Random).unwrap();
         assert!((0..4).all(|lane| swarm.fresh(lane) == Some(false)));
@@ -192,12 +188,12 @@ mod tests {
     #[test]
     fn a_reset_swarm_replays_a_new_one() {
         for (short, _) in ENVIRONMENTS {
-            let mut used = Swarm::new(short, 3, 8).unwrap();
+            let mut used = Swarm::try_new(short, 3, 8).unwrap();
             for _ in 0..30 {
                 used.step(&Policy::Random).unwrap();
             }
             used.reset().unwrap();
-            let mut fresh = Swarm::new(short, 3, 8).unwrap();
+            let mut fresh = Swarm::try_new(short, 3, 8).unwrap();
             for _ in 0..30 {
                 for lane in 0..3 {
                     assert_eq!(used.observation(lane), fresh.observation(lane), "{short}");

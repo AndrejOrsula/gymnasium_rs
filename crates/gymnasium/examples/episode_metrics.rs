@@ -4,6 +4,8 @@
 //! Stdout contains only dataset records. The example deliberately halves the rewards consumed by
 //! the recorder while preserving original rewards in Info; observer placement chooses the source.
 
+use std::io;
+
 use gymnasium::envs::{PointMassConfig, PointMassEnv, PointMassState};
 use gymnasium::metrics::{
     EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
@@ -128,7 +130,7 @@ fn vector_batch() -> GymnasiumResult<TrajectoryBatch<f32, f32, f32>> {
 fn main() -> GymnasiumResult<()> {
     let scalar = scalar_batch()?;
     let vector = vector_batch()?;
-    let mut writer = JsonlTrajectoryWriter::new(std::io::stdout().lock());
+    let mut writer = JsonlTrajectoryWriter::new(io::stdout().lock());
     writer.write_batch(&scalar)?;
     writer.write_batch(&vector)?;
     writer.finish()

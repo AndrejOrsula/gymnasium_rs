@@ -31,14 +31,17 @@
 pub mod backend;
 #[cfg(feature = "dataset")]
 pub mod dataset;
+/// Environment traits, spaces, vector environments, and wrappers' underlying contracts.
 pub mod env;
 pub mod metrics;
 pub mod pacing;
+/// Environment registration and construction APIs.
 pub mod registration;
 pub mod reward;
 pub mod space;
 pub mod telemetry;
 pub mod utils;
+/// Environment transformations and wrapper implementations.
 pub mod wrappers;
 
 #[cfg(feature = "cubecl-cpu")]
@@ -69,19 +72,20 @@ pub use env::{
     DynEnvExt, DynResetReturn, DynStepReturn, ELAPSED_STEPS_KEY, Env, EnvCheckMode, EnvConfig,
     EnvExt, EnvLifecycleState, EnvParams, INIT_PREFIX, INITIAL_STATE_KEY, IS_SUCCESS_KEY, Info,
     InfoValue, IntoInfo, NativeResetRequest, OpaqueRenderOutput, PARAMS_KEY, ParamField, ParamKind,
-    ParamMutability, ParamSchema, ParameterizedEnv, Primitive, RenderFrame, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, Scale, Scene, SplitLevel, StepReturn, SyncVectorEnv,
-    TAG_KEY, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
-    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_env, check_env_with_factory,
-    check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
-    check_vector_env, check_vector_env_with_factory, split_batched_tensor,
+    ParamMutability, ParamSchema, ParamWritePolicy, ParameterizedEnv, Primitive, RenderFrame,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, Scale, Scene, SplitLevel, StepReturn,
+    SyncVectorEnv, TAG_KEY, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
+    VectorResetPlan, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
+    VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_env,
+    check_env_with_factory, check_parameterized_env, check_parameterized_env_with_probes,
+    check_params_reset_stability, check_vector_env, check_vector_env_with_factory,
+    split_batched_tensor,
 };
 pub use pacing::Pacer;
 pub use registration::{
-    EnvFactory, EnvIdentity, EnvSource, EnvSpec, Registry, RewardRange, RewardSemantics,
-    global_registry, make, make_dyn, make_raw, register, register_with_factory, register_with_spec,
-    spec, validate_rust_env_id,
+    EnvFactory, EnvIdentity, EnvSource, EnvSpec, OptionsRole, Registry, RewardRange,
+    RewardSemantics, global_registry, make, make_dyn, make_raw, register, register_with_factory,
+    register_with_spec, spec, validate_rust_env_id,
 };
 pub use space::{
     DictSpace, DynSpaceSampleUniform, MultiBinarySpace, MultiDiscreteSpace, Space, SpaceCheck,

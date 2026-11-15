@@ -6,6 +6,7 @@
 //! and recorder staging all admit records through these rules.
 
 use super::{Episode, TensorRecord, Transition};
+use crate::space;
 use crate::{GymnasiumError, GymnasiumResult};
 
 /// Rejects tensor payloads whose declared shape and stored value count disagree.
@@ -16,7 +17,7 @@ pub(crate) fn validate_tensor_element_count(
     shape: &[usize],
     value_count: usize,
 ) -> GymnasiumResult<()> {
-    let expected = crate::space::checked_element_count(shape).ok_or_else(|| {
+    let expected = space::checked_element_count(shape).ok_or_else(|| {
         GymnasiumError::ValueError(format!(
             "Tensor record shape {shape:?} overflows the addressable element count"
         ))

@@ -1,7 +1,9 @@
 use super::raster;
 use crate::{GymnasiumError, Result};
+use std::any;
 use std::any::Any;
 use std::fmt::{self, Display};
+use std::result;
 use std::str::FromStr;
 
 /// Enum that represents the possible rendering modes.
@@ -26,6 +28,7 @@ pub enum RenderMode {
 }
 
 impl RenderMode {
+    /// Converts this mode to the corresponding Gymnasium Python render-mode name.
     #[must_use]
     pub fn to_string_py(&self) -> String {
         match self {
@@ -33,14 +36,14 @@ impl RenderMode {
             Self::Text => "ansi".to_owned(),
             Self::Image => "rgb_array".to_owned(),
             Self::Scene => "scene".to_owned(),
-            _ => format!("{self}"),
+            Self::Human | Self::Other(_) => format!("{self}"),
         }
     }
 }
 
 impl FromStr for RenderMode {
     type Err = ();
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(s: &str) -> result::Result<Self, Self::Err> {
         Ok(match s.to_lowercase().as_str() {
             "" | "none" => Self::None,
             "human" => Self::Human,
@@ -75,18 +78,23 @@ pub enum RenderFrame {
     Text(String),
     /// Packed RGB array in row-major `height x width x 3` order.
     RgbArray {
+        /// Packed red, green, and blue channel bytes.
         data: Vec<u8>,
+        /// Frame width in pixels.
         width: usize,
+        /// Frame height in pixels.
         height: usize,
     },
 }
 
 impl RenderFrame {
+    /// Returns whether this frame contains no render output.
     #[must_use]
     pub const fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
 
+    /// Wraps human-readable text as a render frame.
     #[must_use]
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
@@ -117,6 +125,7 @@ impl RenderFrame {
         })
     }
 
+    /// Returns the text when this frame contains text output.
     #[must_use]
     pub fn as_text(&self) -> Option<&str> {
         match self {
@@ -152,7 +161,7 @@ impl OpaqueRenderOutput {
     pub fn new<T: Any>(value: T) -> Self {
         Self {
             value: Box::new(value),
-            type_name: std::any::type_name::<T>(),
+            type_name: any::type_name::<T>(),
         }
     }
 
@@ -175,7 +184,7 @@ impl OpaqueRenderOutput {
     /// # Errors
     ///
     /// Returns `Err(self)`, unchanged, when the wrapped value is not a `T`.
-    pub fn downcast<T: Any>(self) -> std::result::Result<T, Self> {
+    pub fn downcast<T: Any>(self) -> result::Result<T, Self> {
         match self.value.downcast::<T>() {
             Ok(value) => Ok(*value),
             Err(value) => Err(Self {
@@ -208,8 +217,11 @@ pub enum RenderOutput {
     Text(String),
     /// Packed RGB bytes in row-major `height x width x 3` order.
     RgbArray {
+        /// Pixel bytes, exactly `height * width * 3` of them.
         data: Vec<u8>,
+        /// Image width in pixels.
         width: usize,
+        /// Image height in pixels.
         height: usize,
     },
     /// UI-agnostic vector scene.
@@ -219,11 +231,13 @@ pub enum RenderOutput {
 }
 
 impl RenderOutput {
+    /// Returns whether this output contains no render value.
     #[must_use]
     pub const fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
 
+    /// Wraps human-readable text as typed render output.
     #[must_use]
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
@@ -239,16 +253,19 @@ impl RenderOutput {
         RenderFrame::rgb_array(data, width, height).map(Into::into)
     }
 
+    /// Wraps a UI-agnostic scene as typed render output.
     #[must_use]
     pub const fn scene(scene: Scene) -> Self {
         Self::Scene(scene)
     }
 
+    /// Wraps a provider-specific value for an explicit typed adapter.
     #[must_use]
     pub fn opaque<T: Any>(value: T) -> Self {
         Self::Opaque(OpaqueRenderOutput::new(value))
     }
 
+    /// Returns the text when this output contains text.
     #[must_use]
     pub fn as_text(&self) -> Option<&str> {
         match self {
@@ -257,6 +274,7 @@ impl RenderOutput {
         }
     }
 
+    /// Returns the scene when this output contains a scene.
     #[must_use]
     pub const fn as_scene(&self) -> Option<&Scene> {
         match self {
@@ -275,6 +293,7 @@ impl RenderOutput {
         }
     }
 
+    /// Borrows the provider-specific value when its concrete type is `T`.
     #[must_use]
     pub fn opaque_ref<T: Any>(&self) -> Option<&T> {
         match self {
@@ -283,6 +302,7 @@ impl RenderOutput {
         }
     }
 
+    /// Returns the stable kind label, or the wrapped concrete type name for opaque output.
     #[must_use]
     pub const fn kind_name(&self) -> &'static str {
         match self {
@@ -324,25 +344,43 @@ impl From<Scene> for RenderOutput {
 /// scene into its own pixel rect. Colors are straight RGBA bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
+    /// A straight stroke between two points.
     Line {
+        /// Starting x coordinate in normalized scene units.
         x1: f32,
+        /// Starting y coordinate in normalized scene units.
         y1: f32,
+        /// Ending x coordinate in normalized scene units.
         x2: f32,
+        /// Ending y coordinate in normalized scene units.
         y2: f32,
+        /// Stroke width in normalized scene units.
         width: f32,
+        /// Straight RGBA stroke color.
         color: [u8; 4],
     },
+    /// A filled circle.
     Circle {
+        /// Center x coordinate in normalized scene units.
         x: f32,
+        /// Center y coordinate in normalized scene units.
         y: f32,
+        /// Radius in normalized scene units.
         radius: f32,
+        /// Straight RGBA fill color.
         color: [u8; 4],
     },
+    /// An axis-aligned filled rectangle given by its center and size.
     Rect {
+        /// Center x coordinate in normalized scene units.
         x: f32,
+        /// Center y coordinate in normalized scene units.
         y: f32,
+        /// Width in normalized scene units.
         width: f32,
+        /// Height in normalized scene units.
         height: f32,
+        /// Straight RGBA fill color.
         color: [u8; 4],
     }, // (x,y)=center
     /// A filled polygon given as an ordered list of `(x, y)` vertices. **Point lists are not
@@ -353,7 +391,9 @@ pub enum Primitive {
     /// renderer (canvas, SVG, most GUI toolkits) supports out of the box; assuming convex-only
     /// fill (e.g. a naive triangle fan) will render these shapes incorrectly.
     Polygon {
+        /// Ordered vertices in normalized scene coordinates.
         points: Vec<(f32, f32)>,
+        /// Straight RGBA fill color.
         color: [u8; 4],
     },
 }
@@ -362,7 +402,9 @@ pub enum Primitive {
 /// hint (width/height) so the frontend can letterbox without distorting.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
+    /// Drawing primitives ordered from back to front.
     pub primitives: Vec<Primitive>,
+    /// Width divided by height, used by frontends to preserve the scene's proportions.
     pub aspect_ratio: f32,
 }
 

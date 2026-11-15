@@ -16,8 +16,10 @@
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
+use std::array;
+use std::f64::consts as f64_consts;
 
-use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask, legal_iter};
+use crate::masked::{self, MaskedConfig, MaskedEnv, MaskedTask};
 use crate::task_params::{ResetState, task_params};
 
 /// Registration ID of the TSP row.
@@ -33,7 +35,7 @@ task_params! {
     /// TSP reward parameters.
     TspParams {
         /// Penalty per remaining leg (including the closing leg) of a forfeited tour.
-        illegal_penalty: f64 = (F64, std::f64::consts::SQRT_2, (0.0, 2.0), (1.0, 2.0), Dynamic, "penalty per remaining leg of a forfeited tour"),
+        illegal_penalty: f64 = (F64, f64_consts::SQRT_2, (0.0, 2.0), (1.0, 2.0), Dynamic, "penalty per remaining leg of a forfeited tour"),
     }
 }
 
@@ -115,7 +117,7 @@ impl TspState {
     pub fn nearest_neighbour_length(&self) -> f64 {
         let (mut at, mut left, mut length) = (0, ALL & !1, 0.0);
         while left != 0 {
-            let next = legal_iter(u128::from(left))
+            let next = masked::legal_iter(u128::from(left))
                 .min_by(|a, b| self.distance(at, *a).total_cmp(&self.distance(at, *b)))
                 .unwrap_or(0);
             length += self.distance(at, next);
@@ -178,8 +180,8 @@ impl ResetState for TspState {
         if values.len() != 2 * CITIES {
             return None;
         }
-        let x = std::array::from_fn(|c| values[2 * c] as f32);
-        let y = std::array::from_fn(|c| values[2 * c + 1] as f32);
+        let x = array::from_fn(|c| values[2 * c] as f32);
+        let y = array::from_fn(|c| values[2 * c + 1] as f32);
         let mut state = Self::start(x, y);
         // A value that does not survive narrowing to `f32` fails `validate` instead of moving.
         if values
@@ -370,7 +372,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::masked::register_task::<Tsp>(registry)
+    masked::register_task::<Tsp>(registry)
 }
 
 #[cfg(test)]

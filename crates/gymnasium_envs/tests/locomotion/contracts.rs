@@ -4,7 +4,14 @@ use gymnasium_core::{
     CheckOptions, Env, EnvExt, EnvParams, RenderMode, RenderOutput, ResetOptions, Space, check_env,
     check_parameterized_env, check_params_reset_stability,
 };
-use gymnasium_envs::*;
+use gymnasium_envs::{
+    AcrobotSwingupConfig, AcrobotSwingupEnv, AcrobotSwingupParams, ContinuousAction,
+    FingerSpinConfig, FingerSpinEnv, FingerSpinParams, HalfCheetahConfig, HalfCheetahEnv,
+    HalfCheetahParams, HopperConfig, HopperEnv, HopperParams, SwimmerConfig, SwimmerEnv,
+    SwimmerParams, Walker2dConfig, Walker2dEnv, Walker2dParams,
+};
+#[cfg(feature = "rapier3d")]
+use gymnasium_envs::{AntConfig, AntEnv, AntParams, HumanoidConfig, HumanoidEnv, HumanoidParams};
 
 macro_rules! row_contracts {
     ($module:ident, $env:ty, $config:ty, $params:ty, $nu:expr, $perturb:expr) => {

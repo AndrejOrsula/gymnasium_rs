@@ -14,6 +14,7 @@
 //! part of the spec. `theta` is not wrapped; `(cos theta, sin theta)` stays unambiguous because
 //! `arm_angle_limit` (at most 3) is below `pi`.
 
+use std::any;
 use std::f64::consts::PI;
 use std::time::Duration;
 
@@ -443,7 +444,7 @@ impl FurutaPendulumEnv {
     /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
     /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(FURUTA_PENDULUM_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(FURUTA_PENDULUM_ID, any::type_name::<Self>())?
             .with_max_episode_steps(FURUTA_PENDULUM_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(20))?
             .with_reward_range(Some(-0.06), Some(1.0))

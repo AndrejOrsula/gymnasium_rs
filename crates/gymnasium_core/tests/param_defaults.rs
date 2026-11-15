@@ -5,6 +5,7 @@ use gymnasium_core::{
     ParamSchema, SamplerRng, Scale,
 };
 use rand::SeedableRng;
+use std::iter;
 
 const FIELDS: &[ParamField] = &[ParamField::new(
     "value",
@@ -112,7 +113,7 @@ fn integer_defaults_use_distinct_exact_values_at_precision_boundaries() {
 fn wide_sparse_integer_defaults_match_independently_enumerated_float_neighbors() {
     let boundary = (1_u64 << 53) as f64;
     for first in [boundary - 2048.0, -boundary - 8192.0] {
-        let values = std::iter::successors(Some(first), |value| Some(value.next_up()))
+        let values = iter::successors(Some(first), |value| Some(value.next_up()))
             .take(5000)
             .collect::<Vec<_>>();
         assert!(values.iter().all(|value| value.fract() == 0.0));

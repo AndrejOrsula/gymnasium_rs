@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
+use std::str;
 
 use serde_json::Value;
 
@@ -62,7 +63,7 @@ fn detect_format_with_limits(path: &Path, limits: WatchLimits) -> CliResult<Watc
                 )));
             }
         }
-        let line = std::str::from_utf8(&line).map_err(|error| {
+        let line = str::from_utf8(&line).map_err(|error| {
             CliError::context(
                 format!(
                     "cannot detect watch format at line {line_number}: record is not UTF-8: \
@@ -125,11 +126,15 @@ fn classify_json_record(line: &str, line_number: usize) -> CliResult<WatchFormat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::args::DEFAULT_WATCH_RECORD_BYTES;
     use crate::watch::test_support::{METRICS_FIXTURE, TRAJECTORY_FIXTURE};
+    use std::error::Error;
+    use std::path::PathBuf;
+    use std::{env, fs, process, time};
 
     /// Default upper bound on one physical JSONL row read by automatic detection or the metrics
     /// parser. Cardinality alone cannot bound memory when labels are attacker-controlled strings.
-    const WATCH_JSONL_ROW_BYTE_LIMIT: usize = crate::args::DEFAULT_WATCH_RECORD_BYTES;
+    const WATCH_JSONL_ROW_BYTE_LIMIT: usize = DEFAULT_WATCH_RECORD_BYTES;
     const AMBIGUOUS_FIXTURE: &str = include_str!("../../tests/fixtures/watch_ambiguous.jsonl");
     const UNKNOWN_FIXTURE: &str = include_str!("../../tests/fixtures/watch_unknown.jsonl");
 
@@ -187,7 +192,7 @@ mod tests {
                 "cannot detect watch format at line 3: invalid JSON object: {cause}; {FORMAT_GUIDANCE}"
             )
         );
-        let source = std::error::Error::source(&error).expect("the JSON error is the cause");
+        let source = Error::source(&error).expect("the JSON error is the cause");
         assert!(source.is::<serde_json::Error>());
         assert_eq!(source.to_string(), cause);
     }
@@ -195,7 +200,7 @@ mod tests {
     #[test]
     fn watch_detection_uses_magic_not_extension_and_honors_override() {
         let path = temp_path("watch-misleading", "arrow");
-        std::fs::write(&path, METRICS_FIXTURE).expect("metrics fixture must be written");
+        fs::write(&path, METRICS_FIXTURE).expect("metrics fixture must be written");
 
         assert_eq!(
             detect_format(&path).expect("metrics fixture format must be detected"),
@@ -207,12 +212,12 @@ mod tests {
             WatchFormat::Trajectory
         );
 
-        std::fs::write(&path, b"ARROW1synthetic").expect("Arrow magic fixture must be written");
+        fs::write(&path, b"ARROW1synthetic").expect("Arrow magic fixture must be written");
         assert_eq!(
             detect_format(&path).expect("Arrow magic format must be detected"),
             WatchFormat::Arrow
         );
-        std::fs::remove_file(path).expect("format detection fixture must be removed");
+        fs::remove_file(path).expect("format detection fixture must be removed");
     }
 
     #[test]
@@ -222,24 +227,21 @@ mod tests {
         let input = format!(
             "{{\"step\":1,\"phase\":\"train\",\"name\":\"{oversized_name}\",\"values\":{{\"v\":1.0}}}}\n"
         );
-        std::fs::write(&path, input).expect("oversized detection fixture must be written");
+        fs::write(&path, input).expect("oversized detection fixture must be written");
 
         let result = detect_format(&path);
-        std::fs::remove_file(path).expect("oversized detection fixture must be removed");
+        fs::remove_file(path).expect("oversized detection fixture must be removed");
         let error = result.expect_err("automatic detection must bound its first-record buffer");
         assert!(error.to_string().contains("line 1"), "{error}");
         assert!(error.to_string().contains("1048576-byte"), "{error}");
         assert!(error.to_string().contains(FORMAT_GUIDANCE), "{error}");
     }
 
-    fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+    fn temp_path(prefix: &str, extension: &str) -> PathBuf {
+        let nanos = time::SystemTime::now()
+            .duration_since(time::UNIX_EPOCH)
             .expect("system clock must be after the Unix epoch")
             .as_nanos();
-        std::env::temp_dir().join(format!(
-            "{prefix}-{}-{nanos}.{extension}",
-            std::process::id()
-        ))
+        env::temp_dir().join(format!("{prefix}-{}-{nanos}.{extension}", process::id()))
     }
 }

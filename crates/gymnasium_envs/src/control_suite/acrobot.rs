@@ -8,10 +8,11 @@
 //! 1`). The task never terminates; 1,000 steps of 0.01 s.
 
 use crate::classic_control::ACROBOT_ID;
+use crate::physics::planar;
 use rand::RngExt;
 use rand::rngs::StdRng;
 
-use super::rewards::{LibmMath, Sigmoid, tolerance};
+use super::rewards::{self, LibmMath, Sigmoid};
 use crate::physics::chain::{Chain, ChainSim};
 use crate::physics::chain_models::{self, ACROBOT_TARGET, ACROBOT_TARGET_RADIUS, ACROBOT_TIP};
 use crate::physics::locomotion::{
@@ -66,7 +67,13 @@ fn acrobot_transition(model: &Chain, sim: &ChainSim, radius: f64, margin: f64) -
     let mut info = gymnasium_core::Info::new();
     info.insert("to_target", distance);
     Transition {
-        reward: tolerance::<LibmMath>(distance, (0.0, radius), margin, Sigmoid::Gaussian, 0.1),
+        reward: rewards::tolerance::<LibmMath>(
+            distance,
+            (0.0, radius),
+            margin,
+            Sigmoid::Gaussian,
+            0.1,
+        ),
         terminated: false,
         info,
     }
@@ -79,11 +86,11 @@ fn acrobot_qpos(obs: &[f32]) -> Option<Vec<f64>> {
         ((libm::hypot(sin, cos) - 1.0).abs() <= 1.0e-5).then(|| libm::atan2(sin, cos))
     };
     let (upper, lower) = (angle(s1, c1)?, angle(s2, c2)?);
-    Some(vec![upper, crate::physics::planar::wrap(lower - upper)])
+    Some(vec![upper, planar::wrap(lower - upper)])
 }
 
 macro_rules! acrobot_task {
-    ($task:ty, $params:ty, $id:expr, $name:literal, |$p:ident| ($radius:expr, $margin:expr)) => {
+    ($task:ty, $params:ty, $id:expr, $name:literal, | $p:ident | ($radius:expr, $margin:expr)) => {
         impl LocomotionTask for $task {
             type Params = $params;
             type State = AcrobotSwingupState;

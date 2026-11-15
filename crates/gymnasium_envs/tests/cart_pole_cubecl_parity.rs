@@ -13,6 +13,7 @@ use gymnasium_core::{
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState, CubeCartPoleVectorEnv, DiscreteAction, Observation,
 };
+use std::env;
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -22,7 +23,7 @@ const CUBECL_PROBE_CHILD: &str = "GYMNASIUM_RS_CUBECL_CPU_PROBE_CHILD";
 fn require_cubecl_cpu_runtime() {
     static PROBED: OnceLock<()> = OnceLock::new();
     PROBED.get_or_init(|| {
-        let output = Command::new(std::env::current_exe().expect("test executable should resolve"))
+        let output = Command::new(env::current_exe().expect("test executable should resolve"))
             .args([
                 "--exact",
                 "cubecl_cpu_runtime_probe",
@@ -53,7 +54,7 @@ fn require_cubecl_cpu_runtime() {
 #[ignore = "internal probe child; the parity tests run it in an isolated process"]
 fn cubecl_cpu_runtime_probe() {
     assert!(
-        std::env::var_os(CUBECL_PROBE_CHILD).is_some(),
+        env::var_os(CUBECL_PROBE_CHILD).is_some(),
         "internal probe is not standalone evidence; run a named parity test so the isolated child marker is installed"
     );
 

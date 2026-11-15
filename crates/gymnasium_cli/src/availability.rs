@@ -7,6 +7,14 @@
 use gymnasium::RenderMode;
 
 use crate::args::{OptionArgs, ParamArgs};
+#[cfg(feature = "envs")]
+use crate::native_env;
+#[cfg(feature = "python")]
+use crate::python_env;
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use crate::view as view_command;
+#[cfg(all(feature = "dataset", feature = "ratatui"))]
+use crate::watch as watch_command;
 use crate::{CliError, CliResult, ViewRequest, WatchRequest};
 
 #[cfg(not(feature = "envs"))]
@@ -32,7 +40,7 @@ pub(crate) fn python_envs_unavailable(env_id: &str) -> CliError {
 
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 pub(crate) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
-    crate::watch::watch(request)
+    watch_command::watch(request)
 }
 
 #[cfg(not(all(feature = "dataset", feature = "ratatui")))]
@@ -51,7 +59,7 @@ pub(crate) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
 
 #[cfg(feature = "envs")]
 pub(crate) fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
-    crate::native_env::list_envs(aliases, schemas)
+    native_env::list_envs(aliases, schemas)
 }
 
 #[cfg(not(feature = "envs"))]
@@ -61,7 +69,7 @@ pub(crate) fn list_envs(_aliases: bool, _schemas: bool) -> CliResult<()> {
 
 #[cfg(feature = "envs")]
 pub(crate) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> CliResult<()> {
-    crate::native_env::print_params(env_id, all, options)
+    native_env::print_params(env_id, all, options)
 }
 
 #[cfg(not(feature = "envs"))]
@@ -76,7 +84,7 @@ pub(crate) fn check_native_env(
     strict: bool,
     args: &ParamArgs,
 ) -> CliResult<()> {
-    crate::native_env::check_env(env_id, seed, strict, args)
+    native_env::check_env(env_id, seed, strict, args)
 }
 
 #[cfg(not(feature = "envs"))]
@@ -91,7 +99,7 @@ pub(crate) fn check_native_env(
 
 #[cfg(feature = "python")]
 pub(crate) fn check_python_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
-    crate::python_env::check_env(env_id, seed, strict)
+    python_env::check_env(env_id, seed, strict)
 }
 
 #[cfg(not(feature = "python"))]
@@ -107,7 +115,7 @@ pub(crate) fn rollout_native(
     render_mode: RenderMode,
     args: &ParamArgs,
 ) -> CliResult<()> {
-    crate::native_env::rollout(env_id, steps, seed, render_mode, args)
+    native_env::rollout(env_id, steps, seed, render_mode, args)
 }
 
 #[cfg(not(feature = "envs"))]
@@ -128,7 +136,7 @@ pub(crate) fn rollout_python(
     seed: u64,
     render_mode: RenderMode,
 ) -> CliResult<()> {
-    crate::python_env::rollout(env_id, steps, seed, render_mode)
+    python_env::rollout(env_id, steps, seed, render_mode)
 }
 
 #[cfg(not(feature = "python"))]
@@ -143,7 +151,7 @@ pub(crate) fn rollout_python(
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 pub(crate) fn view(request: ViewRequest<'_>) -> CliResult<()> {
-    crate::view::view(request)
+    view_command::view(request)
 }
 
 #[cfg(not(all(feature = "envs", feature = "ratatui")))]

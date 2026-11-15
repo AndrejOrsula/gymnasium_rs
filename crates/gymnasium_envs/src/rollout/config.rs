@@ -20,6 +20,7 @@ pub struct NativeRolloutConfig {
 }
 
 impl NativeRolloutConfig {
+    /// Create a rollout config for `env_id` with the requested step limit.
     #[must_use]
     pub fn new(env_id: impl Into<String>, steps: u64) -> Self {
         Self {
@@ -72,6 +73,7 @@ pub struct NativeVectorRolloutConfig {
 }
 
 impl NativeVectorRolloutConfig {
+    /// Create a vector rollout config for `env_id`, lane count, and step limit.
     #[must_use]
     pub fn new(env_id: impl Into<String>, num_envs: usize, steps: u64) -> Self {
         Self {
@@ -105,17 +107,20 @@ impl NativeVectorRolloutConfig {
         self
     }
 
+    /// Select how completed vector lanes are reset during recording.
     #[must_use]
     pub const fn with_auto_reset_mode(mut self, auto_reset_mode: VectorAutoResetMode) -> Self {
         self.auto_reset_mode = auto_reset_mode;
         self
     }
 
+    /// Return the number of vector environment lanes.
     #[must_use]
     pub const fn num_envs(&self) -> usize {
         self.num_envs
     }
 
+    /// Return the configured lane auto-reset policy.
     #[must_use]
     pub const fn auto_reset_mode(&self) -> VectorAutoResetMode {
         self.auto_reset_mode
@@ -144,30 +149,35 @@ macro_rules! rollout_config_common {
 
                 crate::catalog::options::row_option_builders!();
 
+                /// Set the seed used for environment construction and action sampling.
                 #[must_use]
                 pub const fn with_seed(mut self, seed: u64) -> Self {
                     self.seed = seed;
                     self
                 }
 
+                /// Select the environment render mode used during the rollout.
                 #[must_use]
                 pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
                     self.render_mode = render_mode;
                     self
                 }
 
+                /// Set the dataset metadata name recorded with the rollout.
                 #[must_use]
                 pub fn with_metadata_name(mut self, metadata_name: impl Into<String>) -> Self {
                     self.metadata_name = metadata_name.into();
                     self
                 }
 
+                /// Append one key-value pair to the dataset metadata tags.
                 #[must_use]
                 pub fn with_tag(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
                     self.tags.push((key.into(), value.into()));
                     self
                 }
 
+                /// Append key-value pairs to the dataset metadata tags.
                 #[must_use]
                 pub fn with_tags<I, K, V>(mut self, tags: I) -> Self
                 where
@@ -182,31 +192,37 @@ macro_rules! rollout_config_common {
                     self
                 }
 
+                /// Return the selected environment ID or alias.
                 #[must_use]
                 pub fn env_id(&self) -> &str {
                     &self.env_id
                 }
 
+                /// Return the maximum number of rollout steps.
                 #[must_use]
                 pub const fn steps(&self) -> u64 {
                     self.steps
                 }
 
+                /// Return the seed used for action sampling.
                 #[must_use]
                 pub const fn seed(&self) -> u64 {
                     self.seed
                 }
 
+                /// Return the configured environment render mode.
                 #[must_use]
                 pub const fn render_mode(&self) -> &RenderMode {
                     &self.render_mode
                 }
 
+                /// Return the dataset metadata name.
                 #[must_use]
                 pub fn metadata_name(&self) -> &str {
                     &self.metadata_name
                 }
 
+                /// Return the dataset metadata tags in insertion order.
                 #[must_use]
                 pub fn tags(&self) -> &[(String, String)] {
                     &self.tags

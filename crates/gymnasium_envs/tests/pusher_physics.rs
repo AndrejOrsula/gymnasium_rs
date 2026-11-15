@@ -1,3 +1,4 @@
+//! Integration tests for the Pusher physics environment.
 #![cfg(feature = "rapier")]
 
 use gymnasium_core::{
@@ -630,9 +631,9 @@ fn noncontiguous_actions_are_rejected_without_changing_state() {
 
 #[test]
 fn invalid_actions_and_resets_preserve_state_and_future_random_reset() {
-    let mut tested = PusherEnv::new(PusherConfig::default().with_seed(0x494E_5641))
+    let mut tested = PusherEnv::new(PusherConfig::default().with_seed(0x494e_5641))
         .expect("environment construction succeeds");
-    let mut control = PusherEnv::new(PusherConfig::default().with_seed(0x494E_5641))
+    let mut control = PusherEnv::new(PusherConfig::default().with_seed(0x494e_5641))
         .expect("environment construction succeeds");
     assert_eq!(
         tested
@@ -673,7 +674,7 @@ fn invalid_actions_and_resets_preserve_state_and_future_random_reset() {
 
 #[test]
 fn long_valid_rollout_keeps_f32_box_observations_finite() {
-    let mut env = PusherEnv::new(PusherConfig::default().with_seed(0xB0_0DED))
+    let mut env = PusherEnv::new(PusherConfig::default().with_seed(0xb0_0ded))
         .expect("environment construction succeeds");
     let mut observation = env.reset().expect("environment reset succeeds").observation;
     assert_observation_is_finite_and_in_space(&env, &observation);

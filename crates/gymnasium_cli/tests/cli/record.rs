@@ -3,6 +3,10 @@
 #[cfg(feature = "dataset")]
 use crate::temp_path;
 use crate::{gymnasium, stderr, stdout};
+#[cfg(feature = "dataset")]
+use std::fs;
+#[cfg(all(unix, feature = "envs"))]
+use std::process::Output;
 
 #[test]
 #[cfg(not(feature = "dataset"))]
@@ -83,11 +87,11 @@ fn record_writes_jsonl_dataset() {
         assert!(stdout.contains("step=1 reward="), "stdout: {stdout}");
         assert!(stdout.contains("observation=shape=[4]"), "stdout: {stdout}");
     }
-    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
+    let contents = fs::read_to_string(&path).expect("failed to read recorded dataset");
     assert!(contents.contains("\"type\":\"metadata\""), "{contents}");
     assert!(contents.contains("\"type\":\"episode\""), "{contents}");
     assert!(contents.contains("gymnasium_cli_rollout"), "{contents}");
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -111,11 +115,11 @@ fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
     assert!(text.contains("reset: shape=[4]"), "stdout: {text}");
     assert!(text.contains("step=1 reward="), "stdout: {text}");
     assert!(text.contains("recorded:"), "stdout: {text}");
-    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
+    let contents = fs::read_to_string(&path).expect("failed to read recorded dataset");
     assert!(contents.contains("\"type\":\"metadata\""), "{contents}");
     assert!(contents.contains("\"type\":\"episode\""), "{contents}");
     assert!(contents.contains("gymnasium_cli_rollout"), "{contents}");
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -144,7 +148,7 @@ fn record_output_escapes_path_controls() {
             .all(|character| !character.is_control()),
         "stdout contains a terminal control: {stdout:?}"
     );
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -187,7 +191,7 @@ fn record_vector_output_reports_worker_step_semantics() {
         !stdout.contains("auto_reset="),
         "stdout still exposes raw vector autoreset mask: {stdout}",
     );
-    std::fs::remove_file(path).expect("failed to remove temporary dataset");
+    fs::remove_file(path).expect("failed to remove temporary dataset");
 }
 
 #[test]
@@ -308,12 +312,12 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
             "scalar recording wrote nothing for {id}"
         );
         let scalar_contents =
-            std::fs::read_to_string(&scalar_path).expect("failed to read recorded dataset");
+            fs::read_to_string(&scalar_path).expect("failed to read recorded dataset");
         assert!(
             !scalar_contents.trim().is_empty(),
             "scalar recording is empty for {id}"
         );
-        let _ = std::fs::remove_file(&scalar_path);
+        let _ = fs::remove_file(&scalar_path);
 
         let vector_path = temp_path(&format!("gymnasium-record-vector-{slug}"), "jsonl");
         let vector = gymnasium(&[
@@ -336,15 +340,17 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
             vector_path.exists(),
             "vector recording wrote nothing for {id}"
         );
-        let _ = std::fs::remove_file(&vector_path);
+        let _ = fs::remove_file(&vector_path);
     }
 }
 
 /// Runs the CLI with its stdout already closed by the reader, as `gymnasium ... | head -0`
 /// leaves it.
 #[cfg(all(unix, feature = "envs"))]
-fn gymnasium_into_closed_pipe(args: &[&str]) -> std::process::Output {
-    let (reader, writer) = std::io::pipe().expect("pipe");
+fn gymnasium_into_closed_pipe(args: &[&str]) -> Output {
+    use std::io;
+
+    let (reader, writer) = io::pipe().expect("pipe");
     drop(reader);
     crate::gymnasium_command()
         .args(args)
@@ -381,7 +387,7 @@ fn record_publishes_its_dataset_when_the_stdout_reader_is_gone() {
         "4",
     ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let contents = std::fs::read_to_string(&path).expect("failed to read recorded dataset");
+    let contents = fs::read_to_string(&path).expect("failed to read recorded dataset");
     assert!(contents.contains("\"type\":\"episode\""), "{contents}");
-    std::fs::remove_file(&path).expect("failed to remove temporary dataset");
+    fs::remove_file(&path).expect("failed to remove temporary dataset");
 }

@@ -77,7 +77,7 @@ pub use erased::{
 };
 pub use family::{
     AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, NativeFamilyAction, NativeFamilyVectorReset,
-    NativeFamilyVectorStep,
+    NativeFamilyVectorResetParts, NativeFamilyVectorStep,
 };
 pub use options::{NativeEnvOption, NativeEnvVariant};
 

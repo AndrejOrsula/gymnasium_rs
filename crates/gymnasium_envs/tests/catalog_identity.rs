@@ -1,7 +1,12 @@
+//! Checks catalog identity and unavailable environment behavior.
 #![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
+#[cfg(feature = "dataset")]
+use std::io::Cursor;
 
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuDevice;
 use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig};
 
 const RETIRED: &[&str] = &[
@@ -72,7 +77,7 @@ fn retired_ids_are_unknown_at_every_catalog_door() {
             catalog
                 .make_resident_flappy(
                     &gymnasium_envs::NativeResidentEnvConfig::new(*id, 2, 7),
-                    cubecl::wgpu::WgpuDevice::default(),
+                    WgpuDevice::default(),
                 )
                 .err()
                 .unwrap()
@@ -194,7 +199,7 @@ fn continuous_cartpole_reports_its_public_row() {
 #[cfg(feature = "dataset")]
 #[test]
 fn nondefault_recording_identity_rebuilds_the_same_combination() {
-    use gymnasium_core::{JsonlTrajectoryReader, JsonlTrajectoryWriter};
+    use gymnasium_core::{JsonlTrajectoryReader, JsonlTrajectoryWriter, TrajectoryBatch};
     use gymnasium_envs::NativeRolloutConfig;
     let catalog = NativeEnvCatalog::new().unwrap();
     for (row, option, value) in [
@@ -218,8 +223,8 @@ fn nondefault_recording_identity_rebuilds_the_same_combination() {
         writer.write_batch(batch).unwrap();
         writer.finish().unwrap();
         drop(writer);
-        let mut reader = JsonlTrajectoryReader::new(std::io::Cursor::new(bytes));
-        let decoded = reader.next_batch::<f32, i64, f32>().unwrap().unwrap();
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
+        let decoded: TrajectoryBatch<f32, i64, f32> = reader.next_batch().unwrap().unwrap();
         assert_eq!(decoded.metadata().identity(), batch.metadata().identity());
         let metadata = decoded.metadata();
         let mut rebuilt = catalog
@@ -271,4 +276,31 @@ fn unavailable_declared_defaults_never_fall_back_at_registry_doors() {
         )
         .unwrap();
     env.close().unwrap();
+}
+
+/// `EnvSpec::entry_point` is published (Python `env.spec` metadata), and the Rust rows derive it
+/// from `std::any::type_name`, so these paths pin where the generic row types are defined.
+#[test]
+fn generic_row_entry_points_keep_their_published_paths() {
+    let catalog = NativeEnvCatalog::new().expect("the native catalog builds");
+    let cases = [
+        (
+            "rs/swarm/flocking",
+            "gymnasium_envs::swarm::SwarmEnv<gymnasium_envs::swarm::flocking::Flocking>",
+        ),
+        (
+            "rs/fields/wildfire",
+            "gymnasium_envs::task_env::HostTaskEnv<gymnasium_envs::device_tasks::Device<gymnasium_envs::device_tasks::wildfire::Wildfire>>",
+        ),
+    ];
+    for (id, expected) in cases {
+        let spec = catalog
+            .spec(id)
+            .unwrap_or_else(|error| panic!("{id} is a catalog row: {error}"));
+        assert_eq!(
+            spec.entry_point(),
+            expected,
+            "published entry point of {id}"
+        );
+    }
 }

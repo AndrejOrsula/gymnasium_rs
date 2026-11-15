@@ -1,11 +1,12 @@
 //! [`check_vector_env`]: the vector lifecycle and return-contract conformance checker.
 
+use std::result;
+
 use rand::rngs::StdRng;
 
 use super::{VectorAutoResetMode, VectorEnv, VectorResetOptions, validation};
-use crate::env::checker as env_checker;
 use crate::env::checker::{PROBE_STEPS, ProbeSnapshot};
-use crate::env::{CheckOptions, CheckReport};
+use crate::env::{CheckOptions, CheckReport, checker as env_checker};
 use crate::space::SpaceSampleUniform;
 use crate::{Result, Space};
 
@@ -229,11 +230,7 @@ fn probe_seed_overflow(seed: u64, num_envs: usize) -> Option<String> {
     })
 }
 
-fn probe_vector_determinism<V>(
-    left: &mut V,
-    right: &mut V,
-    seed: u64,
-) -> std::result::Result<(), String>
+fn probe_vector_determinism<V>(left: &mut V, right: &mut V, seed: u64) -> result::Result<(), String>
 where
     V: VectorEnv,
     V::DType: PartialEq,
@@ -323,7 +320,7 @@ where
     Ok(())
 }
 
-fn probe_vector_reseed<V>(env: &mut V, seed: u64) -> std::result::Result<(), String>
+fn probe_vector_reseed<V>(env: &mut V, seed: u64) -> result::Result<(), String>
 where
     V: VectorEnv,
     V::DType: PartialEq,
@@ -344,7 +341,7 @@ fn probe_vector_reset_snapshot<V>(
     env: &mut V,
     label: &str,
     options: VectorResetOptions,
-) -> std::result::Result<ProbeSnapshot<V::DType>, String>
+) -> result::Result<ProbeSnapshot<V::DType>, String>
 where
     V: VectorEnv,
 {
@@ -385,6 +382,7 @@ where
 mod factory_determinism_tests {
     use super::*;
     use crate::env::EnvCheckMode;
+    use crate::space::BoxSpace;
     use crate::{
         Env, EnvConfig, GymnasiumError, Info, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
     };
@@ -414,8 +412,8 @@ mod factory_determinism_tests {
 
     struct Worker {
         behavior: Behavior,
-        action_space: crate::space::BoxSpace<f32>,
-        observation_space: crate::space::BoxSpace<f32>,
+        action_space: BoxSpace<f32>,
+        observation_space: BoxSpace<f32>,
         steps: usize,
         active: bool,
         closed: bool,
@@ -440,12 +438,8 @@ mod factory_determinism_tests {
         fn try_new_with_behavior(behavior: Behavior, closes: &Rc<Cell<usize>>) -> Result<Self> {
             Ok(Self {
                 behavior,
-                action_space: crate::space::BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
-                observation_space: crate::space::BoxSpace::new_identical_bounds(
-                    vec![1],
-                    -10.0,
-                    10.0,
-                )?,
+                action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)?,
                 steps: 0,
                 active: false,
                 closed: false,
@@ -461,8 +455,8 @@ mod factory_determinism_tests {
         type ActionDType = f32;
         type ActionTensorLike = ArrayF32;
         type Config = Config;
-        type ActionSpace = crate::space::BoxSpace<f32>;
-        type ObservationSpace = crate::space::BoxSpace<f32>;
+        type ActionSpace = BoxSpace<f32>;
+        type ObservationSpace = BoxSpace<f32>;
         type RewardType = f32;
         type InfoType = Info;
 
@@ -583,7 +577,11 @@ mod factory_determinism_tests {
             },
             options,
         );
-        assert_eq!(calls.get(), 3);
+        assert_eq!(
+            calls.get(),
+            3,
+            "factory probe constructs one checked and two probe vectors"
+        );
         (result, closes.get())
     }
 

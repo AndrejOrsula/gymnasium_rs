@@ -23,6 +23,7 @@ where
         DeviceKind::Unknown
     }
 
+    /// Describes the backend, device, shape, and element type of this tensor.
     #[must_use]
     fn metadata(&self) -> TensorMetadata
     where

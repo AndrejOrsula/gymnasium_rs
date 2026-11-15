@@ -1,5 +1,6 @@
 //! Render a synthetic RGB gradient through the portable half-block path.
 
+use std::error::Error;
 use std::io::{self, Write};
 
 use gymnasium::RenderFrame;
@@ -7,7 +8,7 @@ use gymnasium_tui::FrameWidget;
 use gymnasium_tui::rendering::{Buffer, Rect, Widget};
 use ratatui_core::style::Color;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn Error>> {
     let width = 16;
     let height = 16;
     let mut rgb = Vec::with_capacity(width * height * 3);

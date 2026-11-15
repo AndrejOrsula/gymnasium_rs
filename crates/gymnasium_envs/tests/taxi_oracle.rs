@@ -1,3 +1,5 @@
+//! Independent oracle checks for Taxi's published map and transition behavior.
+
 #![cfg(feature = "ndarray")]
 
 use std::collections::HashSet;

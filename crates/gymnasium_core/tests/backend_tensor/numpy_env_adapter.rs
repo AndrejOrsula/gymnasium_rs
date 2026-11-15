@@ -807,7 +807,7 @@ fn python_numpy_multidiscrete_action_env_passes_array_to_python_step() {
         Env, PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode, TensorLike,
     };
     use pyo3::ffi::c_str;
-    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyListMethods};
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyListMethods};
 
     type PyArrayUsize = pyo3::Py<numpy::PyArray<usize, numpy::IxDyn>>;
 
@@ -878,7 +878,7 @@ env = Env()
             .unwrap()
             .call_method0("tolist")
             .unwrap()
-            .cast_into::<pyo3::types::PyList>()
+            .cast_into::<PyList>()
             .unwrap();
         assert_eq!(last_action.len(), 2);
         assert_eq!(

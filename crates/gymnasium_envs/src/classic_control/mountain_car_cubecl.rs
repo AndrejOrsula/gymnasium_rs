@@ -23,7 +23,11 @@
 //! element/byte extents and the u32 index limit; kernels tile across a `CubeCount` grid, and
 //! provider memory limits still apply.
 
+#[cfg(feature = "cubecl-cpu")]
+use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
 };
@@ -43,7 +47,10 @@ use super::resident::{
 /// The step cap at which a non-terminating lane autoresets, derived from the host env's
 /// registered TimeLimit so the two cannot drift apart.
 const MC_STEP_CAP: u32 = super::mountain_car::MOUNTAIN_CAR_MAX_EPISODE_STEPS as u32;
-const _: () = assert!(super::mountain_car::MOUNTAIN_CAR_MAX_EPISODE_STEPS <= u32::MAX as u64);
+const _: () = assert!(
+    super::mountain_car::MOUNTAIN_CAR_MAX_EPISODE_STEPS <= u32::MAX as u64,
+    "MountainCar episode limit must fit the resident u32 step counter"
+);
 
 /// MountainCar's per-lane scene: the hill, the car, and the lane's own goal position.
 impl<R: CubeClBackend> ResidentSceneEnv for ResidentMountainCar<R> {
@@ -218,12 +225,12 @@ pub struct ResidentMountainCar<R: CubeClBackend> {
 
 /// [`ResidentMountainCar`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
 #[cfg(feature = "cubecl-wgpu")]
-pub type WgpuResidentMountainCar = ResidentMountainCar<cubecl::wgpu::WgpuRuntime>;
+pub type WgpuResidentMountainCar = ResidentMountainCar<WgpuRuntime>;
 
 /// [`ResidentMountainCar`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
 /// through MLIR/LLVM and run on host threads.
 #[cfg(feature = "cubecl-cpu")]
-pub type CpuResidentMountainCar = ResidentMountainCar<cubecl::cpu::CpuRuntime>;
+pub type CpuResidentMountainCar = ResidentMountainCar<CpuRuntime>;
 
 impl<R: CubeClBackend> ResidentMountainCar<R> {
     /// One checked step driven by a HOST action row (`[N]` actions in `0..3`).

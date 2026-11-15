@@ -8,9 +8,11 @@ use num_traits::{ConstZero, PrimInt};
 use rand::distr::uniform::SampleUniform;
 use rand::distr::{Alphanumeric, Distribution, Uniform};
 use rand::rngs::StdRng;
-use std::fmt::{Debug, Formatter};
+use std::any;
+use std::fmt::{self, Debug, Formatter};
 use std::marker::PhantomData;
 use std::ops::{Range, RangeInclusive};
+use std::result;
 
 /// A scalar, variable-length space of ASCII-alphanumeric character tensors.
 ///
@@ -116,11 +118,17 @@ where
                     && self.max_len() == *max_len
                     && *alphabet == TextAlphabet::AsciiAlphanumeric
             }
-            _ => false,
+            SpaceSemantics::Box { .. }
+            | SpaceSemantics::Discrete { .. }
+            | SpaceSemantics::MultiBinary { .. }
+            | SpaceSemantics::MultiDiscrete { .. }
+            | SpaceSemantics::Tuple { .. }
+            | SpaceSemantics::Dict { .. }
+            | SpaceSemantics::Batch { .. } => false,
         }
     }
 
-    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+    fn fixed_tensor_shape(&self) -> result::Result<&[usize], SpaceBatchabilityIssue> {
         Err(SpaceBatchabilityIssue::VariableLengthText {
             min_len: self.min_len(),
             max_len: self.max_len(),
@@ -249,11 +257,13 @@ where
         })
     }
 
+    /// Minimum permitted length of a sampled text value.
     #[must_use]
     pub const fn min_len(&self) -> usize {
         *self.len_range.start()
     }
 
+    /// Maximum permitted length of a sampled text value.
     #[must_use]
     pub const fn max_len(&self) -> usize {
         *self.len_range.end()
@@ -282,13 +292,13 @@ impl<V> Debug for AlphanumericSpace<V>
 where
     V: DType + SampleUniform + PrimInt + ConstZero + Debug,
 {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "AlphanumericSpace {{ min_len: {:?}, max_len: {:?}, dtype: {} }}",
             self.len_range.start(),
             self.len_range.end(),
-            std::any::type_name::<V>(),
+            any::type_name::<V>(),
         )
     }
 }

@@ -2,11 +2,12 @@
 //! (max-episode-steps time limits, action repeat, reward semantics and range,
 //! decision intervals), and the registry-applied TimeLimit boundary.
 
+use std::f64::consts as f64_consts;
+
 use gymnasium_core::{
     Env, InfoValue, Registry, ResetOptions, RewardRange, RewardSemantics, Space, VectorEnv,
     VectorResetOptions,
 };
-use gymnasium_envs::classic_control;
 use gymnasium_envs::{
     ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, CART_POLE_ID,
     CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState, ContinuousAction,
@@ -14,7 +15,7 @@ use gymnasium_envs::{
     MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv,
     MountainCarState, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig, PENDULUM_ID,
     PENDULUM_MAX_EPISODE_STEPS, POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PendulumConfig,
-    PendulumEnv, PendulumState, PointMassConfig, PointMassEnv,
+    PendulumEnv, PendulumState, PointMassConfig, PointMassEnv, classic_control,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -55,8 +56,7 @@ fn pendulum_reward_metadata_contains_f32_endpoint_costs() {
             .unwrap();
         for sign in [-1.0, 1.0] {
             env.reset_with(
-                ResetOptions::new()
-                    .with_initial_state(vec![std::f64::consts::PI, sign * max_speed]),
+                ResetOptions::new().with_initial_state(vec![f64_consts::PI, sign * max_speed]),
             )
             .unwrap();
             let action = PendulumEnv::action(sign as f32 * max_torque as f32).unwrap();
@@ -181,7 +181,7 @@ fn continuous_vector_reward_metadata_contains_lane_endpoint_costs() {
             PENDULUM_ID,
             "max_torque",
             123.4,
-            vec![std::f64::consts::PI, 8.0],
+            vec![f64_consts::PI, 8.0],
             vec![123.4_f32],
         ),
         (

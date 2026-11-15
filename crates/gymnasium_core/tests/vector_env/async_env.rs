@@ -10,6 +10,7 @@ use gymnasium_core::{
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -145,7 +146,7 @@ struct Control {
 }
 impl Control {
     fn record_thread(&self) {
-        let current = std::thread::current().id();
+        let current = thread::current().id();
         let mut owner = self.owner.lock().unwrap();
         if let Some(previous) = *owner {
             assert_eq!(previous, current);
@@ -509,7 +510,7 @@ fn drop_queues_all_shutdowns_before_joining_a_blocked_first_worker() {
     let release = Release(Arc::clone(&controls[0]));
     env.step_async(crate::actions(&[0, 0])).unwrap();
     controls[0].entered();
-    let dropping = std::thread::spawn(move || drop(env));
+    let dropping = thread::spawn(move || drop(env));
     let gate = controls[1].gate.lock().unwrap();
     let (gate, timeout) = controls[1]
         .wake
@@ -540,5 +541,5 @@ fn each_provider_keeps_its_own_thread_through_reset_step_and_close() {
         .map(|c| c.owner.lock().unwrap().unwrap())
         .collect::<HashSet<_>>();
     assert_eq!(owners.len(), 8);
-    assert!(!owners.contains(&std::thread::current().id()));
+    assert!(!owners.contains(&thread::current().id()));
 }

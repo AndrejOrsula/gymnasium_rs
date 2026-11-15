@@ -37,7 +37,10 @@ use super::{
 pub(crate) const RESIDENT_CUBE_BLOCK: u32 = 64;
 
 /// Every array a resident family kernel binds holds 4-byte `f32` or `u32` values.
-const _: () = assert!(size_of::<f32>() == size_of::<u32>());
+const _: () = assert!(
+    size_of::<f32>() == size_of::<u32>(),
+    "resident kernels require f32 and u32 to have equal byte widths"
+);
 
 /// The safe `launch` entry point `#[cube(launch)]` generates for a resident autoreset step kernel
 /// `(in_state, in_action, seed, counters, params, out_state, out_terminated, out_reward)`; see
@@ -191,11 +194,17 @@ pub(crate) const fn continuous_action(
     low: &'static [f32],
     high: &'static [f32],
 ) -> ActionValidationSpec {
-    assert!(act_dim > 0 && low.len() == act_dim && high.len() == act_dim);
+    assert!(
+        act_dim > 0 && low.len() == act_dim && high.len() == act_dim,
+        "continuous action bounds must match a nonzero action dimension"
+    );
     let mut dimension = 0;
     while dimension < act_dim {
         let (lower, upper) = (low[dimension], high[dimension]);
-        assert!(lower.is_finite() && upper.is_finite() && lower <= upper);
+        assert!(
+            lower.is_finite() && upper.is_finite() && lower <= upper,
+            "continuous action bounds must be finite and ordered"
+        );
         dimension += 1;
     }
     ActionValidationSpec::Continuous { low, high }
@@ -271,13 +280,14 @@ pub(crate) fn set_lanes_params<F: ResidentFamily>(
     updates: &[(usize, F::Params)],
 ) -> GymnasiumResult<()> {
     env.core().ensure_ready(EnvironmentOperation::SetParams)?;
-    let rows = updates
+    let rows: GymnasiumResult<Vec<_>> = updates
         .iter()
         .map(|(lane, params)| {
             check_resident_params(params)?;
             Ok((*lane, params.to_f32_values()))
         })
-        .collect::<GymnasiumResult<Vec<_>>>()?;
+        .collect();
+    let rows = rows?;
     env.core_mut().set_lanes_params(&rows)
 }
 
@@ -640,18 +650,18 @@ pub(crate) fn state_values<R: CubeClBackend>(
 /// a retargeted lane is drawn as the world it simulates.
 ///
 /// The rows are split at the decoder's width, so the decode error is a guard, not a path.
-pub(crate) fn lane_scenes<'a, R, P, S, Row>(
+pub(crate) fn lane_scenes<'row, R, P, S, Row>(
     core: &ResidentCore<R>,
     label: &str,
     width: usize,
-    rows: impl IntoIterator<Item = &'a Row>,
+    rows: impl IntoIterator<Item = &'row Row>,
     decode: fn(&[f32]) -> Option<S>,
     draw: fn(S, &P) -> Scene,
 ) -> GymnasiumResult<Vec<Scene>>
 where
     R: CubeClBackend,
     P: EnvParams,
-    Row: AsRef<[f32]> + ?Sized + 'a,
+    Row: AsRef<[f32]> + ?Sized + 'row,
 {
     rows.into_iter()
         .enumerate()

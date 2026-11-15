@@ -1,7 +1,6 @@
 //! Multi-format publication of one trajectory batch.
 
-use super::TrajectoryBatch;
-use super::writer;
+use super::{TrajectoryBatch, writer};
 use crate::backend::DType;
 use crate::{GymnasiumError, GymnasiumResult};
 use std::path::{Path, PathBuf};
@@ -131,11 +130,12 @@ fn aggregate_dataset_publication_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
 
     fn durability_unknown(path: &Path) -> GymnasiumError {
         GymnasiumError::DatasetPublicationDurabilityUnknown {
             path: path.to_path_buf(),
-            source: Box::new(GymnasiumError::IoError(std::io::Error::other(
+            source: Box::new(GymnasiumError::IoError(io::Error::other(
                 "injected parent-directory sync failure",
             ))),
         }

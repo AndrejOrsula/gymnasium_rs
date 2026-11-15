@@ -13,7 +13,8 @@
 
 use std::collections::BTreeMap;
 
-use gymnasium_core::space::{BoxSpace, SpaceSampleUniform};
+use gymnasium_core::backend::{DType, TensorLike};
+use gymnasium_core::space::{self, BoxSpace};
 use gymnasium_core::{
     DynResetReturn, DynStepReturn, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue,
     ParamSchema, RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode,
@@ -177,12 +178,14 @@ impl AnyNativeFamilyEnv {
     ///
     /// # Errors
     ///
-    /// Propagates errors from [`SpaceSampleUniform::sample`] and from the wrapped environment's
+    /// Propagates errors from [`space::SpaceSampleUniform::sample`] and from the wrapped environment's
     /// [`Env::step`].
     pub fn step_sampled(
         &mut self,
         rng: &mut StdRng,
     ) -> GymnasiumResult<DynStepReturn<Observation, f32>> {
+        use gymnasium_core::space::SpaceSampleUniform;
+
         match self {
             Self::Discrete(env) => {
                 let action = Env::action_space(env).sample(rng)?;
@@ -347,8 +350,21 @@ pub enum AnyNativeFamilyVectorEnv {
 /// return so no field is copied.
 #[derive(Debug)]
 pub enum NativeFamilyVectorReset {
+    /// Reset return for a discrete-action family vector.
     Discrete(VectorResetReturn<AnyNativeVectorEnv>),
+    /// Reset return for a continuous-action family vector.
     Continuous(VectorResetReturn<AnyNativeContinuousVectorEnv>),
+}
+
+/// Owned fields of a family-vector reset, in vector lane order.
+#[derive(Debug, PartialEq)]
+pub struct NativeFamilyVectorResetParts {
+    /// Observations returned by reset.
+    pub observations: Observation,
+    /// Reset information for every vector lane.
+    pub infos: VectorInfo,
+    /// One flag per lane, marking which lanes were reset.
+    pub reset_mask: Vec<bool>,
 }
 
 impl NativeFamilyVectorReset {
@@ -373,10 +389,18 @@ impl NativeFamilyVectorReset {
     /// Move out the observations, infos and reset mask, for consumers that
     /// hand the fields on by value.
     #[must_use]
-    pub fn into_parts(self) -> (Observation, VectorInfo, Vec<bool>) {
+    pub fn into_parts(self) -> NativeFamilyVectorResetParts {
         match self {
-            Self::Discrete(reset) => (reset.observations, reset.infos, reset.reset_mask),
-            Self::Continuous(reset) => (reset.observations, reset.infos, reset.reset_mask),
+            Self::Discrete(reset) => NativeFamilyVectorResetParts {
+                observations: reset.observations,
+                infos: reset.infos,
+                reset_mask: reset.reset_mask,
+            },
+            Self::Continuous(reset) => NativeFamilyVectorResetParts {
+                observations: reset.observations,
+                infos: reset.infos,
+                reset_mask: reset.reset_mask,
+            },
         }
     }
 }
@@ -385,7 +409,9 @@ impl NativeFamilyVectorReset {
 /// return so no field is copied.
 #[derive(Debug)]
 pub enum NativeFamilyVectorStep {
+    /// Step return for a discrete-action family vector.
     Discrete(VectorStepReturn<AnyNativeVectorEnv>),
+    /// Step return for a continuous-action family vector.
     Continuous(VectorStepReturn<AnyNativeContinuousVectorEnv>),
 }
 
@@ -399,6 +425,7 @@ impl NativeFamilyVectorStep {
         }
     }
 
+    /// Rewards returned by the last step, in vector lane order.
     #[must_use]
     pub fn rewards(&self) -> &[f32] {
         match self {
@@ -407,6 +434,7 @@ impl NativeFamilyVectorStep {
         }
     }
 
+    /// Whether each lane terminated on the last step.
     #[must_use]
     pub fn terminations(&self) -> &[bool] {
         match self {
@@ -415,6 +443,7 @@ impl NativeFamilyVectorStep {
         }
     }
 
+    /// Whether each lane was truncated on the last step.
     #[must_use]
     pub fn truncations(&self) -> &[bool] {
         match self {
@@ -539,7 +568,7 @@ impl AnyNativeFamilyVectorEnv {
     ///
     /// Returns [`GymnasiumError::ValueError`] if `rngs` does not yield exactly
     /// [`Self::num_envs`] generators. Otherwise propagates errors from
-    /// [`SpaceSampleUniform::sample`], from batching the sampled actions with
+    /// [`space::SpaceSampleUniform::sample`], from batching the sampled actions with
     /// [`gymnasium_core::batch_tensors`], and from the wrapped vector's [`VectorEnv::step`].
     pub fn step_sampled_per_worker<'rng>(
         &mut self,
@@ -676,11 +705,15 @@ impl AnyNativeFamilyVectorEnv {
 
 fn sample_per_worker<A, T, S>(space: &S, rngs: Vec<&mut StdRng>) -> GymnasiumResult<Vec<T>>
 where
-    A: gymnasium_core::backend::DType,
-    T: gymnasium_core::backend::TensorLike<A>,
-    S: SpaceSampleUniform<A, T>,
+    A: DType,
+    T: TensorLike<A>,
+    S: space::SpaceSampleUniform<A, T>,
 {
-    rngs.into_iter().map(|rng| space.sample(rng)).collect()
+    use gymnasium_core::space::SpaceSampleUniform;
+
+    rngs.into_iter()
+        .map(|rng| SpaceSampleUniform::sample(space, rng))
+        .collect()
 }
 
 impl NativeEnvCatalog {
@@ -740,8 +773,6 @@ impl NativeEnvCatalog {
 
 #[cfg(test)]
 mod tests {
-    use gymnasium_core::TensorLike;
-
     use super::*;
 
     /// A host action through the family door replays the typed family's own
@@ -852,8 +883,8 @@ mod tests {
         let reset = vector.reset(VectorResetOptions::new()).unwrap();
         let observations = reset.observations().to_vec().unwrap();
         let mask = reset.reset_mask().to_vec();
-        let (parts_observations, _, parts_mask) = reset.into_parts();
-        assert_eq!(parts_observations.to_vec().unwrap(), observations);
-        assert_eq!(parts_mask, mask);
+        let parts = reset.into_parts();
+        assert_eq!(parts.observations.to_vec().unwrap(), observations);
+        assert_eq!(parts.reset_mask, mask);
     }
 }

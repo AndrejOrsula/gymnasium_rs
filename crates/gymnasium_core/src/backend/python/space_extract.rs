@@ -8,6 +8,8 @@ use pyo3::types::{
 use pyo3::{Bound, PyAny};
 
 use super::limits::{self, PythonConversionBudget};
+use rand::distr::uniform::SampleUniform;
+use std::fmt::Debug;
 
 pub(crate) struct PythonSpaceClass {
     pub(crate) name: String,
@@ -200,8 +202,8 @@ pub(crate) fn extract_box_space<T, F>(
     extract_bounds: F,
 ) -> Result<BoxSpace<T>>
 where
-    T: DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
-    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    T: DType + Copy + SampleUniform + PartialOrd + Debug,
+    <T as SampleUniform>::Sampler: Clone,
     F: FnOnce(&Bound<'_, PyAny>, &Bound<'_, PyAny>) -> Result<(Vec<T>, Vec<T>)>,
 {
     let space_class = classify_space(space, space_label)?;
@@ -322,8 +324,8 @@ pub(crate) fn box_space_from_bounds<T>(
     high_values: Vec<T>,
 ) -> Result<BoxSpace<T>>
 where
-    T: DType + Copy + rand::distr::uniform::SampleUniform + PartialOrd + std::fmt::Debug,
-    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    T: DType + Copy + SampleUniform + PartialOrd + Debug,
+    <T as SampleUniform>::Sampler: Clone,
 {
     if low_values.is_empty() || high_values.is_empty() {
         return Err(GymnasiumError::SpaceError(

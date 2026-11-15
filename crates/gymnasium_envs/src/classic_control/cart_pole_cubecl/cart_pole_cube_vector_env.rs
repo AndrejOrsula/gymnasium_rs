@@ -10,8 +10,7 @@ use gymnasium_core::{
 use rand::rngs::StdRng;
 
 use super::super::cart_pole::{CartPoleConfig, CartPoleState};
-use super::super::{DiscreteAction, Observation};
-use super::super::{cart_pole, resident};
+use super::super::{DiscreteAction, Observation, cart_pole, resident};
 use super::cart_pole_physics;
 use super::cart_pole_physics::CartPolePhysics;
 #[cfg(feature = "cubecl-cpu")]

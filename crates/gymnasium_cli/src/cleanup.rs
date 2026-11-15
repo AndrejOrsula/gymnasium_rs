@@ -1,5 +1,6 @@
 use gymnasium::utils::cleanup::{self, CleanupPolicy};
 use gymnasium::{EnvironmentOperation, GymnasiumError, GymnasiumResult};
+use std::io;
 
 use crate::{CliError, CliResult};
 
@@ -27,7 +28,7 @@ impl CleanupPolicy for CliCleanup {
         use std::io::Write as _;
 
         let _ = writeln!(
-            std::io::stderr().lock(),
+            io::stderr().lock(),
             "error: best-effort resource cleanup failed during drop: {error}"
         );
         tracing::error!(
@@ -64,9 +65,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry;
     use gymnasium::MutationDisposition;
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::{env, panic, process};
 
     struct Resource {
         close_attempts: Rc<Cell<usize>>,
@@ -153,7 +156,7 @@ mod tests {
     fn drop_performs_best_effort_close_only_when_unattempted() {
         let (resource, attempts) = resource(false);
         // An unwinding operation skips the normal close, leaving it to the guard's `Drop`.
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             run_with_cleanup::<_, (), _, _>(resource, |_| panic!("injected primary panic"), close)
         }));
         assert!(unwound.is_err());
@@ -165,10 +168,10 @@ mod tests {
         const CHILD: &str = "GYMNASIUM_RS_CLI_DROP_CLOSE_FAILURE_CHILD";
         const MESSAGE: &str = "best-effort resource cleanup failed during drop";
 
-        if std::env::var_os(CHILD).is_some() {
-            crate::telemetry::init().expect("child telemetry should initialize");
+        if env::var_os(CHILD).is_some() {
+            telemetry::init().expect("child telemetry should initialize");
             let (resource, _) = resource(true);
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
                 run_with_cleanup::<_, (), _, _>(
                     resource,
                     |_| panic!("injected primary panic"),
@@ -179,8 +182,8 @@ mod tests {
         }
 
         let run_child = |filter| {
-            std::process::Command::new(
-                std::env::current_exe().expect("test executable path should be available"),
+            process::Command::new(
+                env::current_exe().expect("test executable path should be available"),
             )
             .arg("--exact")
             .arg("cleanup::tests::drop_close_failure_remains_visible_when_telemetry_is_disabled")

@@ -1,3 +1,5 @@
+use std::any;
+
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
@@ -15,8 +17,11 @@ use super::{
     scene_before_reset, seeded_rng, step_before_reset, validate_observable_config,
     validate_reset_range, validate_state_field, write_f64_observation,
 };
+use crate::catalog::options;
 
+/// Canonical registry ID for the Rust CartPole environment.
 pub const CART_POLE_ID: &str = "rs/classic_control/cart_pole";
+/// Episode limit applied by the registry wrapper; bare `step` does not truncate.
 pub const CART_POLE_MAX_EPISODE_STEPS: u64 = 500;
 
 // Physics lives in `cart_pole_params`, the single owner shared by this environment, the resident
@@ -24,15 +29,21 @@ pub const CART_POLE_MAX_EPISODE_STEPS: u64 = 500;
 // the visual owner takes the parameters it draws from, and the stateless name-and-observation
 // scene door asks the schema for its defaults.
 
+/// CartPole position and velocity state, in meters and radians.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CartPoleState {
+    /// Cart position along the track, in meters.
     pub x: f64,
+    /// Cart velocity along the track, in meters per second.
     pub x_dot: f64,
+    /// Pole angle from vertical, in radians.
     pub theta: f64,
+    /// Pole angular velocity, in radians per second.
     pub theta_dot: f64,
 }
 
 impl CartPoleState {
+    /// Creates a state from cart position, cart velocity, pole angle and angular velocity.
     #[must_use]
     pub const fn new(x: f64, x_dot: f64, theta: f64, theta_dot: f64) -> Self {
         Self {
@@ -80,10 +91,14 @@ impl ClassicState for CartPoleState {
     }
 }
 
+/// Configuration for the native CartPole environment.
 #[derive(Clone, Debug, Default)]
 pub struct CartPoleConfig {
+    /// Seed for the environment's random number generator.
     pub seed: Option<u64>,
+    /// Output format used by rendering.
     pub render_mode: RenderMode,
+    /// Optional state to install on reset.
     pub initial_state: Option<CartPoleState>,
     /// Physics, reset distribution, and declared bounds, owned by [`CartPoleParams`].
     pub params: CartPoleParams,
@@ -104,12 +119,15 @@ impl CartPoleConfig {
     }
 
     /// Replace the whole parameter set.
+    /// Selects whether the Sutton-Barto reward is used.
     #[must_use]
     pub fn with_params(mut self, params: CartPoleParams) -> Self {
         self.params = params;
         self
     }
 
+    /// Selects the Sutton and Barto reward convention (`0.0` per surviving step, `-1.0` from the
+    /// terminating step on) instead of `1.0` per step.
     #[must_use]
     pub fn with_sutton_barto_reward(mut self, enabled: bool) -> Self {
         self.params.sutton_barto_reward = enabled;
@@ -210,6 +228,7 @@ pub(super) fn step_reward(
     }
 }
 
+/// Native CartPole environment implementing Gymnasium's scalar environment interface.
 #[derive(Debug)]
 pub struct CartPoleEnv {
     cfg: CartPoleConfig,
@@ -221,6 +240,7 @@ pub struct CartPoleEnv {
 }
 
 impl CartPoleEnv {
+    /// Current state, or `None` before the first reset.
     #[must_use]
     pub const fn state(&self) -> Option<CartPoleState> {
         self.state
@@ -247,10 +267,10 @@ impl CartPoleEnv {
     /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
     /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(CART_POLE_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(CART_POLE_ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_alias("rs/classic_control/cartpole")?
             .with_max_episode_steps(CART_POLE_MAX_EPISODE_STEPS)?

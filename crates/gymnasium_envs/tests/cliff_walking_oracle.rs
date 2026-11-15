@@ -1,3 +1,4 @@
+//! Oracle checks for the native CliffWalking environment.
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::{Env, InfoValue, ParameterizedEnv, ResetOptions};
@@ -6,6 +7,7 @@ use gymnasium_envs::{
 };
 use ndarray::ArrayD;
 use std::collections::BTreeMap;
+use std::iter;
 
 // An explicit board keeps the expected cliff and goal cells independent of the
 // environment's row-major constants and transition helper.
@@ -115,9 +117,7 @@ fn safe_path_takes_thirteen_steps_and_terminates_only_at_goal() {
     .unwrap();
     env.reset().unwrap();
 
-    let path = std::iter::once(0)
-        .chain(std::iter::repeat_n(1, 11))
-        .chain([2]);
+    let path = iter::once(0).chain(iter::repeat_n(1, 11)).chain([2]);
     for (index, action) in path.enumerate() {
         let result = env.step(discrete_action(&[1], vec![action])).unwrap();
         assert_eq!(result.reward, -1.0, "path step {index}");

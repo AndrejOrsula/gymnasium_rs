@@ -5,13 +5,13 @@
 //! generic walk would accept unchanged), and batched action tensor assembly.
 
 use gymnasium::envs::classic_control::{ContinuousAction, DiscreteAction};
+use pyo3::buffer::{Element, PyBuffer};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyInt, PyList, PyTuple};
 
-use super::error;
 use super::limits::{self, ListOrTuple, PythonConversionBudget, PythonConversionLimits};
-use super::numpy;
+use super::{error, numpy};
 
 #[cfg(feature = "envs")]
 pub(crate) fn discrete_action_from_py(action: &Bound<'_, PyAny>) -> PyResult<usize> {
@@ -153,7 +153,7 @@ pub(crate) fn discrete_actions_from_py(
 /// Explicit byte-order prefixes are refused here rather than trusting the
 /// buffer element check, which treats some of them as native.
 #[cfg(feature = "envs")]
-fn native_numpy_buffer<T: pyo3::buffer::Element>(
+fn native_numpy_buffer<T: Element>(
     actions: &Bound<'_, PyAny>,
     accept_shape: impl FnOnce(&[usize]) -> bool,
 ) -> Option<(Vec<usize>, Vec<T>)> {
@@ -163,7 +163,7 @@ fn native_numpy_buffer<T: pyo3::buffer::Element>(
     {
         return None;
     }
-    let buffer = pyo3::buffer::PyBuffer::<T>::get(actions).ok()?;
+    let buffer = PyBuffer::<T>::get(actions).ok()?;
     if matches!(buffer.format().to_bytes().first(), Some(b'<' | b'>' | b'!'))
         || !buffer.is_c_contiguous()
         || !accept_shape(buffer.shape())
@@ -486,7 +486,10 @@ fn flatten_continuous_sequence<'py>(
 
 #[cfg(all(test, feature = "envs"))]
 mod tests {
+    use std::ffi::CString;
+
     use super::*;
+    use pyo3::types::PyDict;
 
     #[test]
     fn recursive_actions_reject_cycles_and_excessive_depth() {
@@ -563,7 +566,7 @@ mod tests {
 
     /// Evaluates `expression` with NumPy imported as `np`.
     fn numpy_value<'py>(py: Python<'py>, expression: &str) -> Bound<'py, PyAny> {
-        let locals = pyo3::types::PyDict::new(py);
+        let locals = PyDict::new(py);
         locals
             .set_item(
                 "np",
@@ -582,7 +585,7 @@ mod tests {
                 .expect("evaluate the NumPy array expression"),
             )
             .expect("evaluate the NumPy array expression");
-        let code = std::ffi::CString::new(expression).expect("build the Python expression string");
+        let code = CString::new(expression).expect("build the Python expression string");
         py.eval(&code, None, Some(&locals))
             .expect("evaluate the Python expression")
     }

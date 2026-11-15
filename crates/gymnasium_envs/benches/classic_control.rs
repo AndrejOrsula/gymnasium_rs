@@ -20,8 +20,11 @@
 //! read from `/proc` and sysfs are the string `"unknown"` off Linux or when unreadable. Pinning and
 //! governor policy belong to the caller.
 
+use rand::rngs::StdRng;
 use std::collections::BTreeMap;
+use std::env;
 use std::fmt::Write as _;
+use std::fs;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -100,8 +103,8 @@ fn main() {
 
 /// A positive count from the environment variable `name`, or `default` when it is unset.
 fn env_count(name: &str, default: usize) -> usize {
-    match std::env::var(name) {
-        Err(std::env::VarError::NotPresent) => default,
+    match env::var(name) {
+        Err(env::VarError::NotPresent) => default,
         Ok(value) => match value.parse() {
             Ok(count) if count > 0 => count,
             _ => panic!("{name} must be a positive integer, got {value:?}"),
@@ -114,7 +117,7 @@ fn env_count(name: &str, default: usize) -> usize {
 fn discrete_trace(actions: usize, len: usize) -> Vec<usize> {
     use rand::{RngExt, SeedableRng};
 
-    let mut rng = rand::rngs::StdRng::seed_from_u64(TRACE_SEED);
+    let mut rng = StdRng::seed_from_u64(TRACE_SEED);
     (0..len).map(|_| rng.random_range(0..actions)).collect()
 }
 
@@ -247,8 +250,8 @@ fn host_record() -> String {
     let _ = write!(
         host,
         "\"os\":{},\"arch\":{},\"cpu_model\":{},\"logical_cpus\":{}",
-        json_string(std::env::consts::OS),
-        json_string(std::env::consts::ARCH),
+        json_string(env::consts::OS),
+        json_string(env::consts::ARCH),
         json_string(cpu_model.as_deref().unwrap_or("unknown")),
         logical_cpus.map_or_else(|| json_string("unknown"), |count| count.to_string()),
     );
@@ -299,7 +302,7 @@ fn host_record() -> String {
 /// The contents of `path` on Linux; `None` elsewhere or when it cannot be read.
 fn read_linux(path: &str) -> Option<String> {
     if cfg!(target_os = "linux") {
-        std::fs::read_to_string(path).ok()
+        fs::read_to_string(path).ok()
     } else {
         None
     }

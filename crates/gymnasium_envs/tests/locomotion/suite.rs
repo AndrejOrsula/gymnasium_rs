@@ -1,7 +1,8 @@
 //! Control Suite semantics: each reward recomputed independently from what the step publishes.
 
 use gymnasium_core::{Env, InfoValue};
-use gymnasium_envs::*;
+use gymnasium_envs::{FingerSpinConfig, FingerSpinEnv, FingerSpinState};
+use std::f64::consts::PI;
 
 fn info(result: &gymnasium_core::Info, key: &str) -> f64 {
     match result.get(key) {
@@ -40,7 +41,7 @@ fn flicking_the_finger_spins_the_spinner_and_touch_reads_the_contacts() {
     let (mut total, mut touched) = (0.0, false);
     for step in 0..1000 {
         // A full-strength 1 Hz stroke, the distal joint leading the proximal by half a radian.
-        let phase = 2.0 * std::f64::consts::PI * step as f64 * 0.02;
+        let phase = 2.0 * PI * step as f64 * 0.02;
         let (a, b) = (phase.sin() as f32, (phase - 0.5).sin() as f32);
         let result = env
             .step(FingerSpinEnv::action(&[a, b]).expect("action"))

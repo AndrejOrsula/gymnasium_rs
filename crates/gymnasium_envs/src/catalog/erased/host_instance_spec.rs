@@ -6,8 +6,14 @@ use crate::classic_control::{
     AcrobotEnv, BallBeamEnv, CartPoleEnv, FlappyEnv, FurutaPendulumEnv, MountainCarContinuousEnv,
     MountainCarEnv, PendulumEnv, PointMassEnv, Quadrotor2DEnv,
 };
+use crate::control_suite::{CartpoleEnv, CartpoleTask};
+use crate::masked::{MaskedEnv, MaskedTask};
+#[cfg(feature = "rapier")]
+use crate::physics::locomotion::{LocomotionEnv, LocomotionTask};
 #[cfg(feature = "rapier")]
 use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
+use crate::swarm::{SwarmEnv, SwarmTask};
+use crate::task_env::{HostTask, HostTaskEnv};
 use crate::toy_text::{BlackjackEnv, CliffWalkingEnv, FrozenLakeEnv, GridWorldEnv, TaxiEnv};
 
 /// How a constructed host environment derives its instance spec from the registered template.
@@ -28,18 +34,12 @@ impl HostInstanceSpec for CliffWalkingEnv {}
 impl HostInstanceSpec for TaxiEnv {}
 impl HostInstanceSpec for BlackjackEnv {}
 impl HostInstanceSpec for GridWorldEnv {}
-impl<V: crate::control_suite::CartpoleTask> HostInstanceSpec
-    for crate::control_suite::CartpoleEnv<V>
-{
-}
-impl<T: crate::masked::MaskedTask> HostInstanceSpec for crate::masked::MaskedEnv<T> {}
-impl<T: crate::swarm::SwarmTask> HostInstanceSpec for crate::swarm::SwarmEnv<T> {}
-impl<T: crate::task_env::HostTask> HostInstanceSpec for crate::task_env::HostTaskEnv<T> {}
+impl<V: CartpoleTask> HostInstanceSpec for CartpoleEnv<V> {}
+impl<T: MaskedTask> HostInstanceSpec for MaskedEnv<T> {}
+impl<T: SwarmTask> HostInstanceSpec for SwarmEnv<T> {}
+impl<T: HostTask> HostInstanceSpec for HostTaskEnv<T> {}
 #[cfg(feature = "rapier")]
-impl<T: crate::physics::locomotion::LocomotionTask> HostInstanceSpec
-    for crate::physics::locomotion::LocomotionEnv<T>
-{
-}
+impl<T: LocomotionTask> HostInstanceSpec for LocomotionEnv<T> {}
 #[cfg(feature = "rapier")]
 impl HostInstanceSpec for ReacherEnv {}
 #[cfg(feature = "rapier")]

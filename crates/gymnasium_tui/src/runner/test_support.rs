@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::widgets::{Paragraph, Widget};
 
@@ -283,10 +283,7 @@ impl EventSource for ScriptedEvents {
 }
 
 pub(super) fn key(character: char) -> Event {
-    Event::Key(KeyEvent::new(
-        KeyCode::Char(character),
-        ratatui::crossterm::event::KeyModifiers::NONE,
-    ))
+    Event::Key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
 }
 
 pub(super) fn timed(milliseconds: u64, event: Event) -> TimedEvent {

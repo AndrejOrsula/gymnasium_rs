@@ -11,6 +11,9 @@
 //! credentials and machine data.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -77,11 +80,11 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn err(path: &Path, message: impl std::fmt::Display) -> String {
+fn err(path: &Path, message: impl fmt::Display) -> String {
     format!("{}: {message}", path.display())
 }
 
-fn string<'a>(value: &'a Value, key: &str, path: &Path) -> Result<&'a str, String> {
+fn string<'value>(value: &'value Value, key: &str, path: &Path) -> Result<&'value str, String> {
     value
         .get(key)
         .and_then(Value::as_str)
@@ -236,7 +239,7 @@ fn tensor(
     reason = "one linear validation pass over the manifest"
 )]
 pub(crate) fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
-    let raw = std::fs::read(manifest_path).map_err(|e| err(manifest_path, e))?;
+    let raw = fs::read(manifest_path).map_err(|e| err(manifest_path, e))?;
     let manifest: Value = serde_json::from_slice(&raw).map_err(|e| err(manifest_path, e))?;
     let schema = string(&manifest, "schema", manifest_path)?;
     let env_id = string(&manifest, "env_id", manifest_path)?.to_owned();
@@ -337,7 +340,7 @@ pub(crate) fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, St
         .parent()
         .unwrap_or(Path::new("."))
         .join(weights_name);
-    let weights_bytes = std::fs::read(&weights_path).map_err(|e| err(&weights_path, e))?;
+    let weights_bytes = fs::read(&weights_path).map_err(|e| err(&weights_path, e))?;
     let actual_hash = sha256_hex(&weights_bytes);
     let weights_sha256 = string(&manifest, "weights_sha256", manifest_path)?.to_ascii_lowercase();
     if actual_hash != weights_sha256 {
@@ -669,9 +672,9 @@ fn nullable_string(value: &Value, key: &str, path: &Path) -> Result<Option<Strin
 
 /// Discover manifest files in deterministic order; an absent or empty policies directory is valid.
 pub(crate) fn policy_manifests(directory: &Path) -> Result<Vec<PathBuf>, String> {
-    let entries = match std::fs::read_dir(directory) {
+    let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(err(directory, error)),
     };
     let mut paths = Vec::new();
@@ -694,7 +697,11 @@ pub(crate) fn policy_manifests(directory: &Path) -> Result<Vec<PathBuf>, String>
 mod tests {
     use super::{ArtifactPreprocessing, sha256_hex, validate_policy};
     use serde_json::Value;
-    use std::path::Path;
+    use std::env;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process;
+    use std::time;
 
     #[test]
     fn sha256_hex_encodes_digest_as_lowercase_hex() {
@@ -704,7 +711,7 @@ mod tests {
         );
     }
 
-    fn taxi_fixture(directory: &Path) -> std::path::PathBuf {
+    fn taxi_fixture(directory: &Path) -> PathBuf {
         let tensors = [
             ("layer0.bias", vec![6], vec![0.0_f32; 6]),
             ("layer0.weight", vec![500, 6], vec![-1.0_f32; 500 * 6]),
@@ -743,7 +750,7 @@ mod tests {
         safetensors.extend_from_slice(&header);
         safetensors.extend_from_slice(&payload);
         let digest = sha256_hex(&safetensors);
-        std::fs::write(directory.join("taxi.safetensors"), safetensors).unwrap();
+        fs::write(directory.join("taxi.safetensors"), safetensors).unwrap();
         let manifest = serde_json::json!({
             "schema": "oniro.policy/2-draft",
             "env_id": "rs/toy_text/taxi",
@@ -778,7 +785,7 @@ mod tests {
             }
         });
         let path = directory.join("taxi.policy.json");
-        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         path
     }
 
@@ -788,24 +795,24 @@ mod tests {
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/policies/cartpole.policy.json");
-        let scratch = std::env::temp_dir().join(format!(
+        let scratch = env::temp_dir().join(format!(
             "gymnasium-web-seed-string-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&scratch).unwrap();
-        std::fs::copy(
+        fs::create_dir_all(&scratch).unwrap();
+        fs::copy(
             source.parent().unwrap().join("cartpole.safetensors"),
             scratch.join("cartpole.safetensors"),
         )
         .unwrap();
-        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
         manifest["provenance"]["eval_seeds"] = Value::Array(vec![Value::from(SEED)]);
         let manifest_path = scratch.join("cartpole.policy.json");
-        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
         let policy = validate_policy(&manifest_path).unwrap();
         assert_eq!(policy.eval_seeds, vec![SEED]);
@@ -815,55 +822,55 @@ mod tests {
             serde_json::json!(["9007199254740993"])
         );
         assert_eq!(info["provenance"]["eval_seeds"][0].as_u64(), Some(SEED));
-        std::fs::remove_dir_all(scratch).unwrap();
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]
     fn duplicate_evaluation_seeds_are_rejected_but_empty_list_remains_valid() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/policies/cartpole.policy.json");
-        let scratch = std::env::temp_dir().join(format!(
+        let scratch = env::temp_dir().join(format!(
             "gymnasium-web-duplicate-seed-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&scratch).unwrap();
-        std::fs::copy(
+        fs::create_dir_all(&scratch).unwrap();
+        fs::copy(
             source.parent().unwrap().join("cartpole.safetensors"),
             scratch.join("cartpole.safetensors"),
         )
         .unwrap();
-        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
         manifest["provenance"]["eval_seeds"] = serde_json::json!([17, 17]);
         let manifest_path = scratch.join("cartpole.policy.json");
-        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
         let error = validate_policy(&manifest_path).unwrap_err();
         assert!(error.contains("provenance.eval_seeds values must be unique"));
 
         manifest["provenance"]["eval_seeds"] = serde_json::json!([]);
-        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert_eq!(
             validate_policy(&manifest_path).unwrap().eval_seeds,
             [] as [u64; 0]
         );
-        std::fs::remove_dir_all(scratch).unwrap();
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]
     fn taxi_v2_contract_accepts_exact_shape_and_cost() {
-        let scratch = std::env::temp_dir().join(format!(
+        let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
         let path = taxi_fixture(&scratch);
         let policy = validate_policy(&path).unwrap();
         assert_eq!(policy.preprocessing, ArtifactPreprocessing::TaxiOneHotV1);
@@ -876,22 +883,22 @@ mod tests {
             (policy.parameters, policy.multiply_adds, policy.bytes),
             (3048, 3036, 12_192)
         );
-        std::fs::remove_dir_all(scratch).unwrap();
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]
     fn taxi_v2_rejects_unknown_cross_environment_shape_and_cost() {
-        let scratch = std::env::temp_dir().join(format!(
+        let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-invalid-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
         let path = taxi_fixture(&scratch);
-        let original = std::fs::read(&path).unwrap();
+        let original = fs::read(&path).unwrap();
         for (name, mutate) in [
             ("version", 0),
             ("environment", 1),
@@ -916,56 +923,56 @@ mod tests {
                 8 => manifest["layers"][0]["weight"] = Value::String("layer1.weight".into()),
                 _ => unreachable!(),
             }
-            std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
             assert!(
                 validate_policy(&path).is_err(),
                 "accepted malformed Taxi v2 {name}"
             );
         }
-        std::fs::write(&path, original).unwrap();
-        std::fs::remove_dir_all(scratch).unwrap();
+        fs::write(&path, original).unwrap();
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]
     fn taxi_v2_rejects_nonzero_bias_even_with_valid_digest() {
-        let scratch = std::env::temp_dir().join(format!(
+        let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-bias-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
         let path = taxi_fixture(&scratch);
         let weights_path = scratch.join("taxi.safetensors");
-        let mut weights = std::fs::read(&weights_path).unwrap();
+        let mut weights = fs::read(&weights_path).unwrap();
         let header_len = u64::from_le_bytes(weights[..8].try_into().unwrap()) as usize;
         let bias_start = 8 + header_len;
         weights[bias_start..bias_start + 4].copy_from_slice(&0.25_f32.to_le_bytes());
-        std::fs::write(&weights_path, &weights).unwrap();
-        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        fs::write(&weights_path, &weights).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         manifest["weights_sha256"] = Value::String(sha256_hex(&weights));
-        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         let error = validate_policy(&path).unwrap_err();
         assert!(error.contains("zero biases"));
-        std::fs::remove_dir_all(scratch).unwrap();
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]
     fn taxi_v2_rejects_identity_layer_off_diagonal_and_diagonal_corruption() {
-        let scratch = std::env::temp_dir().join(format!(
+        let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-identity-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
         let path = taxi_fixture(&scratch);
         let weights_path = scratch.join("taxi.safetensors");
-        let original_weights = std::fs::read(&weights_path).unwrap();
+        let original_weights = fs::read(&weights_path).unwrap();
         let header_len = u64::from_le_bytes(original_weights[..8].try_into().unwrap()) as usize;
         let payload_start = 8 + header_len;
         // layer1.weight begins after 6 + 3,000 + 6 preceding F32 values.
@@ -974,14 +981,13 @@ mod tests {
             let mut weights = original_weights.clone();
             weights[layer1_start + index * 4..layer1_start + index * 4 + 4]
                 .copy_from_slice(&value.to_le_bytes());
-            std::fs::write(&weights_path, &weights).unwrap();
-            let mut manifest: Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            fs::write(&weights_path, &weights).unwrap();
+            let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             manifest["weights_sha256"] = Value::String(sha256_hex(&weights));
-            std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
             let error = validate_policy(&path).unwrap_err();
             assert!(error.contains("identity layer"));
         }
-        std::fs::remove_dir_all(scratch).unwrap();
+        fs::remove_dir_all(scratch).unwrap();
     }
 }

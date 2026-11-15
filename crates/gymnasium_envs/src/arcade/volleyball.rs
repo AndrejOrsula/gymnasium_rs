@@ -30,7 +30,8 @@
 //! `opponent_action` (the opponent's action index this step) and `opponent_observation` (the
 //! 12 values from the opponent's side).
 
-use std::fmt::Write as _;
+use crate::task_env;
+use std::f32::consts::PI;
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
@@ -107,6 +108,7 @@ pub struct VolleyballState {
     pub agent: Body,
     /// The opponent's player, on the left (`x < 0`).
     pub opponent: Body,
+    /// The ball's position and velocity.
     pub ball: Body,
     /// Steps the ball is still held at the serve position.
     pub serve_delay: u32,
@@ -608,6 +610,8 @@ impl HostTask for Volleyball {
     }
 
     fn text(_params: &VolleyballParams, state: &VolleyballState) -> String {
+        use std::fmt::Write as _;
+
         let mut text = format!(
             "{NAME}  lives {} (agent) : {} (opponent)",
             state.lives, state.opponent_lives
@@ -641,13 +645,7 @@ impl HostTask for Volleyball {
             let centre = to_frame(centre.0, centre.1);
             let radius = frame_length(PLAYER_RADIUS);
             Primitive::Polygon {
-                points: arc_points(
-                    centre,
-                    (radius, radius * SCENE_ASPECT),
-                    0.0,
-                    std::f32::consts::PI,
-                    24,
-                ),
+                points: arc_points(centre, (radius, radius * SCENE_ASPECT), 0.0, PI, 24),
                 color,
             }
         };
@@ -708,7 +706,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::task_env::register_task::<Volleyball>(registry)
+    task_env::register_task::<Volleyball>(registry)
 }
 
 #[cfg(test)]

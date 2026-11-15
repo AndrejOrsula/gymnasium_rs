@@ -238,7 +238,7 @@ fn cpu_launch_dims(count: u32, cores: u32) -> (CubeCount, CubeDim) {
 pub(crate) const fn fold_seed(seed: u64) -> u32 {
     let low = seed as u32;
     let high = (seed >> 32) as u32;
-    low ^ high.wrapping_mul(0x9E37_79B9)
+    low ^ high.wrapping_mul(0x9e37_79b9)
 }
 
 /// Allocate a fresh `[num_envs]` device `u32` buffer filled with `value` — the shared shape
@@ -256,15 +256,19 @@ mod tests {
     use super::{
         catch_provider_panic, cpu_launch_dims, cube_grid, fold_seed, kernel_array, runtime_client,
     };
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    use cubecl::cpu;
     use cubecl::prelude::*;
+    #[cfg(feature = "cubecl-wgpu")]
+    use cubecl::wgpu;
     use cubecl_runtime::runtime::Runtime;
 
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
-    type Rt = cubecl::wgpu::WgpuRuntime;
+    type Rt = wgpu::WgpuRuntime;
     #[cfg(not(feature = "cubecl-wgpu"))]
-    type Rt = cubecl::cpu::CpuRuntime;
+    type Rt = cpu::CpuRuntime;
 
     #[test]
     fn kernel_array_binds_up_to_the_handle_extent_and_refuses_past_it() {

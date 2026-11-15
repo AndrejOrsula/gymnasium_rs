@@ -5,6 +5,7 @@ use super::{CartPoleConfig, CartPoleCubeVectorEnv, CartPolePhysics, Observation}
 use crate::classic_control::cart_pole::CartPoleState;
 use crate::classic_control::cart_pole_cubecl::CartPolePhysicsOutput;
 use crate::classic_control::cart_pole_params::CartPoleParams;
+use crate::classic_control::{DiscreteAction, observation};
 use gymnasium_core::space::{BoxBounds, Space};
 use gymnasium_core::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv,
@@ -268,11 +269,11 @@ impl CartPolePhysics for OverflowingPhysics {
     }
 }
 
-fn action() -> crate::classic_control::DiscreteAction {
+fn action() -> DiscreteAction {
     action_for(2)
 }
 
-fn action_for(num_envs: usize) -> crate::classic_control::DiscreteAction {
+fn action_for(num_envs: usize) -> DiscreteAction {
     ndarray::Array::from_shape_vec(ndarray::IxDyn(&[num_envs, 1]), vec![0usize; num_envs])
         .expect("valid test action")
 }
@@ -521,14 +522,7 @@ fn flat_observation_batch_matches_stacked_scalar_observations() {
     let flat = HostEnv::obs_batch(states.len(), rows).expect("flat observation batch");
     let singles = states
         .iter()
-        .map(|state| {
-            crate::classic_control::observation([
-                state.x,
-                state.x_dot,
-                state.theta,
-                state.theta_dot,
-            ])
-        })
+        .map(|state| observation([state.x, state.x_dot, state.theta, state.theta_dot]))
         .collect::<Result<Vec<_>, _>>()
         .expect("scalar observations");
     let stacked = gymnasium_core::batch_tensors::<f32, Observation>(singles.iter())

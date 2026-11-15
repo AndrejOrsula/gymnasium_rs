@@ -4,9 +4,12 @@
 //! plus the resizable [`ScalarLiveApp`] grid that adds/removes tiles at
 //! runtime and collects every close error on shutdown.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use gymnasium::InfoValue;
+use gymnasium::envs::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig, Observation};
 use gymnasium_tui::rendering::{Buffer, Rect};
 use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
 use gymnasium_tui::{EpisodeProgress, TileStatus, TileVisual};
@@ -18,8 +21,8 @@ use crate::{CliError, CliResult, cleanup};
 struct ScalarTile {
     index: usize,
     title: String,
-    env: gymnasium::envs::AnyNativeFamilyEnv,
-    observation: gymnasium::envs::Observation,
+    env: AnyNativeFamilyEnv,
+    observation: Observation,
     rng: StdRng,
     progress: EpisodeProgress,
     visual: TileVisual,
@@ -28,19 +31,19 @@ struct ScalarTile {
 
 impl ScalarTile {
     fn new(
-        catalog: &gymnasium::envs::NativeEnvCatalog,
+        catalog: &NativeEnvCatalog,
         env_id: &str,
-        options: &std::collections::BTreeMap<String, String>,
+        options: &BTreeMap<String, String>,
         index: usize,
         base_seed: u64,
-        params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        params: &BTreeMap<String, InfoValue>,
         presentation: Presentation,
     ) -> CliResult<Self> {
         use rand::SeedableRng;
 
         let seed = support::tile_seed(base_seed, index)?;
         let mut env = catalog.make_family(
-            gymnasium::envs::NativeEnvConfig::new(env_id)
+            NativeEnvConfig::new(env_id)
                 .with_options(options.clone())
                 .with_seed(seed)
                 .with_render_mode(presentation.render)
@@ -52,7 +55,7 @@ impl ScalarTile {
                 return Err(support::close_after_initialization_error(
                     env,
                     error.into(),
-                    gymnasium::envs::AnyNativeFamilyEnv::close,
+                    AnyNativeFamilyEnv::close,
                 ));
             }
         };
@@ -62,7 +65,7 @@ impl ScalarTile {
                 return Err(support::close_after_initialization_error(
                     env,
                     error,
-                    gymnasium::envs::AnyNativeFamilyEnv::close,
+                    AnyNativeFamilyEnv::close,
                 ));
             }
         };
@@ -122,13 +125,13 @@ impl Drop for ScalarTile {
 }
 
 pub(super) struct ScalarLiveApp {
-    catalog: gymnasium::envs::NativeEnvCatalog,
+    catalog: NativeEnvCatalog,
     env_id: String,
     /// Row options selecting the viewed combination, reapplied whenever a tile is added.
-    options: std::collections::BTreeMap<String, String>,
+    options: BTreeMap<String, String>,
     base_seed: u64,
     /// Resolved construction-time overrides, reapplied whenever a tile is added.
-    params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    params: BTreeMap<String, InfoValue>,
     tiles: Vec<ScalarTile>,
     step_interval: Duration,
     presentation: Presentation,
@@ -137,16 +140,16 @@ pub(super) struct ScalarLiveApp {
 impl ScalarLiveApp {
     #[cfg(test)]
     pub(super) fn new(
-        catalog: gymnasium::envs::NativeEnvCatalog,
+        catalog: NativeEnvCatalog,
         env_id: impl Into<String>,
         count: usize,
         base_seed: u64,
-        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        params: BTreeMap<String, InfoValue>,
         fallback_fps: NonZeroU32,
     ) -> CliResult<Self> {
         Self::new_with_presentation(
             catalog,
-            support::ViewEnv::new(env_id, std::collections::BTreeMap::new()),
+            support::ViewEnv::new(env_id, BTreeMap::new()),
             count,
             base_seed,
             params,
@@ -156,11 +159,11 @@ impl ScalarLiveApp {
     }
 
     pub(super) fn new_with_presentation(
-        catalog: gymnasium::envs::NativeEnvCatalog,
+        catalog: NativeEnvCatalog,
         env: support::ViewEnv,
         count: usize,
         base_seed: u64,
-        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        params: BTreeMap<String, InfoValue>,
         fallback_fps: NonZeroU32,
         presentation: Presentation,
     ) -> CliResult<Self> {
@@ -319,7 +322,7 @@ mod tests {
 
     #[test]
     fn scalar_live_catalog_tiles_start_from_deterministic_visible_resets() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let env_ids = catalog
             .ids()
             .into_iter()
@@ -332,7 +335,7 @@ mod tests {
                 &env_id,
                 2,
                 11,
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 DEFAULT_FALLBACK_FPS,
             )
             .unwrap();
@@ -341,7 +344,7 @@ mod tests {
                 &env_id,
                 2,
                 11,
-                std::collections::BTreeMap::new(),
+                BTreeMap::new(),
                 DEFAULT_FALLBACK_FPS,
             )
             .unwrap();
@@ -372,13 +375,13 @@ mod tests {
 
     #[test]
     fn scalar_live_terminal_frame_survives_until_reset_only_tick() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let mut app = ScalarLiveApp::new(
             catalog,
             "rs/classic_control/cart_pole",
             1,
             29,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -407,13 +410,13 @@ mod tests {
 
     #[test]
     fn scalar_live_remove_and_readd_replays_same_seed_and_action_stream() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let mut app = ScalarLiveApp::new(
             catalog.clone(),
             "rs/classic_control/mountain_car",
             2,
             41,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -422,7 +425,7 @@ mod tests {
             "rs/classic_control/mountain_car",
             2,
             41,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -450,13 +453,13 @@ mod tests {
 
     #[test]
     fn scalar_live_consumes_typed_scene_and_text_outputs() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let mut app = ScalarLiveApp::new(
             catalog,
             "rs/classic_control/cart_pole",
             1,
             7,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -472,13 +475,13 @@ mod tests {
 
     #[test]
     fn scalar_live_renders_status_grid_through_terminal_app() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let mut app = ScalarLiveApp::new(
             catalog,
             "rs/classic_control/cart_pole",
             2,
             5,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -499,13 +502,13 @@ mod tests {
 
     #[test]
     fn scalar_seed_overflow_closes_already_created_tiles() {
-        let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+        let catalog = NativeEnvCatalog::new().unwrap();
         let error = ScalarLiveApp::new(
             catalog,
             "rs/classic_control/cart_pole",
             2,
             u64::MAX,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .err()

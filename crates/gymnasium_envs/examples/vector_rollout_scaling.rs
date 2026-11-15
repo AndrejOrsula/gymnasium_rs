@@ -52,7 +52,14 @@
 //! whole-trace digests are unchanged by either option.
 
 use std::borrow::Cow;
+use std::env;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::str::FromStr;
 use std::time::Instant;
 
 use gymnasium_core::{Env, GymnasiumError, GymnasiumResult, VectorEnv, VectorResetOptions};
@@ -65,7 +72,7 @@ use gymnasium_envs::{
 const PARITY_FAILURE_STATUS: i32 = 2;
 
 fn main() {
-    let args = match Args::parse(std::env::args().skip(1)) {
+    let args = match Args::parse(env::args().skip(1)) {
         Ok(Some(args)) => args,
         Ok(None) => {
             print!("{USAGE}");
@@ -73,19 +80,19 @@ fn main() {
         }
         Err(message) => {
             eprintln!("error: {message}\n\n{USAGE}");
-            std::process::exit(1);
+            process::exit(1);
         }
     };
     match run(&args) {
         Ok(report) => {
             println!("{}", report.to_json());
             if !report.parity_holds() {
-                std::process::exit(PARITY_FAILURE_STATUS);
+                process::exit(PARITY_FAILURE_STATUS);
             }
         }
         Err(error) => {
             eprintln!("error: {error}");
-            std::process::exit(1);
+            process::exit(1);
         }
     }
 }
@@ -201,11 +208,11 @@ impl Args {
 
 /// Whether two output paths name one file: the same absolute path, or the same resolved file.
 fn same_output(first: &Path, second: &Path) -> bool {
-    let absolute = |path: &Path| std::path::absolute(path).ok();
+    let absolute = |path: &Path| path::absolute(path).ok();
     // A file that does not exist yet cannot be canonicalized, so resolve its parent
     // instead: two spellings through a symlinked directory still name one file.
     let resolved = |path: &Path| {
-        let path = std::path::absolute(path).ok()?;
+        let path = path::absolute(path).ok()?;
         path.canonicalize().ok().or_else(|| {
             let parent = path.parent()?.canonicalize().ok()?;
             Some(parent.join(path.file_name()?))
@@ -215,7 +222,7 @@ fn same_output(first: &Path, second: &Path) -> bool {
         || resolved(first).is_some_and(|path| Some(path) == resolved(second))
 }
 
-fn parse_number<T: std::str::FromStr>(text: &str, flag: &str) -> Result<T, String> {
+fn parse_number<T: FromStr>(text: &str, flag: &str) -> Result<T, String> {
     text.replace('_', "")
         .parse()
         .map_err(|_| format!("{flag} expects a non-negative integer, got '{text}'"))
@@ -271,14 +278,14 @@ struct Mix(u64);
 impl Mix {
     /// Keyed by the base seed and the step index, so every path draws the same stream.
     fn for_step(seed: u64, step: u64) -> Self {
-        Self(seed ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17))
+        Self(seed ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17))
     }
 
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
 
@@ -333,8 +340,8 @@ impl Plan {
 struct Digest(u64);
 
 impl Digest {
-    const OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01B3;
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
 
     fn new() -> Self {
         Self(Self::OFFSET)
@@ -371,7 +378,7 @@ impl Digest {
 /// The `--lane-digests` writer: one JSON line per published vector step.
 struct LaneTrace {
     path: PathBuf,
-    out: std::io::BufWriter<std::fs::File>,
+    out: io::BufWriter<fs::File>,
     dump_lane: Option<usize>,
     digests: Vec<String>,
     pending_dump: Option<String>,
@@ -379,10 +386,10 @@ struct LaneTrace {
 
 impl LaneTrace {
     fn create(path: &Path, dump_lane: Option<usize>) -> GymnasiumResult<Self> {
-        let file = std::fs::File::create(path).map_err(|error| io_error(path, &error))?;
+        let file = fs::File::create(path).map_err(|error| io_error(path, &error))?;
         Ok(Self {
             path: path.to_path_buf(),
-            out: std::io::BufWriter::new(file),
+            out: io::BufWriter::new(file),
             dump_lane,
             digests: Vec::new(),
             pending_dump: None,
@@ -450,7 +457,7 @@ impl LaneTrace {
     }
 }
 
-fn io_error(path: &Path, error: &std::io::Error) -> GymnasiumError {
+fn io_error(path: &Path, error: &io::Error) -> GymnasiumError {
     GymnasiumError::ValueError(format!("{}: {error}", path.display()))
 }
 
@@ -777,7 +784,7 @@ fn record_path(
     };
     writer.finish()?;
     let wall_ms = started.elapsed().as_secs_f64() * 1e3;
-    let bytes = std::fs::metadata(path)
+    let bytes = fs::metadata(path)
         .map_err(|error| GymnasiumError::ValueError(format!("{}: {error}", path.display())))?
         .len();
     Ok(RecordReport {
@@ -808,7 +815,7 @@ fn record_path(
 
 /// `VmHWM` from `/proc/self/status` in KiB; `None` where the file or the field is absent.
 fn peak_rss_kib() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let status = fs::read_to_string("/proc/self/status").ok()?;
     status.lines().find_map(|line| {
         let rest = line.strip_prefix("VmHWM:")?;
         rest.trim().strip_suffix("kB")?.trim().parse().ok()
@@ -918,7 +925,7 @@ fn json_string(text: &str) -> String {
                 let code = u32::from(ch);
                 out.push_str("\\u");
                 for shift in [12, 8, 4, 0] {
-                    out.push(char::from_digit((code >> shift) & 0xF, 16).unwrap_or('0'));
+                    out.push(char::from_digit((code >> shift) & 0xf, 16).unwrap_or('0'));
                 }
             }
             ch => out.push(ch),
@@ -928,7 +935,7 @@ fn json_string(text: &str) -> String {
     out
 }
 
-fn json_option<T: std::fmt::Display>(value: Option<T>) -> String {
+fn json_option<T: fmt::Display>(value: Option<T>) -> String {
     value.map_or_else(|| "null".to_string(), |value| value.to_string())
 }
 

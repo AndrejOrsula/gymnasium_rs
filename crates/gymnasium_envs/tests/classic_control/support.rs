@@ -3,6 +3,9 @@
 //! `PythonGymnasium*` types), including parser regression checks.
 
 use ndarray::{Array, IxDyn};
+use std::env;
+use std::io;
+use std::process::Command;
 
 use gymnasium_core::{
     EnvironmentOperation, GymnasiumError, InfoValue, MutationDisposition, ResetOptions,
@@ -226,7 +229,7 @@ pub(crate) fn python_gymnasium_trace_with_kwargs(
         .map(f64::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let output = match std::process::Command::new("python3")
+    let output = match Command::new("python3")
         .arg("-c")
         .arg(PYTHON_GYMNASIUM_TRACE_SCRIPT)
         .arg(env_id)
@@ -243,8 +246,8 @@ pub(crate) fn python_gymnasium_trace_with_kwargs(
         // explicit reason, and the opt-out is that reason.
         // Without it this is a hard failure, so a `python3` that disappears from CI cannot
         // quietly delete this coverage.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return if std::env::var_os(SKIP_PYTHON_PARITY_VAR).is_some() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return if env::var_os(SKIP_PYTHON_PARITY_VAR).is_some() {
                 Ok(None)
             } else {
                 Err(format!(

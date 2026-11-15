@@ -9,10 +9,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::sync::{Arc, LazyLock, Mutex};
-use tracing::field::{Field, Visit};
+use std::mem;
+use std::str;
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::thread;
+use tracing::field::{Empty, Field, Visit};
 use tracing::span::{Attributes, Id, Record};
-use tracing::subscriber::Interest;
+use tracing::subscriber::{self, Interest, NoSubscriber};
 use tracing::{Dispatch, Event, Metadata, Subscriber};
 
 use gymnasium_core::telemetry::{
@@ -153,8 +156,8 @@ impl Recorder {
         let recorder = Self::default();
         let state = Arc::clone(&recorder.state);
         LazyLock::force(&INTEREST_KEEPER);
-        let output = tracing::subscriber::with_default(recorder, run);
-        let captured = std::mem::take(&mut *state.lock().unwrap());
+        let output = subscriber::with_default(recorder, run);
+        let captured = mem::take(&mut *state.lock().unwrap());
         (captured, output)
     }
 }
@@ -219,8 +222,8 @@ impl<A: DType> TrajectoryWriter<f32, A, f32> for NullWriter {
 #[test]
 fn capture_retains_deferred_fields_on_the_correct_span() {
     let (captured, ()) = Recorder::capture(|| {
-        let first = tracing::info_span!("capture.first", environment_id = tracing::field::Empty);
-        let second = tracing::info_span!("capture.second", environment_id = tracing::field::Empty);
+        let first = tracing::info_span!("capture.first", environment_id = Empty);
+        let second = tracing::info_span!("capture.second", environment_id = Empty);
         second.record("environment_id", POINT_MASS_ID);
         first.record("environment_id", CART_POLE_ID);
     });
@@ -315,18 +318,11 @@ fn construction_does_not_record_unresolved_ids_or_reorder_vector_validation() {
                         RenderMode::None,
                     )
                 };
-                let disabled = tracing::subscriber::with_default(
-                    tracing::subscriber::NoSubscriber::default(),
-                    run,
-                )
-                .unwrap_err();
+                let disabled = subscriber::with_default(NoSubscriber::default(), run).unwrap_err();
                 let (captured, result) = Recorder::capture(run);
                 let error = result.unwrap_err();
                 assert_eq!(error.to_string(), disabled.to_string());
-                assert_eq!(
-                    std::mem::discriminant(&error),
-                    std::mem::discriminant(&disabled)
-                );
+                assert_eq!(mem::discriminant(&error), mem::discriminant(&disabled));
                 if vector && workers == 0 {
                     assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
                     assert_eq!(
@@ -391,11 +387,7 @@ fn materialized_vector_rollouts_preserve_constructor_admission_precedence() {
                         recorder.record_vector_rollout(cfg.clone()).map(|_| ())
                     }
                 };
-                let disabled = tracing::subscriber::with_default(
-                    tracing::subscriber::NoSubscriber::default(),
-                    run,
-                )
-                .unwrap_err();
+                let disabled = subscriber::with_default(NoSubscriber::default(), run).unwrap_err();
                 let (captured, result) = Recorder::capture(run);
                 let error = result.unwrap_err();
                 assert_eq!(
@@ -464,11 +456,7 @@ fn streamed_vector_rollouts_preserve_constructor_admission_precedence() {
                             .map(|_| ())
                     }
                 };
-                let disabled = tracing::subscriber::with_default(
-                    tracing::subscriber::NoSubscriber::default(),
-                    run,
-                )
-                .unwrap_err();
+                let disabled = subscriber::with_default(NoSubscriber::default(), run).unwrap_err();
                 let (captured, result) = Recorder::capture(run);
                 let error = result.unwrap_err();
                 let GymnasiumError::StreamedRolloutError {
@@ -570,10 +558,9 @@ fn tracing_and_aliases_preserve_recorded_trajectories_in_every_route() {
     let recorder = NativeRolloutRecorder::new(&catalog);
     for route in RecordingRoute::ALL {
         for (continuous, alias, canonical) in ALIASED_FAMILIES {
-            let disabled = tracing::subscriber::with_default(
-                tracing::subscriber::NoSubscriber::default(),
-                || route.run(&recorder, continuous, canonical, BTreeMap::new()),
-            )
+            let disabled = subscriber::with_default(NoSubscriber::default(), || {
+                route.run(&recorder, continuous, canonical, BTreeMap::new())
+            })
             .unwrap();
             let (_, traced) =
                 Recorder::capture(|| route.run(&recorder, continuous, alias, BTreeMap::new()));
@@ -595,9 +582,9 @@ fn reach_probe_callsite() {
 /// The callsite is reached first on a thread with no subscriber, while this capture is running.
 #[test]
 fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
-    let captured = std::thread::scope(|scope| {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (reached_tx, reached_rx) = mpsc::channel();
+    let captured = thread::scope(|scope| {
         let capture = scope.spawn(move || {
             Recorder::capture(|| {
                 entered_tx.send(()).unwrap();
@@ -624,7 +611,7 @@ fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
 /// moment apart may straddle a second boundary.
 fn without_creation_time(bytes: &[u8]) -> String {
     const FIELD: &str = "\"created_unix_seconds\":";
-    let mut rest = std::str::from_utf8(bytes).expect("JSONL recordings are UTF-8");
+    let mut rest = str::from_utf8(bytes).expect("JSONL recordings are UTF-8");
     let mut normalized = String::with_capacity(rest.len());
     while let Some(found) = rest.find(FIELD) {
         let start = found + FIELD.len();
@@ -681,11 +668,7 @@ fn failed_rollout_lookup_keeps_lifecycle_correlation_without_recording_the_input
     for route in RecordingRoute::ALL {
         for continuous in [false, true] {
             let run = || route.run(&recorder, continuous, &unknown, BTreeMap::new());
-            let disabled = tracing::subscriber::with_default(
-                tracing::subscriber::NoSubscriber::default(),
-                run,
-            )
-            .unwrap_err();
+            let disabled = subscriber::with_default(NoSubscriber::default(), run).unwrap_err();
             let (captured, result) = Recorder::capture(run);
             let error = result.unwrap_err();
             assert_eq!(error.to_string(), disabled.to_string());

@@ -1,9 +1,8 @@
 //! Owned parameter queries and preflight-before-write doors for remote providers.
 
-use super::worker;
 use super::{
     AsyncVectorEnv, Env, GymnasiumError, Info, MutationDisposition, Result, VectorEnv,
-    VectorOperation,
+    VectorOperation, worker,
 };
 use crate::{EnvParams, EnvironmentOperation, InfoValue, ParameterizedEnv};
 use std::collections::BTreeMap;
@@ -61,6 +60,8 @@ where
         indices: &[usize],
         map: &BTreeMap<String, InfoValue>,
     ) -> Result<()> {
+        use crate::ParamWritePolicy;
+
         self.idle("set_params")?;
         if self.inner.poisoned {
             return Err(super::super::validation::vector_operation_error(
@@ -89,7 +90,7 @@ where
             let candidate = worker::receive(
                 &worker.submit(EnvironmentOperation::SetParams, move |env| {
                     let mut candidate = env.params().clone();
-                    candidate.apply_map(&map, true)?;
+                    candidate.apply_map(&map, ParamWritePolicy::DynamicOnly)?;
                     env.validate_params(&candidate)?;
                     Ok(candidate)
                 })?,

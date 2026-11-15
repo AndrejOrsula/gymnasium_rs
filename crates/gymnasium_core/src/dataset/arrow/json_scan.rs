@@ -1,7 +1,6 @@
 //! Non-materializing JSON syntax and budget scan for Arrow string payloads.
 
-use crate::dataset::DatasetLimits;
-use crate::dataset::limits;
+use crate::dataset::{DatasetLimits, limits};
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
 
 /// Shared JSON budget for one Arrow row. Each payload is scanned separately so

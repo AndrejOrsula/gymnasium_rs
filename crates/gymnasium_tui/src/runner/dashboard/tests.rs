@@ -1,19 +1,18 @@
-use std::sync::Arc;
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use gymnasium::Scene;
+use gymnasium::envs;
 use gymnasium::envs::CartPoleEnv;
 use ratatui_core::style::Color;
 
 use super::super::{RunnerMode, RunnerState, TerminalApp};
 use super::dashboard_app::SERVICE_LIMIT;
-use super::producer::ProducedStep;
 use super::producer::{
-    EnvironmentFactory, PRODUCER_JOIN_TIMEOUT, Producer, ProducerConfig, ProducerEnvironment,
+    EnvironmentFactory, PRODUCER_JOIN_TIMEOUT, ProducedStep, Producer, ProducerConfig,
+    ProducerEnvironment,
 };
 use super::{
     DashboardApp, DashboardError, DashboardFrame, EPISODE_CAPACITY, SPARKLINE_CAPACITY,
@@ -98,7 +97,7 @@ impl ProducerEnvironment for MockEnvironment {
 }
 
 fn fixture_scene(offset: f32) -> Scene {
-    gymnasium::envs::scene_from_identity(
+    envs::scene_from_identity(
         CartPoleEnv::spec().unwrap().identity(),
         &[offset, 0.02, -0.03, 0.04],
         None,

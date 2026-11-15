@@ -3,6 +3,8 @@
 //! These are bounded demonstrations, not optimal controllers. Coefficient order is part of the
 //! editable-policy payload and must stay stable once wired into the controller.
 
+use std::f32::consts::PI;
+
 use super::Parameter;
 
 const SWING_UP: &[Parameter] = &[
@@ -424,13 +426,14 @@ fn reacher_ik(tx: f32, ty: f32, branch: f32) -> (f32, f32) {
 }
 
 fn angle_delta(target: f32, current: f32) -> f32 {
-    (target - current + std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI)
-        - std::f32::consts::PI
+    (target - current + PI).rem_euclid(2.0 * PI) - PI
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gymnasium::envs::control_suite::cartpole::Balance;
+    use gymnasium::envs::control_suite::{AcrobotSwingupConfig, AcrobotSwingupEnv, CartpoleTask};
     use gymnasium::envs::physics::lander::LANDER_MAX_EPISODE_STEPS;
     use gymnasium::envs::physics::{
         LanderContinuousConfig, LanderContinuousEnv, LanderState, PusherConfig, PusherEnv,
@@ -441,7 +444,15 @@ mod tests {
     // End-of-episode reward measures holding, rather than one lucky target crossing.
     // The underactuated acrobot instead measures target visits across the whole swing-up.
     macro_rules! expansion_success {
-        ($env:ty, $config:ty, $short:literal, $dim:literal, $bound:literal, $bar:literal, $whole:literal) => {{
+        (
+            $env:ty,
+            $config:ty,
+            $short:literal,
+            $dim:literal,
+            $bound:literal,
+            $bar:literal,
+            $whole:literal
+        ) => {{
             let short = $short;
             let bar = $bar;
             for seed in [3, 7, 19] {
@@ -504,8 +515,8 @@ mod tests {
     #[test]
     fn expansion_acrobot_heuristic_succeeds() {
         expansion_success!(
-            gymnasium::envs::control_suite::AcrobotSwingupEnv,
-            gymnasium::envs::control_suite::AcrobotSwingupConfig,
+            AcrobotSwingupEnv,
+            AcrobotSwingupConfig,
             "acrobot",
             1,
             1.0,
@@ -641,7 +652,11 @@ mod tests {
                 ),
                 "pendulum: overflowing energy or hold feedback must fail"
             );
-            assert!(action.is_empty());
+            assert_eq!(
+                action.len(),
+                0,
+                "a refused step leaves no action: {action:?}"
+            );
         }
     }
 
@@ -760,7 +775,7 @@ mod tests {
         }
     }
 
-    fn suite_cartpole_success<V: gymnasium::envs::control_suite::CartpoleTask>(short: &str) {
+    fn suite_cartpole_success<V: CartpoleTask>(short: &str) {
         use gymnasium::envs::control_suite::{CartpoleEnv, CartpoleSwingupConfig};
 
         for seed in [3, 7, 19] {
@@ -809,7 +824,7 @@ mod tests {
 
     #[test]
     fn continuous_cartpole_balance_heuristic_succeeds() {
-        suite_cartpole_success::<gymnasium::envs::control_suite::cartpole::Balance>("cartpole");
+        suite_cartpole_success::<Balance>("cartpole");
     }
 
     #[test]

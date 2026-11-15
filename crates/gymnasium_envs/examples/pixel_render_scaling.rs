@@ -21,6 +21,7 @@
 
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 mod sweep {
+    use cubecl::server;
     use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType};
     use gymnasium_envs::{ResidentCartPole, ResidentPixelEnv};
     use std::hint::black_box;
@@ -63,7 +64,7 @@ mod sweep {
     }
 
     /// The `[N, C, H, W]` render as a raw handle to read back, via the typed lease.
-    fn render_handle<R: CubeClBackend>(env: &ResidentCartPole<R>) -> cubecl::server::Handle {
+    fn render_handle<R: CubeClBackend>(env: &ResidentCartPole<R>) -> server::Handle {
         env.render_packed_buffer()
             .expect("resident render lease")
             .into_handle()
@@ -73,7 +74,7 @@ mod sweep {
     /// lease-validation work `render_packed_buffer` performs per call (byte-extent check +
     /// metadata attach), with NO kernel launch — separating lease validation from the render
     /// timing. Returns seconds for all `reps` mints.
-    fn mint_probe<R: CubeClBackend>(handle: &cubecl::server::Handle, n: usize, reps: usize) -> f64 {
+    fn mint_probe<R: CubeClBackend>(handle: &server::Handle, n: usize, reps: usize) -> f64 {
         let t = Instant::now();
         for _ in 0..reps {
             // SAFETY: `handle` was allocated by the env's own default-device client (the same
@@ -168,7 +169,13 @@ mod sweep {
 
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(feature = "cubecl-cpu")]
+    use cubecl::cpu;
+    #[cfg(feature = "cubecl-wgpu")]
+    use cubecl::wgpu;
+    use std::env;
+
+    let args: Vec<String> = env::args().skip(1).collect();
     let selected = match args.as_slice() {
         [] => None,
         [flag, runtime] if flag == "--runtime" => Some(runtime.as_str()),
@@ -178,12 +185,12 @@ fn main() {
     let mut ran = false;
     #[cfg(feature = "cubecl-wgpu")]
     if wants("wgpu") {
-        sweep::run::<cubecl::wgpu::WgpuRuntime>();
+        sweep::run::<wgpu::WgpuRuntime>();
         ran = true;
     }
     #[cfg(feature = "cubecl-cpu")]
     if wants("cpu") {
-        sweep::run::<cubecl::cpu::CpuRuntime>();
+        sweep::run::<cpu::CpuRuntime>();
         ran = true;
     }
     assert!(ran, "runtime {selected:?} is not enabled in this build");

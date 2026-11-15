@@ -1,24 +1,34 @@
+//! Integration tests for trajectory dataset serialization and recording.
+
 #![cfg(all(feature = "dataset", feature = "ndarray"))]
 
-use gymnasium_core::DATASET_SCHEMA_VERSION;
 #[cfg(feature = "arrow")]
 use gymnasium_core::DatasetLimit;
-use gymnasium_core::DatasetLimits;
 #[cfg(feature = "arrow")]
 use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
 use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
-    AutoResetMode, DatasetMetadata, Env, EnvConfig, Episode, GymnasiumError, GymnasiumResult, Info,
-    InfoFilter, InfoValue, InfoValueKind, JsonlTrajectoryReader, JsonlTrajectoryWriter,
-    RecorderOptions, RenderOutput, ScalarTrajectoryRecorder, StepRecordRef, StepReturn,
-    SyncVectorEnv, TensorRecord, Transition, VectorAutoResetMode, VectorEnv, VectorResetOptions,
-    VectorTrajectoryRecorder,
+    AutoResetMode, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, Env, EnvConfig, Episode,
+    GymnasiumError, GymnasiumResult, Info, InfoFilter, InfoValue, InfoValueKind,
+    JsonlTrajectoryReader, JsonlTrajectoryWriter, RecorderOptions, RenderOutput,
+    ScalarTrajectoryRecorder, StepRecordRef, StepReturn, SyncVectorEnv, TensorRecord, Transition,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder,
 };
 #[cfg(feature = "arrow")]
 use gymnasium_core::{summarize_arrow_ipc, summarize_arrow_ipc_with_limits};
 use ndarray::{Array, IxDyn, arr1};
 use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+#[cfg(feature = "arrow")]
+use std::io;
+use std::path::Path;
+#[cfg(feature = "arrow")]
+use std::path::PathBuf;
+#[cfg(feature = "arrow")]
+use std::process;
+use std::ptr;
 
 type F32Tensor = Array<f32, IxDyn>;
 type UsizeTensor = Array<usize, IxDyn>;
@@ -37,9 +47,9 @@ where
 /// Regenerate serialized dataset fixtures after a reviewed format change:
 /// GYMNASIUM_BLESS_DATASET_FIXTURES=1 cargo test -p gymnasium_core --features arrow --test dataset
 fn assert_dataset_fixture(actual: &str, name: &str, expected: &str) {
-    if std::env::var_os("GYMNASIUM_BLESS_DATASET_FIXTURES").is_some() {
-        std::fs::write(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    if env::var_os("GYMNASIUM_BLESS_DATASET_FIXTURES").is_some() {
+        fs::write(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures")
                 .join(name),
             actual,
@@ -167,7 +177,7 @@ fn batched_actions(values: &[usize]) -> UsizeTensor {
 }
 
 #[cfg(feature = "arrow")]
-fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
+fn temp_path(prefix: &str, extension: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -178,9 +188,9 @@ fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is after the Unix epoch")
         .as_nanos();
-    std::env::temp_dir().join(format!(
+    env::temp_dir().join(format!(
         "{prefix}-{}-{nanos}-{sequence}.{extension}",
-        std::process::id()
+        process::id()
     ))
 }
 
@@ -559,15 +569,15 @@ fn episode_view_reconstructs_state_action_next_state_without_copying() {
     assert!(transitions[1].terminated());
     assert!(!transitions[1].truncated());
 
-    assert!(std::ptr::eq(
+    assert!(ptr::eq(
         transitions[0].observation(),
         episode.reset().observation()
     ));
-    assert!(std::ptr::eq(
+    assert!(ptr::eq(
         transitions[0].next_observation(),
         episode.transitions()[0].observation()
     ));
-    assert!(std::ptr::eq(
+    assert!(ptr::eq(
         transitions[1].observation(),
         episode.transitions()[0].observation()
     ));
@@ -894,7 +904,7 @@ mod reward_diagnostics {
                 let mut writer = ArrowIpcTrajectoryWriter::new(&mut bytes, batch).unwrap();
                 write_one_batch(&mut writer, batch).unwrap();
             }
-            let mut reader = FileReader::try_new(std::io::Cursor::new(bytes), None).unwrap();
+            let mut reader = FileReader::try_new(io::Cursor::new(bytes), None).unwrap();
             let rows = reader.next().unwrap().unwrap();
             assert!(reader.next().is_none());
             let infos = rows
@@ -1338,8 +1348,8 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
         let jsonl_path = temp_path("gymnasium_dataset_future_metadata", "jsonl");
         let arrow_path = temp_path("gymnasium_dataset_future_metadata", "arrow");
         let sentinel = b"existing-output";
-        std::fs::write(&jsonl_path, sentinel).unwrap();
-        std::fs::write(&arrow_path, sentinel).unwrap();
+        fs::write(&jsonl_path, sentinel).unwrap();
+        fs::write(&arrow_path, sentinel).unwrap();
 
         let error = batch
             .write_jsonl_and_arrow(Some(&jsonl_path), Some(&arrow_path))
@@ -1349,8 +1359,8 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
                 .to_string()
                 .contains("Unsupported dataset schema version")
         );
-        assert_eq!(std::fs::read(&jsonl_path).unwrap(), sentinel);
-        assert_eq!(std::fs::read(&arrow_path).unwrap(), sentinel);
+        assert_eq!(fs::read(&jsonl_path).unwrap(), sentinel);
+        assert_eq!(fs::read(&arrow_path).unwrap(), sentinel);
 
         let error = batch.write_arrow_ipc(&arrow_path).unwrap_err();
         assert!(
@@ -1358,13 +1368,13 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
                 .to_string()
                 .contains("Unsupported dataset schema version")
         );
-        assert_eq!(std::fs::read(&arrow_path).unwrap(), sentinel);
+        assert_eq!(fs::read(&arrow_path).unwrap(), sentinel);
 
-        std::fs::remove_file(jsonl_path).unwrap();
-        std::fs::remove_file(arrow_path).unwrap();
+        fs::remove_file(jsonl_path).unwrap();
+        fs::remove_file(arrow_path).unwrap();
 
         let append_path = temp_path("gymnasium_dataset_future_metadata_append", "jsonl");
-        std::fs::write(&append_path, sentinel).unwrap();
+        fs::write(&append_path, sentinel).unwrap();
         let error = {
             let mut writer = JsonlTrajectoryWriter::append(&append_path).unwrap();
             writer.write_batch(&batch).unwrap_err()
@@ -1374,8 +1384,8 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
                 .to_string()
                 .contains("Unsupported dataset schema version")
         );
-        assert_eq!(std::fs::read(&append_path).unwrap(), sentinel);
-        std::fs::remove_file(append_path).unwrap();
+        assert_eq!(fs::read(&append_path).unwrap(), sentinel);
+        fs::remove_file(append_path).unwrap();
     }
 }
 
@@ -1484,7 +1494,7 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     assert_eq!(batches.len(), 1);
     assert_eq!(batches[0].num_rows(), 2);
 
-    std::fs::remove_file(path).unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -1497,15 +1507,17 @@ fn arrow_writer_closes_after_a_failed_write_so_finish_cannot_complete_a_torn_fil
         bytes: Vec<u8>,
         armed: Rc<Cell<bool>>,
     }
-    impl std::io::Write for FailWhenArmed {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    use std::io::Write;
+
+    impl Write for FailWhenArmed {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             if self.armed.get() {
-                return Err(std::io::Error::other("injected write failure"));
+                return Err(io::Error::other("injected write failure"));
             }
             self.bytes.extend_from_slice(buf);
             Ok(buf.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
@@ -1670,7 +1682,7 @@ fn arrow_ipc_summary_validates_schema_metadata_and_counts_rows() {
             .any(|column| column.name() == "final_observation_values" && column.nullable())
     );
 
-    std::fs::remove_file(path).unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -1704,7 +1716,7 @@ fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
 
     assert!(format!("{err}").contains("gymnasium_rs.arrow_schema"));
 
-    std::fs::remove_file(path).unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -1745,7 +1757,7 @@ fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
         "{error}"
     );
 
-    std::fs::remove_file(path).unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 /// Schema test: the experimental Arrow interchange schema is pinned exactly — every column
@@ -1901,7 +1913,7 @@ fn arrow_ipc_summary_rejects_an_unsupported_arrow_schema_marker_value() {
         "{error}"
     );
 
-    std::fs::remove_file(path).unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 // === Structural validation owned by the dataset domain ===
@@ -2182,7 +2194,6 @@ mod arrow_ingress {
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::{DataType, Field, Schema};
     use std::fs::File;
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     #[derive(Clone)]
@@ -2369,11 +2380,11 @@ mod arrow_ingress {
     }
 
     fn legacy_empty_ipc_bytes(batch_count: usize) -> Vec<u8> {
+        use arrow_ipc::writer::IpcWriteOptions;
+
         let schema = canonical_schema();
         let batch = make_record_batch(&[], Arc::clone(&schema));
-        let options =
-            arrow_ipc::writer::IpcWriteOptions::try_new(8, true, arrow_ipc::MetadataVersion::V4)
-                .unwrap();
+        let options = IpcWriteOptions::try_new(8, true, arrow_ipc::MetadataVersion::V4).unwrap();
         let mut bytes = Vec::new();
         let mut writer =
             FileWriter::try_new_with_options(&mut bytes, schema.as_ref(), options).unwrap();
@@ -2407,7 +2418,7 @@ mod arrow_ingress {
         let (footer_start, trailer_start) = footer_bounds(bytes);
         let footer = arrow_ipc::root_as_footer(&bytes[footer_start..trailer_start]).unwrap();
         let block = footer.recordBatches().unwrap().get(block_index);
-        std::ptr::from_ref(block) as usize - bytes[footer_start..trailer_start].as_ptr() as usize
+        ptr::from_ref(block) as usize - bytes[footer_start..trailer_start].as_ptr() as usize
             + footer_start
     }
 
@@ -2445,7 +2456,7 @@ mod arrow_ingress {
                 .buffers()
                 .unwrap()
                 .get(buffer_index);
-            std::ptr::from_ref(buffer) as usize - metadata.as_ptr() as usize + field_offset
+            ptr::from_ref(buffer) as usize - metadata.as_ptr() as usize + field_offset
         };
         bytes[block_offset + location..block_offset + location + 8]
             .copy_from_slice(&value.to_le_bytes());
@@ -2537,13 +2548,13 @@ mod arrow_ingress {
 
     fn assert_malformed_fixture(bytes: Vec<u8>, expected: &str) {
         let path = temp_path("gymnasium_dataset_arrow_malformed", "arrow");
-        std::fs::write(&path, &bytes).unwrap();
+        fs::write(&path, &bytes).unwrap();
         let error = summarize_arrow_ipc(&path).unwrap_err();
         assert!(
             error.to_string().contains(expected),
             "expected `{expected}` in `{error}`"
         );
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2561,7 +2572,7 @@ mod arrow_ingress {
             error.to_string().contains("gymnasium_rs.arrow_schema"),
             "{error}"
         );
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
 
         let path = write_schema_only(canonical, Some(("untrusted.key", "value")));
         let error = summarize_arrow_ipc(&path).unwrap_err();
@@ -2569,7 +2580,7 @@ mod arrow_ingress {
             error.to_string().contains("unknown key `untrusted.key`"),
             "{error}"
         );
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2584,7 +2595,7 @@ mod arrow_ingress {
         let path = write_schema_only(extra_schema, None);
         let error = summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("expected exactly 18"), "{error}");
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
 
         let retyped_fields = canonical
             .fields()
@@ -2605,7 +2616,7 @@ mod arrow_ingress {
         let path = write_schema_only(retyped_schema, None);
         let error = summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("unsupported type"), "{error}");
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2618,12 +2629,12 @@ mod arrow_ingress {
             writer.write_metadata("gymnasium_rs.env_id", "fixture");
             writer.finish().unwrap();
         }
-        let mut bytes = std::fs::read(&path).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
         patch_footer_metadata_field(&mut bytes, true);
-        std::fs::write(&path, &bytes).unwrap();
+        fs::write(&path, &bytes).unwrap();
         let error = summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("missing its value"), "{error}");
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2646,7 +2657,7 @@ mod arrow_ingress {
             } => assert_eq!(location.batch_index(), None),
             other => panic!("expected a typed footer string limit error, got {other}"),
         }
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2666,7 +2677,7 @@ mod arrow_ingress {
             } => assert_eq!(location.batch_index(), None),
             other => panic!("expected a typed unknown-key string limit error, got {other}"),
         }
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2759,11 +2770,11 @@ mod arrow_ingress {
         bytes[body_end - 4..body_end].fill(0xff);
 
         let path = temp_path("gymnasium_dataset_arrow_legacy_eos", "arrow");
-        std::fs::write(&path, bytes).unwrap();
+        fs::write(&path, bytes).unwrap();
         let summary = summarize_arrow_ipc(&path).unwrap();
         assert_eq!(summary.num_batches(), 1);
         assert_eq!(summary.num_rows(), 0);
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2809,7 +2820,7 @@ mod arrow_ingress {
                 error.to_string().contains(expected),
                 "expected `{expected}` in `{error}`"
             );
-            std::fs::remove_file(path).unwrap();
+            fs::remove_file(path).unwrap();
         }
     }
 
@@ -2840,7 +2851,7 @@ mod arrow_ingress {
         let error = summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("gymnasium_rs.env_id"), "{error}");
         assert!(error.to_string().contains("dataset_metadata"), "{error}");
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2864,7 +2875,7 @@ mod arrow_ingress {
         let summary = summarize_arrow_ipc(&path).unwrap();
         assert_eq!(summary.num_reset_rows(), 4);
         assert_eq!(summary.num_transition_rows(), 2);
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     fn assert_arrow_limit(rows: &[ArrowRow], limits: DatasetLimits, resource: DatasetLimit) {
@@ -2888,7 +2899,7 @@ mod arrow_ingress {
             }
             other => panic!("expected a typed {resource} limit error, got {other}"),
         }
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2962,7 +2973,7 @@ mod arrow_ingress {
             DatasetLimits::default().with_max_json_elements(11),
         )
         .unwrap();
-        std::fs::remove_file(exact_path).unwrap();
+        fs::remove_file(exact_path).unwrap();
 
         let over_path = write_rows(&[row], canonical_schema());
         let error = summarize_arrow_ipc_with_limits(
@@ -2981,7 +2992,7 @@ mod arrow_ingress {
             }
             other => panic!("expected aggregate JSON element limit error, got {other}"),
         }
-        std::fs::remove_file(over_path).unwrap();
+        fs::remove_file(over_path).unwrap();
 
         let mut transition = transition_row(0, 0, true);
         transition.final_observation_shape = Some("[1]".to_string());
@@ -2993,7 +3004,7 @@ mod arrow_ingress {
             DatasetLimits::default().with_max_json_elements(9),
         )
         .unwrap();
-        std::fs::remove_file(exact_path).unwrap();
+        fs::remove_file(exact_path).unwrap();
 
         let over_path = write_rows(&[reset_row(0), transition], canonical_schema());
         let error = summarize_arrow_ipc_with_limits(
@@ -3012,7 +3023,7 @@ mod arrow_ingress {
             }
             other => panic!("expected transition aggregate JSON limit error, got {other}"),
         }
-        std::fs::remove_file(over_path).unwrap();
+        fs::remove_file(over_path).unwrap();
     }
 
     #[test]
@@ -3031,7 +3042,7 @@ mod arrow_ingress {
             DatasetLimits::default().with_max_record_bytes(72),
         )
         .unwrap();
-        std::fs::remove_file(exact_path).unwrap();
+        fs::remove_file(exact_path).unwrap();
 
         let over_path = write_rows(&rows, canonical_schema());
         let error = summarize_arrow_ipc_with_limits(
@@ -3053,7 +3064,7 @@ mod arrow_ingress {
             }
             other => panic!("expected raw UTF-8 record-byte limit error, got {other}"),
         }
-        std::fs::remove_file(over_path).unwrap();
+        fs::remove_file(over_path).unwrap();
     }
 
     #[test]
@@ -3077,7 +3088,7 @@ mod arrow_ingress {
         .unwrap();
         assert_eq!(summary.num_batches(), 2);
         assert_eq!(summary.num_rows(), 0);
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -3105,7 +3116,7 @@ mod arrow_ingress {
         assert_eq!(summary.num_rows(), 4);
         assert_eq!(summary.num_reset_rows(), 2);
         assert_eq!(summary.num_transition_rows(), 2);
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -3130,7 +3141,7 @@ mod arrow_ingress {
             error.to_string().contains("without a preceding reset row"),
             "{error}"
         );
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -3141,7 +3152,7 @@ mod arrow_ingress {
         let limits = DatasetLimits::default().with_max_string_bytes(64);
         let summary = summarize_arrow_ipc_with_limits(&path, limits).unwrap();
         assert_eq!(summary.num_rows(), 1);
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -3155,7 +3166,7 @@ mod arrow_ingress {
         ));
         let path = write_rows(&near_limit, canonical_schema());
         summarize_arrow_ipc_with_limits(&path, limits).unwrap();
-        std::fs::remove_file(path).unwrap();
+        fs::remove_file(path).unwrap();
 
         for text in ["a".repeat(64 * 1024), "é".repeat(32 * 1024)] {
             let mut rows = vec![reset_row(0)];
@@ -3170,7 +3181,7 @@ mod arrow_ingress {
                 } => assert_eq!(location.batch_index(), Some(0)),
                 other => panic!("expected a typed string limit error, got {other}"),
             }
-            std::fs::remove_file(path).unwrap();
+            fs::remove_file(path).unwrap();
         }
     }
 
@@ -3190,7 +3201,7 @@ mod arrow_ingress {
                     Ok(summary) => format!("Ok(rows={})", summary.num_rows()),
                     Err(error) => format!("Err({error:?})"),
                 };
-                std::fs::remove_file(path).unwrap();
+                fs::remove_file(path).unwrap();
                 verdict
             };
 
@@ -3669,7 +3680,7 @@ fn pinned_vector_batches_keep_their_serialized_digests() {
         }
         writer.finish().unwrap();
     }
-    let bless = std::env::var_os("GYMNASIUM_BLESS_DATASET_FIXTURES").is_some();
+    let bless = env::var_os("GYMNASIUM_BLESS_DATASET_FIXTURES").is_some();
     if bless {
         eprintln!("PINNED_JSONL_SHA256={}", sha256_hex(&jsonl));
     } else {
@@ -3702,23 +3713,23 @@ fn pinned_vector_batches_keep_their_serialized_digests() {
             if bless {
                 eprintln!(
                     "PINNED_PUBLISHED_SHA256[{index}]={} {}",
-                    sha256_hex(&std::fs::read(&jsonl_path).unwrap()),
-                    sha256_hex(&std::fs::read(&arrow_path).unwrap())
+                    sha256_hex(&fs::read(&jsonl_path).unwrap()),
+                    sha256_hex(&fs::read(&arrow_path).unwrap())
                 );
             } else {
                 assert_eq!(
-                    sha256_hex(&std::fs::read(&jsonl_path).unwrap()),
+                    sha256_hex(&fs::read(&jsonl_path).unwrap()),
                     PINNED_PUBLISHED_SHA256[index].0,
                     "batch {index} JSONL"
                 );
                 assert_eq!(
-                    sha256_hex(&std::fs::read(&arrow_path).unwrap()),
+                    sha256_hex(&fs::read(&arrow_path).unwrap()),
                     PINNED_PUBLISHED_SHA256[index].1,
                     "batch {index} Arrow"
                 );
             }
-            std::fs::remove_file(jsonl_path).unwrap();
-            std::fs::remove_file(arrow_path).unwrap();
+            fs::remove_file(jsonl_path).unwrap();
+            fs::remove_file(arrow_path).unwrap();
         }
     }
 }
@@ -3745,6 +3756,9 @@ const PINNED_PUBLISHED_SHA256: [(&str, &str); 2] = [
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_roundtrips_options_and_refuses_a_different_combination() {
+    use arrow_ipc::reader::FileReader;
+    use std::io::Cursor;
+
     let options = BTreeMap::from([("map".into(), "frozen_lake".into())]);
     let metadata = DatasetMetadata::new("identity", "rs/toy_text/grid_world").with_identity(
         gymnasium_core::EnvIdentity::new("rs/toy_text/grid_world", options.clone()),
@@ -3770,7 +3784,7 @@ fn arrow_roundtrips_options_and_refuses_a_different_combination() {
         );
         writer.finish().unwrap();
     }
-    let reader = arrow_ipc::reader::FileReader::try_new(std::io::Cursor::new(bytes), None).unwrap();
+    let reader = FileReader::try_new(Cursor::new(bytes), None).unwrap();
     let schema = reader.schema();
     assert_eq!(
         schema.metadata()["gymnasium_rs.env_id"],

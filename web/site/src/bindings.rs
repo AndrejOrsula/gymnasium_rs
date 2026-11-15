@@ -6,10 +6,12 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 use gymnasium::GymnasiumError;
+use gymnasium::envs::NativeEnvCatalog;
 
 #[cfg(target_arch = "wasm32")]
 use crate::device::Adapter;
-use crate::{ENVIRONMENTS, Policy, Swarm, SweepAxis, pack_scene, schema_json};
+use crate::{ENVIRONMENTS, Policy, Swarm, SweepAxis};
+use crate::{controller, pretrained, software_adapter, wire};
 
 fn js_error(error: &GymnasiumError) -> JsError {
     JsError::new(&error.to_string())
@@ -25,6 +27,7 @@ fn parse_seed64(seed: &str) -> Result<u64, &'static str> {
     Ok(parsed)
 }
 
+/// Installs the panic hook used to report Rust panics in the browser console.
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
@@ -32,6 +35,7 @@ pub fn start() {
 
 /// Short names of the environments this build can construct, in page order.
 #[wasm_bindgen(js_name = environmentIds)]
+#[must_use]
 pub fn environment_ids() -> Vec<String> {
     ENVIRONMENTS
         .iter()
@@ -45,7 +49,7 @@ pub fn environment_ids() -> Vec<String> {
 /// Returns catalog construction or lookup errors.
 #[wasm_bindgen(js_name = environmentCatalog)]
 pub fn environment_catalog() -> Result<String, JsError> {
-    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(|error| js_error(&error))?;
+    let catalog = NativeEnvCatalog::new().map_err(|error| js_error(&error))?;
     let mut out = String::from("[");
     for (index, (short, id)) in ENVIRONMENTS.iter().enumerate() {
         let descriptor = catalog.descriptor(id).map_err(|error| js_error(&error))?;
@@ -53,11 +57,11 @@ pub fn environment_catalog() -> Result<String, JsError> {
             out.push(',');
         }
         out.push_str("{\"name\":");
-        crate::wire::json_string(&mut out, short);
+        wire::json_string(&mut out, short);
         out.push_str(",\"id\":");
-        crate::wire::json_string(&mut out, descriptor.id());
+        wire::json_string(&mut out, descriptor.id());
         out.push_str(",\"options\":");
-        out.push_str(&crate::wire::options_json(descriptor.options()));
+        out.push_str(&wire::options_json(descriptor.options()));
         out.push('}');
     }
     out.push(']');
@@ -79,29 +83,32 @@ pub fn max_lanes(env: &str) -> Result<u32, JsError> {
 
 /// The shipped policy metadata for `env`, as JSON, or `None` when no policy ships for it.
 #[wasm_bindgen(js_name = pretrainedInfo)]
+#[must_use]
 pub fn pretrained_info(env: &str) -> Option<String> {
-    crate::pretrained::for_env(env).map(|policy| policy.info_json().to_owned())
+    pretrained::for_env(env).map(|policy| policy.info_json().to_owned())
 }
 
 /// Whether a WebGPU adapter is a software implementation: `label` joins its vendor,
 /// architecture, device and description, `fallback` is the browser's fallback flag. The resident
 /// simulator applies the same test before it creates a device.
 #[wasm_bindgen(js_name = isSoftwareAdapter)]
+#[must_use]
 pub fn is_software_adapter(label: &str, fallback: bool) -> bool {
-    crate::software_adapter::is_software_adapter(label, fallback)
+    software_adapter::is_software_adapter(label, fallback)
 }
 
 /// Whether `env` has a hand-written heuristic.
 #[wasm_bindgen(js_name = hasHeuristic)]
+#[must_use]
 pub fn has_heuristic(env: &str) -> bool {
-    crate::controller::covers(env)
+    controller::covers(env)
 }
 
 fn parse_policy(env: &str, policy: &str, action: &[f32]) -> Result<Policy, JsError> {
     match policy {
         "random" => Ok(Policy::Random),
         "heuristic" => Ok(Policy::Controller),
-        "rl" if crate::pretrained::for_env(env).is_some() => Ok(Policy::Pretrained),
+        "rl" if pretrained::for_env(env).is_some() => Ok(Policy::Pretrained),
         "rl" => Err(JsError::new(&format!(
             "no RL policy for environment {env:?}"
         ))),
@@ -146,11 +153,12 @@ impl WebSwarm {
     ///
     /// # Errors
     ///
-    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::new`], such as an
+    /// Returns a [`JsError`] carrying the message of any error from [`Swarm::try_new`], such as an
     /// unknown `env` or a `lanes` of zero or above [`crate::max_lanes`] for it.
     #[wasm_bindgen(constructor)]
     pub fn new(env: &str, lanes: u32, seed: u32) -> Result<Self, JsError> {
-        let inner = Swarm::new(env, lanes as usize, u64::from(seed)).map_err(|e| js_error(&e))?;
+        let inner =
+            Swarm::try_new(env, lanes as usize, u64::from(seed)).map_err(|e| js_error(&e))?;
         Ok(Self::wrap(inner))
     }
 
@@ -160,11 +168,11 @@ impl WebSwarm {
     ///
     /// Returns a [`JsError`] if `seed` is not the canonical decimal form of a `u64` (no sign,
     /// leading zeros, whitespace or value above `u64::MAX`), or carrying the message of any error
-    /// from [`Swarm::new`].
+    /// from [`Swarm::try_new`].
     #[wasm_bindgen(js_name = withSeed64)]
     pub fn with_seed64(env: &str, lanes: u32, seed: &str) -> Result<Self, JsError> {
         let parsed = parse_seed64(seed).map_err(JsError::new)?;
-        let inner = Swarm::new(env, lanes as usize, parsed).map_err(|e| js_error(&e))?;
+        let inner = Swarm::try_new(env, lanes as usize, parsed).map_err(|e| js_error(&e))?;
         Ok(Self::wrap(inner))
     }
 
@@ -175,7 +183,7 @@ impl WebSwarm {
     /// # Errors
     ///
     /// Returns a [`JsError`] if `simulator` is not one of those names (native builds accept only
-    /// `"rust"`), or carrying the message of any error from [`Swarm::new`] for `"rust"` or from
+    /// `"rust"`), or carrying the message of any error from [`Swarm::try_new`] for `"rust"` or from
     /// `Swarm::new_resident` for a resident simulator, which also fails when the adapter cannot
     /// be connected or the device fails while building or reading the lanes.
     // Native builds (the unit tests) have only the host simulator, which needs no await.
@@ -198,7 +206,7 @@ impl WebSwarm {
     ) -> Result<Self, JsError> {
         let (lanes, seed) = (lanes as usize, u64::from(seed));
         let inner = match simulator.as_str() {
-            "rust" => Swarm::new(&env, lanes, seed),
+            "rust" => Swarm::try_new(&env, lanes, seed),
             #[cfg(target_arch = "wasm32")]
             "cubecl-gpu" => Swarm::new_resident(&env, lanes, seed, Adapter::Gpu).await,
             #[cfg(target_arch = "wasm32")]
@@ -210,6 +218,7 @@ impl WebSwarm {
     }
 
     /// `"rust"`, `"cubecl-gpu"` or `"cubecl-cpu"`.
+    #[must_use]
     pub fn simulator(&self) -> String {
         self.swarm().simulator().to_owned()
     }
@@ -217,6 +226,7 @@ impl WebSwarm {
     /// A resident swarm's WebGPU adapter description; empty for the host batch or when the
     /// browser withholds it.
     #[wasm_bindgen(js_name = adapterLabel)]
+    #[must_use]
     pub fn adapter_label(&self) -> String {
         self.swarm().adapter_label().to_owned()
     }
@@ -263,10 +273,12 @@ impl WebSwarm {
         let policy = parse_policy(short_name, policy, action)?;
         #[cfg(target_arch = "wasm32")]
         if self.swarm().simulator() != "rust" {
+            use crate::swarm;
+
             let inner = self.inner.clone();
             return Ok(wasm_bindgen_futures::future_to_promise(async move {
                 for _ in 0..repeat {
-                    crate::swarm::step_resident(&inner, &policy)
+                    swarm::step_resident(&inner, &policy)
                         .await
                         .map_err(|e| JsValue::from(js_error(&e)))?;
                 }
@@ -285,9 +297,11 @@ impl WebSwarm {
     pub fn refresh(&self) -> js_sys::Promise {
         #[cfg(target_arch = "wasm32")]
         if self.swarm().simulator() != "rust" {
+            use crate::swarm;
+
             let inner = self.inner.clone();
             return wasm_bindgen_futures::future_to_promise(async move {
-                crate::swarm::refresh(&inner)
+                swarm::refresh(&inner)
                     .await
                     .map_err(|e| JsValue::from(js_error(&e)))?;
                 Ok(JsValue::UNDEFINED)
@@ -372,6 +386,7 @@ impl WebSwarm {
     }
 
     /// Return the lane's current observation, or an empty vector when `lane` is invalid.
+    #[must_use]
     pub fn observation(&self, lane: u32) -> Vec<f32> {
         self.swarm()
             .observation(lane as usize)
@@ -381,6 +396,7 @@ impl WebSwarm {
 
     /// Return the lane's accumulated episode return, or `0.0` when `lane` is invalid.
     #[wasm_bindgen(js_name = episodeReturn)]
+    #[must_use]
     pub fn episode_return(&self, lane: u32) -> f32 {
         self.swarm().episode_return(lane as usize).unwrap_or(0.0)
     }
@@ -405,6 +421,7 @@ impl WebSwarm {
 
     /// Native task success reported on `lane`'s last step, or `None` when not reported.
     #[wasm_bindgen(js_name = lastSuccess)]
+    #[must_use]
     pub fn last_success(&self, lane: u32) -> Option<bool> {
         self.swarm()
             .last_transition(lane as usize)
@@ -413,6 +430,7 @@ impl WebSwarm {
 
     /// One byte per lane, for the first `max_lanes` lanes: 1 when [`Swarm::fresh`] holds.
     #[wasm_bindgen(js_name = freshLanes)]
+    #[must_use]
     pub fn fresh_lanes(&self, max_lanes: u32) -> Vec<u8> {
         let lanes = self.swarm().lanes().min(max_lanes as usize);
         (0..lanes)
@@ -420,61 +438,82 @@ impl WebSwarm {
             .collect()
     }
 
+    /// Completed episode returns retained by the swarm's policy statistics.
     #[wasm_bindgen(js_name = recentReturns)]
+    #[must_use]
     pub fn recent_returns(&self) -> Vec<f32> {
         self.swarm().recent_returns().collect()
     }
 
     /// Environment steps taken since construction or the last reset. `f64` keeps it exact in JS.
     #[wasm_bindgen(js_name = totalSteps)]
+    #[must_use]
     pub fn total_steps(&self) -> f64 {
         self.swarm().total_steps() as f64
     }
 
+    /// Completed episodes since the swarm's statistics were last reset.
+    #[must_use]
     pub fn episodes(&self) -> f64 {
         self.swarm().episodes() as f64
     }
 
+    /// Number of lanes in the swarm.
+    #[must_use]
     pub fn lanes(&self) -> u32 {
         self.swarm().lanes() as u32
     }
 
+    /// Canonical public ID of the swarm's environment.
     #[wasm_bindgen(js_name = envId)]
+    #[must_use]
     pub fn env_id(&self) -> String {
         self.swarm().env_id().to_owned()
     }
     /// Complete resolved options beside [`Self::env_id`].
+    #[must_use]
     pub fn env_options(&self) -> String {
-        crate::wire::options_json(self.swarm().identity().options())
+        wire::options_json(self.swarm().identity().options())
     }
 
     /// Declared real-time rate, or 0 when the environment declares none.
     #[wasm_bindgen(js_name = renderFps)]
+    #[must_use]
     pub fn render_fps(&self) -> u32 {
         self.swarm().render_fps().unwrap_or(0)
     }
 
+    /// Number of discrete actions, or zero for continuous action spaces.
     #[wasm_bindgen(js_name = discreteActions)]
+    #[must_use]
     pub fn discrete_actions(&self) -> u32 {
         self.swarm().discrete_actions() as u32
     }
 
+    /// Flattened lower and upper bounds for the continuous action dimensions.
     #[wasm_bindgen(js_name = actionBounds)]
+    #[must_use]
     pub fn action_bounds(&self) -> Vec<f32> {
         self.swarm().action_bounds()
     }
 
+    /// JSON schema describing the observation and action spaces.
     #[wasm_bindgen(js_name = schemaJson)]
+    #[must_use]
     pub fn schema_json(&self) -> String {
-        schema_json(self.swarm().schema())
+        wire::schema_json(self.swarm().schema())
     }
 
+    /// JSON descriptors for the active heuristic's editable parameters.
     #[wasm_bindgen(js_name = heuristicInfo)]
+    #[must_use]
     pub fn heuristic_info(&self) -> String {
         self.swarm().heuristic_info()
     }
 
+    /// Current heuristic parameter values in schema order.
     #[wasm_bindgen(js_name = heuristicValues)]
+    #[must_use]
     pub fn heuristic_values(&self) -> Vec<f32> {
         self.swarm().heuristic_values().to_vec()
     }
@@ -504,12 +543,16 @@ impl WebSwarm {
         self.swarm_mut().reset_heuristic().map_err(|e| js_error(&e))
     }
 
+    /// JSON metadata describing the visitor-editable policy.
     #[wasm_bindgen(js_name = editablePolicyInfo)]
+    #[must_use]
     pub fn editable_policy_info(&self) -> String {
         self.swarm().editable_policy_info()
     }
 
+    /// Current visitor-editable policy weights in model order.
     #[wasm_bindgen(js_name = editableWeights)]
+    #[must_use]
     pub fn editable_weights(&self) -> Vec<f32> {
         self.swarm().editable_weights().to_vec()
     }
@@ -584,12 +627,14 @@ impl WebSwarm {
     }
 
     /// Lane 0's current value of `name`, or NaN when unknown.
+    #[must_use]
     pub fn param(&self, name: &str) -> f64 {
         self.swarm().param(0, name).unwrap_or(f64::NAN)
     }
 
     /// `lane`'s current value of `name`, or NaN when unknown.
     #[wasm_bindgen(js_name = laneParam)]
+    #[must_use]
     pub fn lane_param(&self, lane: u32, name: &str) -> f64 {
         self.swarm().param(lane as usize, name).unwrap_or(f64::NAN)
     }
@@ -638,6 +683,7 @@ impl WebSwarm {
     /// Each lane's mean completed-episode return since the last reset, accepted parameter write
     /// or policy-return clear, NaN before its first.
     #[wasm_bindgen(js_name = laneMeanReturns)]
+    #[must_use]
     pub fn lane_mean_returns(&self) -> Vec<f32> {
         self.swarm()
             .lane_mean_returns()
@@ -648,6 +694,7 @@ impl WebSwarm {
     /// Each lane's completed episodes since the last reset, accepted parameter write or
     /// policy-return clear.
     #[wasm_bindgen(js_name = laneEpisodes)]
+    #[must_use]
     pub fn lane_episodes(&self) -> Vec<u32> {
         self.swarm().lane_episodes().collect()
     }
@@ -666,7 +713,7 @@ impl WebSwarm {
             .swarm_mut()
             .scene(lane as usize)
             .map_err(|e| js_error(&e))?;
-        pack_scene(&scene, &mut self.packed);
+        wire::pack_scene(&scene, &mut self.packed);
         Ok(js_sys::Float32Array::from(self.packed.as_slice()))
     }
 }
@@ -680,7 +727,7 @@ impl WebSwarm {
         self.packed.push(lanes as f32);
         for lane in 0..lanes {
             let scene = swarm.scene(lane).map_err(|e| js_error(&e))?;
-            pack_scene(&scene, &mut self.packed);
+            wire::pack_scene(&scene, &mut self.packed);
         }
         Ok(())
     }
@@ -709,8 +756,8 @@ mod tests {
         let swarm = WebSwarm::with_seed64("taxi", 1, seed)
             .expect("construct the Taxi swarm with a wide seed");
         let parsed_seed = seed.parse().expect("parse the canonical u64 seed");
-        let expected =
-            super::Swarm::new("taxi", 1, parsed_seed).expect("construct the expected Taxi swarm");
+        let expected = super::Swarm::try_new("taxi", 1, parsed_seed)
+            .expect("construct the expected Taxi swarm");
         assert_eq!(
             swarm.observation(0),
             expected

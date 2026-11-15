@@ -7,6 +7,7 @@
 //! semantics.
 
 use super::Rt;
+use crate::classic_control;
 use crate::classic_control::acrobot_cubecl::ResidentAcrobot;
 use crate::classic_control::cart_pole_cubecl::ResidentCartPole;
 use crate::classic_control::flappy_cubecl::ResidentFlappy;
@@ -83,8 +84,14 @@ fn assert_error(
             disposition: actual_disposition,
             ..
         } => {
-            assert_eq!(actual_operation, operation);
-            assert_eq!(actual_disposition, disposition);
+            assert_eq!(
+                actual_operation, operation,
+                "resident error must report the operation that failed"
+            );
+            assert_eq!(
+                actual_disposition, disposition,
+                "resident error must preserve the mutation disposition"
+            );
         }
         other => panic!("expected typed resident operation error, got {other:?}"),
     }
@@ -104,8 +111,14 @@ fn assert_caught_panic(
             disposition: actual_disposition,
             ..
         } => {
-            assert_eq!(*actual_operation, operation);
-            assert_eq!(*actual_disposition, disposition);
+            assert_eq!(
+                *actual_operation, operation,
+                "caught provider panic must retain its operation"
+            );
+            assert_eq!(
+                *actual_disposition, disposition,
+                "caught provider panic must retain its mutation disposition"
+            );
         }
         other => panic!("expected typed resident panic error, got {other:?}"),
     }
@@ -124,7 +137,10 @@ fn assert_scene_error(env: &impl ResidentSceneEnv, disposition: MutationDisposit
             operation: EnvironmentOperation::Render,
             disposition: actual,
             ..
-        } => assert_eq!(actual, disposition),
+        } => assert_eq!(
+            actual, disposition,
+            "scene rejection must retain the resident disposition"
+        ),
         other => panic!("expected typed resident scene error, got {other:?}"),
     }
 }
@@ -136,7 +152,10 @@ fn assert_reset_error(result: GymnasiumResult<()>, disposition: MutationDisposit
             operation: EnvironmentOperation::Reset,
             disposition: actual_disposition,
             ..
-        } => assert_eq!(actual_disposition, disposition),
+        } => assert_eq!(
+            actual_disposition, disposition,
+            "reset rejection must retain the resident disposition"
+        ),
         other => panic!("expected typed resident reset error, got {other:?}"),
     }
 }
@@ -151,7 +170,10 @@ fn assert_caught_reset_panic(result: GymnasiumResult<()>, disposition: MutationD
             operation: EnvironmentOperation::Reset,
             disposition: actual_disposition,
             ..
-        } => assert_eq!(*actual_disposition, disposition),
+        } => assert_eq!(
+            *actual_disposition, disposition,
+            "caught reset panic must retain the resident disposition"
+        ),
         other => panic!("expected typed resident reset panic error, got {other:?}"),
     }
     assert!(
@@ -184,7 +206,10 @@ fn assert_set_params_error(result: GymnasiumResult<()>, disposition: MutationDis
             operation: EnvironmentOperation::SetParams,
             disposition: actual,
             ..
-        } => assert_eq!(actual, disposition),
+        } => assert_eq!(
+            actual, disposition,
+            "parameter rejection must retain the resident disposition"
+        ),
         other => panic!("expected typed resident parameter error, got {other:?}"),
     }
 }
@@ -591,24 +616,20 @@ fn discrete_action() -> Lease {
 
 fn discrete_mountain_car_obs(env: &DiscreteMountainCar) -> Vec<f32> {
     read_f32(
-        <DiscreteMountainCar as crate::classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(
-            env,
-        ),
+        <DiscreteMountainCar as classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env),
     )
 }
 
 fn discrete_mountain_car_obs_lease(env: &DiscreteMountainCar) -> GymnasiumResult<Lease> {
-    <DiscreteMountainCar as crate::classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env)
+    <DiscreteMountainCar as classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env)
 }
 
 fn acrobot_obs(env: &Acrobot) -> Vec<f32> {
-    read_f32(<Acrobot as crate::classic_control::ResidentDiscreteEnv<
-        Rt,
-    >>::obs_packed_buffer(env))
+    read_f32(<Acrobot as classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env))
 }
 
 fn acrobot_obs_lease(env: &Acrobot) -> GymnasiumResult<Lease> {
-    <Acrobot as crate::classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env)
+    <Acrobot as classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env)
 }
 
 #[test]
@@ -717,13 +738,33 @@ mod trait_doors {
     /// Generic state-space driver: everything a discrete trainer touches, through the trait only.
     fn drive_discrete<E: ResidentDiscreteEnv<Rt>>(seed: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let mut env = E::try_new_on(3, seed, Dev::default()).expect("discrete build");
-        assert_eq!(env.num_envs(), 3);
-        assert_eq!(env.device(), &Dev::default());
-        assert_eq!(E::AUTO_RESET_MODE, VectorAutoResetMode::NextStep);
+        assert_eq!(
+            env.num_envs(),
+            3,
+            "discrete trait constructor must preserve the requested lane count"
+        );
+        assert_eq!(
+            env.device(),
+            &Dev::default(),
+            "discrete trait constructor must preserve the requested device"
+        );
+        assert_eq!(
+            E::AUTO_RESET_MODE,
+            VectorAutoResetMode::NextStep,
+            "resident discrete environments must use next-step autoreset"
+        );
         env.try_reset_device().expect("discrete reset");
         let lease = env.obs_packed_buffer().expect("discrete obs lease");
-        assert_eq!(lease.shape(), &[3, E::OBS_DIM]);
-        assert_eq!(lease.dtype(), DeviceDType::F32);
+        assert_eq!(
+            lease.shape(),
+            &[3, E::OBS_DIM],
+            "discrete observation lease must match lane and observation dimensions"
+        );
+        assert_eq!(
+            lease.dtype(),
+            DeviceDType::F32,
+            "discrete observation lease must use f32 values"
+        );
         let reset_obs = read_f32(Ok(lease));
 
         let out_of_domain = u32::try_from(E::N_ACTIONS).expect("small action count");
@@ -741,7 +782,11 @@ mod trait_doors {
         let step = env
             .step_device(action_u32(&[0, 1, 1], vec![3]))
             .expect("discrete step");
-        assert_eq!(step.num_envs(), 3);
+        assert_eq!(
+            step.num_envs(),
+            3,
+            "discrete step must return one transition per lane"
+        );
         let stepped_obs = read_f32(env.obs_packed_buffer());
         future::block_on(env.step_device_async(action_u32(&[1, 0, 1], vec![3])))
             .expect("discrete async step");

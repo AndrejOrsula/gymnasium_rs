@@ -1,3 +1,5 @@
+//! Integration tests for dynamically typed environments.
+
 #![cfg(feature = "ndarray")]
 
 use std::cell::RefCell;

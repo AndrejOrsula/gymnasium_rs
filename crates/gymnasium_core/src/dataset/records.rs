@@ -4,7 +4,10 @@ use super::{
 };
 use crate::backend::{DType, TensorLike};
 use crate::{GymnasiumError, GymnasiumResult, Info};
+use std::iter;
+use std::slice;
 
+/// A tensor's shape and contiguous values stored in a trajectory dataset.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(try_from = "TensorRecordWire<T>")]
 pub struct TensorRecord<T> {
@@ -38,11 +41,13 @@ impl<T> TensorRecord<T> {
         Ok(Self { shape, values })
     }
 
+    /// Returns the tensor dimensions in axis order.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
 
+    /// Returns the tensor values in contiguous storage order.
     #[must_use]
     pub fn values(&self) -> &[T] {
         &self.values
@@ -90,6 +95,7 @@ where
     }
 }
 
+/// Observation and auxiliary information produced by an environment reset.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct ResetRecord<O> {
     pub(super) observation: TensorRecord<O>,
@@ -97,17 +103,20 @@ pub struct ResetRecord<O> {
 }
 
 impl<O> ResetRecord<O> {
+    /// Returns the observation produced by reset.
     #[must_use]
     pub const fn observation(&self) -> &TensorRecord<O> {
         &self.observation
     }
 
+    /// Returns auxiliary information produced by reset.
     #[must_use]
     pub const fn info(&self) -> &Info {
         &self.info
     }
 }
 
+/// One recorded action, resulting observation, reward, and episode-end flags.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(try_from = "TransitionWire<O, A, R>")]
 pub struct Transition<O, A, R> {
@@ -149,17 +158,25 @@ impl<O, A, R> TryFrom<TransitionWire<O, A, R>> for Transition<O, A, R> {
     }
 }
 
+/// Borrowed environment step data used to record a transition without cloning.
 #[derive(Clone, Copy, Debug)]
 pub struct StepRecordRef<'record, OT, AT, R> {
+    /// Action applied to the environment.
     pub action: &'record AT,
+    /// Observation produced by the step.
     pub observation: &'record OT,
+    /// Reward returned by the step.
     pub reward: R,
+    /// Whether the step ended the task-defined episode.
     pub terminated: bool,
+    /// Whether the step ended due to a time limit or other truncation.
     pub truncated: bool,
+    /// Auxiliary information returned by the step.
     pub info: &'record Info,
 }
 
 impl<'record, OT, AT, R> StepRecordRef<'record, OT, AT, R> {
+    /// Borrows a step's data for recording.
     #[must_use]
     pub const fn new(
         action: &'record AT,
@@ -181,36 +198,43 @@ impl<'record, OT, AT, R> StepRecordRef<'record, OT, AT, R> {
 }
 
 impl<O, A, R> Transition<O, A, R> {
+    /// Returns the action stored in this transition.
     #[must_use]
     pub const fn action(&self) -> &TensorRecord<A> {
         &self.action
     }
 
+    /// Returns the observation stored after the action.
     #[must_use]
     pub const fn observation(&self) -> &TensorRecord<O> {
         &self.observation
     }
 
+    /// Returns the transition reward.
     #[must_use]
     pub const fn reward(&self) -> &R {
         &self.reward
     }
 
+    /// Reports whether the task-defined episode ended on this transition.
     #[must_use]
     pub const fn terminated(&self) -> bool {
         self.terminated
     }
 
+    /// Reports whether this transition ended because of truncation.
     #[must_use]
     pub const fn truncated(&self) -> bool {
         self.truncated
     }
 
+    /// Returns the final observation when one was recorded for autoreset.
     #[must_use]
     pub const fn final_observation(&self) -> Option<&TensorRecord<O>> {
         self.final_observation.as_ref()
     }
 
+    /// Returns auxiliary information stored with this transition.
     #[must_use]
     pub const fn info(&self) -> &Info {
         &self.info
@@ -236,17 +260,20 @@ pub struct TransitionView<'episode, O, A, R> {
 
 impl<'episode, O, A, R> TransitionView<'episode, O, A, R> {
     /// Zero-based transition index within the episode.
+    /// Action applied for this transition.
     #[must_use]
     pub const fn step_index(&self) -> usize {
         self.step_index
     }
 
     /// Observation before the action was applied.
+    /// Reward returned for this transition.
     #[must_use]
     pub const fn observation(&self) -> &'episode TensorRecord<O> {
         self.observation
     }
 
+    /// Whether this transition ended the task-defined episode.
     #[must_use]
     pub const fn action(&self) -> &'episode TensorRecord<A> {
         self.action
@@ -256,32 +283,38 @@ impl<'episode, O, A, R> TransitionView<'episode, O, A, R> {
     ///
     /// For an autoreset transition this selects `final_observation`, when
     /// recorded, rather than a following episode's reset observation.
+    /// Whether this transition ended due to truncation.
     #[must_use]
     pub const fn next_observation(&self) -> &'episode TensorRecord<O> {
         self.next_observation
     }
 
+    /// Auxiliary information returned for this transition.
     #[must_use]
     pub const fn reward(&self) -> &'episode R {
         self.reward
     }
 
+    /// Whether the episode reached a terminal state at this transition.
     #[must_use]
     pub const fn terminated(&self) -> bool {
         self.terminated
     }
 
+    /// Whether the episode was cut off at this transition without reaching a terminal state.
     #[must_use]
     pub const fn truncated(&self) -> bool {
         self.truncated
     }
 
+    /// Info map the environment returned with this step.
     #[must_use]
     pub const fn info(&self) -> &'episode Info {
         self.info
     }
 }
 
+/// Reset data and ordered transitions recorded for one episode.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(try_from = "EpisodeWire<O, A, R>")]
 pub struct Episode<O, A, R> {
@@ -315,31 +348,37 @@ impl<O, A, R> TryFrom<EpisodeWire<O, A, R>> for Episode<O, A, R> {
 }
 
 impl<O, A, R> Episode<O, A, R> {
+    /// Returns the vector worker that recorded this episode, when available.
     #[must_use]
     pub const fn worker_index(&self) -> Option<usize> {
         self.worker_index
     }
 
+    /// Returns the vector environment's autoreset mode for this episode.
     #[must_use]
     pub const fn auto_reset_mode(&self) -> AutoResetMode {
         self.auto_reset_mode
     }
 
+    /// Returns the episode's initial reset record.
     #[must_use]
     pub const fn reset(&self) -> &ResetRecord<O> {
         &self.reset
     }
 
+    /// Returns transitions in their recorded order.
     #[must_use]
     pub fn transitions(&self) -> &[Transition<O, A, R>] {
         &self.transitions
     }
 
+    /// Returns the number of recorded transitions.
     #[must_use]
     pub fn len(&self) -> usize {
         self.transitions.len()
     }
 
+    /// Reports whether the episode contains no transitions.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.transitions.is_empty()
@@ -365,22 +404,26 @@ pub struct EpisodeView<'episode, O, A, R> {
 }
 
 impl<'episode, O, A, R> EpisodeView<'episode, O, A, R> {
+    /// Returns the vector worker that recorded this episode, when available.
     #[must_use]
     pub const fn worker_index(self) -> Option<usize> {
         self.episode.worker_index()
     }
 
+    /// Returns the vector environment's autoreset mode for this episode.
     #[must_use]
     pub const fn auto_reset_mode(self) -> AutoResetMode {
         self.episode.auto_reset_mode()
     }
 
+    /// Returns the episode's initial reset record.
     #[must_use]
     pub const fn reset(self) -> &'episode ResetRecord<O> {
         self.episode.reset()
     }
 
     /// Iterate over zero-copy state/action/next-state transition views.
+    /// Returns the number of recorded transitions.
     #[must_use]
     pub const fn transitions(self) -> TransitionViewIter<'episode, O, A, R> {
         TransitionViewIter {
@@ -389,11 +432,13 @@ impl<'episode, O, A, R> EpisodeView<'episode, O, A, R> {
         }
     }
 
+    /// Reports whether the episode contains no transitions.
     #[must_use]
     pub fn len(self) -> usize {
         self.episode.len()
     }
 
+    /// Whether the episode has no recorded steps.
     #[must_use]
     pub fn is_empty(self) -> bool {
         self.episode.is_empty()
@@ -451,11 +496,11 @@ impl<'episode, O, A, R> Iterator for TransitionViewIter<'episode, O, A, R> {
 }
 
 impl<O, A, R> ExactSizeIterator for TransitionViewIter<'_, O, A, R> {}
-impl<O, A, R> std::iter::FusedIterator for TransitionViewIter<'_, O, A, R> {}
+impl<O, A, R> iter::FusedIterator for TransitionViewIter<'_, O, A, R> {}
 
-impl<'a, O, A, R> IntoIterator for &'a Episode<O, A, R> {
-    type IntoIter = TransitionViewIter<'a, O, A, R>;
-    type Item = TransitionView<'a, O, A, R>;
+impl<'episode, O, A, R> IntoIterator for &'episode Episode<O, A, R> {
+    type IntoIter = TransitionViewIter<'episode, O, A, R>;
+    type Item = TransitionView<'episode, O, A, R>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
@@ -490,39 +535,45 @@ impl<O, A, R> TryFrom<TrajectoryBatchWire<O, A, R>> for TrajectoryBatch<O, A, R>
 }
 
 impl<O, A, R> TrajectoryBatch<O, A, R> {
+    /// Creates a batch from dataset metadata and its recorded episodes.
     #[must_use]
     pub const fn new(metadata: DatasetMetadata, episodes: Vec<Episode<O, A, R>>) -> Self {
         Self { metadata, episodes }
     }
 
+    /// Returns metadata describing the dataset that produced this batch.
     #[must_use]
     pub const fn metadata(&self) -> &DatasetMetadata {
         &self.metadata
     }
 
+    /// Returns episodes in their recorded order.
     #[must_use]
     pub fn episodes(&self) -> &[Episode<O, A, R>] {
         &self.episodes
     }
 
-    pub fn iter(&self) -> std::slice::Iter<'_, Episode<O, A, R>> {
+    /// Iterates over episodes in their recorded order.
+    pub fn iter(&self) -> slice::Iter<'_, Episode<O, A, R>> {
         self.episodes.iter()
     }
 
+    /// Returns the number of episodes in the batch.
     #[must_use]
     pub fn len(&self) -> usize {
         self.episodes.len()
     }
 
+    /// Reports whether the batch contains no episodes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.episodes.is_empty()
     }
 }
 
-impl<'a, O, A, R> IntoIterator for &'a TrajectoryBatch<O, A, R> {
-    type IntoIter = std::slice::Iter<'a, Episode<O, A, R>>;
-    type Item = &'a Episode<O, A, R>;
+impl<'episode, O, A, R> IntoIterator for &'episode TrajectoryBatch<O, A, R> {
+    type IntoIter = slice::Iter<'episode, Episode<O, A, R>>;
+    type Item = &'episode Episode<O, A, R>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.episodes.iter()

@@ -2,6 +2,7 @@
 //! identical outputs on success; on failure the serial failing worker and source, with every
 //! other worker whose inner step ran added to the committed workers.
 
+use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,7 +23,7 @@ type Wrapped = SyncVectorEnv<WrappedEnv<CounterEnv>>;
 struct Hooks {
     post_steps: Arc<AtomicUsize>,
     caller: ThreadId,
-    hook_calls: std::cell::Cell<usize>,
+    hook_calls: Cell<usize>,
     refuse_action: bool,
     refuse_reset: Option<usize>,
     resets: usize,
@@ -85,7 +86,7 @@ fn wrapped(
             let mut hooks = Hooks {
                 post_steps: Arc::clone(&post_steps),
                 caller: thread::current().id(),
-                hook_calls: std::cell::Cell::new(0),
+                hook_calls: Cell::new(0),
                 refuse_action: false,
                 refuse_reset: None,
                 resets: 0,
@@ -281,30 +282,19 @@ fn a_refused_autoreset_poisons_a_threaded_step_whose_later_workers_ran() {
 
     // The serial step refuses at worker 0 before touching anything.
     let serial_failure = step_failure(step_error(serial.step(step_actions(LANES, 1))));
-    assert_eq!(
-        serial_failure,
-        (
-            Some(0),
-            Vec::new(),
-            MutationDisposition::Unchanged,
-            serial_failure.3.clone()
-        )
-    );
+    assert_eq!(serial_failure.0, Some(0));
+    assert_eq!(serial_failure.1, Vec::<usize>::new());
+    assert_eq!(serial_failure.2, MutationDisposition::Unchanged);
     assert_eq!(counter_states(&serial), [Some(1), Some(1), Some(1)]);
 
     // The threaded step already ran workers 1 and 2, so the same refusal poisons.
     let threaded_failure = step_failure(step_error(
         threaded.step_threaded(step_actions(LANES, 1), threads(2)),
     ));
-    assert_eq!(
-        threaded_failure,
-        (
-            Some(0),
-            vec![1, 2],
-            MutationDisposition::ProviderUnknown,
-            serial_failure.3.clone()
-        )
-    );
+    assert_eq!(threaded_failure.0, Some(0));
+    assert_eq!(threaded_failure.1, vec![1, 2]);
+    assert_eq!(threaded_failure.2, MutationDisposition::ProviderUnknown);
+    assert_eq!(threaded_failure.3, serial_failure.3);
     assert_eq!(counter_states(&threaded), [Some(1), Some(2), Some(2)]);
     assert_poisoned(&mut threaded, LANES);
 

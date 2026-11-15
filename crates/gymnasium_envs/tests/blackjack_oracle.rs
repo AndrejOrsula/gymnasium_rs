@@ -1,6 +1,9 @@
+//! Oracle checks for the native Blackjack environment.
 #![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
+use std::env;
+use std::fs;
 
 use gymnasium_core::{
     Env, InfoValue, ParameterizedEnv, RenderMode, RenderOutput, ResetOptions, StepReturn,
@@ -203,9 +206,9 @@ fn hit_bust_ends_with_a_loss() {
 
 #[test]
 fn seeded_twins_replay_the_same_actions_and_transitions() {
-    let mut left = BlackjackEnv::new(BlackjackConfig::default().with_seed(0xB1AC_2026))
+    let mut left = BlackjackEnv::new(BlackjackConfig::default().with_seed(0xb1ac_2026))
         .expect("construct the left seeded Blackjack twin");
-    let mut right = BlackjackEnv::new(BlackjackConfig::default().with_seed(0xB1AC_2026))
+    let mut right = BlackjackEnv::new(BlackjackConfig::default().with_seed(0xb1ac_2026))
         .expect("construct the right seeded Blackjack twin");
     assert_eq!(
         left.reset()
@@ -326,10 +329,10 @@ fn usable_ace_indicator_rasterizes_with_the_player_hand() {
     assert_eq!(pixel(300, 440), &[190, 45, 45]);
     assert_eq!(pixel(216, 155), &[255, 255, 255]);
 
-    if let Some(path) = std::env::var_os("BLACKJACK_SCENE_CAPTURE") {
+    if let Some(path) = env::var_os("BLACKJACK_SCENE_CAPTURE") {
         let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
         ppm.extend_from_slice(&data);
-        std::fs::write(path, ppm).expect("write requested private CPU raster capture");
+        fs::write(path, ppm).expect("write requested private CPU raster capture");
     }
 }
 
@@ -407,8 +410,8 @@ fn invalid_reset_options_preserve_state_parameters_and_rng() {
 #[test]
 fn invalid_action_preserves_state_and_random_stream() {
     let initial = state(12, false, false, 17, false, false, 10);
-    let mut actual = pinned(initial, 0xA11C, BlackjackParams::default());
-    let mut control = pinned(initial, 0xA11C, BlackjackParams::default());
+    let mut actual = pinned(initial, 0xa11c, BlackjackParams::default());
+    let mut control = pinned(initial, 0xa11c, BlackjackParams::default());
     actual.reset().expect("reset the tested invalid-action env");
     control
         .reset()

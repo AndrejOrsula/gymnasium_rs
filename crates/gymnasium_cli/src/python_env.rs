@@ -1,8 +1,7 @@
+use gymnasium::space::SpaceSampleUniform;
 use gymnasium::{CheckOptions, Env, GymnasiumError, PythonEnvConfig, PythonSpaceKind, RenderMode};
 
-use crate::CliResult;
-use crate::cleanup;
-use crate::rollout as rollout_module;
+use crate::{CliResult, cleanup, rollout as rollout_module};
 
 fn python_env_config(env_id: &str, seed: u64, render_mode: RenderMode) -> PythonEnvConfig {
     PythonEnvConfig {
@@ -46,7 +45,7 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
 fn check_env_instance<E>(env_id: &str, seed: u64, strict: bool, env: &mut E) -> CliResult<()>
 where
     E: Env<RewardType = f32, Config = PythonEnvConfig>,
-    E::ActionSpace: gymnasium::space::SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
     let options = if strict {
         CheckOptions::strict()
@@ -117,7 +116,7 @@ fn classify_integer_action_space_error(err: &GymnasiumError) -> Option<PythonAct
         PythonSpaceKind::Discrete => Some(PythonActionSpaceFallback::Discrete),
         PythonSpaceKind::MultiBinary => Some(PythonActionSpaceFallback::MultiBinary),
         PythonSpaceKind::MultiDiscrete => Some(PythonActionSpaceFallback::MultiDiscrete),
-        _ => None,
+        PythonSpaceKind::Box | _ => None,
     }
 }
 

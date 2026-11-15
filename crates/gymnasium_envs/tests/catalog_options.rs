@@ -1,7 +1,6 @@
-#![cfg(feature = "ndarray")]
-
 //! Catalog rows with named options: every legal combination resolves once, at the catalog
 //! boundary, to one existing implementation; an unlisted combination and unknown IDs are refused.
+#![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
 

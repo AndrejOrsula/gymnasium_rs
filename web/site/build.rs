@@ -1,7 +1,11 @@
+//! Generates the embedded pretrained artifact registry for the web site.
+
 #[path = "src/pretrained/artifact.rs"]
 mod artifact;
 
 use std::collections::BTreeSet;
+use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use artifact::ArtifactPreprocessing;
@@ -45,7 +49,7 @@ fn main() {
     use std::fmt::Write as _;
 
     let manifest_dir =
-        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let policy_dir = manifest_dir.join("policies");
     println!("cargo:rerun-if-changed={}", policy_dir.display());
     println!("cargo:rerun-if-changed=build.rs");
@@ -196,7 +200,7 @@ fn main() {
         writeln!(generated, "    }},").expect("writing generated source to String cannot fail");
     }
     generated.push_str("];\n");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"))
-        .join("pretrained_generated.rs");
-    std::fs::write(out, generated).expect("write generated pretrained policies");
+    let out =
+        PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("pretrained_generated.rs");
+    fs::write(out, generated).expect("write generated pretrained policies");
 }

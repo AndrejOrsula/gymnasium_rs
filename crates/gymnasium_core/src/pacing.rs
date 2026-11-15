@@ -1,5 +1,6 @@
 //! Drift-free, absolute-deadline pacing independent of any terminal backend.
 
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Drift-free absolute-deadline frame pacer.
@@ -83,7 +84,7 @@ impl Pacer {
     pub fn pace(&mut self) {
         let now = Instant::now();
         if let Some(deadline) = self.schedule(now) {
-            std::thread::sleep(deadline.saturating_duration_since(now));
+            thread::sleep(deadline.saturating_duration_since(now));
         }
     }
 }

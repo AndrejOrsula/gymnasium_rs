@@ -54,6 +54,7 @@
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
 
+use crate::masked;
 use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask, legal_iter, uniform_member};
 use crate::task_params::{ResetState, task_params};
 
@@ -888,7 +889,7 @@ fn opponent_move(params: &BlockTowerParams, state: &BlockTowerState, rng: &mut S
     use rand::RngExt;
 
     let legal = state.extractable();
-    debug_assert_ne!(legal, 0);
+    debug_assert_ne!(legal, 0, "a live tower must have an extractable block");
     if params.opponent_noise > 0.0 && rng.random_range(0.0..1.0) < params.opponent_noise {
         return uniform_member(legal, rng);
     }
@@ -1267,7 +1268,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::masked::register_task::<BlockTower>(registry)
+    masked::register_task::<BlockTower>(registry)
 }
 
 #[cfg(test)]

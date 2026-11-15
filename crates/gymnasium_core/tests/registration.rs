@@ -1,11 +1,15 @@
+//! Regression tests for environment registration and factory resolution.
 #![cfg(feature = "ndarray")]
 
+use gymnasium_core::OptionsRole;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec, GymnasiumResult, Registry,
     ResetReturn, RewardRange, RewardSemantics, StepReturn, registration,
 };
 use ndarray::{Array, IxDyn};
+use std::any;
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -109,7 +113,7 @@ impl Env for CounterEnv {
 }
 
 fn rust_spec(id: &str) -> EnvSpec {
-    EnvSpec::new_rs(id, std::any::type_name::<CounterEnv>()).unwrap()
+    EnvSpec::new_rs(id, any::type_name::<CounterEnv>()).unwrap()
 }
 
 fn error_string<T>(result: GymnasiumResult<T>) -> String {
@@ -286,7 +290,7 @@ fn registry_reports_unknown_ids_and_wrong_config_types() {
             .make_raw_boxed_config::<CounterEnv>("rs/registration/errors", Box::new(WrongConfig)),
     );
     assert!(wrong_config.contains("Wrong config type"));
-    assert!(wrong_config.contains(std::any::type_name::<CounterConfig>()));
+    assert!(wrong_config.contains(any::type_name::<CounterConfig>()));
 }
 
 /// A second environment type sharing `CounterConfig`, so only the requested type differs.
@@ -455,8 +459,12 @@ fn registry_distinguishes_resolved_options_under_one_public_row() {
         EnvSpec::new_rs("rs/test/row", "CounterEnv")
             .unwrap()
             .with_options(
-                std::collections::BTreeMap::from([("task".into(), task.into())]),
-                task == "first",
+                BTreeMap::from([("task".into(), task.into())]),
+                if task == "first" {
+                    OptionsRole::Default
+                } else {
+                    OptionsRole::NonDefault
+                },
             )
     };
     let first = make_spec("first");
@@ -489,8 +497,8 @@ fn option_registration_does_not_invent_a_default() {
     let mut registry = Registry::new();
     let spec = rust_spec("rs/test/declared_default")
         .with_options(
-            std::collections::BTreeMap::from([("action".into(), "discrete".into())]),
-            false,
+            BTreeMap::from([("action".into(), "discrete".into())]),
+            OptionsRole::NonDefault,
         )
         .with_alias("rs/test/default_alias")
         .unwrap();
@@ -518,8 +526,8 @@ fn option_registration_does_not_invent_a_default() {
     assert_eq!(registry.ids(), [] as [&str; 0]);
     assert_eq!(registry.spec_with_identity(spec.identity()).unwrap(), &spec);
     let default = rust_spec(spec.id()).with_options(
-        std::collections::BTreeMap::from([("action".into(), "continuous".into())]),
-        true,
+        BTreeMap::from([("action".into(), "continuous".into())]),
+        OptionsRole::Default,
     );
     registry.register::<CounterEnv>(default.clone()).unwrap();
     assert_eq!(registry.spec(spec.id()).unwrap(), &default);
@@ -527,8 +535,8 @@ fn option_registration_does_not_invent_a_default() {
     assert!(
         registry
             .register::<CounterEnv>(rust_spec(spec.id()).with_options(
-                std::collections::BTreeMap::from([("action".into(), "another".into())]),
-                true
+                BTreeMap::from([("action".into(), "another".into())]),
+                OptionsRole::Default
             ))
             .is_err()
     );

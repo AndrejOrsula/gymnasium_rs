@@ -11,9 +11,11 @@
 //! rotors could turn the body sharply within one); the fixed decision interval is part of the
 //! spec.
 
+use std::any;
 use std::f64::consts::PI;
 use std::time::Duration;
 
+use gymnasium_core::backend::TensorLike;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
@@ -321,7 +323,7 @@ impl Quadrotor2DState {
     /// # Errors
     ///
     /// Propagates
-    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// [`TensorLike::from_shape_vec`] errors;
     /// the shape is always the nine values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation(self.observation_values())
@@ -419,11 +421,11 @@ impl Quadrotor2DEnv {
     /// # Errors
     ///
     /// Propagates
-    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// [`TensorLike::from_shape_vec`] errors;
     /// the shape is always `[2]`, so this does not fail in practice. The commands are not checked
     /// here; [`Env::step`] refuses a non-finite value and clips one outside the bounds.
     pub fn action(left: f32, right: f32) -> GymnasiumResult<ContinuousAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![left, right])
+        TensorLike::from_shape_vec(&[2], vec![left, right])
     }
 
     /// The registration spec: canonical ID, episode limit and declared metadata.
@@ -434,7 +436,7 @@ impl Quadrotor2DEnv {
     /// [`EnvSpec::with_decision_interval`] and [`EnvSpec::with_reward_range`]. The inputs are fixed
     /// values that satisfy them, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(QUADROTOR_2D_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(QUADROTOR_2D_ID, any::type_name::<Self>())?
             .with_max_episode_steps(QUADROTOR_2D_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(20))?
             .with_reward_range(Some(-0.01), Some(1.0))
@@ -938,11 +940,15 @@ mod tests {
         let state = first.state().expect("state");
         let width = DEFAULT_ARENA_HALF_WIDTH - DEFAULT_SPAWN_MARGIN;
         for x in [state.x, state.target_x] {
-            assert!(x.abs() <= width);
+            assert!(
+                x.abs() <= width,
+                "x coordinate {x} exceeds spawn half-width {width}"
+            );
         }
         for z in [state.z, state.target_z] {
             assert!(
-                (DEFAULT_SPAWN_MARGIN..=DEFAULT_ARENA_HEIGHT - DEFAULT_SPAWN_MARGIN).contains(&z)
+                (DEFAULT_SPAWN_MARGIN..=DEFAULT_ARENA_HEIGHT - DEFAULT_SPAWN_MARGIN).contains(&z),
+                "z coordinate {z} is outside the spawn height range"
             );
         }
         assert!(state.phi.abs() <= DEFAULT_RESET_TILT);

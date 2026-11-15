@@ -50,7 +50,7 @@ pub(crate) fn mix(counter: u32) -> u32 {
     h
 }
 
-/// The host [`crate::device_tasks::hash3`].
+/// The host [`crate::device_tasks::hash3()`].
 #[cube]
 pub(crate) fn hash3(key: u32, a: u32, b: u32) -> u32 {
     mix(key ^ mix((a * 0x9e37_79b9u32) ^ b))

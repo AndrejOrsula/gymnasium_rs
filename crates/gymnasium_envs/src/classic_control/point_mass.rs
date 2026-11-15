@@ -4,8 +4,11 @@
 //! bound cannot express (every other continuous env here is 1-dim); it has no Python Gymnasium
 //! counterpart, so its dynamics are pinned by in-repo golden traces instead of a parity harness.
 
+use std::any;
+use std::f64::consts;
 use std::time::Duration;
 
+use gymnasium_core::backend::TensorLike;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
@@ -18,20 +21,27 @@ use super::lanes::{LaneDynamics, LaneStep};
 use super::point_mass_params::PointMassParams;
 use super::{ContinuousAction, Observation, impl_classic_config, impl_classic_parameterized};
 
+/// Canonical registry ID for the PointMass2D environment.
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";
+/// Registry time limit for PointMass2D, in environment steps.
 pub const POINT_MASS_MAX_EPISODE_STEPS: u64 = 200;
 
 /// Internal state: planar position and velocity. The observation IS the state
 /// (4-dim `[x, y, vx, vy]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointMassState {
+    /// Horizontal position in the arena.
     pub x: f64,
+    /// Vertical position in the arena.
     pub y: f64,
+    /// Horizontal velocity.
     pub vx: f64,
+    /// Vertical velocity.
     pub vy: f64,
 }
 
 impl PointMassState {
+    /// Construct a state from planar position and velocity components.
     #[must_use]
     pub const fn new(x: f64, y: f64, vx: f64, vy: f64) -> Self {
         Self { x, y, vx, vy }
@@ -42,7 +52,7 @@ impl PointMassState {
     /// # Errors
     ///
     /// Propagates
-    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// [`TensorLike::from_shape_vec`] errors;
     /// the shape is always the four values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         super::observation([self.x, self.y, self.vx, self.vy])
@@ -74,10 +84,14 @@ impl ClassicState for PointMassState {
     }
 }
 
+/// Construction options for [`PointMassEnv`].
 #[derive(Clone, Debug, Default)]
 pub struct PointMassConfig {
+    /// Optional random-generator seed used for reset sampling.
     pub seed: Option<u64>,
+    /// Output requested from calls to `render`.
     pub render_mode: RenderMode,
+    /// Optional state used by every reset instead of sampling a new state.
     pub initial_state: Option<PointMassState>,
     /// Reset draws the initial distance-from-origin uniformly from
     /// `[reset_radius_low, reset_radius_high)` (velocity starts at 0); defaults `1.5`/`2.5`.
@@ -101,6 +115,7 @@ impl PointMassConfig {
 
 impl_classic_config!(PointMassConfig, PointMassState, PointMassParams);
 
+/// Continuous two-dimensional point-mass environment with independent thrust bounds.
 #[derive(Debug)]
 pub struct PointMassEnv {
     cfg: PointMassConfig,
@@ -111,6 +126,7 @@ pub struct PointMassEnv {
 }
 
 impl PointMassEnv {
+    /// Return the current state, or `None` before the first reset.
     #[must_use]
     pub const fn state(&self) -> Option<PointMassState> {
         self.state
@@ -121,11 +137,11 @@ impl PointMassEnv {
     /// # Errors
     ///
     /// Propagates
-    /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
+    /// [`TensorLike::from_shape_vec`] errors;
     /// the shape is always `[2]`, so this does not fail in practice. The thrusts are not checked
     /// here; [`Env::step`] refuses non-finite values and clips ones outside the bounds.
     pub fn action(ax: f32, ay: f32) -> GymnasiumResult<ContinuousAction> {
-        gymnasium_core::backend::TensorLike::from_shape_vec(&[2], vec![ax, ay])
+        TensorLike::from_shape_vec(&[2], vec![ax, ay])
     }
 
     /// The registration spec: canonical ID, alias, episode limit and declared metadata.
@@ -141,7 +157,7 @@ impl PointMassEnv {
         // `-(‖p‖ + 0.05·‖a‖²)`: `‖p‖ ≤ √(2·3²) = √18` and `‖a‖² ≤ 1² + 2² = 5`,
         // rounded to the emitted f32 reward. The env never terminates (the
         // registry's TimeLimit truncates at 200 steps — Pendulum's precedent).
-        EnvSpec::new_rs(POINT_MASS_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(POINT_MASS_ID, any::type_name::<Self>())?
             .with_alias("rs/classic_control/pointmass")?
             .with_max_episode_steps(POINT_MASS_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(50))?
@@ -407,7 +423,7 @@ fn sample_initial_state(params: &PointMassParams, rng: &mut StdRng) -> PointMass
 
     // Draw order is part of the seeded contract: radius first, then angle.
     let radius = rng.random_range(params.reset_radius_low..params.reset_radius_high);
-    let angle = rng.random_range(0.0..(2.0 * std::f64::consts::PI));
+    let angle = rng.random_range(0.0..(2.0 * consts::PI));
     PointMassState::new(radius * angle.cos(), radius * angle.sin(), 0.0, 0.0)
 }
 

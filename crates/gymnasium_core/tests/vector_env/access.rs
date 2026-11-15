@@ -1,9 +1,9 @@
 //! SyncVectorEnv mutable-access doors: pessimistic poisoning, cached-space refresh and its
 //! failure attribution, and the terminal refusals once close has begun.
 
-use std::panic::AssertUnwindSafe;
+use std::panic::{self, AssertUnwindSafe};
 
-use gymnasium_core::space::DiscreteSpace;
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     GymnasiumError, MutationDisposition, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
     VectorOperation, VectorResetOptions,
@@ -110,7 +110,7 @@ fn with_envs_mut_reports_an_incompatible_refresh_as_poisoned() {
 fn refresh_spaces_after_legacy_mutation_reports_incompatibility_then_recovers() {
     let mut env = crate::sync_env(5, VectorAutoResetMode::NextStep);
     env.envs_mut()[1].observation_space =
-        gymnasium_core::space::BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();
+        BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();
     let source = reset_access_error(
         env.refresh_spaces()
             .expect_err("observation shapes diverged"),
@@ -127,8 +127,7 @@ fn refresh_spaces_after_legacy_mutation_reports_incompatibility_then_recovers() 
 
     for worker in env.envs_mut() {
         worker.action_space = DiscreteSpace::new(4).unwrap();
-        worker.observation_space =
-            gymnasium_core::space::BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap();
+        worker.observation_space = BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap();
     }
     env.refresh_spaces().expect("compatible spaces refresh");
     assert_eq!(env.action_space().end(), 4);
@@ -163,7 +162,7 @@ fn mutable_access_doors_refuse_after_close() {
         "with_envs_mut must not run the closure after close"
     );
 
-    let panic = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let panic = panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = env.envs_mut();
     }))
     .expect_err("legacy envs_mut panics after close");

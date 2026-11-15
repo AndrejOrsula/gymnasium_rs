@@ -1,10 +1,7 @@
 //! Bounded validation and summaries for Arrow IPC files.
 
-use super::decode;
-use super::ipc_preflight;
-use super::schema;
 use super::summary::ArrowIpcSummary;
-use super::{DatasetLimit, DatasetLimitLocation, DatasetLimits};
+use super::{DatasetLimit, DatasetLimitLocation, DatasetLimits, decode, ipc_preflight, schema};
 use crate::dataset::limits;
 use crate::{GymnasiumError, GymnasiumResult};
 use arrow_ipc::reader::FileReader;

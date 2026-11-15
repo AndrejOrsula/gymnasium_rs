@@ -133,19 +133,42 @@ pub(crate) fn nearest_source_index(target: u32, target_len: u32, source_len: u32
 pub enum FrameWidgetError {
     /// The supplied frame was not an RGB array.
     #[error("FrameWidget requires RenderFrame::RgbArray, got {actual}")]
-    WrongVariant { actual: &'static str },
+    WrongVariant {
+        /// Name of the received frame variant.
+        actual: &'static str,
+    },
     /// At least one source dimension was zero.
     #[error("RGB frame dimensions must be non-zero, got {width}x{height}")]
-    ZeroDimensions { width: usize, height: usize },
+    ZeroDimensions {
+        /// Source image width in pixels.
+        width: usize,
+        /// Source image height in pixels.
+        height: usize,
+    },
     /// Computing `width * height * 3` overflowed `usize`.
     #[error("RGB frame dimensions overflow packed byte length: {width}x{height}x3")]
-    DimensionOverflow { width: usize, height: usize },
+    DimensionOverflow {
+        /// Source image width in pixels.
+        width: usize,
+        /// Source image height in pixels.
+        height: usize,
+    },
     /// The packed data did not contain exactly three bytes per pixel.
     #[error("RGB frame byte length mismatch: expected {expected}, got {actual}")]
-    LengthMismatch { expected: usize, actual: usize },
+    LengthMismatch {
+        /// Required packed RGB byte count.
+        expected: usize,
+        /// Supplied packed byte count.
+        actual: usize,
+    },
     /// The validated dimensions cannot be represented by the image backend.
     #[error("RGB frame dimensions exceed the supported image size: {width}x{height}")]
-    UnsupportedDimensions { width: usize, height: usize },
+    UnsupportedDimensions {
+        /// Source image width in pixels.
+        width: usize,
+        /// Source image height in pixels.
+        height: usize,
+    },
 }
 
 #[cfg(test)]

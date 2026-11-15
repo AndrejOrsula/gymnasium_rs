@@ -10,7 +10,7 @@
 //! claimed.
 
 use super::GRID_WORLD_ID;
-use std::time::Duration;
+use std::{any, time::Duration};
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -20,11 +20,13 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+use crate::catalog::options;
 use crate::classic_control;
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
 use crate::classic_control::{DiscreteAction, Observation, RenderSize, impl_classic_config};
 
+/// Maximum number of steps advertised for a FrozenLake episode.
 pub const FROZEN_LAKE_MAX_EPISODE_STEPS: u64 = 100;
 
 const MAP: [&str; 4] = ["SFFF", "FHFH", "FFFH", "HFFG"];
@@ -96,6 +98,7 @@ pub struct FrozenLakeState {
 }
 
 impl FrozenLakeState {
+    /// Creates a state at the given row-major map position.
     #[must_use]
     pub const fn new(position: usize) -> Self {
         Self { position }
@@ -144,9 +147,12 @@ impl ClassicState for FrozenLakeState {
     }
 }
 
+/// Construction options for [`FrozenLakeEnv`].
 #[derive(Clone, Debug, Default)]
 pub struct FrozenLakeConfig {
+    /// Optional seed for reproducible slippery transitions.
     pub seed: Option<u64>,
+    /// Rendering mode selected for the environment.
     pub render_mode: RenderMode,
     /// Optional pinned position used on each ordinary reset. Defaults to the start tile (0).
     pub initial_state: Option<FrozenLakeState>,
@@ -156,6 +162,7 @@ pub struct FrozenLakeConfig {
 
 impl_classic_config!(FrozenLakeConfig, FrozenLakeState, FrozenLakeParams);
 
+/// Native FrozenLake environment with configurable slippery transitions.
 #[derive(Debug)]
 pub struct FrozenLakeEnv {
     cfg: FrozenLakeConfig,
@@ -166,6 +173,7 @@ pub struct FrozenLakeEnv {
 }
 
 impl FrozenLakeEnv {
+    /// Returns the current tile state, if the environment was reset.
     #[must_use]
     pub const fn state(&self) -> Option<FrozenLakeState> {
         self.state
@@ -190,10 +198,10 @@ impl FrozenLakeEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(GRID_WORLD_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(GRID_WORLD_ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_max_episode_steps(FROZEN_LAKE_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(100))?
@@ -539,6 +547,8 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn env(params: FrozenLakeParams, seed: u64) -> FrozenLakeEnv {
@@ -605,7 +615,7 @@ mod tests {
         let before_params = *lake.params();
         let bad = ResetOptions::new()
             .with_seed(999)
-            .with_params(std::collections::BTreeMap::from([(
+            .with_params(BTreeMap::from([(
                 "slippery_rate".to_string(),
                 gymnasium_core::InfoValue::F64(0.2),
             )]))

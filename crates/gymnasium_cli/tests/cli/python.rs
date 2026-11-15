@@ -6,6 +6,8 @@ use crate::{
     gymnasium_with_pythonpath, gymnasium_with_pythonpath_and_env, python_gymnasium_available,
     unique_python_module_name, write_python_module,
 };
+#[cfg(feature = "python")]
+use std::fs;
 
 #[test]
 #[cfg(feature = "python")]
@@ -109,7 +111,7 @@ gym.register(
         "GYMNASIUM_RS_CLOSE_MARKER",
         &marker,
     );
-    let close_calls = std::fs::read_to_string(&marker).unwrap_or_default();
+    let close_calls = fs::read_to_string(&marker).unwrap_or_default();
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert_eq!(close_calls, "closed\n");

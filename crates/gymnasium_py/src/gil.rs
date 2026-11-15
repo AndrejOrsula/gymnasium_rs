@@ -85,6 +85,7 @@ impl GilRelease {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
     use std::time::Duration;
 
     use pyo3::prelude::*;
@@ -99,7 +100,7 @@ mod tests {
             assert!(!release.releases(), "the first call stays attached");
             release.run(py, || ());
             assert!(!release.releases());
-            release.run(py, || std::thread::sleep(Duration::from_millis(3)));
+            release.run(py, || thread::sleep(Duration::from_millis(3)));
             assert!(release.releases());
             // The released call's own native time decides the next one, not its reattach.
             release.run(py, || ());

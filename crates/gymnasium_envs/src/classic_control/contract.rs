@@ -122,10 +122,12 @@ pub(crate) fn decode_configured_reset<S: ClassicState>(
     current: S::Params,
     configured: Option<S>,
 ) -> GymnasiumResult<ConfiguredReset<'_, S>> {
+    use gymnasium_core::ParamWritePolicy;
+
     let request = options.native_scalar_reset()?;
     let mut params = current;
     if let Some(map) = request.params {
-        params.apply_map(map, true)?;
+        params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
     }
     let requested = request
         .initial_state
@@ -184,10 +186,12 @@ where
     E: ParameterizedEnv,
     S: ClassicState<Params = E::Params>,
 {
+    use gymnasium_core::ParamWritePolicy;
+
     let request = options.native_scalar_reset()?;
     let mut params = env.params().clone();
     if let Some(map) = request.params {
-        params.apply_map(map, true)?;
+        params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
     }
     let pinned = request
         .initial_state

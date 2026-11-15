@@ -5,12 +5,19 @@ use super::toy::Prepared;
 /// One editable setting in a heuristic.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Parameter {
+    /// Stable parameter key used by the heuristic and its serialized settings.
     pub name: &'static str,
+    /// Short heading shown for this setting in the browser editor.
     pub label: &'static str,
+    /// Help text describing the setting's effect.
     pub description: &'static str,
+    /// Value used when the heuristic configuration is created or reset.
     pub default: f32,
+    /// Lowest accepted setting value.
     pub min: f32,
+    /// Highest accepted setting value.
     pub max: f32,
+    /// Suggested increment for the browser editor.
     pub step: f32,
 }
 
@@ -50,6 +57,7 @@ impl Config {
     }
 
     /// Current values in schema order.
+    #[must_use]
     pub fn values(&self) -> &[f32] {
         &self.values
     }
@@ -107,6 +115,7 @@ impl Config {
     }
 
     /// Serialize the versioned setting descriptors for the browser editor.
+    #[must_use]
     pub fn info_json(&self) -> String {
         use std::fmt::Write as _;
 

@@ -13,10 +13,13 @@
 //! Observation `Box([91])` in `[0, 1]`: the agent's plane and the opponent's plane (42 cells
 //! each, row-major from the top-left), then the 7-column action mask.
 
+use std::array;
+
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
 use rand::rngs::StdRng;
 
 use super::{WIN_SCORE, cell_names, choose_move, decode_cell};
+use crate::masked;
 use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask};
 use crate::task_params::{ResetState, task_params};
 
@@ -97,7 +100,7 @@ impl FourInARowState {
     /// The cells, row-major from the top-left: `0` empty, `1` agent, `2` opponent.
     #[must_use]
     pub fn cells(&self) -> [u8; CELLS] {
-        std::array::from_fn(|index| {
+        array::from_fn(|index| {
             let bit = cell_bit(index);
             u8::from(self.agent & bit != 0) + 2 * u8::from(self.opponent & bit != 0)
         })
@@ -478,7 +481,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
 pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
-    crate::masked::register_task::<FourInARow>(registry)
+    masked::register_task::<FourInARow>(registry)
 }
 
 #[cfg(test)]

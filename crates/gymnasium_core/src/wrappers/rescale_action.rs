@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::marker::PhantomData;
+use std::result;
 
 use crate::backend::TensorLike;
 use crate::space::{BoxBounds, BoxSpace, checked_element_count};
@@ -75,7 +76,7 @@ pub struct RescaleAction<E: Env<ActionDType = f32>> {
     action_space: BoxSpace<f32>,
     /// Per-coordinate bounds of the wrapped box, re-derived from the incoming space by
     /// [`Wrapper::action_space`], or the reason that space cannot be a rescaling target.
-    target_bounds: RefCell<std::result::Result<Vec<(f32, f32)>, String>>,
+    target_bounds: RefCell<result::Result<Vec<(f32, f32)>, String>>,
     marker: PhantomData<fn() -> E>,
 }
 
@@ -195,10 +196,7 @@ fn expand_policy_bound(
 
 /// Per-coordinate bounds of a rescaling target, which must be finite and ordered so the affine
 /// map stays finite, or the reason `space` cannot be a target.
-fn target_bounds(
-    space: &BoxSpace<f32>,
-    width: usize,
-) -> std::result::Result<Vec<(f32, f32)>, String> {
+fn target_bounds(space: &BoxSpace<f32>, width: usize) -> result::Result<Vec<(f32, f32)>, String> {
     let bounds = match space.bounds() {
         BoxBounds::Identical(pair) => vec![*pair; width],
         BoxBounds::Independent(bounds) if bounds.len() == width => bounds.clone(),
@@ -226,11 +224,11 @@ where
 {
     /// Adopts the incoming space as the rescaling target (see [`RescaleAction`]) and publishes
     /// the configured policy box.
-    fn action_space<'a>(
+    fn action_space<'env>(
         &self,
-        _env: &'a E,
-        space: Cow<'a, BoxSpace<f32>>,
-    ) -> Cow<'a, BoxSpace<f32>> {
+        _env: &'env E,
+        space: Cow<'env, BoxSpace<f32>>,
+    ) -> Cow<'env, BoxSpace<f32>> {
         let target = if space.shape() == self.shape.as_slice() {
             target_bounds(&space, self.min_action.len())
         } else {
@@ -356,8 +354,9 @@ mod integration_tests {
                     vec![2],
                     vec![(-2.0, 4.0), (1.0, 5.0)],
                 )
-                .unwrap(),
-                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0).unwrap(),
+                .expect("valid action bounds fixture"),
+                observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)
+                    .expect("valid observation bounds fixture"),
                 received: Vec::new(),
                 steps: 0,
             }

@@ -1,6 +1,9 @@
+//! Integration tests for the lander physics environment.
 #![cfg(feature = "rapier")]
 
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use gymnasium_core::{
     Env, InfoValue, ParameterizedEnv, Primitive, RenderFrame, RenderMode, RenderOutput,
@@ -193,7 +196,7 @@ fn tilted_contact_scene_rotates_foot_center_before_projection_and_rasterizes_con
         let foot = polygon(&scene, index);
         assert_eq!(foot.len(), 24);
         for (vertex, actual) in foot.iter().enumerate() {
-            let local_angle = std::f32::consts::TAU * vertex as f32 / 24.0;
+            let local_angle = TAU * vertex as f32 / 24.0;
             let dx = offset_x + 0.08 * local_angle.cos();
             let dy = -0.45 + 0.08 * local_angle.sin();
             let world_x = dx * angle.cos() - dy * angle.sin();
@@ -263,20 +266,14 @@ fn lander_scene_rejects_finite_observations_that_overflow_camera_geometry() {
 
 #[test]
 fn lander_scene_keeps_rotated_reset_and_ascent_geometry_visible_at_one_scale() {
-    for angle in [
-        -std::f64::consts::PI,
-        -std::f64::consts::FRAC_PI_2,
-        0.0,
-        std::f64::consts::FRAC_PI_2,
-        std::f64::consts::PI,
-    ] {
+    for angle in [-PI, -FRAC_PI_2, 0.0, FRAC_PI_2, PI] {
         let state = LanderState::new(0.0, 15.0, 0.0, 0.0, angle, 0.0);
         let scene = scene_from_observation(&observation_values(state), None)
             .expect("finite Lander state has a scene");
         assert_lander_scene_visible_and_scaled(&scene, state.x as f32, state.height as f32);
     }
     for x in [-5.0, 5.0] {
-        for angle in [-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2] {
+        for angle in [-FRAC_PI_2, FRAC_PI_2] {
             let state = LanderState::new(x, 0.0, 0.0, 0.0, angle, 0.0);
             let scene = scene_from_observation(&observation_values(state), None)
                 .expect("finite Lander state has a scene");
@@ -304,7 +301,7 @@ fn lander_scene_keeps_rotated_reset_and_ascent_geometry_visible_at_one_scale() {
 
 #[test]
 fn both_lander_wrappers_render_their_high_reset_state_inside_the_scene() {
-    for angle in [-std::f64::consts::PI, std::f64::consts::PI] {
+    for angle in [-PI, PI] {
         let initial = LanderState::new(0.0, 15.0, 0.0, 0.0, angle, 0.0);
         let mut discrete = LanderEnv::new(LanderConfig {
             render_mode: RenderMode::Scene,
@@ -370,7 +367,7 @@ fn actual_terminal_ascent_pose_remains_inside_the_rendered_scene() {
 
 #[test]
 fn horizontal_terminal_overshoot_keeps_the_craft_and_pad_in_frame() {
-    let initial = LanderState::new(5.0, 2.0, 10.0, 0.0, std::f64::consts::FRAC_PI_2, 0.0);
+    let initial = LanderState::new(5.0, 2.0, 10.0, 0.0, FRAC_PI_2, 0.0);
     let mut env = LanderContinuousEnv::new(LanderContinuousConfig {
         params: LanderParams {
             dt: 0.05,
@@ -440,7 +437,7 @@ fn constant_thrust_integrates_known_mass_and_coast_uses_only_gravity() {
     // Rapier's density-derived hull mass is its 0.5 x 0.7 area plus the two
     // low-density feet. Force must act for one decision interval, not compound
     // once more for every solver substep.
-    let mass = 0.5 * 0.7 + 2.0 * std::f64::consts::PI * 0.08_f64.powi(2) * 0.01;
+    let mass = 0.5 * 0.7 + 2.0 * PI * 0.08_f64.powi(2) * 0.01;
     let params = LanderParams::default();
     let dt = params.dt;
     let initial = LanderState::new(0.0, 5.0, 0.0, 0.0, 0.0, 0.0);

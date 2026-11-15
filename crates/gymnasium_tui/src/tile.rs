@@ -14,8 +14,7 @@ use ratatui_widgets::paragraph::Paragraph;
 
 #[cfg(feature = "graphics")]
 use crate::GraphicsFrameState;
-use crate::rendering;
-use crate::{ColorMode, FrameWidget, ImageView, ImageWidget, PixelMode, SceneWidget};
+use crate::{ColorMode, FrameWidget, ImageView, ImageWidget, PixelMode, SceneWidget, rendering};
 
 /// Borrowed content rendered inside an [`EnvTile`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,7 +31,9 @@ pub enum TileContent<'content> {
     /// An image protocol state drawn over the portable image fallback.
     #[cfg(feature = "graphics")]
     GraphicsImage {
+        /// Validated portable image used when the protocol frame is unavailable.
         image: ImageView<'content>,
+        /// Protocol-backed frame state layered over the portable image.
         state: &'content GraphicsFrameState,
     },
 }
@@ -493,9 +494,11 @@ mod tests {
     fn graphics_tile_keeps_portable_pixels_when_protocol_session_closes() {
         use ratatui_image::picker::Picker;
 
+        use crate::graphics::GraphicsSession;
+
         let frame = RenderFrame::rgb_array(vec![255, 10, 20], 1, 1)
             .expect("one RGB pixel forms a valid render frame");
-        let session = crate::graphics::GraphicsSession::new(Picker::halfblocks());
+        let session = GraphicsSession::new(Picker::halfblocks());
         let state = session
             .context()
             .frame_state(&frame)

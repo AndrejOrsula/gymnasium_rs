@@ -3,6 +3,8 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::mem;
+use std::panic;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -137,7 +139,7 @@ impl<W, O, A, R> ThreadedTrajectoryWriter<W, O, A, R> {
     fn worker_lost(&mut self) -> GymnasiumError {
         self.finished = true;
         match self.close_and_join() {
-            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            Some(Err(payload)) => panic::resume_unwind(payload),
             Some(Ok(_)) | None => GymnasiumError::ValueError(
                 "Threaded trajectory writer's worker thread exited unexpectedly; no later batch \
                  was written"
@@ -198,7 +200,7 @@ where
         self.finished = true;
         let mut writer = match self.close_and_join() {
             Some(Ok(writer)) => writer,
-            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            Some(Err(payload)) => panic::resume_unwind(payload),
             None => return Err(already_finished()),
         };
         if let Some(error) = self.shared.lock().report_failure() {
@@ -285,7 +287,7 @@ impl<O, A, R> Shared<O, A, R> {
                 let batch = queue.completed_batches + 1;
                 queue.failure = Some(Failure::Pending { batch, error });
                 queue.charged_bytes = 0;
-                Err(std::mem::take(&mut queue.batches))
+                Err(mem::take(&mut queue.batches))
             }
         };
         drop(queue);
@@ -366,7 +368,12 @@ where
 mod tests {
     use super::*;
     use crate::Info;
+    #[cfg(feature = "arrow")]
+    use crate::dataset::ArrowIpcTrajectoryWriter;
+    use crate::dataset::JsonlTrajectoryWriter;
     use crate::dataset::{AutoResetMode, DatasetMetadata, Episode, ResetRecord, TensorRecord};
+    use std::fs::File;
+    use std::panic;
     use std::panic::AssertUnwindSafe;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
@@ -748,7 +755,7 @@ mod tests {
         release(&permits, 1);
         threaded.write_batch(&batch(1, 8)).unwrap();
 
-        let payload = std::panic::catch_unwind(AssertUnwindSafe(|| threaded.finish()))
+        let payload = panic::catch_unwind(AssertUnwindSafe(|| threaded.finish()))
             .expect_err("the worker's panic resumes on the caller");
         let message = payload
             .downcast_ref::<String>()
@@ -784,8 +791,8 @@ mod tests {
     fn shipped_file_writers_qualify() {
         fn wraps<W: TrajectoryWriter<f32, usize, f32> + Send + 'static>() {}
 
-        wraps::<crate::dataset::JsonlTrajectoryWriter<std::fs::File>>();
+        wraps::<JsonlTrajectoryWriter<File>>();
         #[cfg(feature = "arrow")]
-        wraps::<crate::dataset::ArrowIpcTrajectoryWriter<std::fs::File>>();
+        wraps::<ArrowIpcTrajectoryWriter<File>>();
     }
 }

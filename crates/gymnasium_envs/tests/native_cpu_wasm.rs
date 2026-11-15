@@ -1,3 +1,4 @@
+//! Native CPU environment smoke tests for wasm32-unknown-unknown.
 #![cfg(all(feature = "rapier", target_arch = "wasm32", target_os = "unknown"))]
 
 //! Bounded native CPU environment smoke under Node.js; this is neither browser nor WebGPU
@@ -71,7 +72,7 @@ fn all_new_catalog_environments_run_bounded_seeded_cpu_rollouts() {
         let descriptor = catalog
             .descriptor_with_options(id, &options)
             .expect("new catalog ID exists");
-        let seed = 0x5741_534D;
+        let seed = 0x5741_534d;
         let mut left = catalog
             .make(
                 NativeEnvConfig::new(id)

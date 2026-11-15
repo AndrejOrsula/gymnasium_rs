@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+#[cfg(feature = "rapier")]
+use std::f32::consts as f32_consts;
+use std::f64::consts as f64_consts;
 
 use gymnasium_core::{
     Env, EnvIdentity, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv,
@@ -6,12 +9,14 @@ use gymnasium_core::{
 };
 
 use crate::arcade::{
-    AirHockey, AirHockeyEnv, PaddleBall, PaddleBallEnv, Volleyball, VolleyballEnv,
+    AirHockey, AirHockeyEnv, PADDLE_BALL_ID, PaddleBall, PaddleBallEnv, VOLLEYBALL_ID, Volleyball,
+    VolleyballEnv,
 };
 use crate::board_games::{
-    BlockTower, BlockTowerEnv, FourInARow, FourInARowEnv, Reversi, ReversiEnv,
+    BLOCK_TOWER_ID, BlockTower, BlockTowerEnv, FOUR_IN_A_ROW_ID, FourInARow, FourInARowEnv,
+    REVERSI_ID, Reversi, ReversiEnv,
 };
-use crate::classic_control::acrobot_params::AcrobotParams;
+use crate::classic_control::acrobot_params::{AcrobotParams, DEFAULT_MAX_VEL_1, DEFAULT_MAX_VEL_2};
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::cart_pole_params::CartPoleParams;
 use crate::classic_control::flappy_params::FlappyParams;
@@ -27,12 +32,13 @@ use crate::classic_control::{
     register_flappy, register_mountain_car, register_mountain_car_continuous, register_pendulum,
     register_point_mass,
 };
-use crate::combinatorial::{Knapsack, KnapsackEnv, Tsp, TspEnv};
+use crate::classic_control::{ball_beam, furuta_pendulum, quadrotor_2d};
+use crate::combinatorial::{KNAPSACK_ID, Knapsack, KnapsackEnv, TSP_ID, Tsp, TspEnv};
 use crate::device_tasks::{
-    CellGarden, CellGardenEnv, Device, EchoLocate, EchoLocateEnv, FluidHerding, FluidHerdingEnv,
-    HiddenLander, HiddenLanderEnv, MazeBeacon, MazeBeaconEnv, MazeKeys, MazeKeysEnv, MazeRecall,
-    MazeRecallEnv, PatternSculpting, PatternSculptingEnv, Shepherd, ShepherdEnv, Wildfire,
-    WildfireEnv,
+    CELL_GARDEN_ID, CellGarden, CellGardenEnv, Device, EchoLocate, EchoLocateEnv, FluidHerding,
+    FluidHerdingEnv, HiddenLander, HiddenLanderEnv, MAZE_ID, MazeBeacon, MazeBeaconEnv, MazeKeys,
+    MazeKeysEnv, MazeRecall, MazeRecallEnv, PatternSculpting, PatternSculptingEnv, Shepherd,
+    ShepherdEnv, WILDFIRE_ID, Wildfire, WildfireEnv,
 };
 use crate::masked::MaskedTask;
 use crate::swarm::{Flocking, FlockingEnv, SwarmTask, TargetTracking, TargetTrackingEnv};
@@ -42,6 +48,7 @@ use crate::toy_text::{
     FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID, GridWorldEnv, GridWorldParams, TAXI_ID,
     TaxiEnv, TaxiParams,
 };
+use crate::toy_text::{blackjack, cliff_walking, frozen_lake, grid_world, taxi};
 
 use super::erased::{
     AnyNativeBatchEnvInner, AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner,
@@ -87,27 +94,49 @@ use crate::physics::{SWIMMER_ID, SwimmerEnv, SwimmerParams};
 /// `NativeEnvDescriptor` and `NativeActionKind`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeEnvKind {
+    /// Classic control cart and pole balancing task.
     CartPole,
+    /// Classic control car that must climb a hill.
     MountainCar,
+    /// Classic control two-link acrobot swing-up task.
     Acrobot,
+    /// Pixel-based flappy bird task.
     Flappy,
+    /// Discrete icy-grid navigation task.
     FrozenLake,
+    /// Grid navigation task with a cliff penalty.
     CliffWalking,
+    /// Taxi pickup and drop-off task.
     Taxi,
+    /// Blackjack card game task.
     Blackjack,
+    /// Native grid-world navigation task.
     GridWorld,
+    /// Four-in-a-row board game.
     FourInARow,
+    /// Reversi board game.
     Reversi,
+    /// Traveling salesperson route task.
     Tsp,
+    /// Knapsack selection task.
     Knapsack,
+    /// Block tower placement task.
     BlockTower,
+    /// Volleyball arcade task.
     Volleyball,
+    /// Paddle ball arcade task.
     PaddleBall,
+    /// Maze navigation task with beacon objectives.
     MazeBeacon,
+    /// Maze navigation task with keys and doors.
     MazeKeys,
+    /// Maze recall task.
     MazeRecall,
+    /// Wildfire response task.
     Wildfire,
+    /// Cell garden growth task.
     CellGarden,
+    /// Continuous lander physics task.
     #[cfg(feature = "rapier")]
     Lander,
 }
@@ -139,10 +168,12 @@ impl NativeEnvKind {
         Self::Lander,
     ];
 
+    /// Iterates over every discrete native environment kind enabled in this build.
     pub fn all() -> impl Iterator<Item = Self> {
         Self::ALL.iter().copied()
     }
 
+    /// Returns the Gymnasium registry ID associated with this kind.
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
@@ -155,18 +186,16 @@ impl NativeEnvKind {
             Self::Taxi => TAXI_ID,
             Self::Blackjack => BLACKJACK_ID,
             Self::GridWorld => GRID_WORLD_ID,
-            Self::FourInARow => crate::board_games::FOUR_IN_A_ROW_ID,
-            Self::Reversi => crate::board_games::REVERSI_ID,
-            Self::Tsp => crate::combinatorial::TSP_ID,
-            Self::Knapsack => crate::combinatorial::KNAPSACK_ID,
-            Self::BlockTower => crate::board_games::BLOCK_TOWER_ID,
-            Self::Volleyball => crate::arcade::VOLLEYBALL_ID,
-            Self::PaddleBall => crate::arcade::PADDLE_BALL_ID,
-            Self::MazeBeacon => crate::device_tasks::MAZE_ID,
-            Self::MazeKeys => crate::device_tasks::MAZE_ID,
-            Self::MazeRecall => crate::device_tasks::MAZE_ID,
-            Self::Wildfire => crate::device_tasks::WILDFIRE_ID,
-            Self::CellGarden => crate::device_tasks::CELL_GARDEN_ID,
+            Self::FourInARow => FOUR_IN_A_ROW_ID,
+            Self::Reversi => REVERSI_ID,
+            Self::Tsp => TSP_ID,
+            Self::Knapsack => KNAPSACK_ID,
+            Self::BlockTower => BLOCK_TOWER_ID,
+            Self::Volleyball => VOLLEYBALL_ID,
+            Self::PaddleBall => PADDLE_BALL_ID,
+            Self::MazeBeacon | Self::MazeKeys | Self::MazeRecall => MAZE_ID,
+            Self::Wildfire => WILDFIRE_ID,
+            Self::CellGarden => CELL_GARDEN_ID,
             #[cfg(feature = "rapier")]
             Self::Lander => LANDER_ID,
         }
@@ -542,9 +571,9 @@ const fn host_row<E: CatalogRow + 'static>() -> NativeEnvRegistration {
 
 // The published observation bounds normalize against the schema defaults, not against a
 // constructed environment's parameters, so a descriptor stays byte-stable.
-const CART_POLE_THETA_BOUND: f32 = (12.0_f64 * 2.0 * std::f64::consts::PI / 360.0 * 2.0) as f32;
-const ACROBOT_MAX_VEL_1: f32 = crate::classic_control::acrobot_params::DEFAULT_MAX_VEL_1 as f32;
-const ACROBOT_MAX_VEL_2: f32 = crate::classic_control::acrobot_params::DEFAULT_MAX_VEL_2 as f32;
+const CART_POLE_THETA_BOUND: f32 = (12.0_f64 * 2.0 * f64_consts::PI / 360.0 * 2.0) as f32;
+const ACROBOT_MAX_VEL_1: f32 = DEFAULT_MAX_VEL_1 as f32;
+const ACROBOT_MAX_VEL_2: f32 = DEFAULT_MAX_VEL_2 as f32;
 
 impl CatalogRow for CartPoleEnv {
     const ID: &'static str = CART_POLE_ID;
@@ -641,8 +670,7 @@ impl CatalogRow for FlappyEnv {
 
 impl CatalogRow for FrozenLakeEnv {
     const ID: &'static str = GRID_WORLD_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::toy_text::frozen_lake::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = frozen_lake::register;
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[16], 0.0, 1.0);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(10);
@@ -652,8 +680,7 @@ impl CatalogRow for FrozenLakeEnv {
 
 impl CatalogRow for CliffWalkingEnv {
     const ID: &'static str = GRID_WORLD_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::toy_text::cliff_walking::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = cliff_walking::register;
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], 0.0, 47.0);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(4);
@@ -663,7 +690,7 @@ impl CatalogRow for CliffWalkingEnv {
 
 impl CatalogRow for TaxiEnv {
     const ID: &'static str = TAXI_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = crate::toy_text::taxi::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = taxi::register;
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(6);
     const OBSERVATION_SCHEMA: NativeSpaceSchema =
         per_element_box(&[4], &[(0.0, 4.0), (0.0, 4.0), (0.0, 4.0), (0.0, 3.0)]);
@@ -674,7 +701,7 @@ impl CatalogRow for TaxiEnv {
 
 impl CatalogRow for BlackjackEnv {
     const ID: &'static str = BLACKJACK_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = crate::toy_text::blackjack::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = blackjack::register;
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(2);
     const OBSERVATION_SCHEMA: NativeSpaceSchema =
         per_element_box(&[3], &[(0.0, 32.0), (1.0, 10.0), (0.0, 1.0)]);
@@ -685,8 +712,7 @@ impl CatalogRow for BlackjackEnv {
 
 impl CatalogRow for GridWorldEnv {
     const ID: &'static str = GRID_WORLD_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::toy_text::grid_world::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = grid_world::register;
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[5, 5, 5], 0.0, 1.0);
     const CAPABILITIES: NativeEnvCapabilities = native_capabilities(10);
@@ -696,8 +722,7 @@ impl CatalogRow for GridWorldEnv {
 
 impl CatalogRow for BallBeamEnv {
     const ID: &'static str = BALL_BEAM_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::classic_control::ball_beam::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = ball_beam::register;
     const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
     const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
         &[5],
@@ -716,8 +741,7 @@ impl CatalogRow for BallBeamEnv {
 
 impl CatalogRow for FurutaPendulumEnv {
     const ID: &'static str = FURUTA_PENDULUM_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::classic_control::furuta_pendulum::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = furuta_pendulum::register;
     const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
     const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
         &[6],
@@ -737,8 +761,7 @@ impl CatalogRow for FurutaPendulumEnv {
 
 impl CatalogRow for Quadrotor2DEnv {
     const ID: &'static str = QUADROTOR_2D_ID;
-    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
-        crate::classic_control::quadrotor_2d::register;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = quadrotor_2d::register;
     const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[2], -1.0, 1.0);
     const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
         &[9],
@@ -900,7 +923,7 @@ task_row!(
 /// One catalog row of an articulated (`LocomotionEnv`) task with a uniform action box.
 #[cfg(feature = "rapier")]
 macro_rules! articulated_row {
-    ($env:ty, $id:expr, $params:ty, [$nu:literal, $bound:expr], $observation:expr, $fps:literal) => {
+    ($env:ty, $id:expr, $params:ty,[$nu:literal, $bound:expr], $observation:expr, $fps:literal) => {
         impl CatalogRow for $env {
             const ID: &'static str = $id;
             const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = Self::register;
@@ -1101,13 +1124,13 @@ impl CatalogRow for ReacherEnv {
         &[
             (-2.0, 2.0),
             (-2.0, 2.0),
-            (-std::f32::consts::PI, std::f32::consts::PI),
+            (-f32_consts::PI, f32_consts::PI),
             (-1.0e6, 1.0e6),
             (-1.0e6, 1.0e6),
             (-1.0e6, 1.0e6),
             (-2.0, 2.0),
             (-2.0, 2.0),
-            (-std::f32::consts::PI, std::f32::consts::PI),
+            (-f32_consts::PI, f32_consts::PI),
             (-1.0e6, 1.0e6),
             (-1.0e6, 1.0e6),
             (-1.0e6, 1.0e6),
@@ -1224,12 +1247,14 @@ fn apply_param_overrides<C>(
 where
     C: ClassicConfig,
 {
+    use gymnasium_core::ParamWritePolicy;
+
     if overrides.is_empty() {
         return Ok(());
     }
     let params = cfg.params_mut();
     let mut values = params.to_values();
-    C::Params::schema().apply_map(&mut values, overrides, false)?;
+    C::Params::schema().apply_map(&mut values, overrides, ParamWritePolicy::AllowStatic)?;
     *params = C::Params::from_values_checked(&values)?;
     Ok(())
 }

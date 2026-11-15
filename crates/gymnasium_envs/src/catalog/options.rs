@@ -11,9 +11,12 @@ use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use gymnasium_core::{EnvIdentity, GymnasiumError, GymnasiumResult};
+use gymnasium_core::{EnvIdentity, GymnasiumError, GymnasiumResult, OptionsRole};
 
 use super::NativeEnvCatalog;
+use crate::classic_control::{ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_ID};
+use crate::device_tasks::MAZE_ID;
+use crate::toy_text::GRID_WORLD_ID;
 
 /// The row-option builder methods every native construction config shares: `with_options`,
 /// `with_option` and `options`, over a `options: BTreeMap<String, String>` field. One copy, so
@@ -188,7 +191,7 @@ const RAPIER: Option<&str> = Some("rapier");
 
 const OPTION_ROWS: &[OptionRow] = &[
     OptionRow {
-        id: crate::classic_control::CART_POLE_ID,
+        id: CART_POLE_ID,
         options: &[
             ACTION_CONTINUOUS_DISCRETE,
             NativeEnvOption::new("task", &["balance", "swingup"], "balance"),
@@ -200,7 +203,7 @@ const OPTION_ROWS: &[OptionRow] = &[
         ],
     },
     OptionRow {
-        id: crate::classic_control::ACROBOT_ID,
+        id: ACROBOT_ID,
         options: &[ACTION_CONTINUOUS_DISCRETE],
         combinations: &[
             ACROBOT_CONTINUOUS,
@@ -208,7 +211,7 @@ const OPTION_ROWS: &[OptionRow] = &[
         ],
     },
     OptionRow {
-        id: crate::classic_control::MOUNTAIN_CAR_ID,
+        id: MOUNTAIN_CAR_ID,
         options: &[ACTION_CONTINUOUS_DISCRETE],
         combinations: &[
             combination::<crate::MountainCarContinuousEnv>(&["continuous"], None),
@@ -221,7 +224,7 @@ const OPTION_ROWS: &[OptionRow] = &[
         combinations: &[LANDER_CONTINUOUS, LANDER_DISCRETE],
     },
     OptionRow {
-        id: crate::device_tasks::MAZE_ID,
+        id: MAZE_ID,
         options: &[NativeEnvOption::new(
             "task",
             &["beacon", "keys", "recall"],
@@ -234,7 +237,7 @@ const OPTION_ROWS: &[OptionRow] = &[
         ],
     },
     OptionRow {
-        id: crate::toy_text::GRID_WORLD_ID,
+        id: GRID_WORLD_ID,
         options: &[NativeEnvOption::new(
             "map",
             &["grid_world", "frozen_lake", "cliff_walking"],
@@ -262,15 +265,20 @@ pub(crate) fn options_for<E: 'static>() -> BTreeMap<String, String> {
 }
 
 /// Each concrete spec declares default status from the option table, independent of features.
-pub(crate) fn is_default_for<E: 'static>() -> bool {
-    OPTION_ROWS
+pub(crate) fn options_role_for<E: 'static>() -> OptionsRole {
+    let is_default = OPTION_ROWS
         .iter()
         .find(|row| {
             row.combinations
                 .iter()
                 .any(|combination| (combination.type_id)() == Some(TypeId::of::<E>()))
         })
-        .is_none_or(|row| (row.default_combination().type_id)() == Some(TypeId::of::<E>()))
+        .is_none_or(|row| (row.default_combination().type_id)() == Some(TypeId::of::<E>()));
+    if is_default {
+        OptionsRole::Default
+    } else {
+        OptionsRole::NonDefault
+    }
 }
 
 /// The complete option values `requested` selects on row `id`, read from the option table alone.

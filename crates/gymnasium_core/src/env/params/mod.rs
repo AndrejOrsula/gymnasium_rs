@@ -43,7 +43,7 @@ mod traits;
 
 pub use param_field::{ParamField, ParamKind, ParamMutability, Scale};
 pub use reset_request::NativeResetRequest;
-pub use schema::ParamSchema;
+pub use schema::{ParamSchema, ParamWritePolicy};
 pub use split_level::{INIT_PREFIX, SplitLevel};
 pub use traits::{EnvParams, ParameterizedEnv};
 

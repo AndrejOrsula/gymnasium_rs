@@ -10,6 +10,7 @@
 //! such implementations.
 
 use crate::{GymnasiumError, Result};
+use pyo3::ffi;
 use pyo3::types::{PyAnyMethods, PyList, PyListMethods, PyString, PyTuple, PyTupleMethods};
 use pyo3::{Bound, PyAny};
 
@@ -158,7 +159,7 @@ impl PythonConversionBudget {
         // SAFETY: `PyString` establishes a live Unicode object under the
         // attached interpreter. The checked C API also prepares legacy
         // strings on older CPython; direct layout access requires readiness.
-        let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(value.as_ptr()) };
+        let code_points = unsafe { ffi::PyUnicode_GetLength(value.as_ptr()) };
         if code_points < 0 {
             return Err(pyo3::PyErr::fetch(value.py()).into());
         }

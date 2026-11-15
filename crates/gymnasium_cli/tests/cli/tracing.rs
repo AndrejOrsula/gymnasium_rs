@@ -109,6 +109,9 @@ fn fatal_error_remains_visible_when_tracing_is_disabled() {
 #[test]
 #[cfg(feature = "python")]
 fn python_close_failure_remains_visible_when_tracing_is_disabled() {
+    use std::env;
+    use std::iter;
+
     if !python_gymnasium_available() {
         eprintln!(
             "Skipping Python CLI cleanup regression: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
@@ -157,11 +160,11 @@ gym.register(
 "#,
     );
     let env_id = format!("{module_name}:CloseFailure-v0");
-    let python_path = std::env::join_paths(
-        std::iter::once(module_dir.path().to_path_buf()).chain(
-            std::env::var_os("PYTHONPATH")
+    let python_path = env::join_paths(
+        iter::once(module_dir.path().to_path_buf()).chain(
+            env::var_os("PYTHONPATH")
                 .into_iter()
-                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()),
+                .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>()),
         ),
     )
     .expect("failed to build PYTHONPATH");

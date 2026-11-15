@@ -3,13 +3,13 @@
 
 use super::ArrowColumnSummary;
 use super::json_scan::{self, JsonBudget};
-use crate::dataset::limits;
 use crate::dataset::{
-    self, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, TrajectoryBatch,
+    self, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, TrajectoryBatch, limits,
 };
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
 use arrow_ipc::{Endianness, KeyValue, Precision, Type};
 use arrow_schema::{DataType, Field, Metadata, Schema};
+use std::fmt;
 
 pub(super) fn arrow_schema<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<Schema> {
     dataset::validate_dataset_metadata_version(batch.metadata(), None)?;
@@ -31,10 +31,7 @@ const ARROW_METADATA_KEYS: [&str; 6] = [
     "gymnasium_rs.schema_version",
 ];
 
-fn arrow_schema_error(
-    batch_index: Option<usize>,
-    message: impl std::fmt::Display,
-) -> GymnasiumError {
+fn arrow_schema_error(batch_index: Option<usize>, message: impl fmt::Display) -> GymnasiumError {
     match batch_index {
         Some(batch_index) => {
             GymnasiumError::ValueError(format!("Arrow batch {batch_index} schema: {message}"))
@@ -285,7 +282,7 @@ pub(super) fn validate_ipc_schema(
     Ok(())
 }
 
-pub(super) fn validate_ipc_metadata_entries<'a, I>(
+pub(super) fn validate_ipc_metadata_entries<'metadata, I>(
     entries: Option<I>,
     scope: &str,
     limits: &DatasetLimits,
@@ -293,7 +290,7 @@ pub(super) fn validate_ipc_metadata_entries<'a, I>(
     batch_index: Option<usize>,
 ) -> GymnasiumResult<()>
 where
-    I: IntoIterator<Item = KeyValue<'a>>,
+    I: IntoIterator<Item = KeyValue<'metadata>>,
 {
     let Some(entries) = entries else {
         if require_exact {

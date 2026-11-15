@@ -1,10 +1,12 @@
+//! Regression tests for parameter validation and mutation checks.
 #![cfg(feature = "ndarray")]
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::slice;
 
-use gymnasium_core::space::{BoxSpace, SpaceSemantics};
+use gymnasium_core::space::{BoxBounds, BoxSpace, SpaceSemantics};
 use gymnasium_core::{
     CheckOptions, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
     ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, ResetReturn, Space,
@@ -88,7 +90,7 @@ impl Space<f32, Tensor> for SharedSpace {
     fn semantics(&self) -> SpaceSemantics<f32> {
         SpaceSemantics::Box {
             shape: vec![1],
-            bounds: gymnasium_core::space::BoxBounds::Identical((-1.0, self.0.get())),
+            bounds: BoxBounds::Identical((-1.0, self.0.get())),
         }
     }
     fn matches_semantics(&self, other: &SpaceSemantics<f32>) -> bool {
@@ -185,12 +187,14 @@ impl<const WIDE: bool> ParameterizedEnv for ProbeEnv<WIDE> {
         Ok(())
     }
     fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        use gymnasium_core::ParamWritePolicy;
+
         self.maps += 1;
         if self.fault == Fault::TransientSharedSpace {
             self.space.0.set(if self.maps == 1 { 2.0 } else { 1.0 });
         }
         let mut params = self.params.clone();
-        match params.apply_map(map, true) {
+        match params.apply_map(map, ParamWritePolicy::DynamicOnly) {
             Ok(()) => self.set_params(params),
             Err(error) => {
                 if self.fault == Fault::AcceptInvalidMap {
@@ -391,7 +395,7 @@ fn explicit_typed_candidates_detect_clamping_and_preserve_construction_invariant
     let report = gymnasium_core::check_parameterized_env_with_probes(
         &mut faulty,
         CheckOptions::warning(),
-        std::slice::from_ref(&invalid),
+        slice::from_ref(&invalid),
     )
     .unwrap();
     assert!(

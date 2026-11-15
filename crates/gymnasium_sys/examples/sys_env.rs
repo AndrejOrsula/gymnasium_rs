@@ -1,5 +1,13 @@
+//! Demonstrates importing Gymnasium through the generated system bindings.
+
 use pyo3::types::{IntoPyDict, PyAnyMethods};
 
+/// Creates a Gymnasium environment and prints one sampled action.
+///
+/// # Errors
+///
+/// Returns the Python exception raised while importing Gymnasium, making `CartPole-v1` or
+/// sampling its action space.
 pub fn main() -> pyo3::PyResult<()> {
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {

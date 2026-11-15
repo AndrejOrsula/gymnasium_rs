@@ -39,15 +39,22 @@ pub const THRUST: f32 = 6.0;
 pub const TORQUE: f32 = 3.0;
 /// Horizontal extent and ceiling of the flight box.
 pub const BOX_HALF_WIDTH: f32 = 15.0;
+/// Maximum height of the flight box, in meters.
 pub const CEILING: f32 = 20.0;
 
 /// State slots after the header.
 pub const X: usize = HEADER;
+/// State slot for the craft's height.
 pub const Y: usize = HEADER + 1;
+/// State slot for the craft's horizontal velocity.
 pub const VX: usize = HEADER + 2;
+/// State slot for the craft's vertical velocity.
 pub const VY: usize = HEADER + 3;
+/// State slot for the craft's tilt angle in radians.
 pub const ANGLE: usize = HEADER + 4;
+/// State slot for the craft's angular velocity.
 pub const SPIN: usize = HEADER + 5;
+/// State slot for the landing pad's horizontal coordinate.
 pub const PAD: usize = HEADER + 6;
 /// 1 after a soft landing, -1 after a crash, else 0.
 pub const OUTCOME: usize = HEADER + 7;
@@ -64,15 +71,30 @@ pub(crate) const P_FUEL_COST: usize = 5;
 pub(crate) const SALT_SPAWN: u32 = 0x6c61_6e64;
 pub(crate) const SALT_HIDDEN: u32 = 0x6869_6464;
 
+/// The unobserved physical factors drawn once per lander episode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HiddenFactors {
+    /// Downward gravitational acceleration.
+    pub gravity: f32,
+    /// Horizontal wind acceleration.
+    pub wind: f32,
+    /// Multiplier applied to commanded thrust.
+    pub efficiency: f32,
+}
+
 /// The episode's hidden gravity, wind and efficiency under the parameter row `params`.
 #[must_use]
-pub fn hidden(key: u32, params: &[f32]) -> (f32, f32, f32) {
+pub fn hidden(key: u32, params: &[f32]) -> HiddenFactors {
     let between =
         |draw: u32, low: f32, high: f32| low + (high - low) * unit(hash3(key, SALT_HIDDEN, draw));
     let gravity = between(0, params[P_GRAVITY_LOW], params[P_GRAVITY_HIGH]);
     let wind = between(1, -params[P_MAX_WIND], params[P_MAX_WIND]);
     let efficiency = between(2, params[P_EFFICIENCY_LOW], params[P_EFFICIENCY_HIGH]);
-    (gravity, wind, efficiency)
+    HiddenFactors {
+        gravity,
+        wind,
+        efficiency,
+    }
 }
 
 fn spawn(key: u32, state: &mut [f32]) {
@@ -89,7 +111,11 @@ fn spawn(key: u32, state: &mut [f32]) {
     reason = "`f32::midpoint` may round through `f64`; host and kernel must share f32 arithmetic"
 )]
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
-    let (gravity, wind, efficiency) = hidden(key_of(state), params);
+    let HiddenFactors {
+        gravity,
+        wind,
+        efficiency,
+    } = hidden(key_of(state), params);
     let throttle = (clamp(action[0], -1.0, 1.0) + 1.0) * 0.5;
     let torque = clamp(action[1], -1.0, 1.0);
     let spin = state[SPIN] + torque * TORQUE * DT;
@@ -284,13 +310,18 @@ mod tests {
         use gymnasium_core::EnvParams;
         let params = HiddenLanderParams::default().to_f32_values();
         let draws: Vec<_> = (0..200).map(|key| hidden(key, &params)).collect();
-        for (gravity, wind, efficiency) in &draws {
+        for HiddenFactors {
+            gravity,
+            wind,
+            efficiency,
+        } in &draws
+        {
             assert!((1.0..=3.0).contains(gravity));
             assert!((-0.5..=0.5).contains(wind));
             assert!((0.6..=1.2).contains(efficiency));
         }
-        let lightest = draws.iter().map(|d| d.0).fold(f32::MAX, f32::min);
-        let heaviest = draws.iter().map(|d| d.0).fold(f32::MIN, f32::max);
+        let lightest = draws.iter().map(|d| d.gravity).fold(f32::MAX, f32::min);
+        let heaviest = draws.iter().map(|d| d.gravity).fold(f32::MIN, f32::max);
         assert!(lightest < 1.2 && heaviest > 2.8);
     }
 
@@ -301,7 +332,7 @@ mod tests {
         let params = HiddenLanderParams::default().to_f32_values();
         let mut state = vec![0.0; STATE_DIM];
         spawn(77, &mut state);
-        let (gravity, wind, _) = hidden(77, &params);
+        let HiddenFactors { gravity, wind, .. } = hidden(77, &params);
         let mut next = state.clone();
         advance(&params, &state, &[-1.0, 0.0], &mut next);
         assert!((next[VY] + gravity * DT).abs() < 1e-6);

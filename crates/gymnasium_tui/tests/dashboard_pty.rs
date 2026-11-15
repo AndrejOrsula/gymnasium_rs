@@ -1,8 +1,16 @@
+//! End-to-end checks for dashboard terminal restoration and producer shutdown.
+
+use std::any::Any;
+use std::env;
 use std::error::Error;
+#[cfg(unix)]
+use std::ffi::CStr;
 use std::ffi::OsString;
+use std::io;
 use std::io::{Read, Write};
 use std::process;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::str;
+use std::sync::{self, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -56,7 +64,7 @@ impl Capture {
     fn lock(&self) -> MutexGuard<'_, CaptureState> {
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(sync::PoisonError::into_inner)
     }
 
     fn snapshot(&self) -> Vec<u8> {
@@ -110,7 +118,7 @@ impl Capture {
             let waited = self
                 .changed
                 .wait_timeout(state, deadline.saturating_duration_since(now));
-            let (next, _) = waited.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(sync::PoisonError::into_inner);
             state = next;
         }
     }
@@ -144,7 +152,7 @@ impl Capture {
             let waited = self
                 .changed
                 .wait_timeout(state, deadline.saturating_duration_since(now));
-            let (next, _) = waited.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(sync::PoisonError::into_inner);
             state = next;
         }
     }
@@ -222,7 +230,7 @@ fn positive_drop_count(bytes: &[u8]) -> Option<u64> {
             .position(|byte| !byte.is_ascii_digit())
             .map_or(bytes.len(), |length| digits_start + length);
         if digits_end > digits_start {
-            let dropped = std::str::from_utf8(&bytes[digits_start..digits_end])
+            let dropped = str::from_utf8(&bytes[digits_start..digits_end])
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok());
             if dropped.is_some_and(|value| value > 0) {
@@ -243,7 +251,7 @@ fn drain_pty(mut reader: Box<dyn Read + Send>, capture: Arc<Capture>) {
                 return;
             }
             Ok(count) => capture.record(&chunk[..count]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if pty_close_is_eof(&error) => {
                 capture.finish_eof();
                 return;
@@ -256,10 +264,10 @@ fn drain_pty(mut reader: Box<dyn Read + Send>, capture: Arc<Capture>) {
     }
 }
 
-fn pty_close_is_eof(error: &std::io::Error) -> bool {
+fn pty_close_is_eof(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
-        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
     ) {
         return true;
     }
@@ -302,7 +310,7 @@ impl PtyHarness {
             .try_clone_reader()
             .expect("failed to clone dashboard PTY reader");
 
-        let executable = std::env::current_exe().expect("current PTY test executable");
+        let executable = env::current_exe().expect("current PTY test executable");
         let mut command = CommandBuilder::new(executable);
         command.env(CHILD_ENV, "1");
         command.env("TERM", "xterm-256color");
@@ -449,7 +457,7 @@ impl Drop for PtyHarness {
     }
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+fn panic_message(payload: &(dyn Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|message| (*message).to_string())
@@ -606,7 +614,7 @@ fn signal_description(signal: libc::c_int) -> String {
         "strsignal has no description for {signal}"
     );
     // SAFETY: a non-null `strsignal` result points to a valid NUL-terminated string.
-    unsafe { std::ffi::CStr::from_ptr(description) }
+    unsafe { CStr::from_ptr(description) }
         .to_string_lossy()
         .into_owned()
 }
@@ -684,9 +692,7 @@ fn run_parent(args: &[OsString]) {
 
     println!("running 1 test");
     print!("test {TEST_NAME} ... ");
-    std::io::stdout()
-        .flush()
-        .expect("flush custom harness status");
+    io::stdout().flush().expect("flush custom harness status");
     run_parent_test();
     println!("ok");
     println!();
@@ -708,7 +714,7 @@ fn run_pty_fixture() -> Result<(), Box<dyn Error>> {
     )?;
     app.verify_shutdown()?;
 
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = io::stdout().lock();
     stdout.write_all(SHUTDOWN_MARKER)?;
     stdout.write_all(b"\n")?;
     stdout.flush()?;
@@ -723,9 +729,9 @@ fn run_child() {
 }
 
 fn main() {
-    if std::env::var_os(CHILD_ENV).is_some() {
+    if env::var_os(CHILD_ENV).is_some() {
         run_child();
         return;
     }
-    run_parent(&std::env::args_os().skip(1).collect::<Vec<_>>());
+    run_parent(&env::args_os().skip(1).collect::<Vec<_>>());
 }

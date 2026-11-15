@@ -1,3 +1,4 @@
+//! Integration tests for device-task environment behavior.
 #![cfg(feature = "ndarray")]
 
 // Integration suite for the device-task rows (mazes, fields, shepherd, hidden lander). Each row

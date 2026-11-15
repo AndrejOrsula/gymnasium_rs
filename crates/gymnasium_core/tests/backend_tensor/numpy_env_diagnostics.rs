@@ -593,6 +593,8 @@ multibinary_env = MultiBinaryEnv()
 #[cfg(feature = "numpy")]
 #[test]
 fn python_numpy_multibinary_array_dimensions_enforce_conversion_budget() {
+    use pyo3::types::PyAny;
+
     use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
     use pyo3::ffi::c_str;
     use pyo3::types::{PyDict, PyDictMethods};
@@ -628,7 +630,7 @@ max_env = Env(np.array([usize_max], dtype=np.uint64))
         )
         .expect("Python fixture source executes");
 
-        let assert_rejected = |env_name: &str, env: pyo3::Py<pyo3::types::PyAny>| {
+        let assert_rejected = |env_name: &str, env: pyo3::Py<PyAny>| {
             let Err(error) = PythonMultiBinaryActionEnv::<f32>::from_py_env(
                 PythonEnvConfig {
                     env_id: format!("numpy-multibinary-{env_name}-dimension-budget"),

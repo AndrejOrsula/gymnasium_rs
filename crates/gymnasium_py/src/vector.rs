@@ -6,7 +6,11 @@
 //! wrapper comes from the `unavailable` stand-in.
 
 #[cfg(feature = "envs")]
-use gymnasium::envs::AnyNativeFamilyVectorEnv;
+use gymnasium::InfoValue;
+#[cfg(feature = "envs")]
+use gymnasium::envs::{
+    AnyNativeFamilyVectorEnv, NativeEnvCatalog, NativeVectorEnvConfig, VectorizationMode,
+};
 use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode};
 #[cfg(feature = "envs")]
 use gymnasium::{VectorEnv as RustVectorEnv, VectorResetOptions};
@@ -15,6 +19,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 #[cfg(feature = "envs")]
 use pyo3::types::{PyBool, PyList};
+use std::collections::BTreeMap;
+#[cfg(feature = "envs")]
+use std::time::Duration;
 
 #[cfg(feature = "envs")]
 use crate::convert;
@@ -23,6 +30,8 @@ use crate::convert::limits::{ListOrTuple, PythonConversionBudget};
 #[cfg(feature = "envs")]
 use crate::gil::GilRelease;
 use crate::modes;
+#[cfg(feature = "envs")]
+use crate::params;
 #[cfg(not(feature = "envs"))]
 use crate::unavailable::{self, NativeVecEnv};
 
@@ -79,12 +88,12 @@ impl PyNativeVectorEnv {
         let auto_reset_mode = modes::parse_auto_reset_mode(auto_reset_mode)?;
         let seeds = parse_vector_seed(seed, num_envs)?;
         let overrides = match params {
-            Some(params) => crate::params::params_from_py(params)?,
-            None => std::collections::BTreeMap::new(),
+            Some(params) => params::params_from_py(params)?,
+            None => BTreeMap::new(),
         };
         let options = match options {
-            Some(options) => crate::params::options_from_py(options)?,
-            None => std::collections::BTreeMap::new(),
+            Some(options) => params::options_from_py(options)?,
+            None => BTreeMap::new(),
         };
         let (inner, spec) = make_native_vector_env(
             env_id,
@@ -138,7 +147,7 @@ impl PyNativeVectorEnv {
     }
 
     #[getter]
-    fn options(&self) -> std::collections::BTreeMap<String, String> {
+    fn options(&self) -> BTreeMap<String, String> {
         self.spec.options().clone()
     }
 
@@ -344,10 +353,10 @@ impl PyNativeVectorEnv {
 }
 
 #[cfg(feature = "envs")]
-fn wait_timeout(timeout: Option<f64>) -> PyResult<Option<std::time::Duration>> {
+fn wait_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {
     timeout
         .map(|seconds| {
-            std::time::Duration::try_from_secs_f64(seconds)
+            Duration::try_from_secs_f64(seconds)
                 .map_err(|_| PyValueError::new_err("timeout must be finite, nonnegative seconds"))
         })
         .transpose()
@@ -392,17 +401,17 @@ impl NativeVecEnv {
                 .env
                 .worker_params_map(lane)
                 .map_err(convert::gymnasium_error_to_py)?;
-            lanes.append(crate::params::params_to_py(py, &map)?)?;
+            lanes.append(params::params_to_py(py, &map)?)?;
         }
         Ok(lanes.into_any().unbind())
     }
 
     fn params_schema_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        crate::params::schema_to_py(py, &self.env.params_schema())
+        params::schema_to_py(py, &self.env.params_schema())
     }
 
     fn set_params_py(&mut self, params: &Bound<'_, PyAny>, index: Option<usize>) -> PyResult<()> {
-        let map = crate::params::params_from_py(params)?;
+        let map = params::params_from_py(params)?;
         match index {
             Some(lane) => self.env.set_worker_params_map(lane, &map),
             None => self.env.set_all_params_map(&map),
@@ -443,11 +452,8 @@ impl NativeVecEnv {
                 }
                 let lane_options = match params {
                     Some(params) if !params.is_empty() => {
-                        let mut info = std::collections::BTreeMap::new();
-                        info.insert(
-                            gymnasium::PARAMS_KEY.to_string(),
-                            gymnasium::InfoValue::Map(params),
-                        );
+                        let mut info = BTreeMap::new();
+                        info.insert(gymnasium::PARAMS_KEY.to_string(), InfoValue::Map(params));
                         lane_options.with_info(info)
                     }
                     _ => lane_options,
@@ -480,12 +486,12 @@ impl NativeVecEnv {
     ) -> PyResult<Py<PyAny>> {
         let options = self.reset_options(seed, reset_mask, params)?;
         let env = &mut self.env;
-        let (observations, infos, _) = self
+        let reset = self
             .reset_gil
             .run(py, || env.reset(options))
             .map_err(convert::gymnasium_error_to_py)?
             .into_parts();
-        convert::vector_reset_to_py(py, observations, infos)
+        convert::vector_reset_to_py(py, reset.observations, reset.infos)
     }
 
     fn step_py(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -539,12 +545,12 @@ impl NativeVecEnv {
 )]
 pub(crate) fn make_native_vector_env(
     env_id: &str,
-    options: std::collections::BTreeMap<String, String>,
+    options: BTreeMap<String, String>,
     num_envs: usize,
     seeds: Option<Vec<Option<u64>>>,
     render_mode: RenderMode,
     auto_reset_mode: VectorAutoResetMode,
-    params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    params: BTreeMap<String, InfoValue>,
     vectorization_mode: &str,
 ) -> PyResult<(NativeVecEnv, EnvSpec)> {
     if num_envs == 0 {
@@ -554,8 +560,7 @@ pub(crate) fn make_native_vector_env(
     }
     PythonConversionBudget::default().charge_elements(num_envs, "vector environment")?;
 
-    let catalog =
-        gymnasium::envs::NativeEnvCatalog::new().map_err(convert::gymnasium_error_to_py)?;
+    let catalog = NativeEnvCatalog::new().map_err(convert::gymnasium_error_to_py)?;
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
     // and surface as Python ValueError.
@@ -570,15 +575,15 @@ pub(crate) fn make_native_vector_env(
     // The family door refuses an unknown or resident-only ID with the same
     // errors as the typed doors it selects.
     let mode = match vectorization_mode {
-        "sync" => gymnasium::envs::VectorizationMode::Sync,
-        "async" => gymnasium::envs::VectorizationMode::Async,
+        "sync" => VectorizationMode::Sync,
+        "async" => VectorizationMode::Async,
         _ => {
             return Err(PyValueError::new_err(
                 "vectorization_mode must be 'sync' or 'async'",
             ));
         }
     };
-    let cfg = gymnasium::envs::NativeVectorEnvConfig::new(env_id, num_envs)
+    let cfg = NativeVectorEnvConfig::new(env_id, num_envs)
         .with_options(options)
         .with_vectorization_mode(mode)
         .with_worker_seeds(seeds)
@@ -705,9 +710,8 @@ fn parse_seed_sequence_bounded<'py>(
 }
 
 #[cfg(feature = "envs")]
-type WorkerParams = Vec<Option<std::collections::BTreeMap<String, gymnasium::InfoValue>>>;
+type WorkerParams = Vec<Option<BTreeMap<String, InfoValue>>>;
 
-#[cfg(feature = "envs")]
 /// Parse the `params` argument of a vector reset into one optional map per lane.
 ///
 /// Two shapes are accepted, because both are natural for different callers: a
@@ -716,6 +720,7 @@ type WorkerParams = Vec<Option<std::collections::BTreeMap<String, gymnasium::Inf
 /// gets its own level. A sequence of the wrong length is refused rather than
 /// padded, so a lane never silently keeps the previous level. One conversion
 /// budget covers all lane slots and expanded maps, including broadcast copies.
+#[cfg(feature = "envs")]
 fn parse_worker_params(
     params: Option<&Bound<'_, PyAny>>,
     num_envs: usize,
@@ -750,13 +755,13 @@ fn parse_worker_params_bounded(
             if item.is_none() {
                 lanes.push(None);
             } else {
-                lanes.push(Some(crate::params::params_from_py_bounded(&item, budget)?));
+                lanes.push(Some(params::params_from_py_bounded(&item, budget)?));
             }
         }
         return Ok(Some(lanes));
     }
 
-    let shared = crate::params::params_from_py_bounded(params, budget)?;
+    let shared = params::params_from_py_bounded(params, budget)?;
     // The first map is already admitted. Charge every additional owned copy
     // before `vec!` can allocate and clone the broadcast payload.
     let additional_copies = num_envs.saturating_sub(1);
@@ -939,7 +944,7 @@ mod parameter_budget_tests {
                 assert!(decoded.iter().all(|lane| {
                     lane.as_ref()
                         .expect("the fixture lane should have parameters")["é"]
-                        == gymnasium::InfoValue::F64(5.0)
+                        == InfoValue::F64(5.0)
                 }));
                 for (elements, bytes, expected) in [
                     (5, 4, "element budget exceeded"),
@@ -983,7 +988,7 @@ mod parameter_budget_tests {
                 decoded[2]
                     .as_ref()
                     .expect("populated fixture lane should have parameters")["g"],
-                gymnasium::InfoValue::F64(5.0)
+                InfoValue::F64(5.0)
             );
             for input in [None, Some(none.as_any())] {
                 assert!(

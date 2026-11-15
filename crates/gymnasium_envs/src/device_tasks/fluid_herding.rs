@@ -39,8 +39,11 @@ pub const JET_SIGMA: f32 = 1.5;
 
 /// State slots after the header.
 pub const JET_X: usize = HEADER;
+/// State slot for the jet's vertical position in cells.
 pub const JET_Y: usize = HEADER + 1;
+/// State slot for the target's horizontal position in cells.
 pub const TARGET_X: usize = HEADER + 2;
+/// State slot for the target's vertical position in cells.
 pub const TARGET_Y: usize = HEADER + 3;
 /// The tracer fraction inside the target after the previous step.
 pub const FRACTION: usize = HEADER + 4;
@@ -48,8 +51,11 @@ pub const FRACTION: usize = HEADER + 4;
 pub const TRACERS: usize = 32;
 /// Field offsets: x velocity, y velocity, divergence scratch and pressure, `CELLS` values each.
 pub const U: usize = 12;
+/// Offset of the vertical velocity field.
 pub const V: usize = U + CELLS;
+/// Offset of the divergence scratch field.
 pub const DIVERGENCE: usize = V + CELLS;
+/// Offset of the pressure field.
 pub const PRESSURE: usize = DIVERGENCE + CELLS;
 /// The tracers' positions, `(x, y)` per tracer, in cell units.
 pub const CLOUD: usize = PRESSURE + CELLS;

@@ -7,8 +7,8 @@ use rand::rngs::StdRng;
 
 use super::producer::{ProducedStep, ProducerEnvironment};
 
-const ENV_SEED: u64 = 0xDA_5A_B0_4D;
-const POLICY_SEED: u64 = 0xCA_47_F0_1E;
+const ENV_SEED: u64 = 0xda_5a_b0_4d;
+const POLICY_SEED: u64 = 0xca_47_f0_1e;
 
 pub(super) struct CartPoleProducerEnvironment {
     env: AnyNativeEnv,

@@ -1,3 +1,4 @@
+//! Integration tests for locomotion environment behavior.
 #![cfg(feature = "rapier")]
 
 // Integration suite for the Rapier locomotion rows: the Gymnasium tasks (HalfCheetah, Hopper,

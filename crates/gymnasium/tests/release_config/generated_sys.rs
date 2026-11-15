@@ -1,10 +1,11 @@
 //! Owned policy: the generated `gymnasium_sys` artifact directory stays
 //! generator-owned and its Gymnasium pin matches CI and Docker inputs.
 
+use std::fs;
 #[test]
 fn generated_gymnasium_pin_matches_ci_and_docker_inputs() {
     let root = crate::workspace_root();
-    let pin = std::fs::read_to_string(
+    let pin = fs::read_to_string(
         root.join("crates/gymnasium_sys/generated/gymnasium_package_version.txt"),
     )
     .expect("the committed Gymnasium generation pin should exist")
@@ -15,10 +16,10 @@ fn generated_gymnasium_pin_matches_ci_and_docker_inputs() {
         "the committed Gymnasium generation pin should not be empty"
     );
 
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml"))
+    let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect("Rust workflow should be readable");
     let dockerfile =
-        std::fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
+        fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
     assert_eq!(
         crate::quoted_value(&workflow, "GYMNASIUM_VERSION"),
         pin,
@@ -36,7 +37,7 @@ fn generated_gymnasium_pin_matches_ci_and_docker_inputs() {
 fn generated_sys_directory_contains_only_generator_owned_artifacts() {
     let root = crate::workspace_root();
     let generated = root.join("crates/gymnasium_sys/generated");
-    let mut actual = std::fs::read_dir(&generated)
+    let mut actual = fs::read_dir(&generated)
         .expect("gymnasium_sys generated directory should exist")
         .map(|entry| {
             entry

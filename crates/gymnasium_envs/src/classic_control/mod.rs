@@ -5,13 +5,14 @@
 use gymnasium_core::{EnvConfig, EnvParams, RenderMode};
 use ndarray::{Array, IxDyn};
 
+/// Gymnasium-compatible Acrobot dynamics and configuration.
 pub mod acrobot;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod acrobot_cubecl;
 pub mod acrobot_params;
 pub mod ball_beam;
-/// Host batch environments: many lanes of one classic-control family in contiguous buffers.
 pub mod batch;
+/// Gymnasium-compatible CartPole dynamics and configuration.
 pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
@@ -25,7 +26,9 @@ pub mod flappy_params;
 pub mod furuta_pendulum;
 pub(crate) mod integration;
 pub(crate) mod lanes;
+/// Discrete-action MountainCar dynamics and configuration.
 pub mod mountain_car;
+/// Continuous-action MountainCar dynamics and configuration.
 pub mod mountain_car_continuous;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod mountain_car_continuous_cubecl;
@@ -33,30 +36,20 @@ pub mod mountain_car_continuous_params;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod mountain_car_cubecl;
 pub mod mountain_car_params;
-/// The table-driven declaration every classic-control `*_params` owner is generated from.
 pub(crate) mod params_spec;
+/// Gymnasium-compatible Pendulum dynamics and configuration.
 pub mod pendulum;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod pendulum_cubecl;
 pub mod pendulum_params;
-/// Host-side conversion of a resident `[N, C, H, W]` pixel lease into per-lane RGB frames.
 pub mod pixels;
 pub mod point_mass;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod point_mass_cubecl;
 pub mod point_mass_params;
 pub mod quadrotor_2d;
-/// Shared surface for the device-resident wedge envs: the [`resident::ResidentPixelEnv`],
-/// [`resident::ResidentContinuousEnv`] and [`resident::ResidentDiscreteEnv`] traits plus
-/// [`resident::DeviceStep`], with the resident area's cross-cutting concerns (runtime acquisition,
-/// device-lease validation, simulation policy, host summaries) isolated as PRIVATE per-concern
-/// submodules shared by `cart_pole_cubecl`/`mountain_car_cubecl`/`acrobot_cubecl`/
-/// `pendulum_cubecl`/`mountain_car_continuous_cubecl`/`point_mass_cubecl`/`flappy_cubecl`
-/// (see the seam map in `resident`'s module doc). Generic over the CubeCL runtime: WGPU under
-/// `cubecl-wgpu`, CubeCL CPU under `cubecl-cpu`.
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod resident;
-/// UI-agnostic drawable [`gymnasium_core::Scene`]s built from a live observation vector.
 mod scene;
 pub(crate) mod visual;
 
@@ -164,7 +157,9 @@ pub use quadrotor_2d::{
 };
 pub use scene::{scene_from_identity, scene_from_obs, scene_from_obs_with_params};
 
+/// Dynamically shaped `f32` tensor used for environment observations.
 pub type Observation = Array<f32, IxDyn>;
+/// Dynamically shaped integer tensor used for discrete actions.
 pub type DiscreteAction = Array<usize, IxDyn>;
 /// Action tensor for continuous-control envs (e.g. Pendulum's 1-dim torque).
 pub type ContinuousAction = Array<f32, IxDyn>;
@@ -197,12 +192,14 @@ pub(crate) trait ClassicConfig: EnvConfig + Default {
 macro_rules! impl_classic_config {
     ($config:ty, $state:ty, $params:ty) => {
         impl $config {
+            /// Set the seed used to initialize the environment's random generator.
             #[must_use]
             pub fn with_seed(mut self, seed: u64) -> Self {
                 self.seed = Some(seed);
                 self
             }
 
+            /// Select the render output produced by the environment.
             #[must_use]
             pub fn with_render_mode(mut self, render_mode: gymnasium_core::RenderMode) -> Self {
                 self.render_mode = render_mode;

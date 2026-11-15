@@ -1,3 +1,4 @@
+use std::any;
 use std::f64::consts::PI;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use super::{
     scene_before_reset, seeded_rng, step_before_reset, validate_finite_config,
     validate_state_field, write_f64_observation,
 };
+use crate::catalog::options;
 
 /// Canonical registry ID for the Rust Acrobot environment.
 pub const ACROBOT_ID: &str = "rs/classic_control/acrobot";
@@ -33,13 +35,18 @@ pub const ACROBOT_MAX_EPISODE_STEPS: u64 = 500;
 /// assumption the other classic-control envs rely on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AcrobotState {
+    /// First joint angle, in radians.
     pub theta1: f64,
+    /// Second joint angle relative to the first link, in radians.
     pub theta2: f64,
+    /// First joint angular velocity, in radians per second.
     pub dtheta1: f64,
+    /// Second joint angular velocity, in radians per second.
     pub dtheta2: f64,
 }
 
 impl AcrobotState {
+    /// Creates a state from the two joint angles and angular velocities.
     #[must_use]
     pub const fn new(theta1: f64, theta2: f64, dtheta1: f64, dtheta2: f64) -> Self {
         Self {
@@ -164,10 +171,10 @@ impl AcrobotEnv {
     /// [`EnvSpec::with_reward_range`]. The inputs are fixed values that satisfy them, so this does
     /// not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(ACROBOT_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(ACROBOT_ID, any::type_name::<Self>())?
             .with_options(
-                crate::catalog::options::options_for::<Self>(),
-                crate::catalog::options::is_default_for::<Self>(),
+                options::options_for::<Self>(),
+                options::options_role_for::<Self>(),
             )
             .with_max_episode_steps(ACROBOT_MAX_EPISODE_STEPS)?
             // Gymnasium's registered `reward_threshold` for the same task.

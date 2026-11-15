@@ -8,7 +8,8 @@ use num_traits::PrimInt;
 use rand::distr::uniform::SampleUniform;
 use rand::distr::{Distribution, Uniform};
 use rand::rngs::StdRng;
-use std::fmt::{Debug, Formatter};
+use std::any;
+use std::fmt::{self, Debug, Formatter};
 
 /// Cartesian product of discrete spaces.
 ///
@@ -72,7 +73,13 @@ where
             SpaceSemantics::MultiDiscrete { shape, nvec, start } => {
                 self.shape == *shape && self.nvec == *nvec && self.start == *start
             }
-            _ => false,
+            SpaceSemantics::Box { .. }
+            | SpaceSemantics::Discrete { .. }
+            | SpaceSemantics::MultiBinary { .. }
+            | SpaceSemantics::Text { .. }
+            | SpaceSemantics::Tuple { .. }
+            | SpaceSemantics::Dict { .. }
+            | SpaceSemantics::Batch { .. } => false,
         }
     }
 }
@@ -292,21 +299,25 @@ where
         })
     }
 
+    /// Tensor dimensions of the product space.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
 
+    /// Number of values in each component's discrete range.
     #[must_use]
     pub fn nvec(&self) -> &[V] {
         &self.nvec
     }
 
+    /// Inclusive starting value for each component's discrete range.
     #[must_use]
     pub fn start(&self) -> &[V] {
         &self.start
     }
 
+    /// Exclusive ending value for each component's discrete range.
     #[must_use]
     pub fn end(&self) -> &[V] {
         &self.end
@@ -359,14 +370,14 @@ where
     V: DType + SampleUniform + PrimInt + Debug,
     <V as SampleUniform>::Sampler: Clone,
 {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "MultiDiscreteSpace {{ shape: {:?}, nvec: {:?}, start: {:?}, dtype: {} }}",
             self.shape,
             self.nvec,
             self.start,
-            std::any::type_name::<V>(),
+            any::type_name::<V>(),
         )
     }
 }

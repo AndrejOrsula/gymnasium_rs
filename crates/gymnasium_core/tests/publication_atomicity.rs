@@ -1,3 +1,4 @@
+//! Regression tests for atomic dataset publication and cleanup.
 #![cfg(feature = "dataset")]
 
 #[cfg(feature = "arrow")]
@@ -5,9 +6,12 @@ use gymnasium_core::dataset::TrajectoryWriter;
 use gymnasium_core::dataset::{
     DatasetMetadata, Episode, JsonlTrajectoryReader, JsonlTrajectoryWriter, TrajectoryBatch,
 };
+use serde::ser;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +23,7 @@ impl Serialize for FailingValue {
     where
         S: Serializer,
     {
-        Err(serde::ser::Error::custom("injected serialization failure"))
+        Err(ser::Error::custom("injected serialization failure"))
     }
 }
 
@@ -40,9 +44,9 @@ fn unique_destination(extension: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    std::env::temp_dir().join(format!(
+    env::temp_dir().join(format!(
         "gymnasium-rs-publication-{}-{timestamp}-{sequence}.{extension}",
-        std::process::id()
+        process::id()
     ))
 }
 

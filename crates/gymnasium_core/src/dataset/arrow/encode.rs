@@ -14,6 +14,7 @@ use crate::{GymnasiumError, GymnasiumResult};
 use arrow_array::builder::StringBuilder;
 use arrow_array::{ArrayRef, BooleanArray, Float64Array, RecordBatch, UInt64Array};
 use arrow_schema::Schema;
+use std::str;
 use std::sync::Arc;
 
 /// Arrow's `Utf8` type addresses one column's bytes with `i32` offsets.
@@ -93,7 +94,7 @@ impl JsonColumn {
         serde_json::to_writer(&mut *scratch, &Finite(&value)).map_err(|err| {
             GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}"))
         })?;
-        let json = std::str::from_utf8(scratch).map_err(|err| {
+        let json = str::from_utf8(scratch).map_err(|err| {
             GymnasiumError::ValueError(format!("Serialized Arrow field is not UTF-8: {err}"))
         })?;
         match self

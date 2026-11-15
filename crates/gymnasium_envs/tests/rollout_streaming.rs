@@ -2,6 +2,7 @@
 
 #![cfg(all(feature = "ndarray", feature = "dataset"))]
 
+use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -720,7 +721,7 @@ fn streamed_rollout_preserves_structured_writer_source_and_disposition() {
         }
         other => panic!("expected structured streamed writer error, got {other:?}"),
     }
-    let chained_source = std::error::Error::source(&error).expect("source must be chained");
+    let chained_source = Error::source(&error).expect("source must be chained");
     assert!(
         chained_source
             .to_string()

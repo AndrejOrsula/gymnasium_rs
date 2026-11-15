@@ -16,10 +16,15 @@
 //! Shared helpers (CLI invocation, output decoding, fixture/temp paths, Python
 //! module scaffolding) live here at the crate root; submodules import them.
 
+use std::env;
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
+#[cfg(any(feature = "dataset", feature = "arrow"))]
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{self, Command, Output};
+use std::time;
 use std::time::SystemTime;
 
 mod dataset_inspect;
@@ -38,7 +43,9 @@ mod watch;
 
 /// Resolves Cargo's immutable, feature-specific executable before any subprocess is spawned.
 fn gymnasium_binary_path() -> &'static Path {
-    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    use std::sync::OnceLock;
+
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(resolve_feature_specific_binary).as_path()
 }
 
@@ -50,7 +57,7 @@ struct BinaryCandidate {
 
 fn resolve_feature_specific_binary() -> PathBuf {
     let cargo_path = Path::new(env!("CARGO_BIN_EXE_gymnasium"));
-    let expected_name = format!("gymnasium{}", std::env::consts::EXE_SUFFIX);
+    let expected_name = format!("gymnasium{}", env::consts::EXE_SUFFIX);
     assert_eq!(
         cargo_path.file_name(),
         Some(OsStr::new(&expected_name)),
@@ -77,7 +84,7 @@ fn resolve_feature_specific_binary() -> PathBuf {
         } = unit;
         let contents = match fs::read_to_string(&fingerprint) {
             Ok(contents) => contents,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => panic!(
                 "failed to read Cargo fingerprint {}: {error}",
                 fingerprint.display()
@@ -92,7 +99,7 @@ fn resolve_feature_specific_binary() -> PathBuf {
 
         let metadata = match fs::symlink_metadata(&artifact) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => panic!(
                 "failed to inspect Cargo executable {}: {error}",
                 artifact.display()
@@ -106,7 +113,7 @@ fn resolve_feature_specific_binary() -> PathBuf {
         // executable. Reject an orphan executable or fingerprint entry.
         let dep_info_metadata = match fs::symlink_metadata(&dep_info) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => panic!(
                 "failed to inspect Cargo dep-info {}: {error}",
                 dep_info.display()
@@ -148,7 +155,7 @@ struct CargoBinaryUnit {
 /// `build/gymnasium_cli/<hash>/` with `fingerprint/` and `out/gymnasium`. Both
 /// hashed locations are immutable for a given feature set.
 fn cargo_binary_units(profile_dir: &Path) -> Vec<CargoBinaryUnit> {
-    let exe = format!("gymnasium{}", std::env::consts::EXE_SUFFIX);
+    let exe = format!("gymnasium{}", env::consts::EXE_SUFFIX);
     let legacy_dir = profile_dir.join(".fingerprint");
     let unit_dir = profile_dir.join("build").join("gymnasium_cli");
     let deps_dir = profile_dir.join("deps");
@@ -159,10 +166,7 @@ fn cargo_binary_units(profile_dir: &Path) -> Vec<CargoBinaryUnit> {
         found_layout = true;
         units.extend(entries.into_iter().map(|(path, suffix)| CargoBinaryUnit {
             fingerprint: path.join("bin-gymnasium.json"),
-            artifact: deps_dir.join(format!(
-                "gymnasium-{suffix}{}",
-                std::env::consts::EXE_SUFFIX
-            )),
+            artifact: deps_dir.join(format!("gymnasium-{suffix}{}", env::consts::EXE_SUFFIX)),
             dep_info: deps_dir.join(format!("gymnasium-{suffix}.d")),
         }));
     }
@@ -188,7 +192,7 @@ fn cargo_binary_units(profile_dir: &Path) -> Vec<CargoBinaryUnit> {
 fn hashed_entries(dir: &Path, prefix: &str) -> Option<Vec<(PathBuf, String)>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => panic!(
             "failed to read Cargo fingerprint directory {}: {error}",
             dir.display()
@@ -454,7 +458,7 @@ fn binary_selection_fails_closed_without_a_completed_artifact() {
 
 #[test]
 fn binary_selection_fails_closed_on_a_newest_timestamp_tie() {
-    let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    let modified = SystemTime::UNIX_EPOCH + time::Duration::from_secs(1);
     let candidates = vec![
         BinaryCandidate {
             path: PathBuf::from("profile/deps/gymnasium-aaaaaaaaaaaaaaaa"),
@@ -506,14 +510,16 @@ fn gymnasium(args: &[&str]) -> Output {
 
 #[cfg(feature = "python")]
 fn gymnasium_with_pythonpath(args: &[&str], python_path: &Path) -> Output {
-    let paths = std::iter::once(python_path.to_path_buf())
+    use std::iter;
+
+    let paths = iter::once(python_path.to_path_buf())
         .chain(
-            std::env::var_os("PYTHONPATH")
+            env::var_os("PYTHONPATH")
                 .into_iter()
-                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()),
+                .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>()),
         )
         .collect::<Vec<_>>();
-    let python_path = std::env::join_paths(paths).expect("failed to build PYTHONPATH");
+    let python_path = env::join_paths(paths).expect("failed to build PYTHONPATH");
 
     gymnasium_command()
         .args(args)
@@ -529,14 +535,16 @@ fn gymnasium_with_pythonpath_and_env(
     key: &str,
     value: &Path,
 ) -> Output {
-    let paths = std::iter::once(python_path.to_path_buf())
+    use std::iter;
+
+    let paths = iter::once(python_path.to_path_buf())
         .chain(
-            std::env::var_os("PYTHONPATH")
+            env::var_os("PYTHONPATH")
                 .into_iter()
-                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()),
+                .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>()),
         )
         .collect::<Vec<_>>();
-    let python_path = std::env::join_paths(paths).expect("failed to build PYTHONPATH");
+    let python_path = env::join_paths(paths).expect("failed to build PYTHONPATH");
 
     gymnasium_command()
         .args(args)
@@ -568,19 +576,20 @@ struct TestTempDir {
 
 impl TestTempDir {
     fn fresh(prefix: &str) -> Self {
-        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
         loop {
             let nanos = SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+                .duration_since(time::UNIX_EPOCH)
                 .expect("system clock should be after the Unix epoch")
                 .as_nanos();
-            let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path =
-                std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{id}", std::process::id()));
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!("{prefix}-{}-{nanos}-{id}", process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Self { path },
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!(
                     "failed to create test directory {}: {error}",
                     path.display()
@@ -616,7 +625,7 @@ impl TestTempPath {
 }
 
 #[cfg(any(feature = "dataset", feature = "arrow"))]
-impl std::ops::Deref for TestTempPath {
+impl Deref for TestTempPath {
     type Target = Path;
 
     fn deref(&self) -> &Self::Target {
@@ -633,10 +642,12 @@ impl AsRef<Path> for TestTempPath {
 
 #[test]
 fn temporary_output_directory_is_removed_during_unwind() {
+    use std::panic;
+
     let directory = TestTempDir::fresh("gymnasium-cli-unwind");
     let path = directory.path().to_path_buf();
 
-    let _ = std::panic::catch_unwind(|| {
+    let _ = panic::catch_unwind(|| {
         let _directory = directory;
         panic!("exercise guard cleanup during unwinding");
     });
@@ -663,8 +674,8 @@ fn python_gymnasium_available() -> bool {
         .output()
     {
         Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if std::env::var_os("GYMNASIUM_RS_SKIP_PYTHON_PARITY").is_some() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if env::var_os("GYMNASIUM_RS_SKIP_PYTHON_PARITY").is_some() {
                 return false;
             }
             panic!(
@@ -689,10 +700,10 @@ fn python_gymnasium_available() -> bool {
 #[cfg(feature = "python")]
 fn unique_python_module_name(prefix: &str) -> String {
     let nanos = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+        .duration_since(time::UNIX_EPOCH)
         .expect("system clock should be after the Unix epoch")
         .as_nanos();
-    format!("{prefix}_{}_{}", std::process::id(), nanos)
+    format!("{prefix}_{}_{}", process::id(), nanos)
 }
 
 #[cfg(feature = "python")]

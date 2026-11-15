@@ -8,6 +8,7 @@ use gymnasium_core::{
 
 use super::AnyNativeBatchEnvInner;
 use crate::catalog::NativeActionKind;
+use crate::catalog::unsupported_capability;
 
 /// A [`HostBatchEnv`](crate::classic_control::batch::HostBatchEnv) of any catalog row, built by
 /// [`NativeEnvCatalog::make_batch`](crate::catalog::NativeEnvCatalog::make_batch).
@@ -37,26 +38,31 @@ impl AnyNativeBatchEnv {
         &self.spec
     }
 
+    /// Return the canonical ID of the constructed row.
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec.id()
     }
 
+    /// Return the action family accepted by this batch.
     #[must_use]
     pub const fn action_kind(&self) -> NativeActionKind {
         self.inner.action_kind()
     }
 
+    /// Return the number of lanes in the batch.
     #[must_use]
     pub fn num_envs(&self) -> usize {
         dispatch_batch!(&self.inner, batch => batch.num_envs())
     }
 
+    /// Return the fixed shape of one lane's observation.
     #[must_use]
     pub fn observation_shape(&self) -> &'static [usize] {
         dispatch_batch!(&self.inner, batch => batch.observation_shape())
     }
 
+    /// Return the number of observation elements in one lane.
     #[must_use]
     pub fn observation_len(&self) -> usize {
         dispatch_batch!(&self.inner, batch => batch.observation_len())
@@ -68,16 +74,19 @@ impl AnyNativeBatchEnv {
         dispatch_batch!(&self.inner, batch => batch.action_dim())
     }
 
+    /// Return the autoreset policy applied to completed lanes.
     #[must_use]
     pub fn auto_reset_mode(&self) -> VectorAutoResetMode {
         dispatch_batch!(&self.inner, batch => batch.auto_reset_mode())
     }
 
+    /// Return the registered episode-step limit, if one exists.
     #[must_use]
     pub fn max_episode_steps(&self) -> Option<u64> {
         dispatch_batch!(&self.inner, batch => batch.max_episode_steps())
     }
 
+    /// Whether the batch has completed its initial reset.
     #[must_use]
     pub fn is_reset(&self) -> bool {
         dispatch_batch!(&self.inner, batch => batch.is_reset())
@@ -138,6 +147,7 @@ impl AnyNativeBatchEnv {
             .unwrap_or_else(|| Err(self.wrong_family("continuous-action batch step")))
     }
 
+    /// Return the current observations in lane-major order.
     #[must_use]
     pub fn observations(&self) -> &[f32] {
         dispatch_batch!(&self.inner, batch => batch.observations())
@@ -150,26 +160,31 @@ impl AnyNativeBatchEnv {
             .then(|| dispatch_batch!(&self.inner, batch => batch.lane_observation(lane)))
     }
 
+    /// Return the final observations from lanes that ended on the previous step.
     #[must_use]
     pub fn final_observations(&self) -> &[f32] {
         dispatch_batch!(&self.inner, batch => batch.final_observations())
     }
 
+    /// Return the rewards from the previous step, one per lane.
     #[must_use]
     pub fn rewards(&self) -> &[f32] {
         dispatch_batch!(&self.inner, batch => batch.rewards())
     }
 
+    /// Return the termination flags from the previous step, one per lane.
     #[must_use]
     pub fn terminations(&self) -> &[bool] {
         dispatch_batch!(&self.inner, batch => batch.terminations())
     }
 
+    /// Return the time-limit truncation flags from the previous step, one per lane.
     #[must_use]
     pub fn truncations(&self) -> &[bool] {
         dispatch_batch!(&self.inner, batch => batch.truncations())
     }
 
+    /// Return the lane mask indicating which observations were reset after the previous step.
     #[must_use]
     pub fn reset_mask(&self) -> &[bool] {
         dispatch_batch!(&self.inner, batch => batch.reset_mask())
@@ -184,6 +199,7 @@ impl AnyNativeBatchEnv {
         dispatch_batch!(&self.inner, batch => batch.elapsed_steps(lane))
     }
 
+    /// Return the parameter schema shared by all lanes.
     #[must_use]
     pub fn params_schema(&self) -> ParamSchema {
         dispatch_batch!(&self.inner, batch => batch.params_schema())
@@ -236,6 +252,6 @@ impl AnyNativeBatchEnv {
     }
 
     fn wrong_family(&self, capability: &'static str) -> GymnasiumError {
-        crate::catalog::unsupported_capability(self.spec.id(), capability)
+        unsupported_capability(self.spec.id(), capability)
     }
 }

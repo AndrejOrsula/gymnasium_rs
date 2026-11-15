@@ -1,5 +1,3 @@
-#![cfg(feature = "ndarray")]
-
 //! Host batch environments against their oracles.
 //!
 //! A host batch claims that lane `i` follows worker `i` of the catalog's sync vector bit for bit
@@ -7,6 +5,7 @@
 //! renders and accepts parameter writes exactly as the scalar environment does. These tests hold
 //! the batch to both oracles for every batch-capable host row and every autoreset mode, and pin its
 //! all-or-nothing failure contract.
+#![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
 
@@ -35,9 +34,16 @@ fn catalog() -> NativeEnvCatalog {
     NativeEnvCatalog::new().expect("the native catalog registers")
 }
 
+/// One host row's identity and action family.
+struct HostRow {
+    id: String,
+    options: BTreeMap<String, String>,
+    kind: NativeActionKind,
+}
+
 /// Every batch-capable combination of every public row: the row id, the options that
 /// select the combination, and its action family.
-fn host_ids() -> Vec<(String, BTreeMap<String, String>, NativeActionKind)> {
+fn host_ids() -> Vec<HostRow> {
     let catalog = catalog();
     catalog
         .host_variants()
@@ -52,7 +58,11 @@ fn host_ids() -> Vec<(String, BTreeMap<String, String>, NativeActionKind)> {
                 .descriptor_with_options(variant.row_id(), variant.options())
                 .expect("host row descriptor resolves")
                 .action_kind();
-            (variant.row_id().to_owned(), variant.options().clone(), kind)
+            HostRow {
+                id: variant.row_id().to_owned(),
+                options: variant.options().clone(),
+                kind,
+            }
         })
         .collect()
 }
@@ -62,10 +72,10 @@ struct Mix(u64);
 
 impl Mix {
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
 
@@ -225,7 +235,7 @@ where
 #[test]
 fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
     let catalog = catalog();
-    for (id, options, kind) in host_ids() {
+    for HostRow { id, options, kind } in host_ids() {
         let domain = domain(&id, &options);
         for mode in MODES {
             let mut batch = catalog
@@ -235,7 +245,7 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
             assert_eq!(batch.action_kind(), kind);
             assert_eq!(batch.auto_reset_mode(), mode);
             batch.reset().expect("batch reset");
-            let mut mix = Mix(0xA5A5);
+            let mut mix = Mix(0xa5a5);
             let mut ended_any = false;
             match (&domain, kind) {
                 (Domain::Discrete(n), NativeActionKind::Discrete) => {
@@ -332,7 +342,7 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
 fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
     let catalog = catalog();
     let seeds = [Some(5), Some(6), Some(7)];
-    for (id, options, kind) in host_ids() {
+    for HostRow { id, options, kind } in host_ids() {
         let domain = domain(&id, &options);
         let mut batch = catalog
             .make_batch(
@@ -358,7 +368,7 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                 env
             })
             .collect();
-        let mut mix = Mix(0x5EED);
+        let mut mix = Mix(0x5eed);
         for step_index in 0..300 {
             let context = format!("{id} step {step_index}");
             let per_lane: Vec<NativeFamilyAction> = match (&domain, kind) {
@@ -565,7 +575,7 @@ fn lifecycle_misuse_is_refused() {
 #[test]
 fn a_seeded_lane_reset_matches_a_seeded_scalar_reset() {
     let catalog = catalog();
-    for (id, options, _) in host_ids() {
+    for HostRow { id, options, .. } in host_ids() {
         let mut batch = catalog
             .make_batch(
                 NativeVectorEnvConfig::new(&id, 3)

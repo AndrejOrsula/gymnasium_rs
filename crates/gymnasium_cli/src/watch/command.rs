@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::{BufRead, BufReader, Seek};
 use std::time::Duration;
 
@@ -7,8 +8,7 @@ use gymnasium_tui::runner::{RunnerAction, RunnerConfig, RunnerMode, RunnerState,
 use super::limits::WatchLimits;
 use super::metrics::MetricsWatch;
 use super::trajectory::{ReplayPicture, TrajectoryWatch};
-use crate::picture;
-use crate::{CliError, CliResult, ViewRender, WatchFormat, WatchRequest};
+use crate::{CliError, CliResult, ViewRender, WatchFormat, WatchRequest, picture};
 
 const REPLAY_INTERVAL: Duration = Duration::from_millis(250);
 const METRIC_REDRAW_INTERVAL: Duration = Duration::from_secs(1);
@@ -87,7 +87,7 @@ pub(crate) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
         return super::arrow::watch_arrow_summary(request.path, limits);
     }
 
-    let file = std::fs::File::open(request.path)?;
+    let file = fs::File::open(request.path)?;
     let reader = BufReader::new(file);
     let app = match format {
         WatchFormat::Trajectory => WatchApp::Trajectory(Box::new(
@@ -118,7 +118,7 @@ fn replay_picture(request: &WatchRequest<'_>) -> ReplayPicture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::watch::test_support::TRAJECTORY_FIXTURE;
+    use crate::watch::test_support::{TRAJECTORY_FIXTURE, assert_buffer_symbols_are_control_free};
     use gymnasium_tui::buffer_to_string;
     use std::io::Cursor;
 
@@ -207,6 +207,6 @@ mod tests {
             rendered.contains(r"\u{1b}"),
             "ESC must be visible: {rendered}"
         );
-        crate::watch::test_support::assert_buffer_symbols_are_control_free(&buffer);
+        assert_buffer_symbols_are_control_free(&buffer);
     }
 }

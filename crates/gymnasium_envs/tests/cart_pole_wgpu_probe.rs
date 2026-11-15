@@ -560,7 +560,7 @@ fn murmur3_finalize(mut h: u32) -> u32 {
 
 /// Uniform reset draw in the CartPole reset range [-0.05, 0.05) from a hashed u32.
 fn uniform_reset(h: u32) -> f32 {
-    let u = (h & 0x00FF_FFFF) as f32 / 16_777_216.0; // 24-bit mantissa -> [0, 1)
+    let u = (h & 0x00ff_ffff) as f32 / 16_777_216.0; // 24-bit mantissa -> [0, 1)
     -0.05 + u * 0.1
 }
 
@@ -581,7 +581,7 @@ fn prng_probe_kernel(in_seed: &[u32], out: &mut [f32]) {
         h ^= h >> 13u32;
         h *= 0xc2b2ae35u32;
         h ^= h >> 16u32;
-        let masked = h & 0x00FFFFFFu32;
+        let masked = h & 0x00ffffffu32;
         let u = f32::cast_from(masked) / 16777216.0f32;
         out[idx] = -0.05f32 + u * 0.1f32;
     }
@@ -640,7 +640,7 @@ fn reset_draw(counter: u32) -> f32 {
     h ^= h >> 13u32;
     h *= 0xc2b2ae35u32;
     h ^= h >> 16u32;
-    let masked = h & 0x00FFFFFFu32;
+    let masked = h & 0x00ffffffu32;
     -0.05f32 + (f32::cast_from(masked) / 16777216.0f32) * 0.1f32
 }
 
@@ -731,7 +731,7 @@ fn cartpole_autoreset_step(
 fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
     let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
     let n = 4usize;
-    let seed = 0xABCD_1234u32;
+    let seed = 0xabcd_1234u32;
     let bf = n * size_of::<f32>();
     let bu = n * size_of::<u32>();
 

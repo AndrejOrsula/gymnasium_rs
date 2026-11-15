@@ -1,12 +1,13 @@
 //! Admission budgets shared by every watch reader, and the bounded physical line reader that
 //! applies the row and total-byte budgets before a byte can reach a parser.
 
-use std::fmt::{Display, Formatter};
-use std::io::BufRead;
+use std::fmt::{self, Display, Formatter};
+use std::io::{self, BufRead};
 
 use gymnasium::DatasetLimits;
 
 use crate::CliError;
+use crate::args::WatchLimitArgs;
 
 #[derive(Clone, Copy, Debug)]
 #[expect(clippy::struct_field_names, reason = "every field is a `max_*` limit")]
@@ -34,7 +35,7 @@ pub(super) struct WatchLimits {
 
 impl WatchLimits {
     #[must_use]
-    pub(super) fn from_args(args: &crate::args::WatchLimitArgs) -> Self {
+    pub(super) fn from_args(args: &WatchLimitArgs) -> Self {
         let trajectory = DatasetLimits::default()
             .with_max_record_bytes(args.max_record_bytes)
             .with_max_total_bytes(args.max_total_bytes)
@@ -70,7 +71,7 @@ impl WatchLimits {
 
 impl Default for WatchLimits {
     fn default() -> Self {
-        Self::from_args(&crate::args::WatchLimitArgs::default())
+        Self::from_args(&WatchLimitArgs::default())
     }
 }
 
@@ -89,7 +90,7 @@ pub(super) enum WatchLimit {
 }
 
 impl Display for WatchLimit {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::CacheBytes => "cache bytes",
             Self::IndexedEpisodes => "indexed episode count",
@@ -150,7 +151,7 @@ pub(super) fn read_bounded_line<B: BufRead>(
     reader: &mut B,
     line: &mut Vec<u8>,
     limit: usize,
-) -> std::io::Result<BoundedLineRead> {
+) -> io::Result<BoundedLineRead> {
     line.clear();
     loop {
         let available = reader.fill_buf()?;
@@ -169,7 +170,7 @@ pub(super) fn read_bounded_line<B: BufRead>(
         let physical_len = content_len
             .checked_add(usize::from(newline.is_some()))
             .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "JSONL row length overflow")
+                io::Error::new(io::ErrorKind::InvalidData, "JSONL row length overflow")
             })?;
         if physical_len > limit.saturating_sub(line.len()) {
             return Ok(BoundedLineRead::TooLong {
@@ -180,7 +181,7 @@ pub(super) fn read_bounded_line<B: BufRead>(
         reader.consume(physical_len);
         if newline.is_some() {
             let byte_len = line.len().checked_add(1).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "JSONL row length overflow")
+                io::Error::new(io::ErrorKind::InvalidData, "JSONL row length overflow")
             })?;
             return Ok(BoundedLineRead::Complete { byte_len });
         }

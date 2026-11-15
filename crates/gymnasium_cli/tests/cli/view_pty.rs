@@ -4,12 +4,16 @@
 use portable_pty::{
     Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
 };
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "dataset"))]
+use std::fs;
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::str;
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-use std::thread::JoinHandle;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use std::thread::{self, JoinHandle};
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use std::time::{Duration, Instant};
 
@@ -61,9 +65,7 @@ struct Capture {
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 impl Capture {
     fn lock(&self) -> MutexGuard<'_, CaptureState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn mark(&self) -> usize {
@@ -120,7 +122,7 @@ impl Capture {
             );
             let remaining = deadline.saturating_duration_since(now);
             let waited = self.changed.wait_timeout(state, remaining);
-            let (next, _) = waited.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
     }
@@ -142,7 +144,7 @@ impl Capture {
             let waited = self
                 .changed
                 .wait_timeout(state, deadline.saturating_duration_since(now));
-            let (next, _) = waited.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
     }
@@ -167,7 +169,7 @@ impl Capture {
                 .saturating_duration_since(now)
                 .min(deadline.saturating_duration_since(now));
             let waited = self.changed.wait_timeout(state, wait_for);
-            let (next, _) = waited.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(PoisonError::into_inner);
             state = next;
             if state.bytes.len() != observed_len {
                 observed_len = state.bytes.len();
@@ -203,7 +205,7 @@ impl Capture {
             let waited = self
                 .changed
                 .wait_timeout(state, deadline.saturating_duration_since(now));
-            let (next, _) = waited.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
     }
@@ -268,7 +270,7 @@ fn drain_pty(mut reader: Box<dyn Read + Send>, capture: Arc<Capture>) {
                 return;
             }
             Ok(count) => capture.record(&chunk[..count]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) if pty_close_is_eof(&error) => {
                 capture.finish_eof();
                 return;
@@ -282,10 +284,10 @@ fn drain_pty(mut reader: Box<dyn Read + Send>, capture: Arc<Capture>) {
 }
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-fn pty_close_is_eof(error: &std::io::Error) -> bool {
+fn pty_close_is_eof(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
-        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe
+        ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe
     ) {
         return true;
     }
@@ -353,7 +355,7 @@ impl PtyHarness {
 
         let capture = Arc::new(Capture::default());
         let reader_capture = Arc::clone(&capture);
-        let reader = std::thread::spawn(move || drain_pty(reader, reader_capture));
+        let reader = thread::spawn(move || drain_pty(reader, reader_capture));
         #[cfg(unix)]
         let assert_termios: TermiosAssertion = Box::new(move |master| {
             let restored = master
@@ -431,7 +433,7 @@ impl PtyHarness {
                     capture_diagnostic(&self.capture.lock())
                 );
             }
-            std::thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -555,7 +557,7 @@ fn parse_worker_steps(frame: &[u8], expected_count: usize) -> Vec<u64> {
             .position(|byte| !byte.is_ascii_digit())
             .map_or(frame.len(), |length| digits_start + length);
         if digits_end > digits_start {
-            let value = std::str::from_utf8(&frame[digits_start..digits_end])
+            let value = str::from_utf8(&frame[digits_start..digits_end])
                 .expect("step value should be UTF-8 digits")
                 .parse()
                 .expect("step value should fit u64");
@@ -915,7 +917,7 @@ fn watch_replays_a_host_flappy_recording_under_pty() {
     harness.send(b"q");
     let status = harness.finish();
     let output = capture.snapshot();
-    std::fs::remove_file(&path).expect("failed to remove temporary replay dataset");
+    fs::remove_file(&path).expect("failed to remove temporary replay dataset");
     assert!(status.success(), "watch PTY child status: {status}");
     assert!(
         !contains_bytes(&output, b"cannot reconstruct"),
@@ -991,5 +993,5 @@ fn watch_replay_honours_render_pixel_and_colour_switches_under_pty() {
             escape_bytes(&mono)
         );
     }
-    std::fs::remove_file(&path).expect("failed to remove temporary replay dataset");
+    fs::remove_file(&path).expect("failed to remove temporary replay dataset");
 }

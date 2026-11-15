@@ -12,6 +12,7 @@
 //! full ±5.0 arena extent so Rapier's finite contact solver tolerance remains observable instead
 //! of being hidden by a state clamp.
 
+use std::any;
 use std::time::Duration;
 
 use gymnasium_core::backend::TensorLike;
@@ -33,7 +34,9 @@ use crate::classic_control::{ContinuousAction, Observation, RenderSize, impl_cla
 
 use super::world::PhysicsWorld;
 
+/// Catalog ID for the planar Pusher task.
 pub const PUSHER_ID: &str = "rs/physics/pusher";
+/// Maximum decisions in one Pusher episode.
 pub const PUSHER_MAX_EPISODE_STEPS: u64 = 300;
 
 const ARENA_HALF: f64 = 5.0;
@@ -332,6 +335,7 @@ impl PusherEnv {
     /// one P-core, stepping 1,024 random-action worlds.
     pub(crate) const LANE_STEP_NS: u64 = 17_400;
 
+    /// Returns the current episode state, or `None` before reset.
     #[must_use]
     pub const fn state(&self) -> Option<PusherState> {
         match &self.episode {
@@ -360,7 +364,7 @@ impl PusherEnv {
     /// return for invalid metadata. The constant metadata used here passes that
     /// validation, so this does not fail in practice.
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        EnvSpec::new_rs(PUSHER_ID, std::any::type_name::<Self>())?
+        EnvSpec::new_rs(PUSHER_ID, any::type_name::<Self>())?
             .with_max_episode_steps(PUSHER_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_secs_f64(DT))?
             .with_reward_range(Some(-15.0), Some(5.0))

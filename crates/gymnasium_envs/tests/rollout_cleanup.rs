@@ -1,3 +1,5 @@
+//! Tests that native environment helpers close constructed environments after use.
+
 #![cfg(feature = "ndarray")]
 
 use gymnasium_envs::{CART_POLE_ID, NativeEnvCatalog, NativeTextPreview, NativeTextPreviewConfig};

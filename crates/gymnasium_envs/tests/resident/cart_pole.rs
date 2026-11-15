@@ -11,6 +11,7 @@ use gymnasium_core::{
     VectorAutoResetMode,
 };
 use gymnasium_envs::{ResidentCartPole, ResidentPixelEnv};
+use std::panic;
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
@@ -46,7 +47,7 @@ fn resident_constructor_is_fallible_and_device_explicit() {
     assert!(error.to_string().contains("num_envs must be at least 1"));
 
     // `new` intentionally keeps its compatibility panic contract; fallible callers use `try_new`.
-    assert!(std::panic::catch_unwind(|| CartPole::new(0, 1)).is_err());
+    assert!(panic::catch_unwind(|| CartPole::new(0, 1)).is_err());
 
     let render_width = CartPole::RENDER_C * CartPole::RENDER_H * CartPole::RENDER_W;
     let too_many_for_render = (u32::MAX as usize / render_width) + 1;

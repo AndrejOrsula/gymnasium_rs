@@ -1,13 +1,18 @@
 //! Flat encodings the page reads: packed scenes and the parameter schema as JSON.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use gymnasium::{ParamSchema, Primitive, Scene};
 
 /// Packed primitive tags; see [`pack_scene`].
+/// Tag used for line primitives in the packed scene format.
 pub const TAG_LINE: f32 = 0.0;
+/// Tag used for circle primitives in the packed scene format.
 pub const TAG_CIRCLE: f32 = 1.0;
+/// Tag used for rectangle primitives in the packed scene format.
 pub const TAG_RECT: f32 = 2.0;
+/// Tag used for polygon primitives in the packed scene format.
 pub const TAG_POLYGON: f32 = 3.0;
 
 /// Append `scene` to `out` as `[count, primitive...]`, where each primitive is its tag followed by
@@ -79,7 +84,7 @@ pub(crate) fn json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
-pub(crate) fn options_json(options: &std::collections::BTreeMap<String, String>) -> String {
+pub(crate) fn options_json(options: &BTreeMap<String, String>) -> String {
     let mut out = String::from("{");
     for (index, (name, value)) in options.iter().enumerate() {
         if index > 0 {
@@ -143,7 +148,7 @@ mod tests {
     #[test]
     fn schema_json_is_well_formed_for_every_environment() {
         for (short, _) in ENVIRONMENTS {
-            let swarm = Swarm::new(short, 1, 0)
+            let swarm = Swarm::try_new(short, 1, 0)
                 .expect("listed environment should construct for schema serialization");
             let json = schema_json(swarm.schema());
             assert!(json.starts_with('[') && json.ends_with(']'), "{json}");

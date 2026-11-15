@@ -53,7 +53,9 @@ pub const MARCH: u32 = 40;
 
 /// State slots after the header.
 pub const X: usize = HEADER;
+/// State slot for the agent's vertical position in tile units.
 pub const Y: usize = HEADER + 1;
+/// State slot for the agent's heading angle in radians.
 pub const HEADING: usize = HEADER + 2;
 /// Keys: 1 once the key is held. Recall: the steps the cue still shows for.
 pub const FLAG: usize = HEADER + 3;
@@ -79,8 +81,11 @@ pub(crate) const SALT_PLACE: u32 = 0x706c_6163;
 /// Which maze row a state belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
+    /// Reach the glowing beacon.
     Beacon,
+    /// Collect the key before reaching the exit.
     Keys,
+    /// Remember the cue and reach its matching goal.
     Recall,
 }
 
@@ -300,10 +305,23 @@ pub fn ray(heading: f32, column: usize) -> (f32, f32) {
     (dx + dy * PLANE * camera, dy - dx * PLANE * camera)
 }
 
+/// The wall intersection of one maze-view ray.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    /// Column of the wall tile.
+    pub tile_column: i32,
+    /// Row of the wall tile.
+    pub tile_row: i32,
+    /// Distance perpendicular to the camera plane, clamped away from zero.
+    pub perpendicular_distance: f32,
+    /// Whether the ray hit a north/south face.
+    pub north_south_face: bool,
+}
+
 /// The wall tile column `column`'s ray hits, its perpendicular distance and whether it hit a
 /// north/south face.
 #[must_use]
-pub fn cast(key: u32, x: f32, y: f32, heading: f32, column: usize) -> (i32, i32, f32, bool) {
+pub fn cast(key: u32, x: f32, y: f32, heading: f32, column: usize) -> RayHit {
     let (rx, ry) = ray(heading, column);
     let delta_x = if rx == 0.0 { 1.0e30 } else { (1.0 / rx).abs() };
     let delta_y = if ry == 0.0 { 1.0e30 } else { (1.0 / ry).abs() };
@@ -338,7 +356,12 @@ pub fn cast(key: u32, x: f32, y: f32, heading: f32, column: usize) -> (i32, i32,
     } else {
         side_x - delta_x
     };
-    (mx, my, distance.max(1.0e-3), horizontal)
+    RayHit {
+        tile_column: mx,
+        tile_row: my,
+        perpendicular_distance: distance.max(1.0e-3),
+        north_south_face: horizontal,
+    }
 }
 
 /// Render the raycast view of `state` into `out` (`[3, 32, 32]`, values in `[0, 1]`).
@@ -359,7 +382,12 @@ pub fn observe(variant: Variant, state: &[f32], out: &mut [f32]) {
     let floor = [0.3, 0.25, 0.2];
     let plane = VIEW * VIEW;
     for column in 0..VIEW {
-        let (mx, my, distance, horizontal) = cast(key, state[X], state[Y], state[HEADING], column);
+        let RayHit {
+            tile_column: mx,
+            tile_row: my,
+            perpendicular_distance: distance,
+            north_south_face: horizontal,
+        } = cast(key, state[X], state[Y], state[HEADING], column);
         let mut colour = [0.55, 0.55, 0.6];
         for (cell, mark) in marks.iter().rev() {
             let (tx, ty) = tile(*cell);
@@ -619,7 +647,12 @@ mod tests {
         // Facing east from a cell centre: the centre column's ray is the heading itself.
         let key = 3;
         let (x, y) = (1.5_f32, 1.5_f32);
-        let (mx, my, distance, horizontal) = cast(key, x, y, 0.0, VIEW / 2);
+        let RayHit {
+            tile_column: mx,
+            tile_row: my,
+            perpendicular_distance: distance,
+            north_south_face: horizontal,
+        } = cast(key, x, y, 0.0, VIEW / 2);
         assert!(!horizontal);
         assert_eq!(my, 1);
         let first_wall = (2..TILES).find(|&tx| wall(key, tx, 1)).expect("a wall");

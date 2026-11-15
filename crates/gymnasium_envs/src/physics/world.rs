@@ -1,5 +1,7 @@
 //! Private, owned Rapier state for one 2D environment instance.
 
+use std::fmt;
+
 use rapier2d_f64::math::Vector;
 use rapier2d_f64::prelude::{
     BroadPhaseBvh, CCDSolver, ColliderSet, ImpulseJointSet, IntegrationParameters, IslandManager,
@@ -25,8 +27,8 @@ pub(super) struct PhysicsWorld {
     ccd_solver: CCDSolver,
 }
 
-impl std::fmt::Debug for PhysicsWorld {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for PhysicsWorld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PhysicsWorld")
             .field("gravity", &self.gravity)
             .field("bodies", &self.bodies.len())
