@@ -10,13 +10,13 @@ use super::swarm::{Simulator, Swarm};
 use crate::params;
 use crate::rng::SplitMix64;
 
-/// Largest per-environment lane ceiling (a 128 x 128 map); Rapier rows cap at 1,024 lanes.
+/// Largest lane ceiling (a 128 x 128 map); Rapier and Shepherd cap at 1,024, RGB rows at 256.
 pub const MAX_LANES: usize = 16_384;
 const RAPIER_MAX_LANES: usize = 1_024;
 
 /// Short catalog names the page uses, with their public catalog row IDs. Each row runs its
 /// default option combination: the continuous form of `cartpole` (balance), `acrobot` (the
-/// Control Suite swing-up), `mountaincar` and `lander`, and the default `gridworld` map.
+/// Control Suite swing-up), `mountaincar` and `lander`, the default `gridworld` map and `maze` beacon task.
 pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("cartpole", "rs/classic_control/cart_pole"),
     ("mountaincar", "rs/classic_control/mountain_car"),
@@ -30,6 +30,12 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("lander", "rs/physics/lander"),
     ("reacher", "rs/physics/reacher"),
     ("pusher", "rs/physics/pusher"),
+    ("maze", "rs/maze/maze"),
+    ("wildfire", "rs/fields/wildfire"),
+    ("shepherd", "rs/swarm/shepherd"),
+    ("fourinarow", "rs/board_games/four_in_a_row"),
+    ("tsp", "rs/combinatorial/tsp"),
+    ("hiddenlander", "rs/meta/hidden_lander"),
 ];
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -312,7 +318,9 @@ pub(super) fn admit(env: &str, lanes: usize) -> GymnasiumResult<(&'static str, &
 /// [`ENVIRONMENTS`].
 pub fn max_lanes(env: &str) -> GymnasiumResult<usize> {
     let (_, id) = resolve(env)?;
-    Ok(if uses_scalar_vector(id) {
+    Ok(if id == "rs/maze/maze" || id == "rs/fields/wildfire" {
+        256
+    } else if uses_scalar_vector(id) || id == "rs/swarm/shepherd" {
         RAPIER_MAX_LANES
     } else {
         MAX_LANES
@@ -367,6 +375,155 @@ fn write_host_lanes(
 mod tests {
     use super::*;
     use crate::Policy;
+
+    fn seeded_return(short: &str, seed: u64, policy: &Policy) -> f32 {
+        let mut swarm = Swarm::try_new(short, 16, seed).unwrap();
+        let mut returns = [0.0; 16];
+        let mut finished = [false; 16];
+        for _ in 0..1000 {
+            swarm.step(policy).unwrap();
+            for lane in 0..16 {
+                if !finished[lane] {
+                    let transition = swarm.last_transition(lane).unwrap();
+                    returns[lane] += transition.reward;
+                    finished[lane] = transition.terminated || transition.truncated;
+                }
+            }
+            if finished.iter().all(|done| *done) {
+                break;
+            }
+        }
+        assert!(finished.iter().all(|done| *done), "{short} did not finish");
+        returns.iter().sum::<f32>() / 16.0
+    }
+
+    fn beats_random(short: &str, minimum: f32, margin: f32) {
+        let scores = [3, 7, 19].map(|seed| {
+            let heuristic = seeded_return(short, seed, &Policy::Controller);
+            let random = seeded_return(short, seed, &Policy::Random);
+            println!("{short} seed {seed}: heuristic {heuristic:.6}, random {random:.6}");
+            (seed, heuristic, random)
+        });
+        for (seed, heuristic, random) in scores {
+            assert!(
+                heuristic > minimum,
+                "{short} seed {seed}: {heuristic} <= bar {minimum}"
+            );
+            assert!(
+                heuristic > random + margin,
+                "{short} seed {seed}: {heuristic} <= random {random} + {margin}"
+            );
+        }
+    }
+
+    fn draws_host_row(short: &str, id: &str, width: usize) {
+        for name in [short, id] {
+            let mut swarm = Swarm::try_new(name, 2, 7).unwrap();
+            assert_eq!(swarm.env_id(), id);
+            assert_eq!(swarm.observation(0).unwrap().len(), width);
+            for policy in [Policy::Controller, Policy::Random, Policy::Editable] {
+                swarm.step(&policy).unwrap();
+                for lane in 0..2 {
+                    assert!(
+                        swarm
+                            .observation(lane)
+                            .unwrap()
+                            .iter()
+                            .all(|v| v.is_finite())
+                    );
+                    assert_ne!(swarm.scene(lane).unwrap().primitives.len(), 0);
+                }
+            }
+        }
+    }
+
+    fn pixel_editor_fits_share_budget(short: &str) {
+        let swarm = Swarm::try_new(short, 1, 7).unwrap();
+        // JS serializes f32 weights as f64 numbers. The complete export must fit 64 KiB,
+        // including metadata; keep 4 KiB spare rather than raising the bounded pc1 limit.
+        let weights: Vec<f64> = swarm
+            .editable_weights()
+            .iter()
+            .map(|value| f64::from(*value))
+            .collect();
+        assert!(serde_json::to_vec(&weights).unwrap().len() < 60 * 1024);
+        assert!(weights.len() < 4096);
+        assert_eq!(max_lanes(short).unwrap(), 256);
+        assert!(Swarm::try_new(short, 257, 7).is_err());
+    }
+
+    #[test]
+    fn wildfire_bridge_draws_and_beats_random_with_bounded_editor() {
+        draws_host_row("wildfire", "rs/fields/wildfire", 3072);
+        pixel_editor_fits_share_budget("wildfire");
+        beats_random("wildfire", -8.5, 0.1);
+    }
+
+    #[test]
+    fn maze_bridge_draws_and_beats_random_with_bounded_editor() {
+        draws_host_row("maze", "rs/maze/maze", 3072);
+        pixel_editor_fits_share_budget("maze");
+        beats_random("maze", -4.8, 0.1);
+    }
+
+    #[test]
+    fn shepherd_bridge_draws_and_beats_random() {
+        draws_host_row("shepherd", "rs/swarm/shepherd", 103);
+        assert_eq!(max_lanes("shepherd").unwrap(), 1024);
+        assert!(Swarm::try_new("shepherd", 1025, 7).is_err());
+        beats_random("shepherd", 0.25, 0.15);
+    }
+
+    #[test]
+    fn hiddenlander_bridge_draws_and_beats_random() {
+        draws_host_row("hiddenlander", "rs/meta/hidden_lander", 7);
+        beats_random("hiddenlander", -0.5, 0.25);
+    }
+
+    #[test]
+    fn tsp_seeded_heuristic_beats_legal_random() {
+        // Sixteen first episodes per seed; short tours must beat legal random by two units.
+        beats_random("tsp", -7.0, 2.0);
+    }
+
+    #[test]
+    fn fourinarow_bridge_plays_legal_moves_and_beats_random() {
+        for policy in [Policy::Random, Policy::Controller, Policy::Editable] {
+            let mut swarm = Swarm::try_new("fourinarow", 2, 7).unwrap();
+            assert_eq!(swarm.env_id(), "rs/board_games/four_in_a_row");
+            for _ in 0..84 {
+                let masks: Vec<Vec<f32>> = (0..2)
+                    .map(|lane| swarm.observation(lane).unwrap()[84..].to_vec())
+                    .collect();
+                swarm.step(&policy).unwrap();
+                for (lane, mask) in masks.iter().enumerate() {
+                    assert!(mask[swarm.last_transition(lane).unwrap().action[0] as usize] > 0.5);
+                    assert_ne!(swarm.scene(lane).unwrap().primitives.len(), 0);
+                }
+            }
+        }
+        beats_random("fourinarow", -0.8, 0.15);
+    }
+
+    #[test]
+    fn tsp_bridge_completes_legal_tours_and_draws() {
+        for policy in [Policy::Random, Policy::Controller, Policy::Editable] {
+            let mut swarm = Swarm::try_new("tsp", 2, 7).unwrap();
+            assert_eq!(swarm.env_id(), "rs/combinatorial/tsp");
+            for _ in 0..38 {
+                let masks: Vec<Vec<f32>> = (0..2)
+                    .map(|lane| swarm.observation(lane).unwrap()[80..].to_vec())
+                    .collect();
+                swarm.step(&policy).unwrap();
+                for (lane, mask) in masks.iter().enumerate() {
+                    let transition = swarm.last_transition(lane).unwrap();
+                    assert!(mask[transition.action[0] as usize] > 0.5);
+                    assert_ne!(swarm.scene(lane).unwrap().primitives.len(), 0);
+                }
+            }
+            assert!(swarm.lane_episodes().all(|count| count == 2));
+        }
+    }
 
     #[test]
     fn continuous_cartpole_constructs_a_host_swarm() {

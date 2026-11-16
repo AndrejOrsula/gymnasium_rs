@@ -78,7 +78,7 @@
         <div class="hero-copy">
             <p class="kicker"><span class="dot"></span> Rust-first Gymnasium &middot; compiled to WebAssembly</p>
             <h1>RL environments, <span class="grad">live.</span></h1>
-            <p class="lede">Nine Gymnasium tasks, running as native Rust WebAssembly on your machine.
+            <p class="lede">Fifteen Gymnasium tasks, running as native Rust WebAssembly on your machine.
                 Explore each simulation, steer it yourself, or watch an agent learn. No server, no video.</p>
             <div class="cta-row">
                 <a class="btn primary" href="#lab">Open the lab</a>
@@ -194,8 +194,9 @@
             <p class="eyebrow">03 &middot; Robustness</p>
             <h2>Test the policies.</h2>
             <p>Up to 16,384 environments on a grid. Resolution defaults to 64 &times; 64, or
-                8 &times; 8 for Rapier physics; selectable maxima are 128 &times; 128 and
-                32 &times; 32, respectively. Each cell sets two dynamic parameters and scores the chosen policy by its mean episode return: high,
+                8 &times; 8 for Rapier physics, Shepherd and RGB tasks. Maxima are
+                128 &times; 128 for ordinary tasks, 32 &times; 32 for Rapier and Shepherd,
+                and 16 &times; 16 for RGB tasks. Each cell sets two dynamic parameters and scores the chosen policy by its mean episode return: high,
                 bright cells succeed; low, dark cells fail. The beacon marks the default physics, the only
                 physics the policies were trained or tuned for.</p>
             <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press

@@ -20,15 +20,28 @@ is **pre-release**.
 
 ### Browser policy controls
 
-The browser demo features 12 environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for 19 of the 49 native implementations. In Lab,
-the nine curated environments offer **RL policy**, **Heuristic**, **Random**,
-or **You**; the three added Control Suite tasks offer **Heuristic**,
-**Random**, or **You**. Automated cards and Robustness omit **You**. The added
-acrobot row has only one dynamic parameter, so its Robustness entry reports
-maps unavailable. The Lab and
-Robustness policy editors expose
-heuristic settings and the RL network graph. Robustness-map physics parameters
+The browser bridge supports 18 native rows with editable parametric heuristics.
+The catalog keeps its nine curated cards first, followed by Maze Beacon,
+Wildfire, Shepherd, Four in a Row, TSP and Hidden Lander; each added card also
+opens in Lab and has a Robustness entry. Blackjack, GridWorld and Reacher keep
+their existing bridges without catalog cards. The curated nine offer **RL
+policy**, **Heuristic**, **Random**, or **You** in Lab. The six added rows offer
+**Heuristic** and **Random**, plus **You** where keyboard control is meaningful
+(all except TSP). Automated cards and Robustness omit **You**. Acrobot,
+Four in a Row and TSP have fewer than two dynamic floating-point parameters,
+so their Robustness entries explain why maps are unavailable.
+
+All six additions use host batches. Maze uses visual grid exploration with
+default movement calibration; changing its speed or turn angle can degrade it.
+Maze and Wildfire expose RGB observations;
+their small untrained bridge networks use one hidden neuron and exactly
+representable defaults to keep default JSON exports below 64 KiB. They have no
+public RL choice. Their Lab default is 16 lanes and their cap is 256; Shepherd
+defaults to 64 and caps at 1,024. These three use 8 × 8 default maps. Other
+existing row limits and policy import/share formats remain unchanged.
+
+The Lab and Robustness policy editors expose heuristic settings and the RL
+network graph. Robustness-map physics parameters
 remain separate from policy settings.
 
 The network editor starts from a copy of the shipped trained network where an

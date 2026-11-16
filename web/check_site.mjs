@@ -42,30 +42,34 @@ const CURATED_ENVS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
 ];
 // Each merged family keeps one public row, in its continuous form.
-const EXPECTED_ENVS = CURATED_ENVS;
+const ADDED_ENVS = ["maze", "wildfire", "shepherd", "fourinarow", "tsp", "hiddenlander"];
+const EXPECTED_ENVS = [...CURATED_ENVS, ...ADDED_ENVS];
 const PUBLIC_ENV_IDS = {
   cartpole: "rs/classic_control/cart_pole", mountaincar: "rs/classic_control/mountain_car",
   acrobot: "rs/classic_control/acrobot", pendulum: "rs/classic_control/pendulum",
   flappy: "rs/classic_control/flappy", pointmass: "rs/classic_control/point_mass",
   taxi: "rs/toy_text/taxi", lander: "rs/physics/lander", pusher: "rs/physics/pusher",
+  maze: "rs/maze/maze", wildfire: "rs/fields/wildfire", shepherd: "rs/swarm/shepherd",
+  fourinarow: "rs/board_games/four_in_a_row", tsp: "rs/combinatorial/tsp", hiddenlander: "rs/meta/hidden_lander",
 };
 const NATIVE_ENVS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass",
-  "taxi", "blackjack", "gridworld", "lander", "reacher", "pusher",
+  "taxi", "blackjack", "gridworld", "lander", "reacher", "pusher", ...ADDED_ENVS,
 ];
 const NATIVE_RAPIER_ENVS = new Set(["acrobot", "lander", "reacher", "pusher"]);
 const FEATURED_RAPIER_ENVS = new Set(["acrobot", "lander", "pusher"]);
-const MAX_LANES = (env) => (NATIVE_RAPIER_ENVS.has(env) ? 1024 : 16384);
+const MAX_LANES = (env) => (["maze", "wildfire"].includes(env) ? 256 : NATIVE_RAPIER_ENVS.has(env) || env === "shepherd" ? 1024 : 16384);
 const OBS_LENGTHS = {
   cartpole: 5, mountaincar: 2, acrobot: 6, pendulum: 3, flappy: 256, pointmass: 4,
   taxi: 4, blackjack: 3, gridworld: 125, lander: 9, reacher: 14, pusher: 10,
+  maze: 3072, wildfire: 3072, shepherd: 103, fourinarow: 91, tsp: 100, hiddenlander: 7,
 };
 const DISCRETE_ACTIONS = {
-  flappy: 2, taxi: 6, blackjack: 2, gridworld: 4,
+  flappy: 2, taxi: 6, blackjack: 2, gridworld: 4, maze: 3, wildfire: 5, fourinarow: 7, tsp: 20,
 };
 const CONTINUOUS_ACTION_WIDTHS = {
   cartpole: 1, mountaincar: 1, acrobot: 1, pendulum: 1, pointmass: 2,
-  lander: 2, reacher: 2, pusher: 2,
+  lander: 2, reacher: 2, pusher: 2, shepherd: 2, hiddenlander: 2,
 };
 const actionWidth = (env) => (DISCRETE_ACTIONS[env] ? 1 : CONTINUOUS_ACTION_WIDTHS[env]);
 const TOY_ACTION_KEYS = {
@@ -84,14 +88,17 @@ const MANUAL_CONTINUOUS_POSITIVE = {
 const HERO_TITLES = {
   cartpole: "CartPole", mountaincar: "MountainCar", acrobot: "Acrobot", pendulum: "Pendulum", flappy: "Flappy",
   pointmass: "PointMass", taxi: "Taxi", blackjack: "Blackjack", gridworld: "GridWorld", lander: "Lander",
-  reacher: "Reacher", pusher: "Pusher",
+  reacher: "Reacher", pusher: "Pusher", maze: "Maze Beacon", wildfire: "Wildfire",
+  shepherd: "Shepherd", fourinarow: "Four in a Row", tsp: "Travelling Salesperson", hiddenlander: "Hidden Lander",
 };
 const HERO_HOVER_FIELDS = {
   cartpole: ["gravity", "gear"], mountaincar: ["power", "gravity"],
   pendulum: ["mass", "length"], flappy: ["gravity", "gap_half_height"], pointmass: ["drag", "reset_radius_high"],
   taxi: ["step_reward", "illegal_reward"], gridworld: ["slipperiness", "step_cost"],
+  maze: ["forward_speed", "turn_angle"], wildfire: ["spread_rate", "wind_strength"],
+  shepherd: ["dog_speed", "flee_radius"], hiddenlander: ["gravity_high", "max_wind"],
 };
-const MAP_UNAVAILABLE = new Set(["blackjack", "acrobot"]);
+const MAP_UNAVAILABLE = new Set(["blackjack", "acrobot", "tsp"]);
 const RL_ENVS = new Set(["pendulum", "pointmass", "pusher", "taxi"]);
 const HEURISTIC_ENVS = new Set(NATIVE_ENVS);
 // The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
@@ -434,8 +441,11 @@ async function expectedLabShareHash(page) {
 // portfolio's /img/favicon.svg (the demo kit's favicon on both pages, fetched by full Chrome but not
 // the headless shell) lie outside the Pages project path by design. Nothing else is excused.
 const ROOT_FAVICONS = ["/favicon.ico", "/img/favicon.svg"];
-const rootFavicon = (l) => ROOT_FAVICONS.some((path) =>
-  l === `http 404: ${origin}${path}` || l.startsWith(`requestfailed: ${origin}${path} `));
+const isRootFavicon = (url) => ROOT_FAVICONS.some((path) => url === `${origin}${path}`);
+const rootFavicon = (l) => {
+  const url = /^http 404: (\S+)$/.exec(l)?.[1] ?? /^requestfailed: (\S+) /.exec(l)?.[1];
+  return url !== undefined && isRootFavicon(url);
+};
 const faults = (log) =>
   log.filter((l) => /^(pageerror|error|requestfailed|http [45])/.test(l) && !rootFavicon(l) && !/^error: Failed to load resource/.test(l));
 
@@ -704,14 +714,14 @@ try {
     JSON.stringify(await page.evaluate(() => Object.fromEntries(["lab-policy-details", "map-policy-details"].map((id) => [id, document.getElementById(id)?.open ?? null])))));
   const mapDefault = await page.evaluate(() => [window.__map.env, window.__map.x]);
   const bridgeIds = await page.evaluate(() => [...window.wasmBindings.environmentIds()]);
-  check("the browser bridge retains the explicit 12-environment native set", bridgeIds.length === NATIVE_ENVS.length && NATIVE_ENVS.every((id) => bridgeIds.includes(id)), JSON.stringify(bridgeIds));
+  check("the browser bridge retains the explicit 18-environment native set", bridgeIds.length === NATIVE_ENVS.length && NATIVE_ENVS.every((id) => bridgeIds.includes(id)), JSON.stringify(bridgeIds));
   const publicIds = await page.evaluate((canonicalIds) => ({
     lab: [...document.querySelectorAll("#lab-env option")].map((option) => option.value),
     map: [...document.querySelectorAll("#map-env option")].map((option) => option.value),
     cards: [...document.querySelectorAll(".card .id")].map((el) => Object.keys(canonicalIds).find((id) => canonicalIds[id] === el.textContent)),
   }), PUBLIC_ENV_IDS);
   const publicOrder = Object.values(publicIds).every((ids) => JSON.stringify(ids) === JSON.stringify(EXPECTED_ENVS));
-  check("lab, map, and cards expose the curated nine, one row per merged family, in order", publicOrder, JSON.stringify(publicIds));
+  check("lab, map, and cards expose the curated nine followed by six catalog families, in order", publicOrder, JSON.stringify(publicIds));
   const catalogHeading = await page.locator("#arcade h2").textContent();
   check("the environment catalog uses its requested heading", catalogHeading?.trim() === "Environment Catalog", catalogHeading?.trim() ?? "missing heading");
   const cardPolicies = await page.evaluate((curatedCount) => [...document.querySelectorAll(".card .toggle")].map((button, cardIndex) => {
@@ -750,7 +760,7 @@ try {
   check("the kit's way back is shown: a header demo-home link to / and a footer one to /demos/", headerNavigation.headerHome.join() === "/" && headerNavigation.footerHome.join() === "/demos/" && headerNavigation.homeShown, JSON.stringify(headerNavigation));
   check("the favicon is the portfolio's /img/favicon.svg", headerNavigation.icons.join() === "image/svg+xml /img/favicon.svg", JSON.stringify(headerNavigation.icons));
   const bridgeCaps = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, window.wasmBindings.maxLanes(id)])), NATIVE_ENVS);
-  check("native WASM lane ceilings are 16,384 except Rapier's 1,024", NATIVE_ENVS.every((id) => bridgeCaps[id] === MAX_LANES(id)), JSON.stringify(bridgeCaps));
+  check("native WASM lane ceilings retain existing caps; RGB rows cap at 256 and Shepherd at 1,024", NATIVE_ENVS.every((id) => bridgeCaps[id] === MAX_LANES(id)), JSON.stringify(bridgeCaps));
   const rapierCapacity = await page.evaluate(({ ids, obsLengths, discreteActions, actionWidths }) => ids.map((id) => {
     let swarm;
     let summary;
@@ -809,9 +819,11 @@ try {
       const scene = Array.from(swarm.scenes(1));
       const bounds = Array.from(swarm.actionBounds());
       const discrete = discreteActions[id] ?? 0;
-      const validAction = discrete
+      const maskedActions = id === "tsp" ? 20 : id === "fourinarow" ? 7 : 0;
+      const legalAction = !maskedActions || initial.slice(-maskedActions)[transition[4]] === 1;
+      const validAction = legalAction && (discrete
         ? Number.isInteger(transition[4]) && transition[4] >= 0 && transition[4] < discrete
-        : transition.slice(4).every((value, axis) => value >= bounds[2 * axis] && value <= bounds[2 * axis + 1]);
+        : transition.slice(4).every((value, axis) => value >= bounds[2 * axis] && value <= bounds[2 * axis + 1]));
       row = {
         id,
         envId: swarm.envId(),
@@ -929,6 +941,8 @@ try {
         try { swarm.setHeuristicValues(new Float32Array(fractional)); integerRejected = false; } catch { /* expected */ }
         integerRejected = integerRejected && Array.from(swarm.heuristicValues()).every((value, i) => value === heuristicEdit[i]);
       }
+      const maskedActions = id === "tsp" ? 20 : id === "fourinarow" ? 7 : 0;
+      const heuristicMask = Array.from(swarm.observation(0)).slice(-maskedActions);
       swarm.step("heuristic", new Float32Array(0), 1);
       const heuristicTransition = Array.from(swarm.lastTransition(0));
       const heuristicAction = heuristicTransition.slice(4);
@@ -936,7 +950,7 @@ try {
       const actionValid = discreteActions[id]
         ? heuristicAction.length === 1 && Number.isInteger(heuristicAction[0]) && heuristicAction[0] >= 0 && heuristicAction[0] < discreteActions[id]
         : heuristicAction.length === actionWidths[id] && heuristicAction.every((value, axis) => Number.isFinite(value) && value >= bounds[axis * 2] && value <= bounds[axis * 2 + 1]);
-      const heuristicStepped = swarm.totalSteps() === 1 && heuristicTransition.every(Number.isFinite) && actionValid;
+      const heuristicStepped = (!maskedActions || heuristicMask[heuristicAction[0]] === 1) && swarm.totalSteps() === 1 && heuristicTransition.every(Number.isFinite) && actionValid;
       swarm.resetHeuristic();
       const heuristicReset = Array.from(swarm.heuristicValues()).every((value, i) => value === heuristicDefaults[i]);
 
@@ -984,13 +998,14 @@ try {
       try { swarm.setEditableWeights(new Float32Array(badEditable)); } catch { editableRangeRejected = true; }
       const editableAtomic = editableRejected && editableRangeRejected && Array.from(swarm.editableWeights()).every((value, i) => value === editableExpected[i]);
       const editableBefore = swarm.totalSteps();
+      const editableMask = Array.from(swarm.observation(0)).slice(-maskedActions);
       swarm.step("editable", new Float32Array(0), 1);
       const editableTransition = Array.from(swarm.lastTransition(0));
       const editableAction = editableTransition.slice(4);
       const editableActionValid = discreteActions[id]
         ? editableAction.length === 1 && Number.isInteger(editableAction[0]) && editableAction[0] >= 0 && editableAction[0] < discreteActions[id]
         : editableAction.length === actionWidths[id] && editableAction.every((value, axis) => Number.isFinite(value) && value >= bounds[axis * 2] && value <= bounds[axis * 2 + 1]);
-      const editableStepped = swarm.totalSteps() === editableBefore + 1 && editableTransition.every(Number.isFinite) && editableActionValid;
+      const editableStepped = (!maskedActions || editableMask[editableAction[0]] === 1) && swarm.totalSteps() === editableBefore + 1 && editableTransition.every(Number.isFinite) && editableActionValid;
       swarm.resetEditablePolicy();
       const editableReset = Array.from(swarm.editableWeights()).every((value, i) => value === editableDefaults[i]);
 
@@ -1020,7 +1035,7 @@ try {
   const policySmokeValid = policySmoke.length === NATIVE_ENVS.length && policySmoke.every((row) =>
     row.heuristicSchema && row.heuristicAccepted && row.heuristicAtomic && row.integerRejected && row.heuristicStepped && row.heuristicReset &&
     row.editableSchema && row.editableAccepted && row.editableAtomic && row.editableStepped && row.editableReset && row.rlParity);
-  check("all 12 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
+  check("all 18 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
@@ -1237,7 +1252,7 @@ try {
   const featuredPolicyAvailabilityValid = EXPECTED_ENVS.every((env) => {
     const actual = featuredPolicyAvailability.rows[env];
     const offersRl = CURATED_ENVS.includes(env);
-    const expectedLabLabels = offersRl ? "RL policy,Heuristic,Random,You" : "Heuristic,Random,You";
+    const expectedLabLabels = offersRl ? "RL policy,Heuristic,Random,You" : env === "tsp" ? "Heuristic,Random" : "Heuristic,Random,You";
     const expectedMapLabels = offersRl ? "rl,heuristic,random" : "heuristic,random";
     return actual && actual.labLabels.join() === expectedLabLabels && actual.mapLabels.join() === expectedMapLabels &&
       actual.shipped === RL_ENVS.has(env) && actual.defaultPolicy === (actual.shipped ? "rl" : "heuristic") &&
@@ -1328,7 +1343,7 @@ try {
   }
   const reproducedLayout = hoverCells.map((cell) => cell.envIndex).join("");
   check(
-    "the fixed hero wall reproduces its 9-environment seed and grid",
+    "the fixed hero wall reproduces its 15-environment seed and grid",
     hoverSetup.seed === 0 && reproducedLayout === hoverSetup.layout && hoverSetup.ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((id) => hoverSetup.ids.includes(id)),
     JSON.stringify({ seed: hoverSetup.seed, grid: hoverSetup.grid, ids: hoverSetup.ids, reproduced: reproducedLayout === hoverSetup.layout }),
   );
@@ -1368,7 +1383,7 @@ try {
       `${JSON.stringify({ cell: target ? [target.r, target.c, target.lane] : null, hint, expectedFields: fields, outline })}`,
     );
   }
-  check("all 9 hero hover readouts have no errors", faults(hlog).length === 0, faults(hlog).join(" | "));
+  check("all 15 hero hover readouts have no errors", faults(hlog).length === 0, faults(hlog).join(" | "));
   await hoverPage.close();
   // Each visit draws its own wall; a still capture draws the same one every time.
   const walls = [];
@@ -1415,7 +1430,7 @@ try {
   );
   await reveal(page, "#arcade");
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
-  check("cards show the exact 9 canonical environment ids in order", ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((env, index) => ids[index] === PUBLIC_ENV_IDS[env]), ids.join(" "));
+  check("cards show the exact 15 canonical environment ids in order", ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((env, index) => ids[index] === PUBLIC_ENV_IDS[env]), ids.join(" "));
   const cardLayout = async (width) => {
     await page.setViewportSize({ width, height: 900 });
     // A hovered card lifts visually; clear hover before counting grid rows from card rectangles.
@@ -1438,11 +1453,11 @@ try {
     });
   };
   const desktopCards = await cardLayout(1440);
-  check("9 cards form three rows and three columns on desktop", desktopCards.count === 9 && desktopCards.rows === 3 && desktopCards.columns === 3 && desktopCards.overflow <= 1, JSON.stringify(desktopCards));
+  check("15 cards form five rows and three columns on desktop", desktopCards.count === 15 && desktopCards.rows === 5 && desktopCards.columns === 3 && desktopCards.overflow <= 1, JSON.stringify(desktopCards));
   const tabletCards = await cardLayout(900);
-  check("9 cards form five rows and two columns without tablet overflow", tabletCards.count === 9 && tabletCards.columns === 2 && tabletCards.rows === 5 && tabletCards.overflow <= 1, JSON.stringify(tabletCards));
+  check("15 cards form eight rows and two columns without tablet overflow", tabletCards.count === 15 && tabletCards.columns === 2 && tabletCards.rows === 8 && tabletCards.overflow <= 1, JSON.stringify(tabletCards));
   const phoneCards = await cardLayout(390);
-  check("9 cards form one column without phone overflow", phoneCards.count === 9 && phoneCards.columns === 1 && phoneCards.rows === 9 && phoneCards.overflow <= 1, JSON.stringify(phoneCards));
+  check("15 cards form one column without phone overflow", phoneCards.count === 15 && phoneCards.columns === 1 && phoneCards.rows === 15 && phoneCards.overflow <= 1, JSON.stringify(phoneCards));
   await page.setViewportSize({ width: 1440, height: 900 });
   // Each card opens on its environment's default and names it; cards follow the lab's order.
   const envOrder = await page.$$eval("#lab-env option", (options) => options.map((o) => o.value));
@@ -1523,7 +1538,7 @@ try {
     const labels = await page.$$eval("#lab-obs .label", (els) => els.map((e) => e.textContent));
     check(
       `the lab names ${env}'s observation entries`,
-      env === "flappy" ? labels.length === 0 : labels.length > 0 && labels.every((l) => l && !l.startsWith("obs[")) && (env !== "cartpole" || labels[0] === "cart pos"),
+      ["flappy", "maze", "wildfire"].includes(env) ? labels.length === 0 : labels.length > 0 && labels.every((l) => l && !l.startsWith("obs[")) && (env !== "cartpole" || labels[0] === "cart pos"),
       labels.join(", "),
     );
   }
@@ -2259,9 +2274,13 @@ try {
       const hiddenLayout = await labLayout(page);
       check("random policy keeps manual controls hidden below the scene", labLayoutIsValid(hiddenLayout, false), JSON.stringify(hiddenLayout));
     }
-    await page.click('#lab-policy button[data-value="manual"]');
-    const manualLayout = await labLayout(page);
-    check(`${env} desktop manual controls occupy a separate row`, labLayoutIsValid(manualLayout, true), JSON.stringify(manualLayout));
+    if (env === "tsp") {
+      check("TSP offers automated policies without manual controls", await page.locator('#lab-policy button[data-value="manual"]').count() === 0);
+    } else {
+      await page.click('#lab-policy button[data-value="manual"]');
+      const manualLayout = await labLayout(page);
+      check(`${env} desktop manual controls occupy a separate row`, labLayoutIsValid(manualLayout, true), JSON.stringify(manualLayout));
+    }
     await page.click('#lab-policy button[data-value="random"]');
     await page.locator(".lab").screenshot({ path: join(evidence, `10-env-${env}.png`) });
 
@@ -2949,6 +2968,7 @@ try {
         baseUrl: origin + BASE,
         check: (name, ok, detail) => check(`resident failure: ${name}`, ok, typeof detail === "string" ? detail : JSON.stringify(detail)),
         unavailable: (name, reason) => unavailable(`resident failure: ${name}`, reason),
+        excusedUrl: isRootFavicon,
       });
     } finally {
       await residentBrowser.close();
@@ -4402,8 +4422,9 @@ try {
       for (const env of EXPECTED_ENVS) {
         await mobile.selectOption("#lab-env", env);
         await setLanes(mobile, 1);
-        await mobile.click('#lab-policy button[data-value="manual"]');
-        await mobile.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm?.lanes() === 1, env, { timeout: 10000 });
+        const manual = env !== "tsp";
+        await mobile.click(`#lab-policy button[data-value="${manual ? "manual" : "random"}"]`);
+        await mobile.waitForFunction(({ id, policy }) => window.__lab.env === id && window.__lab.policy === policy && window.__lab.swarm?.lanes() === 1, { id: env, policy: manual ? "manual" : "random" }, { timeout: 10000 });
         await transitionsSettled(mobile);
         await mobile.evaluate((value) => { location.hash = `#${value}`; }, theme);
         await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
@@ -4416,7 +4437,7 @@ try {
           width: document.getElementById("lab-canvas").getBoundingClientRect().width,
         }));
         const pixels = await painted(mobile, "#lab-canvas");
-        const valid = state.theme === theme && state.env === env && state.overflow <= 1 && state.width > 200 && labLayoutIsValid(layout, true) && pixels > 200;
+        const valid = state.theme === theme && state.env === env && state.overflow <= 1 && state.width > 200 && labLayoutIsValid(layout, manual) && pixels > 200;
         check(`${theme} theme ${width}px ${env} scene and manual controls fit and paint`, valid, `${JSON.stringify(state)}; ${pixels} px; ${JSON.stringify(layout)}`);
         await mobile.locator(".lab").screenshot({ path: join(evidence, `08d-mobile-${theme}-${width}-${env}.png`), animations: "disabled" });
       }

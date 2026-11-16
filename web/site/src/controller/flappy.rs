@@ -364,12 +364,12 @@ pub(super) fn flappy(
 ) -> f32 {
     let hint = match memory {
         Memory::Flappy(state) => Some(state.gap),
-        Memory::Empty => None,
+        Memory::Empty | Memory::Maze(_) => None,
     };
     let view = FlappyView::read(frame, hint);
     match memory {
         Memory::Flappy(state) => state.observe(&view),
-        Memory::Empty => *memory = Memory::Flappy(FlappyMemory::new(&view)),
+        Memory::Empty | Memory::Maze(_) => *memory = Memory::Flappy(FlappyMemory::new(&view)),
     }
     let Memory::Flappy(state) = memory else {
         unreachable!("Flappy memory was just written")

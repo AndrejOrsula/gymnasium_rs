@@ -23,9 +23,9 @@ async function metadata() {
   return JSON.parse(result);
 }
 
-test("cards are the curated nine, one row per family, with continuous merged rows and manual keys", async () => {
+test("cards keep the curated nine first and add six catalog families", async () => {
   const { ids, rows: info } = await metadata();
-  assert.deepEqual(ids, ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher"]);
+  assert.deepEqual(ids, ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher", "maze", "wildfire", "shepherd", "fourinarow", "tsp", "hiddenlander"]);
   for (const [id, width, actions, lanes] of rows) {
     assert.equal(info[id].obs, width, id);
     assert.equal(info[id].labels.length, width, id);
@@ -52,4 +52,24 @@ test("retired row links open their merged row and other names recover to CartPol
     assert.equal(recovered[id].id, "cartpole", id);
     assert.match(recovered[id].message, /is unavailable in this featured demo; showing CartPole/, id);
   }
+});
+
+test("added rows have public metadata, bounded defaults and meaningful controls", async () => {
+  const { rows: info } = await metadata();
+  for (const [id, width, lanes] of [["maze", "3×32×32", 16], ["wildfire", "3×32×32", 16], ["shepherd", 103, 64], ["fourinarow", 91, 256], ["tsp", 100, 256], ["hiddenlander", 7, 256]]) {
+    assert.ok(info[id], id);
+    assert.equal(info[id].obs, width, id);
+    assert.equal(info[id].lanes, lanes, id);
+    assert.ok(info[id].title && info[id].blurb, id);
+    if (info[id].frame) {
+      assert.equal(info[id].frame, 32);
+      assert.equal(info[id].channels, 3);
+    } else assert.equal(info[id].labels.length, width, id);
+  }
+});
+
+test("Wildfire names Space as stay and board controls name their columns", async () => {
+  const { rows: info } = await metadata();
+  assert.deepEqual(info.wildfire.keys.labels, { Space: "Space · stay" });
+  assert.deepEqual(info.fourinarow.keys.labels, { Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7" });
 });

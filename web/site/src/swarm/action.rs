@@ -4,6 +4,7 @@
 use gymnasium::envs::{NativeBoxBounds, NativeSpaceSchema};
 use gymnasium::{GymnasiumError, GymnasiumResult};
 
+use crate::legal::LegalActions;
 use crate::rng::SplitMix64;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,10 +159,17 @@ pub(super) fn fill_resident_actions(
 }
 
 /// Append a uniform sample from the action space, drawn from the lane's own stream.
-pub(super) fn sample_action(domain: &ActionDomain, rng: &mut SplitMix64, out: &mut Vec<f32>) {
+pub(super) fn sample_action(
+    domain: &ActionDomain,
+    legal: LegalActions<'_>,
+    rng: &mut SplitMix64,
+    out: &mut Vec<f32>,
+) {
     match domain {
         ActionDomain::Discrete { start, n } => {
-            let pick = start + ((rng.next() % (*n as u64)) as usize);
+            let count = legal.iter(*n).count();
+            let rank = (rng.next() % count as u64) as usize;
+            let pick = start + legal.iter(*n).nth(rank).expect("validated nonempty mask");
             out.push(pick as f32);
         }
         ActionDomain::Box { low, high } => {

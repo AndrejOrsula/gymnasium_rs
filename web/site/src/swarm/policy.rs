@@ -7,6 +7,7 @@ use super::action::{self, ActionDomain};
 use super::swarm::Simulator;
 use super::swarm::Swarm;
 use crate::controller;
+use crate::legal::LegalActions;
 use crate::pretrained;
 
 /// How a swarm chooses its actions.
@@ -154,6 +155,9 @@ impl Swarm {
                 flappy_history.observe(obs)?
             };
         }
+        let legal = LegalActions::from_observation(short_name, obs).ok_or_else(|| {
+            GymnasiumError::ValueError(format!("invalid action mask for {short_name}"))
+        })?;
         match policy {
             Policy::Manual(manual) => action.extend_from_slice(manual),
             Policy::Controller => {
@@ -201,7 +205,7 @@ impl Swarm {
                 }
                 domain.map_pretrained(action)?;
             }
-            Policy::Random => action::sample_action(domain, &mut lane.rng, action),
+            Policy::Random => action::sample_action(domain, legal, &mut lane.rng, action),
         }
         lane.flappy_features = flappy_history;
         lane.flappy_features_initialized = true;

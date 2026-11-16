@@ -35,6 +35,7 @@ mod device;
 mod editable;
 mod host_vector;
 mod lane;
+mod legal;
 mod params;
 mod pretrained;
 mod rng;

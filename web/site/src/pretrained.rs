@@ -5,6 +5,8 @@
 
 use gymnasium::envs;
 
+use crate::legal::LegalActions;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(
     dead_code,
@@ -240,12 +242,13 @@ impl PretrainedPolicy {
                 if values.is_empty() {
                     return false;
                 }
-                let mut best = 0;
-                for index in 1..values.len() {
-                    if values[index] > values[best] {
-                        best = index;
-                    }
-                }
+                let Some(legal) = LegalActions::from_observation(self.short_name, observation)
+                else {
+                    return false;
+                };
+                let Some(best) = legal.best(values) else {
+                    return false;
+                };
                 action[0] = best as f32;
             }
             ActionRule::TanhMean => {

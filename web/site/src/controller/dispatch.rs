@@ -2,7 +2,7 @@ use super::config::{Config, Parameter};
 use super::flappy::{
     FLAPPY_FRAME, FLAPPY_MARGIN, FLAPPY_SEARCH_BUDGET, FailedStates, FlappyMemory, FlappyTurn,
 };
-use super::{flappy, physics, toy};
+use super::{catalog, flappy, physics, pixels, toy};
 
 /// A lane's controller state, carried across its steps and cleared when its episode resets. Steps
 /// another policy chooses still reach it through [`follow`], so the controller can take over in
@@ -14,6 +14,8 @@ pub enum Memory {
     Empty,
     /// State retained by the Flappy controller across frames.
     Flappy(FlappyMemory),
+    /// Exploration state derived from maze images and the actions already taken.
+    Maze(pixels::MazeMemory),
 }
 
 impl Memory {
@@ -53,7 +55,9 @@ pub fn schema(env: &str) -> Option<&'static [Parameter]> {
         "pendulum" => Some(PENDULUM),
         "pointmass" => Some(POINT_MASS),
         "flappy" => Some(FLAPPY),
-        _ => toy::schema(env).or_else(|| physics::schema(env)),
+        _ => toy::schema(env)
+            .or_else(|| physics::schema(env))
+            .or_else(|| catalog::schema(env)),
     }
 }
 
@@ -265,7 +269,11 @@ fn act_with_values(
         ("cartpole" | "acrobot" | "lander" | "reacher" | "pusher", _) => {
             physics::act(env, obs, values, action)
         }
-        _ => false,
+        ("maze", frame) if frame.len() == 3072 => {
+            action.push(pixels::maze(frame, memory, values[0]));
+            true
+        }
+        _ => catalog::act(env, obs, values, action),
     };
     if success && action.iter().all(|value| value.is_finite()) {
         true
@@ -276,8 +284,12 @@ fn act_with_values(
 }
 
 /// Fold a step whose `action` another policy chose (the visitor, random play) into
-/// `memory`, as if the controller had chosen it.
+/// `memory`. Flappy observes it; maze navigation discards commanded odometry and re-anchors
+/// from the next image on takeover.
 pub fn follow(env: &str, obs: &[f32], action: &[f32], memory: &mut Memory) {
+    if env == "maze" && obs.len() == 3072 {
+        pixels::follow_maze(memory);
+    }
     if env == "flappy" && obs.len() == FLAPPY_FRAME * FLAPPY_FRAME {
         let flap = action.first().is_some_and(|&value| value >= 0.5);
         let _ = flappy::flappy(

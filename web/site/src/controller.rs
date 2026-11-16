@@ -5,15 +5,18 @@
 //! show before anyone trains anything. They are not learned policies and make no optimality
 //! claim; learning belongs to Oniro, whose playground the site embeds separately.
 
+mod catalog;
 mod config;
 mod dispatch;
 mod flappy;
 mod physics;
+mod pixels;
 mod toy;
 
 pub use config::{Config, Parameter};
 pub use dispatch::{Memory, Scratch, act, act_configured, covers, follow, schema};
 pub use flappy::FlappyMemory;
+pub use pixels::MazeMemory;
 
 #[cfg(test)]
 mod tests {

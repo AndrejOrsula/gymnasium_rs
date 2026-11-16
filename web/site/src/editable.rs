@@ -7,6 +7,7 @@
 use gymnasium::envs;
 use gymnasium::{GymnasiumError, GymnasiumResult};
 
+use crate::legal::LegalActions;
 use crate::pretrained::{self, ActionRule, Activation, ObsNorm, Preprocessing};
 use crate::wire;
 
@@ -258,7 +259,10 @@ impl EditablePolicy {
         } else {
             &right[..last.output]
         };
-        write_action(logits, self.continuous, action)
+        let Some(legal) = LegalActions::from_observation(&self.env, obs) else {
+            return false;
+        };
+        write_action(logits, self.continuous, legal, action)
     }
 
     fn make_info_json(&self) -> String {
@@ -408,7 +412,10 @@ fn fallback(
     outputs: usize,
     continuous: bool,
 ) -> GymnasiumResult<PolicyParts> {
-    let hidden = FALLBACK_HIDDEN;
+    // RGB rows have no public RL choice. Keep their bridge fallback and full JSON exports
+    // inside the existing editor budget, with exactly representable dyadic defaults.
+    let rgb = matches!(env, "maze" | "wildfire");
+    let hidden = if rgb { 1 } else { FALLBACK_HIDDEN };
     let mut parameters = Vec::with_capacity(input * hidden + hidden + hidden * outputs + outputs);
     let mut state = env_seed(env);
     let first = parameters.len();
@@ -425,6 +432,11 @@ fn fallback(
     parameters.extend((0..second_weights).map(|_| small_weight(&mut state)));
     let second_bias = parameters.len();
     parameters.extend((0..outputs).map(|_| small_weight(&mut state)));
+    if rgb {
+        for value in &mut parameters {
+            *value = (*value * 128.0).round() / 128.0;
+        }
+    }
     Ok(PolicyParts {
         layers: vec![
             LayerSpec {
@@ -450,7 +462,12 @@ fn fallback(
         norm: None,
         fallback_norm: true,
         source: "untrained",
-        model: "deterministic-tiny8-tanh-v1".to_owned(),
+        model: if rgb {
+            "deterministic-rgb-tiny1-dyadic-v1"
+        } else {
+            "deterministic-tiny8-tanh-v1"
+        }
+        .to_owned(),
         preprocessing: Preprocessing::Identity,
     })
 }
@@ -459,16 +476,18 @@ fn value_error(message: &str) -> GymnasiumError {
     GymnasiumError::ValueError(message.to_owned())
 }
 
-fn write_action(logits: &[f32], continuous: bool, action: &mut [f32]) -> bool {
+fn write_action(
+    logits: &[f32],
+    continuous: bool,
+    legal: LegalActions<'_>,
+    action: &mut [f32],
+) -> bool {
     if continuous {
         action.copy_from_slice(logits);
     } else {
-        let mut best = 0;
-        for index in 1..logits.len() {
-            if logits[index] > logits[best] {
-                best = index;
-            }
-        }
+        let Some(best) = legal.best(logits) else {
+            return false;
+        };
         action[0] = best as f32;
     }
     action.iter().all(|value| value.is_finite())

@@ -10,9 +10,9 @@ import { PolicyEditor } from "./policy-editor.js";
 const CURATED_ENVIRONMENTS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
 ];
-const FEATURED_ENVIRONMENTS = CURATED_ENVIRONMENTS;
+const FEATURED_ENVIRONMENTS = [...CURATED_ENVIRONMENTS, "maze", "wildfire", "shepherd", "fourinarow", "tsp", "hiddenlander"];
 const RAPIER_ENVIRONMENTS = new Set(["lander", "pusher", "acrobot"]);
-const defaultLabLanes = (id) => RAPIER_ENVIRONMENTS.has(id) ? 64 : 256;
+const defaultLabLanes = (id) => id === "maze" || id === "wildfire" ? 16 : RAPIER_ENVIRONMENTS.has(id) || id === "shepherd" ? 64 : 256;
 const DEFAULT_FEATURED_ENVIRONMENT = "cartpole";
 // Retired row names open their merged continuous row; each keeps the title its link was shared under.
 const LEGACY_ENVIRONMENT_ALIASES = {
@@ -46,6 +46,13 @@ const ENV_INFO = {
   lander: { title: "Lander", action: "Box([0, 1] × [-1, 1], (2,))", obs: 9, blurb: "Land upright between the flags with continuous main throttle and torque.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { axes: [["ArrowDown", "ArrowUp"], ["ArrowLeft", "ArrowRight"]], hint: "↑ / ↓ throttle · ← / → torque" } },
   reacher: { title: "Reacher", action: "Box(-1, 1, (2,))", obs: 14, blurb: "Move a two-joint arm tip to its target.", labels: ["link1 x", "link1 y", "link1 angle", "link1 vx", "link1 vy", "link1 omega", "link2 x", "link2 y", "link2 angle", "link2 vx", "link2 vy", "link2 omega", "target x", "target y"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows control shoulder and elbow" } },
   pusher: { title: "Pusher", action: "Box(-1, 1, (2,))", obs: 10, blurb: "Push the puck toward the target using two-dimensional force.", labels: ["pusher x", "pusher y", "pusher vx", "pusher vy", "puck x", "puck y", "puck vx", "puck vy", "target x", "target y"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows apply force in 2D" } },
+  maze: { title: "Maze Beacon", action: "Discrete(3)", obs: "3×32×32", frame: 32, channels: 3, blurb: "Find the green beacon in a procedural maze using only a first-person RGB view.", map: ["forward_speed", "turn_angle"], keys: { discrete: { ArrowUp: 0, ArrowLeft: 1, ArrowRight: 2 }, idle: 0, hint: "↑ moves forward · ← / → turn" } },
+  wildfire: { title: "Wildfire", action: "Discrete(5)", obs: "3×32×32", frame: 32, channels: 3, blurb: "Clear firebreaks and keep the ground crew safe from wind-driven fire.", map: ["spread_rate", "wind_strength"], keys: { labels: { Space: "Space · stay" }, discrete: { Space: 0, ArrowUp: 1, ArrowRight: 2, ArrowDown: 3, ArrowLeft: 4 }, idle: 0, hint: "arrows move the crew · Space stays" } },
+  shepherd: { title: "Shepherd", action: "Box(-1, 1, (2,))", obs: 103, labels: ["dog x", "dog y", "dog vx", "dog vy", "pen x", "pen y", ...Array.from({ length: 96 }, (_, i) => `sheep ${Math.floor(i / 2) + 1} ${i % 2 ? "y" : "x"}`), "penned fraction"], blurb: "Guide a flock of 48 sheep into the pen with one dog.", map: ["dog_speed", "flee_radius"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows move the dog" } },
+  fourinarow: { title: "Four in a Row", action: "Discrete(7)", obs: 91, labels: [...Array.from({ length: 84 }, (_, i) => `${i < 42 ? "own" : "opponent"} row ${Math.floor((i % 42) / 7) + 1} col ${i % 7 + 1}`), ...Array.from({ length: 7 }, (_, i) => `legal column ${i + 1}`)], blurb: "Connect four stones against a searching opponent. Automated policies choose legal columns.", keys: { labels: { Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7" }, stepMode: true, discrete: { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4, Digit6: 5, Digit7: 6 }, idle: 3, hint: "1–7 drop in a column (one move per press; full columns forfeit)" } },
+  tsp: { title: "Travelling Salesperson", action: "Discrete(20)", obs: 100, labels: Array.from({ length: 100 }, (_, i) => `${["x", "y", "visit order", "current", "legal"][Math.floor(i / 20)]} city ${i % 20}`), blurb: "Build a short closed tour of 20 cities. The heuristic visits the nearest unvisited city." },
+  hiddenlander: { title: "Hidden Lander", action: "Box(-1, 1, (2,))", obs: 7, labels: ["pad offset", "height", "vx", "vy", "sin tilt", "cos tilt", "spin"], blurb: "Land softly on the pad under gravity, wind and engine efficiency hidden each episode.", map: ["gravity_high", "max_wind"], keys: { axes: [["ArrowDown", "ArrowUp"], ["ArrowLeft", "ArrowRight"]], hint: "↑ / ↓ throttle · ← / → torque" } },
+
 };
 // Parallel environments in the lab: a power of two from 1 to 2 ** LANE_EXP_MAX, the bridge's
 // 16,384-lane swarm limit.
@@ -175,7 +182,7 @@ const MAP_MAX_CELLS = 128;
 const MAP_DEFAULT_CELLS = 64;
 // Map links from before the resolution was configurable carry no `cells`; they were 32 x 32.
 const MAP_LEGACY_CELLS = 32;
-const defaultMapCells = (id) => RAPIER_ENVIRONMENTS.has(id) ? 8 : MAP_DEFAULT_CELLS;
+const defaultMapCells = (id) => RAPIER_ENVIRONMENTS.has(id) || ["maze", "wildfire", "shepherd"].includes(id) ? 8 : MAP_DEFAULT_CELLS;
 // A map counts as scored once every cell has completed this many episodes; it then keeps
 // refining at a quarter of the step budget.
 const MAP_EPISODES = 3;
@@ -1440,7 +1447,7 @@ const lab = {
   },
 
   updatePolicyChoices() {
-    const offered = [...policiesFor(this.env), "manual"];
+    const offered = [...policiesFor(this.env), ...(ENV_INFO[this.env].keys ? ["manual"] : [])];
     this.policy = choosePolicy(this.policyChoice, offered, defaultPolicy(this.env));
     if (this.policyEditor) this.policyEditor.setPolicy(this.policy);
     document.getElementById("lab-policy-details").hidden = !["rl", "heuristic"].includes(this.policy);
@@ -1492,8 +1499,8 @@ const lab = {
     for (const key of keys) {
       const b = document.createElement("button");
       b.type = "button";
-      b.textContent = labels[key] || key;
-      b.setAttribute("aria-label", KEY_ACTION_LABELS[this.env]?.[key] || labels[key] || key);
+      b.textContent = map.labels?.[key] || labels[key] || key;
+      b.setAttribute("aria-label", KEY_ACTION_LABELS[this.env]?.[key] || map.labels?.[key] || labels[key] || key);
       if (map.stepMode) {
         b.dataset.action = String(map.discrete[key]);
         b.dataset.key = key;
@@ -1836,8 +1843,10 @@ const lab = {
     const host = document.getElementById("lab-obs");
     // A pixel observation draws as its frame; a vector draws one bar per value.
     const side = ENV_INFO[this.env].frame;
+    const channels = ENV_INFO[this.env].channels || 1;
+    const pixels = side ? side * side : obs.length;
     const kind = side ? "frame" : "bars";
-    if (host.childElementCount !== obs.length || host.dataset.kind !== kind || host.dataset.env !== this.env) {
+    if (host.childElementCount !== pixels || host.dataset.kind !== kind || host.dataset.env !== this.env) {
       host.innerHTML = "";
       host.dataset.kind = kind;
       host.dataset.env = this.env;
@@ -1845,7 +1854,7 @@ const lab = {
       host.style.setProperty("--side", side || 1);
       // Each value's elements and the styles last written to them, so a frame writes only changes.
       this.obsCells = [];
-      for (let i = 0; i < obs.length; i++) {
+      for (let i = 0; i < pixels; i++) {
         if (side) {
           this.obsCells.push({ pixel: host.appendChild(document.createElement("i")), opacity: "" });
           continue;
@@ -1859,14 +1868,24 @@ const lab = {
       }
     }
     if (side) {
-      obs.forEach((v, i) => {
+      for (let i = 0; i < pixels; i++) {
         const cell = this.obsCells[i];
+        if (channels === 3) {
+          const component = (channel) => Math.round(255 * Math.min(1, Math.max(0, obs[channel * pixels + i])));
+          const colour = `rgb(${component(0)}, ${component(1)}, ${component(2)})`;
+          if (cell.colour !== colour) {
+            cell.colour = colour;
+            cell.pixel.style.backgroundColor = colour;
+          }
+          continue;
+        }
+        const v = obs[i];
         const opacity = (0.08 + 0.92 * Math.min(1, Math.max(0, v))).toFixed(2);
         if (cell.opacity !== opacity) {
           cell.opacity = opacity;
           cell.pixel.style.opacity = opacity;
         }
-      });
+      }
       return;
     }
     obs.forEach((v, i) => {

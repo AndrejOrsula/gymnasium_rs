@@ -1,11 +1,26 @@
 // Focused actual-WASM regression for resident batch failure ownership.
 // The caller supplies Chromium configured for the target WebGPU adapter and a URL serving the
 // built site. This stays separate from the software-rendered site gate.
-export async function runResidentFailureGate({ browser, baseUrl, check, unavailable }) {
+//
+// HTTP failures are recorded with their URL, so Chrome's URL-less "Failed to load resource"
+// console duplicate is skipped, and a URL the caller excuses (`excusedUrl`; check_site.mjs passes
+// its root favicons) is not a fault. Nothing else is excused.
+const watchPage = (page, pageErrors, consoleErrors, excusedUrl) => {
+  page.on("pageerror", (error) => pageErrors.push(error?.stack ?? error?.message ?? String(error)));
+  page.on("console", (entry) => {
+    if (entry.type() === "error" && !/^Failed to load resource/.test(entry.text())) consoleErrors.push(entry.text());
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 400 && !excusedUrl(response.url())) consoleErrors.push(`http ${response.status()}: ${response.url()}`);
+  });
+};
+
+export async function runResidentFailureGate({ browser, baseUrl, check, unavailable, excusedUrl = () => false }) {
   if (!browser || typeof browser.newContext !== "function") throw new TypeError("browser must be a Playwright Browser");
   if (typeof baseUrl !== "string" || !baseUrl) throw new TypeError("baseUrl is required");
   if (typeof check !== "function") throw new TypeError("check callback is required");
   if (unavailable !== undefined && typeof unavailable !== "function") throw new TypeError("unavailable callback must be a function");
+  if (typeof excusedUrl !== "function") throw new TypeError("excusedUrl must be a function");
 
   let context;
   let page;
@@ -29,10 +44,7 @@ export async function runResidentFailureGate({ browser, baseUrl, check, unavaila
   try {
     context = await browser.newContext();
     page = await context.newPage();
-    page.on("pageerror", (error) => pageErrors.push(error?.stack ?? error?.message ?? String(error)));
-    page.on("console", (entry) => {
-      if (entry.type() === "error") consoleErrors.push(entry.text());
-    });
+    watchPage(page, pageErrors, consoleErrors, excusedUrl);
     const response = await page.goto(baseUrl, { waitUntil: "load", timeout: 90_000 });
     if (!response?.ok()) throw new Error(`site returned HTTP ${response?.status() ?? "no response"}`);
     await page.waitForFunction(() => Boolean(window.wasmBindings?.Swarm), null, { timeout: 90_000 });
@@ -321,10 +333,7 @@ export async function runResidentFailureGate({ browser, baseUrl, check, unavaila
 
       lossContext = await browser.newContext();
       lossPage = await lossContext.newPage();
-      lossPage.on("pageerror", (error) => lossPageErrors.push(error?.stack ?? error?.message ?? String(error)));
-      lossPage.on("console", (entry) => {
-        if (entry.type() === "error") lossConsoleErrors.push(entry.text());
-      });
+      watchPage(lossPage, lossPageErrors, lossConsoleErrors, excusedUrl);
       const lossResponse = await lossPage.goto(baseUrl, { waitUntil: "load", timeout: 90_000 });
       if (!lossResponse?.ok()) throw new Error(`device-loss site returned HTTP ${lossResponse?.status() ?? "no response"}`);
       await lossPage.waitForFunction(() => Boolean(window.wasmBindings?.Swarm), null, { timeout: 90_000 });

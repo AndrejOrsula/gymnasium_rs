@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runResidentFailureGate } from "./check_resident_failure.mjs";
 
-function fakeBrowser({ status = 200, probe, pageErrors = [], closeError } = {}) {
+// `events` are [event, payload] pairs the page emits while loading, as Playwright would.
+function fakeBrowser({ status = 200, probe, pageErrors = [], events = [], closeError } = {}) {
   const contexts = [];
   return {
     contexts,
@@ -18,6 +19,7 @@ function fakeBrowser({ status = 200, probe, pageErrors = [], closeError } = {}) 
             on(event, handler) { handlers[event] = handler; },
             async goto() {
               for (const error of pageErrors) handlers.pageerror?.(new Error(error));
+              for (const [event, payload] of events) handlers[event]?.(payload);
               return { ok: () => status >= 200 && status < 300, status: () => status };
             },
             async waitForFunction() {},
@@ -93,5 +95,30 @@ test("a context that fails to close turns an unavailable outcome into a failure"
   await assert.rejects(
     runResidentFailureGate({ browser, baseUrl: "http://site", check: () => {}, unavailable: () => {} }),
     (error) => /resident probe browser context cleanup failed: .*close failed/s.test(error.message),
+  );
+});
+
+const consoleError = (text) => ["console", { type: () => "error", text: () => text }];
+const httpResponse = (status, url) => ["response", { status: () => status, url: () => url }];
+
+test("an excused URL's HTTP failure and its URL-less console duplicate are not faults", async () => {
+  // Full Chrome fetches the portfolio favicon outside the Pages path; check_site.mjs excuses it.
+  const favicon = "http://site/img/favicon.svg";
+  const browser = fakeBrowser({
+    probe: unavailableProbe,
+    events: [httpResponse(404, favicon), consoleError("Failed to load resource: the server responded with a status of 404 (Not Found)")],
+  });
+  const outcome = await runResidentFailureGate({
+    browser, baseUrl: "http://site/", check: () => {}, unavailable: () => {}, excusedUrl: (url) => url === favicon,
+  });
+  assert.equal(outcome.outcome, "unavailable");
+});
+
+test("an HTTP failure on any other URL is recorded by URL and fails the probe", async () => {
+  const browser = fakeBrowser({ probe: unavailableProbe, events: [httpResponse(404, "http://site/missing.wasm")] });
+  await assert.rejects(
+    runResidentFailureGate({ browser, baseUrl: "http://site/", check: () => {}, unavailable: () => {}, excusedUrl: () => false }),
+    (error) => /browser errors occurred during an unavailable resident probe/.test(error.message) &&
+      error.residentFailureProbe?.consoleErrors?.includes("http 404: http://site/missing.wasm"),
   );
 });
