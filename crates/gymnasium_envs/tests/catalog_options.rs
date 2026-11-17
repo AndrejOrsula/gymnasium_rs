@@ -41,6 +41,10 @@ const COMBINATIONS: &[Combination] = &[
         &[("action", "continuous")],
     ),
     combination("rs/classic_control/mountain_car", &[("action", "discrete")]),
+    combination(
+        "rs/physics/lander",
+        &[("action", "continuous"), ("dynamics", "hidden")],
+    ),
     combination("rs/maze/maze", &[("task", "beacon")]),
     combination("rs/maze/maze", &[("task", "keys")]),
     combination("rs/maze/maze", &[("task", "recall")]),
@@ -53,8 +57,14 @@ const COMBINATIONS: &[Combination] = &[
 #[cfg(feature = "rapier")]
 const RAPIER_COMBINATIONS: &[Combination] = &[
     combination("rs/classic_control/acrobot", &[("action", "continuous")]),
-    combination("rs/physics/lander", &[("action", "continuous")]),
-    combination("rs/physics/lander", &[("action", "discrete")]),
+    combination(
+        "rs/physics/lander",
+        &[("action", "continuous"), ("dynamics", "fixed")],
+    ),
+    combination(
+        "rs/physics/lander",
+        &[("action", "discrete"), ("dynamics", "fixed")],
+    ),
 ];
 
 fn option_map(options: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -80,9 +90,9 @@ fn value_error_message(error: GymnasiumError) -> String {
 
 #[cfg(feature = "rapier3d")]
 #[test]
-fn the_catalog_lists_forty_public_rows() {
+fn the_catalog_lists_thirty_nine_public_rows() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    assert_eq!(catalog.ids().len(), 40);
+    assert_eq!(catalog.ids().len(), 39);
 }
 
 #[test]

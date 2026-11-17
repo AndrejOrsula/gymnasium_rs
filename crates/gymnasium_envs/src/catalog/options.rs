@@ -159,18 +159,19 @@ const ACROBOT_CONTINUOUS: Combination = Combination {
 };
 #[cfg(feature = "rapier")]
 const LANDER_CONTINUOUS: Combination =
-    combination::<crate::LanderContinuousEnv>(&["continuous"], RAPIER);
+    combination::<crate::LanderContinuousEnv>(&["continuous", "fixed"], RAPIER);
 #[cfg(not(feature = "rapier"))]
 const LANDER_CONTINUOUS: Combination = Combination {
-    values: &["continuous"],
+    values: &["continuous", "fixed"],
     type_id: || None,
     feature: RAPIER,
 };
 #[cfg(feature = "rapier")]
-const LANDER_DISCRETE: Combination = combination::<crate::LanderEnv>(&["discrete"], RAPIER);
+const LANDER_DISCRETE: Combination =
+    combination::<crate::LanderEnv>(&["discrete", "fixed"], RAPIER);
 #[cfg(not(feature = "rapier"))]
 const LANDER_DISCRETE: Combination = Combination {
-    values: &["discrete"],
+    values: &["discrete", "fixed"],
     type_id: || None,
     feature: RAPIER,
 };
@@ -220,8 +221,15 @@ const OPTION_ROWS: &[OptionRow] = &[
     },
     OptionRow {
         id: "rs/physics/lander",
-        options: &[ACTION_CONTINUOUS_DISCRETE],
-        combinations: &[LANDER_CONTINUOUS, LANDER_DISCRETE],
+        options: &[
+            ACTION_CONTINUOUS_DISCRETE,
+            NativeEnvOption::new("dynamics", &["fixed", "hidden"], "fixed"),
+        ],
+        combinations: &[
+            LANDER_CONTINUOUS,
+            LANDER_DISCRETE,
+            combination::<crate::HiddenLanderEnv>(&["continuous", "hidden"], None),
+        ],
     },
     OptionRow {
         id: MAZE_ID,

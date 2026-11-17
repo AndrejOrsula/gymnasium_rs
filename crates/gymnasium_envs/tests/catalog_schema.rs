@@ -20,6 +20,77 @@ use gymnasium_envs::{
 
 const WORKERS: usize = 2;
 
+#[test]
+fn lander_hidden_dynamics_is_a_closed_option() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let mut env = catalog
+        .make_continuous(
+            NativeEnvConfig::new("rs/physics/lander").with_option("dynamics", "hidden"),
+        )
+        .unwrap();
+    assert_eq!(env.spec().id(), "rs/physics/lander");
+    assert_eq!(
+        env.spec().options(),
+        &BTreeMap::from([
+            ("action".to_owned(), "continuous".to_owned()),
+            ("dynamics".to_owned(), "hidden".to_owned()),
+        ])
+    );
+    assert_eq!(env.action_space().shape(), &[2]);
+    assert_eq!(env.observation_space().shape(), &[7]);
+    assert_identical_bounds(env.action_space(), (-1.0, 1.0), "hidden lander action");
+    assert_identical_bounds(
+        env.observation_space(),
+        (-1.0, 1.0),
+        "hidden lander observation",
+    );
+    assert_eq!(env.spec().max_episode_steps(), Some(500));
+    env.reset().unwrap();
+    let variant = catalog
+        .resolve("rs/physics/lander", env.spec().options())
+        .unwrap();
+    let descriptor = catalog
+        .descriptor_with_options(variant.row_id(), variant.options())
+        .unwrap();
+    assert_scalar_conformance(&catalog, &variant, &descriptor);
+    assert_vector_conformance(&catalog, &variant, &descriptor);
+    assert_scalar_render_conformance(&catalog, &variant, &descriptor);
+    assert_vector_render_conformance(&catalog, &variant, &descriptor);
+    let batch = catalog.make_batch(vector_config(&variant)).unwrap();
+    assert_eq!(batch.spec().identity(), env.spec().identity());
+    let invalid = catalog
+        .resolve(
+            "rs/physics/lander",
+            &BTreeMap::from([
+                ("action".to_owned(), "discrete".to_owned()),
+                ("dynamics".to_owned(), "hidden".to_owned()),
+            ]),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(invalid.contains("legal combinations"), "{invalid}");
+    for combination in [
+        "action=continuous,dynamics=fixed",
+        "action=discrete,dynamics=fixed",
+        "action=continuous,dynamics=hidden",
+    ] {
+        assert!(invalid.contains(combination), "{invalid}");
+    }
+    assert!(
+        catalog
+            .resolve("rs/meta/hidden_lander", &BTreeMap::new())
+            .is_err()
+    );
+    #[cfg(not(feature = "rapier"))]
+    {
+        assert!(!catalog.ids().contains(&"rs/physics/lander"));
+        let error = catalog
+            .resolve("rs/physics/lander", &BTreeMap::new())
+            .unwrap_err();
+        assert!(error.to_string().contains("`rapier`"));
+    }
+}
+
 /// The options selecting a merged row's Gymnasium-exact discrete form.
 fn discrete() -> BTreeMap<String, String> {
     BTreeMap::from([("action".to_owned(), "discrete".to_owned())])
@@ -28,14 +99,13 @@ fn discrete() -> BTreeMap<String, String> {
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 29] = [
+const EXPECTED_CATALOG_IDS: [&str; 28] = [
     "rs/fields/cell_garden",
     "rs/fields/echo_locate",
     "rs/fields/fluid_herding",
     "rs/fields/pattern_sculpting",
     "rs/fields/wildfire",
     "rs/maze/maze",
-    "rs/meta/hidden_lander",
     "rs/swarm/shepherd",
     "rs/arcade/air_hockey",
     "rs/arcade/paddle_ball",
@@ -79,14 +149,13 @@ const EXPECTED_RAPIER_CATALOG_IDS: [&str; 9] = [
 // Catalog rows with a lane-batch implementation. The articulated rows (Rapier worlds or the
 // analytic chain solver) own a simulation per environment and support scalar/vector
 // construction only.
-const EXPECTED_BATCH_IDS: [&str; 29] = [
+const EXPECTED_BATCH_IDS: [&str; 28] = [
     "rs/fields/cell_garden",
     "rs/fields/echo_locate",
     "rs/fields/fluid_herding",
     "rs/fields/pattern_sculpting",
     "rs/fields/wildfire",
     "rs/maze/maze",
-    "rs/meta/hidden_lander",
     "rs/swarm/shepherd",
     "rs/arcade/air_hockey",
     "rs/arcade/paddle_ball",
@@ -302,7 +371,7 @@ fn assert_scalar_render_conformance(
         assert_render_output(
             output,
             mode,
-            expected_render_background(id),
+            expected_render_background(id, variant.options()),
             &format!("{id} scalar mode {mode}"),
         );
     }
@@ -348,7 +417,7 @@ fn assert_vector_render_conformance(
             assert_render_output(
                 output,
                 mode,
-                expected_render_background(id),
+                expected_render_background(id, variant.options()),
                 &format!("{id} vector worker {worker} mode {mode}"),
             );
         }
@@ -358,7 +427,7 @@ fn assert_vector_render_conformance(
 /// The colour a row's frame must contain: its letterbox or its own painted background. The
 /// device-task rows paint every pixel from their state (a raycast view or a field), so they have
 /// no fixed background.
-fn expected_render_background(id: &str) -> Option<[u8; 3]> {
+fn expected_render_background(id: &str, options: &BTreeMap<String, String>) -> Option<[u8; 3]> {
     match id {
         "rs/physics/pusher" => Some([24, 30, 42]),
         "rs/arcade/volleyball" => Some([22, 30, 48]),
@@ -366,7 +435,13 @@ fn expected_render_background(id: &str) -> Option<[u8; 3]> {
         "rs/arcade/paddle_ball" => Some([16, 20, 26]),
         "rs/fields/echo_locate" => Some([12, 16, 28]),
         "rs/swarm/shepherd" => Some([70, 120, 60]),
-        "rs/meta/hidden_lander" => Some([10, 12, 30]),
+        "rs/physics/lander"
+            if options
+                .get("dynamics")
+                .is_some_and(|value| value == "hidden") =>
+        {
+            Some([10, 12, 30])
+        }
         _ if id.starts_with("rs/maze/") || id.starts_with("rs/fields/") => None,
         _ => Some([0, 0, 0]),
     }
@@ -886,7 +961,6 @@ fn added_catalog_rows_publish_independently_pinned_space_schemas() {
         ),
         ("rs/fields/echo_locate", 3, &[35][..], (-1.0_f32, 1.0_f32)),
         ("rs/swarm/shepherd", 2, &[103][..], (-1.0_f32, 1.0_f32)),
-        ("rs/meta/hidden_lander", 2, &[7][..], (-1.0_f32, 1.0_f32)),
     ] {
         let descriptor = catalog.descriptor(id).unwrap();
         assert_box_schema_bounds(
@@ -2111,7 +2185,7 @@ const EXPECTED_PARAM_SCHEMAS: [PinnedParams<'static>; 37] = [
         ],
     ),
     (
-        ("rs/meta/hidden_lander", &[]),
+        ("rs/physics/lander", &[("dynamics", "hidden")]),
         &[
             ("gravity_low", "f64", "dynamic"),
             ("gravity_high", "f64", "dynamic"),

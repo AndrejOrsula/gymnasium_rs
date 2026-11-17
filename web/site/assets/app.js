@@ -10,7 +10,7 @@ import { PolicyEditor } from "./policy-editor.js";
 const CURATED_ENVIRONMENTS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
 ];
-const FEATURED_ENVIRONMENTS = [...CURATED_ENVIRONMENTS, "maze", "wildfire", "shepherd", "fourinarow", "tsp", "hiddenlander"];
+const FEATURED_ENVIRONMENTS = [...CURATED_ENVIRONMENTS, "maze", "wildfire", "shepherd", "fourinarow", "tsp", "volleyball"];
 const RAPIER_ENVIRONMENTS = new Set(["lander", "pusher", "acrobot"]);
 const defaultLabLanes = (id) => id === "maze" || id === "wildfire" ? 16 : RAPIER_ENVIRONMENTS.has(id) || id === "shepherd" ? 64 : 256;
 const DEFAULT_FEATURED_ENVIRONMENT = "cartpole";
@@ -51,7 +51,7 @@ const ENV_INFO = {
   shepherd: { title: "Shepherd", action: "Box(-1, 1, (2,))", obs: 103, labels: ["dog x", "dog y", "dog vx", "dog vy", "pen x", "pen y", ...Array.from({ length: 96 }, (_, i) => `sheep ${Math.floor(i / 2) + 1} ${i % 2 ? "y" : "x"}`), "penned fraction"], blurb: "Guide a flock of 48 sheep into the pen with one dog.", map: ["dog_speed", "flee_radius"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows move the dog" } },
   fourinarow: { title: "Four in a Row", action: "Discrete(7)", obs: 91, labels: [...Array.from({ length: 84 }, (_, i) => `${i < 42 ? "own" : "opponent"} row ${Math.floor((i % 42) / 7) + 1} col ${i % 7 + 1}`), ...Array.from({ length: 7 }, (_, i) => `legal column ${i + 1}`)], blurb: "Connect four stones against a searching opponent. Automated policies choose legal columns.", keys: { labels: { Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7" }, stepMode: true, discrete: { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4, Digit6: 5, Digit7: 6 }, idle: 3, hint: "1–7 drop in a column (one move per press; full columns forfeit)" } },
   tsp: { title: "Travelling Salesperson", action: "Discrete(20)", obs: 100, labels: Array.from({ length: 100 }, (_, i) => `${["x", "y", "visit order", "current", "legal"][Math.floor(i / 20)]} city ${i % 20}`), blurb: "Build a short closed tour of 20 cities. The heuristic visits the nearest unvisited city." },
-  hiddenlander: { title: "Hidden Lander", action: "Box(-1, 1, (2,))", obs: 7, labels: ["pad offset", "height", "vx", "vy", "sin tilt", "cos tilt", "spin"], blurb: "Land softly on the pad under gravity, wind and engine efficiency hidden each episode.", map: ["gravity_high", "max_wind"], keys: { axes: [["ArrowDown", "ArrowUp"], ["ArrowLeft", "ArrowRight"]], hint: "↑ / ↓ throttle · ← / → torque" } },
+  volleyball: { title: "Volleyball", action: "Discrete(6)", obs: 12, labels: ["agent x", "agent y", "agent vx", "agent vy", "ball x", "ball y", "ball vx", "ball vy", "opponent x", "opponent y", "opponent vx", "opponent vy"], blurb: "Keep the ball off your court against a scripted opponent. Each side starts with five lives.", map: ["opponent_noise", "survival_bonus"], keys: { labels: { KeyQ: "Q · ◀ jump", Space: "Space · jump", KeyE: "E · jump ▶" }, discrete: { ArrowLeft: 1, KeyQ: 2, Space: 3, KeyE: 4, ArrowRight: 5 }, idle: 0, hint: "← / → move · Space jump · Q / E move and jump" } },
 
 };
 // Parallel environments in the lab: a power of two from 1 to 2 ** LANE_EXP_MAX, the bridge's
@@ -794,6 +794,7 @@ const KEY_ACTION_LABELS = {
   acrobot: { ArrowLeft: "Apply negative elbow torque", ArrowRight: "Apply positive elbow torque" },
   pendulum: { ArrowRight: "Apply negative pendulum torque", ArrowLeft: "Apply positive pendulum torque" },
   flappy: { ArrowUp: "Flap" },
+  volleyball: { ArrowLeft: "Move toward the net (action 1)", KeyQ: "Move toward the net and jump (action 2)", Space: "Jump (action 3)", KeyE: "Move away from the net and jump (action 4)", ArrowRight: "Move away from the net (action 5)" },
   pointmass: { ArrowLeft: "Thrust left", ArrowRight: "Thrust right", ArrowDown: "Thrust down", ArrowUp: "Thrust up" },
   taxi: { ArrowDown: "Drive south (action 0)", ArrowUp: "Drive north (action 1)", ArrowRight: "Drive east (action 2)", ArrowLeft: "Drive west (action 3)", KeyP: "Pick up passenger (action 4)", KeyD: "Drop off passenger (action 5)" },
   blackjack: { Enter: "Stick (action 0)", Space: "Hit (action 1)" },
@@ -1851,6 +1852,8 @@ const lab = {
       host.dataset.kind = kind;
       host.dataset.env = this.env;
       host.classList.toggle("frame", Boolean(side));
+      host.tabIndex = side ? -1 : 0;
+      host.scrollTop = 0;
       host.style.setProperty("--side", side || 1);
       // Each value's elements and the styles last written to them, so a frame writes only changes.
       this.obsCells = [];

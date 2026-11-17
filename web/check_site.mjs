@@ -42,7 +42,7 @@ const CURATED_ENVS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
 ];
 // Each merged family keeps one public row, in its continuous form.
-const ADDED_ENVS = ["maze", "wildfire", "shepherd", "fourinarow", "tsp", "hiddenlander"];
+const ADDED_ENVS = ["maze", "wildfire", "shepherd", "fourinarow", "tsp", "volleyball"];
 const EXPECTED_ENVS = [...CURATED_ENVS, ...ADDED_ENVS];
 const PUBLIC_ENV_IDS = {
   cartpole: "rs/classic_control/cart_pole", mountaincar: "rs/classic_control/mountain_car",
@@ -50,7 +50,7 @@ const PUBLIC_ENV_IDS = {
   flappy: "rs/classic_control/flappy", pointmass: "rs/classic_control/point_mass",
   taxi: "rs/toy_text/taxi", lander: "rs/physics/lander", pusher: "rs/physics/pusher",
   maze: "rs/maze/maze", wildfire: "rs/fields/wildfire", shepherd: "rs/swarm/shepherd",
-  fourinarow: "rs/board_games/four_in_a_row", tsp: "rs/combinatorial/tsp", hiddenlander: "rs/meta/hidden_lander",
+  fourinarow: "rs/board_games/four_in_a_row", tsp: "rs/combinatorial/tsp", volleyball: "rs/arcade/volleyball",
 };
 const NATIVE_ENVS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass",
@@ -62,14 +62,14 @@ const MAX_LANES = (env) => (["maze", "wildfire"].includes(env) ? 256 : NATIVE_RA
 const OBS_LENGTHS = {
   cartpole: 5, mountaincar: 2, acrobot: 6, pendulum: 3, flappy: 256, pointmass: 4,
   taxi: 4, blackjack: 3, gridworld: 125, lander: 9, reacher: 14, pusher: 10,
-  maze: 3072, wildfire: 3072, shepherd: 103, fourinarow: 91, tsp: 100, hiddenlander: 7,
+  maze: 3072, wildfire: 3072, shepherd: 103, fourinarow: 91, tsp: 100, volleyball: 12,
 };
 const DISCRETE_ACTIONS = {
-  flappy: 2, taxi: 6, blackjack: 2, gridworld: 4, maze: 3, wildfire: 5, fourinarow: 7, tsp: 20,
+  flappy: 2, taxi: 6, blackjack: 2, gridworld: 4, maze: 3, wildfire: 5, fourinarow: 7, tsp: 20, volleyball: 6,
 };
 const CONTINUOUS_ACTION_WIDTHS = {
   cartpole: 1, mountaincar: 1, acrobot: 1, pendulum: 1, pointmass: 2,
-  lander: 2, reacher: 2, pusher: 2, shepherd: 2, hiddenlander: 2,
+  lander: 2, reacher: 2, pusher: 2, shepherd: 2,
 };
 const actionWidth = (env) => (DISCRETE_ACTIONS[env] ? 1 : CONTINUOUS_ACTION_WIDTHS[env]);
 const TOY_ACTION_KEYS = {
@@ -79,6 +79,7 @@ const TOY_ACTION_KEYS = {
 };
 const MANUAL_DISCRETE_KEYS = {
   flappy: [["ArrowUp", 1], [null, 0]],
+  volleyball: [["ArrowLeft", 1], ["q", 2], ["Space", 3], ["e", 4], ["ArrowRight", 5], [null, 0]],
 };
 const MANUAL_CONTINUOUS_POSITIVE = {
   cartpole: ["ArrowRight"], mountaincar: ["ArrowRight"], acrobot: ["ArrowRight"],
@@ -89,14 +90,14 @@ const HERO_TITLES = {
   cartpole: "CartPole", mountaincar: "MountainCar", acrobot: "Acrobot", pendulum: "Pendulum", flappy: "Flappy",
   pointmass: "PointMass", taxi: "Taxi", blackjack: "Blackjack", gridworld: "GridWorld", lander: "Lander",
   reacher: "Reacher", pusher: "Pusher", maze: "Maze Beacon", wildfire: "Wildfire",
-  shepherd: "Shepherd", fourinarow: "Four in a Row", tsp: "Travelling Salesperson", hiddenlander: "Hidden Lander",
+  shepherd: "Shepherd", fourinarow: "Four in a Row", tsp: "Travelling Salesperson", volleyball: "Volleyball",
 };
 const HERO_HOVER_FIELDS = {
   cartpole: ["gravity", "gear"], mountaincar: ["power", "gravity"],
   pendulum: ["mass", "length"], flappy: ["gravity", "gap_half_height"], pointmass: ["drag", "reset_radius_high"],
   taxi: ["step_reward", "illegal_reward"], gridworld: ["slipperiness", "step_cost"],
   maze: ["forward_speed", "turn_angle"], wildfire: ["spread_rate", "wind_strength"],
-  shepherd: ["dog_speed", "flee_radius"], hiddenlander: ["gravity_high", "max_wind"],
+  shepherd: ["dog_speed", "flee_radius"], volleyball: ["opponent_noise", "survival_bonus"],
 };
 const MAP_UNAVAILABLE = new Set(["blackjack", "acrobot", "tsp"]);
 const RL_ENVS = new Set(["pendulum", "pointmass", "pusher", "taxi"]);
@@ -721,7 +722,7 @@ try {
     cards: [...document.querySelectorAll(".card .id")].map((el) => Object.keys(canonicalIds).find((id) => canonicalIds[id] === el.textContent)),
   }), PUBLIC_ENV_IDS);
   const publicOrder = Object.values(publicIds).every((ids) => JSON.stringify(ids) === JSON.stringify(EXPECTED_ENVS));
-  check("lab, map, and cards expose the curated nine followed by six catalog families, in order", publicOrder, JSON.stringify(publicIds));
+  check("lab, map, and cards expose the curated nine followed by six added catalog rows, in order", publicOrder, JSON.stringify(publicIds));
   const catalogHeading = await page.locator("#arcade h2").textContent();
   check("the environment catalog uses its requested heading", catalogHeading?.trim() === "Environment Catalog", catalogHeading?.trim() ?? "missing heading");
   const cardPolicies = await page.evaluate((curatedCount) => [...document.querySelectorAll(".card .toggle")].map((button, cardIndex) => {
@@ -1295,7 +1296,7 @@ try {
   );
   // A pinned wall seed and real pointer movement exercise the identity readout for every row.
   const hoverPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-  const hlog = watch(hoverPage, "hero-hover-17");
+  const hlog = watch(hoverPage, "hero-hover-18");
   await hoverPage.goto(origin + BASE + "?still=1", { waitUntil: "load" });
   await hoverPage.waitForFunction(() => window.__demoReady === true && window.__wall.grid().cols > 0, null, { timeout: 30000 });
   // Keep the deterministic seed, but restore the normal hint and outline layer hidden for still captures.
@@ -2680,6 +2681,8 @@ try {
       await page.click("#lab-pause");
       await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
       for (const [key, action] of expected) {
+        // Space drives the court only when the canvas owns focus; on a button it activates UI.
+        await page.locator("#lab-canvas").focus();
         if (key) await page.keyboard.down(key);
         const state = await stepLabOnce(page);
         if (key) await page.keyboard.up(key);
@@ -4439,6 +4442,35 @@ try {
         const pixels = await painted(mobile, "#lab-canvas");
         const valid = state.theme === theme && state.env === env && state.overflow <= 1 && state.width > 200 && labLayoutIsValid(layout, manual) && pixels > 200;
         check(`${theme} theme ${width}px ${env} scene and manual controls fit and paint`, valid, `${JSON.stringify(state)}; ${pixels} px; ${JSON.stringify(layout)}`);
+        if (env === "wildfire") {
+          const label = await mobile.evaluate(() => {
+            const button = [...document.querySelectorAll("#lab-keys button")].find((el) => el.textContent === "Space · stay");
+            if (!button) return { fits: false };
+            const bounds = button.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            const lines = [...range.getClientRects()];
+            return { text: button.textContent, fits: lines.length > 0 && lines.every((r) =>
+              r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom) };
+          });
+          check(`${theme} ${width}px Wildfire keeps the complete Space · stay label inside its button`, label.text === "Space · stay" && label.fits, JSON.stringify(label));
+        }
+        if (env === "fourinarow") {
+          await mobile.waitForFunction(() => document.getElementById("lab-obs").dataset.env === "fourinarow", null, { timeout: 10000 });
+          const observation = await mobile.evaluate(() => {
+            const panel = document.getElementById("lab-obs");
+            panel.scrollTop = panel.scrollHeight;
+            const bounds = panel.getBoundingClientRect();
+            const last = panel.lastElementChild.getBoundingClientRect();
+            const result = { count: panel.querySelectorAll(".bar").length, height: bounds.height,
+              overflow: getComputedStyle(panel).overflowY, scrolls: panel.scrollHeight > panel.clientHeight,
+              focusable: panel.tabIndex === 0, lastVisible: last.top >= bounds.top && last.bottom <= bounds.bottom + 1 };
+            panel.scrollTop = 0;
+            return result;
+          });
+          check(`${theme} ${width}px Four in a Row keeps all 91 observations in a bounded, scrollable panel`,
+            observation.count === 91 && observation.height > 0 && observation.height <= 321 && observation.overflow === "auto" && observation.scrolls && observation.focusable && observation.lastVisible, JSON.stringify(observation));
+        }
         await mobile.locator(".lab").screenshot({ path: join(evidence, `08d-mobile-${theme}-${width}-${env}.png`), animations: "disabled" });
       }
     }

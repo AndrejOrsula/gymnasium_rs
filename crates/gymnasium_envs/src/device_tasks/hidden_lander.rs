@@ -27,7 +27,7 @@ use crate::task_env::ContinuousActions;
 use crate::task_params::task_params;
 
 /// Registration ID of the hidden-physics lander.
-pub const HIDDEN_LANDER_ID: &str = "rs/meta/hidden_lander";
+pub const HIDDEN_LANDER_ID: &str = "rs/physics/lander";
 
 /// Integration step, in seconds.
 pub const DT: f32 = 0.05;

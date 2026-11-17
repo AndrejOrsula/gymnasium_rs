@@ -10,6 +10,7 @@ use cubecl::wgpu::WgpuDevice;
 use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig};
 
 const RETIRED: &[&str] = &[
+    "rs/meta/hidden_lander",
     "rs/control_suite/cartpole_balance",
     "rs/control_suite/cartpole_swingup",
     "rs/control_suite/acrobot_swingup",
@@ -236,6 +237,48 @@ fn nondefault_recording_identity_rebuilds_the_same_combination() {
         assert_eq!(rebuilt.spec(), recorded.spec());
         rebuilt.close().unwrap();
     }
+}
+
+#[cfg(feature = "dataset")]
+#[test]
+fn hidden_lander_recording_rebuilds_with_its_public_identity() {
+    use gymnasium_core::{Env, JsonlTrajectoryReader, JsonlTrajectoryWriter, TrajectoryBatch};
+    use gymnasium_envs::NativeRolloutConfig;
+
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorded = catalog
+        .record_continuous_rollout(
+            NativeRolloutConfig::new("rs/physics/lander", 2)
+                .with_option("dynamics", "hidden")
+                .with_seed(7),
+        )
+        .unwrap();
+    let batch = recorded.trajectory_batch();
+    assert_eq!(batch.metadata().env_id(), "rs/physics/lander");
+    assert_eq!(
+        batch.metadata().options(),
+        &BTreeMap::from([
+            ("action".into(), "continuous".into()),
+            ("dynamics".into(), "hidden".into()),
+        ])
+    );
+    let mut bytes = Vec::new();
+    let mut writer = JsonlTrajectoryWriter::new(&mut bytes);
+    writer.write_batch(batch).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
+    let decoded: TrajectoryBatch<f32, f32, f32> = reader.next_batch().unwrap().unwrap();
+    assert_eq!(decoded.metadata().identity(), batch.metadata().identity());
+    let mut rebuilt = catalog
+        .make_continuous(
+            NativeEnvConfig::new(decoded.metadata().env_id())
+                .with_options(decoded.metadata().options().clone()),
+        )
+        .unwrap();
+    assert_eq!(rebuilt.spec().identity(), decoded.metadata().identity());
+    assert_eq!(rebuilt.spec(), recorded.spec());
+    rebuilt.close().unwrap();
 }
 
 #[cfg(not(feature = "rapier"))]

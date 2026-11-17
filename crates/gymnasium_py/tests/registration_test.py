@@ -47,9 +47,8 @@ _DEFAULT_NATIVE_IDS = {
     "rs/fields/cell_garden",
     "rs/fields/echo_locate",
     "rs/swarm/shepherd",
-    "rs/meta/hidden_lander",
 }
-# The `acrobot` row's default (swing-up) is Rapier-backed, so the row is listed only with Rapier.
+# The defaults of `acrobot` and `lander` are Rapier-backed, so these rows list only with Rapier.
 _RAPIER_NATIVE_IDS = {
     "rs/classic_control/acrobot",
     "rs/physics/lander",
@@ -95,7 +94,6 @@ _EXPECTED_PUBLIC_IDS = {
     "rs/FieldsCellGarden-v0",
     "rs/FieldsEchoLocate-v0",
     "rs/SwarmShepherd-v0",
-    "rs/MetaHiddenLander-v0",
 }
 _EXPECTED_RAPIER_PUBLIC_IDS = {
     "rs/ClassicControlAcrobot-v0",

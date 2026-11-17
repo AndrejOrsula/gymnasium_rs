@@ -20,7 +20,7 @@
 //! - `rs/fields/echo_locate` ([`echo_locate`]): emit pings into a 2D wave field and listen with
 //!   four microphones to find a hidden reflector.
 //! - `rs/swarm/shepherd` ([`shepherd`]): drive a flock of 48 sheep into a pen with one dog.
-//! - `rs/meta/hidden_lander` ([`hidden_lander`]): land a craft whose gravity, wind and thrust
+//! - `rs/physics/lander` with `dynamics=hidden` ([`hidden_lander`]): land a craft whose gravity, wind and thrust
 //!   are redrawn, unobserved, every episode.
 //!
 //! # Layout and randomness

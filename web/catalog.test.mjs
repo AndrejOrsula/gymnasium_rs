@@ -23,9 +23,9 @@ async function metadata() {
   return JSON.parse(result);
 }
 
-test("cards keep the curated nine first and add six catalog families", async () => {
+test("cards keep the curated nine first and add six catalog rows", async () => {
   const { ids, rows: info } = await metadata();
-  assert.deepEqual(ids, ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher", "maze", "wildfire", "shepherd", "fourinarow", "tsp", "hiddenlander"]);
+  assert.deepEqual(ids, ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher", "maze", "wildfire", "shepherd", "fourinarow", "tsp", "volleyball"]);
   for (const [id, width, actions, lanes] of rows) {
     assert.equal(info[id].obs, width, id);
     assert.equal(info[id].labels.length, width, id);
@@ -56,7 +56,7 @@ test("retired row links open their merged row and other names recover to CartPol
 
 test("added rows have public metadata, bounded defaults and meaningful controls", async () => {
   const { rows: info } = await metadata();
-  for (const [id, width, lanes] of [["maze", "3×32×32", 16], ["wildfire", "3×32×32", 16], ["shepherd", 103, 64], ["fourinarow", 91, 256], ["tsp", 100, 256], ["hiddenlander", 7, 256]]) {
+  for (const [id, width, lanes] of [["maze", "3×32×32", 16], ["wildfire", "3×32×32", 16], ["shepherd", 103, 64], ["fourinarow", 91, 256], ["tsp", 100, 256], ["volleyball", 12, 256]]) {
     assert.ok(info[id], id);
     assert.equal(info[id].obs, width, id);
     assert.equal(info[id].lanes, lanes, id);
@@ -72,4 +72,17 @@ test("Wildfire names Space as stay and board controls name their columns", async
   const { rows: info } = await metadata();
   assert.deepEqual(info.wildfire.keys.labels, { Space: "Space · stay" });
   assert.deepEqual(info.fourinarow.keys.labels, { Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7" });
+});
+
+test("Volleyball names its court observation, map axes and six actions", async () => {
+  const { rows: info } = await metadata();
+  const row = info.volleyball;
+  assert.ok(row, "Volleyball card exists");
+  assert.equal(row.title, "Volleyball");
+  assert.equal(row.action, "Discrete(6)");
+  assert.deepEqual(row.labels, ["agent x", "agent y", "agent vx", "agent vy", "ball x", "ball y", "ball vx", "ball vy", "opponent x", "opponent y", "opponent vx", "opponent vy"]);
+  assert.deepEqual(row.map, ["opponent_noise", "survival_bonus"]);
+  assert.deepEqual(row.keys.discrete, { ArrowLeft: 1, KeyQ: 2, Space: 3, KeyE: 4, ArrowRight: 5 });
+  assert.equal(row.keys.idle, 0);
+  assert.equal(row.keys.labels.Space, "Space · jump");
 });

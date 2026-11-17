@@ -265,7 +265,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             | "rs/fields/cell_garden"
             | "rs/fields/echo_locate"
             | "rs/swarm/shepherd" => (512, 512),
-            "rs/meta/hidden_lander" => (600, 400),
+            "hidden_lander" => (600, 400),
             "rs/swarm/flocking" | "rs/swarm/target_tracking" => (500, 500),
             other => panic!("missing RGB dimensions for {other}"),
         };
@@ -584,7 +584,7 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             "rs/fields/cell_garden" => "CellGarden  step 0  tick 0 (next in 3)",
             "rs/fields/echo_locate" => "EchoLocate  step 0  probe (",
             "rs/swarm/shepherd" => "Shepherd  step 0  dog (",
-            "rs/meta/hidden_lander" => "HiddenLander  step 0  at (",
+            "hidden_lander" => "HiddenLander  step 0  at (",
             "rs/swarm/flocking" => "Flocking agents=",
             "rs/swarm/target_tracking" => "TargetTracking trackers=",
             other => panic!("unhandled catalog env {other}; add its render label here"),
@@ -713,6 +713,7 @@ fn render_key(variant: &gymnasium_envs::NativeEnvVariant) -> &str {
         }
         ACROBOT_ID if value("action") == Some("continuous") => "acrobot_swingup",
         MOUNTAIN_CAR_ID if value("action") == Some("continuous") => "mountain_car_continuous",
+        "rs/physics/lander" if value("dynamics") == Some("hidden") => "hidden_lander",
         "rs/physics/lander" if value("action") == Some("continuous") => "lander_continuous",
         "rs/toy_text/grid_world" => match value("map") {
             Some("frozen_lake") => "frozen_lake",

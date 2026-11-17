@@ -246,13 +246,13 @@ fn batch_matches_vector_with_options(
 ) {
     let catalog = NativeEnvCatalog::new().expect("catalog");
     let config = NativeVectorEnvConfig::new(id, lanes)
-        .with_options(options)
+        .with_options(options.clone())
         .with_seed(31)
         .with_auto_reset_mode(VectorAutoResetMode::NextStep);
     let mut batch = catalog.make_batch(config.clone()).expect("batch");
     batch.reset().expect("batch reset");
     let shape = catalog
-        .descriptor(id)
+        .descriptor_with_options(id, &options)
         .expect("descriptor")
         .action_schema()
         .shape()
@@ -260,7 +260,7 @@ fn batch_matches_vector_with_options(
     let per_lane: usize = shape.iter().product();
     let mut mix = Mix(lanes as u64);
     if let Some(domain) = catalog
-        .descriptor(id)
+        .descriptor_with_options(id, &options)
         .expect("descriptor")
         .action_schema()
         .discrete_domain()
@@ -344,5 +344,10 @@ fn threaded_host_batches_reproduce_serial_vectors_bit_for_bit() {
     batch_matches_vector("rs/fields/cell_garden", 256, 12);
     batch_matches_vector("rs/fields/echo_locate", 64, 6);
     batch_matches_vector("rs/swarm/shepherd", 256, 10);
-    batch_matches_vector("rs/meta/hidden_lander", 8192, 40);
+    batch_matches_vector_with_options(
+        "rs/physics/lander",
+        BTreeMap::from([("dynamics".into(), "hidden".into())]),
+        8192,
+        40,
+    );
 }

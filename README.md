@@ -22,13 +22,13 @@ is **pre-release**.
 
 The browser bridge supports 18 native rows with editable parametric heuristics.
 The catalog keeps its nine curated cards first, followed by Maze Beacon,
-Wildfire, Shepherd, Four in a Row, TSP and Hidden Lander; each added card also
-opens in Lab and has a Robustness entry. Blackjack, GridWorld and Reacher keep
+Wildfire, Shepherd, Four in a Row, TSP and Volleyball (15 cards total). Each
+added card opens in Lab and has a Robustness entry. Blackjack, GridWorld and Reacher keep
 their existing bridges without catalog cards. The curated nine offer **RL
 policy**, **Heuristic**, **Random**, or **You** in Lab. The six added rows offer
 **Heuristic** and **Random**, plus **You** where keyboard control is meaningful
-(all except TSP). Automated cards and Robustness omit **You**. Acrobot,
-Four in a Row and TSP have fewer than two dynamic floating-point parameters,
+(all except TSP). Automated cards and Robustness omit **You**. Acrobot
+and TSP have fewer than two dynamic floating-point parameters,
 so their Robustness entries explain why maps are unavailable.
 
 All six additions use host batches. Maze uses visual grid exploration with
@@ -38,7 +38,13 @@ their small untrained bridge networks use one hidden neuron and exactly
 representable defaults to keep default JSON exports below 64 KiB. They have no
 public RL choice. Their Lab default is 16 lanes and their cap is 256; Shepherd
 defaults to 64 and caps at 1,024. These three use 8 × 8 default maps. Other
-existing row limits and policy import/share formats remain unchanged.
+existing row limits and policy import/share formats remain unchanged. Volleyball
+uses a 12-value court observation, six discrete actions and a scripted opponent.
+Its heuristic predicts a descending-ball interception with side-wall reflection;
+**Stand behind ball** and **Jump trigger height** are editable. Lab keys are
+← / → to move, Space to jump, and Q / E to move and jump. Its Robustness map varies
+`opponent_noise` and `survival_bonus`. On phones, vector observations remain
+complete in a scrollable panel, and manual key labels fit their buttons.
 
 The Lab and Robustness policy editors expose heuristic settings and the RL
 network graph. Robustness-map physics parameters
@@ -140,8 +146,8 @@ absorption and action admission; the family contract suites cover the rest:
 
 ### Catalog rows and options
 
-The catalog lists 40 public rows (`gymnasium list`, Python `available_env_ids()`,
-`NativeEnvCatalog::ids()`): 29 with default features, 9 more with `rapier` and 2
+The catalog lists 39 public rows (`gymnasium list`, Python `available_env_ids()`,
+`NativeEnvCatalog::ids()`): 28 with default features, 9 more with `rapier` and 2
 more with `rapier3d`. Six rows declare a closed set of named options. Each legal
 combination resolves once, at the catalog, to one implementation with its own
 fixed spec, spaces, parameter schema and descriptor; an ID without options means
@@ -165,7 +171,7 @@ its explicit options before replay.
 | `rs/classic_control/cart_pole` | `action`: `continuous`, `discrete`; `task`: `balance`, `swingup` | Control Suite balance or swing-up; Gymnasium CartPole for discrete balance |
 | `rs/classic_control/acrobot`¹ | `action`: `continuous`, `discrete` | Control Suite swing-up¹; Gymnasium Acrobot |
 | `rs/classic_control/mountain_car` | `action`: `continuous`, `discrete` | MountainCarContinuous; Gymnasium MountainCar |
-| `rs/physics/lander`¹ | `action`: `continuous`, `discrete` | Continuous or discrete Lander |
+| `rs/physics/lander`¹ | `action`: `continuous`, `discrete`; `dynamics`: `fixed`, `hidden` | Rapier Lander with fixed dynamics¹; continuous hidden dynamics with default features; discrete hidden is refused |
 | `rs/maze/maze` | `task`: `beacon`, `keys`, `recall` | The selected maze task |
 | `rs/toy_text/grid_world` | `map`: `grid_world`, `frozen_lake`, `cliff_walking` | The selected grid map |
 
@@ -185,7 +191,9 @@ the public row's default. The classic-control families and Lander default to con
 actions; their Gymnasium (or discrete) forms need `action=discrete`. A row's default never
 depends on Cargo features: without `rapier` the `acrobot` row is unlisted and
 its default is refused naming the feature, while `action=discrete` still
-constructs.
+constructs. Lander follows the same rule: unlisted without `rapier`, its fixed default
+refused naming the feature, and `dynamics=hidden` still constructs. The retired
+`rs/meta/hidden_lander` ID is unknown; use `rs/physics/lander` with `dynamics=hidden`.
 
 The rows below list each combination by public row ID and resolved options beside the original CartPole, MountainCar, Acrobot, Pendulum,
 MountainCarContinuous, PointMass and Flappy implementations. Shapes below are
@@ -225,9 +233,9 @@ families.
 | `rs/fields/cell_garden` | `{}` | `Discrete(6)`: stay, north, east, south, west, toggle | `Box([3, 32, 32])` in `[0, 1]`: garden and weed cells, garden ground, cursor | 600 |
 | `rs/fields/echo_locate` | `{}` | `Box([3])`, probe motion and ping in `[-1, 1]` | `Box([35])` in `[-1, 1]`: probe position, ping ready, 4 microphones × 8 readings | 400 |
 | `rs/swarm/shepherd` | `{}` | `Box([2])`, dog velocity in `[-1, 1]²` | `Box([103])` in `[-1, 1]`: dog position and velocity, pen, 48 sheep positions, penned fraction | 600 |
-| `rs/meta/hidden_lander` | `{}` | `Box([2])`, throttle and torque in `[-1, 1]` | `Box([7])` in `[-1, 1]`: pad offset, height, velocity, `sin`/`cos` tilt, spin | 500 |
-| `rs/physics/lander`¹ | `{"action":"discrete"}` | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
-| `rs/physics/lander`¹ | `{"action":"continuous"}` | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
+| `rs/physics/lander` | `{"action":"continuous","dynamics":"hidden"}` | `Box([2])`, throttle and torque in `[-1, 1]` | `Box([7])` in `[-1, 1]`: pad offset, height, velocity, `sin`/`cos` tilt, spin | 500 |
+| `rs/physics/lander`¹ | `{"action":"discrete","dynamics":"fixed"}` | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
+| `rs/physics/lander`¹ | `{"action":"continuous","dynamics":"fixed"}` | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
 | `rs/physics/reacher`¹ | `{}` | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
 | `rs/physics/pusher`¹ | `{}` | `Box([2])`, `[x force, y force]` in `[-1, 1]²` | `Box([10])`, `[pusher x, y, vx, vy, puck x, y, vx, vy, target x, y]` | 300 |
 | `rs/physics/half_cheetah`¹ | `{}` | `Box([6])`, thigh/shin/foot torques in `[-1, 1]⁶` | `Box([17])`, `qpos[1:]` then `qvel` | 1000 |
@@ -405,9 +413,9 @@ tick the garden's live fraction minus `weed_penalty` times the ring's around it.
 EchoLocate advances a 2D wave field four leapfrog substeps per decision, with a
 border sponge and a hidden sound-soft reflector, and pays `1` once the probe is
 within `find_radius` of it. Shepherd moves 48 sheep by all-pairs flocking and
-flight from the dog and pays `1/48` per penned sheep. HiddenLander redraws
+flight from the dog and pays `1/48` per penned sheep. Lander with `dynamics=hidden` redraws
 gravity, wind and engine efficiency from the key every episode, never observed,
-and pays `1` for a soft touchdown on the pad and `-1` for a crash. All ten have
+and pays `1` for a soft touchdown on the pad and `-1` for a crash. These ten device-task implementations have
 host batches and default features; their `LANE_STEP_NS` hints are cloud-host
 release smoke timings, not reference-host records. Under `cubecl-wgpu` or `cubecl-cpu`, `Resident*`
 versions (`ResidentMazeBeacon`, ..., with `Wgpu*` and `Cpu*` aliases) keep every lane's row on the
@@ -547,8 +555,8 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 ## Batch and resident environments
 
 `NativeEnvCatalog::make_batch` returns optimized host batches for the 37
-default-feature implementations (every combination of the 29 default-feature
-rows, plus the `acrobot` row's `action=discrete`). They step every lane in one
+default-feature implementations (every combination of the 28 default-feature
+rows, plus the `acrobot` row's `action=discrete` and Lander's `dynamics=hidden`). They step every lane in one
 call and match their catalog vector workers bit for bit. The 12 optional
 `rapier` and `rapier3d` implementations support scalar and sync/async vector host execution, but have no
 optimized batch or device-resident implementation. Their trace-path math uses

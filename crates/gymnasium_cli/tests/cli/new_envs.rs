@@ -61,6 +61,11 @@ fn arcade_rows_are_listed_discoverable_and_runnable() {
 #[cfg(feature = "envs")]
 fn device_task_rows_are_listed_discoverable_and_runnable() {
     smoke_variants(&[
+        (
+            "rs/physics/lander",
+            &["dynamics=hidden"],
+            "rs/physics/lander",
+        ),
         ("rs/maze/maze", &[], "rs/maze/maze"),
         ("rs/maze/maze", &["task=keys"], "rs/maze/maze"),
         ("rs/maze/maze", &["task=recall"], "rs/maze/maze"),
@@ -72,7 +77,6 @@ fn device_task_rows_are_listed_discoverable_and_runnable() {
         "rs/fields/cell_garden",
         "rs/fields/echo_locate",
         "rs/swarm/shepherd",
-        "rs/meta/hidden_lander",
     ]);
 }
 
@@ -152,10 +156,11 @@ fn smoke_variants(variants: &[(&str, &[&str], &str)]) {
     let listed = stdout(&listed);
 
     for &(id, options, implementation) in variants {
-        assert!(
+        assert_eq!(
             listed
                 .lines()
                 .any(|line| line.split_whitespace().next() == Some(id)),
+            id != "rs/physics/lander" || cfg!(feature = "rapier"),
             "{id} missing from list: {listed}"
         );
         let option_args: Vec<&str> = options

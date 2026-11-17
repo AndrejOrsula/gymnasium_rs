@@ -351,7 +351,7 @@ fn the_catalog_lander_vector_matches_a_serial_registry_vector() {
     let mut expected = registry_vector::<LanderEnv>(
         register_lander,
         LANDER_ID,
-        &[("action", "discrete")],
+        &[("action", "discrete"), ("dynamics", "fixed")],
         |seed| LanderConfig {
             seed: Some(seed),
             ..LanderConfig::default()

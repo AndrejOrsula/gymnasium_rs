@@ -19,6 +19,7 @@
 //! Colors are straight RGBA bytes.
 
 use crate::catalog::options;
+use crate::device_tasks::hidden_lander;
 use gymnasium_core::{EnvParams, Scene};
 use std::collections::BTreeMap;
 
@@ -95,6 +96,9 @@ pub fn scene_from_identity(
         "rs/classic_control/mountain_car" if value("action") == Some("continuous") => {
             "MountainCarContinuous"
         }
+        "rs/physics/lander" if value("dynamics") == Some("hidden") => {
+            return hidden_lander::scene_from_observation(obs, params);
+        }
         "rs/maze/maze" => match value("task") {
             Some("keys") => "MazeKeys",
             Some("recall") => "MazeRecall",
@@ -154,7 +158,6 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "patternsculpting" => device_tasks::pattern_sculpting::scene_from_observation(obs, params),
         "echolocate" => device_tasks::echo_locate::scene_from_observation(obs, params),
         "shepherd" => device_tasks::shepherd::scene_from_observation(obs, params),
-        "hiddenlander" => device_tasks::hidden_lander::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
         "lander" => lander_scene(obs, params),
         #[cfg(feature = "rapier")]
@@ -711,7 +714,7 @@ mod tests {
                 .copied()
                 .collect()
         }
-        let rows: [(&str, &str, Vec<f32>, Direct); 20] = [
+        let rows: [(&str, &str, Vec<f32>, Direct); 19] = [
             (
                 "rs/board_games/four_in_a_row",
                 "FourInARow-v0",
@@ -826,12 +829,6 @@ mod tests {
                 first_observation::<device_tasks::ShepherdEnv>(),
                 device_tasks::shepherd::scene_from_observation,
             ),
-            (
-                "rs/meta/hidden_lander",
-                "HiddenLander-v0",
-                first_observation::<device_tasks::HiddenLanderEnv>(),
-                device_tasks::hidden_lander::scene_from_observation,
-            ),
         ];
         for (id, alias, observation, direct) in rows {
             let routed = scene_from_obs(id, &observation);
@@ -847,6 +844,30 @@ mod tests {
                 "{id} params"
             );
         }
+    }
+
+    #[test]
+    fn scene_routes_hidden_lander_identity() {
+        use gymnasium_core::Env;
+
+        let mut env =
+            device_tasks::HiddenLanderEnv::new(device_tasks::HiddenLanderConfig::default())
+                .unwrap();
+        let observation = env
+            .reset()
+            .unwrap()
+            .observation
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        let spec = device_tasks::HiddenLanderEnv::spec().unwrap();
+        assert_eq!(
+            scene_from_identity(spec.identity(), &observation, None),
+            hidden_lander::scene_from_observation(&observation, None),
+        );
+        assert!(scene_from_obs("rs/meta/hidden_lander", &observation).is_none());
+        assert!(scene_from_identity(spec.identity(), &observation[1..], None).is_none());
+        assert!(scene_from_identity(spec.identity(), &observation, Some(&[])).is_none());
     }
 
     #[cfg(feature = "rapier")]

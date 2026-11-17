@@ -307,6 +307,9 @@ fn owner_schemas(
 
     let value = |name: &str| options.get(name).map(String::as_str);
     match id {
+        envs::HIDDEN_LANDER_ID if value("dynamics") == Some("hidden") => {
+            return Some(owner::<envs::HiddenLanderParams>());
+        }
         envs::CART_POLE_ID => {
             return Some(if value("action") == Some("discrete") {
                 owner::<CartPoleParams>()
@@ -369,7 +372,6 @@ fn owner_schemas(
         envs::CELL_GARDEN_ID => owner::<envs::CellGardenParams>(),
         envs::ECHO_LOCATE_ID => owner::<envs::EchoLocateParams>(),
         envs::SHEPHERD_ID => owner::<envs::ShepherdParams>(),
-        envs::HIDDEN_LANDER_ID => owner::<envs::HiddenLanderParams>(),
         #[cfg(feature = "rapier")]
         envs::LANDER_ID => owner::<envs::LanderParams>(),
         #[cfg(feature = "rapier")]

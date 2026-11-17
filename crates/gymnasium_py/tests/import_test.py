@@ -105,7 +105,7 @@ _DECISION_INFO_KEYS = {
     "rs/fields/cell_garden": ({"garden_alive", "key", "ring_alive", "ticks"}, set()),
     "rs/fields/echo_locate": ({"key", "reflector_distance"}, set()),
     "rs/swarm/shepherd": ({"key", "penned"}, set()),
-    "rs/meta/hidden_lander": ({"key", "outcome"}, set()),
+    "lander_hidden": ({"key", "outcome"}, set()),
 }
 
 
@@ -116,6 +116,7 @@ _NON_DEFAULT_COMBINATIONS = [
     ("rs/classic_control/acrobot", {"action": "discrete"}),
     ("rs/classic_control/mountain_car", {"action": "discrete"}),
     ("rs/physics/lander", {"action": "discrete"}),
+    ("rs/physics/lander", {"dynamics": "hidden"}),
     ("rs/maze/maze", {"task": "keys"}),
     ("rs/maze/maze", {"task": "recall"}),
     ("rs/toy_text/grid_world", {"map": "frozen_lake"}),
@@ -126,7 +127,9 @@ _NON_DEFAULT_COMBINATIONS = [
 def _catalog_combinations() -> list[tuple[str, dict]]:
     available = gymnasium_rs.available_env_ids()
     return [(row_id, {}) for row_id in available] + [
-        case for case in _NON_DEFAULT_COMBINATIONS if case[0] in available
+        case
+        for case in _NON_DEFAULT_COMBINATIONS
+        if case[0] in available or case[1].get("dynamics") == "hidden"
     ]
 
 
@@ -507,7 +510,9 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             and env.options["action"] == "discrete"
         ):
             info_key = "acrobot_discrete"
-        is_lander = env_id in lander_ids
+        if env_id == "rs/physics/lander" and env.options["dynamics"] == "hidden":
+            info_key = "lander_hidden"
+        is_lander = env_id in lander_ids and info_key != "lander_hidden"
         try:
             assert isinstance(env.action_space, (gym.spaces.Box, gym.spaces.Discrete))
             assert isinstance(env.observation_space, gym.spaces.Box)

@@ -16,6 +16,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _RETIRED = [
+    "rs/meta/hidden_lander",
     "rs/control_suite/cartpole_balance",
     "rs/control_suite/cartpole_swingup",
     "rs/control_suite/acrobot_swingup",
@@ -60,6 +61,20 @@ def test_an_option_keyword_selects_the_combination() -> None:
     vector = gymnasium_rs.make_vec("rs/maze/maze", num_envs=2, task="keys")
     assert vector._inner.env_id == "rs/maze/maze"
     vector.close()
+
+
+def test_lander_hidden_dynamics_selects_its_own_spaces_and_limit() -> None:
+    env = gymnasium_rs.make("rs/physics/lander", dynamics="hidden")
+    try:
+        assert env.spec.id == "rs/physics/lander"
+        assert env.options == {"action": "continuous", "dynamics": "hidden"}
+        assert env.observation_space.shape == (7,)
+        assert env.action_space.shape == (2,)
+        assert env.spec.max_episode_steps == 500
+    finally:
+        env.close()
+    with pytest.raises(ValueError, match="legal combinations"):
+        gymnasium_rs.make("rs/physics/lander", action="discrete", dynamics="hidden")
 
 
 def test_a_seeded_reset_rebuilds_the_selected_combination() -> None:

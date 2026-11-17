@@ -85,6 +85,21 @@ fn an_unlisted_combination_unknown_option_or_repeated_option_is_refused() {
         "{message}"
     );
 
+    let hidden_discrete = gymnasium(&[
+        "check",
+        "rs/physics/lander",
+        "--option",
+        "action=discrete",
+        "--option",
+        "dynamics=hidden",
+    ]);
+    assert!(!hidden_discrete.status.success());
+    assert!(
+        stderr(&hidden_discrete).contains("legal combinations"),
+        "{}",
+        stderr(&hidden_discrete)
+    );
+
     let unknown = gymnasium(&[
         "rollout",
         "rs/classic_control/pendulum",
@@ -125,6 +140,7 @@ fn an_unlisted_combination_unknown_option_or_repeated_option_is_refused() {
 #[test]
 fn retired_ids_are_unknown_for_every_command() {
     for id in [
+        "rs/meta/hidden_lander",
         "rs/control_suite/cartpole_balance",
         "rs/control_suite/cartpole_swingup",
         "rs/control_suite/acrobot_swingup",

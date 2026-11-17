@@ -152,7 +152,7 @@ fn host_rows_match_at_1_8_64_lanes() {
         ("rs/fields/cell_garden", &[]),
         ("rs/fields/echo_locate", &[]),
         ("rs/swarm/shepherd", &[]),
-        ("rs/meta/hidden_lander", &[]),
+        ("rs/physics/lander", &[("dynamics", "hidden")]),
         ("rs/swarm/flocking", &[]),
         ("rs/swarm/target_tracking", &[]),
     ];

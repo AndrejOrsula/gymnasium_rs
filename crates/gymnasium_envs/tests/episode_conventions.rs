@@ -9,7 +9,7 @@
 //!   continuous actions are admitted (clipped), and a step before the first reset is refused.
 #![cfg(feature = "ndarray")]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gymnasium_envs::{
     NativeEnvCatalog, NativeEnvConfig, NativeFamilyAction, NativeSpaceSchema, Observation,
@@ -26,7 +26,13 @@ const REFERENCE_ROWS: &[&str] = &[
     "rs/classic_control/pendulum",
 ];
 
-fn is_reference(id: &str) -> bool {
+fn is_reference(id: &str, options: &BTreeMap<String, String>) -> bool {
+    if options
+        .get("dynamics")
+        .is_some_and(|value| value == "hidden")
+    {
+        return false;
+    }
     REFERENCE_ROWS.contains(&id)
         || id.starts_with("rs/control_suite/")
         || (id.starts_with("rs/physics/")
@@ -47,7 +53,10 @@ const MUST_ABSORB: &[RequiredIdentity] = &[
     ("rs/combinatorial/knapsack", &[]),
     ("rs/combinatorial/tsp", &[]),
     ("rs/fields/wildfire", &[]),
-    ("rs/meta/hidden_lander", &[]),
+    (
+        "rs/physics/lander",
+        &[("action", "continuous"), ("dynamics", "hidden")],
+    ),
     ("rs/toy_text/blackjack", &[]),
     ("rs/toy_text/grid_world", &[("map", "grid_world")]),
     ("rs/toy_text/grid_world", &[("map", "frozen_lake")]),
@@ -60,7 +69,10 @@ fn values(observation: &Observation) -> Vec<f32> {
 #[test]
 fn random_play_stays_inside_every_published_reward_range() {
     let catalog = NativeEnvCatalog::new().expect("catalog");
-    for variant in catalog.host_variants() {
+    for identity in catalog.registry().identities() {
+        let variant = catalog
+            .resolve(identity.id(), identity.options())
+            .expect("registered identity");
         let descriptor = catalog
             .descriptor_with_options(variant.row_id(), variant.options())
             .expect("every host variant has a descriptor");
@@ -104,13 +116,16 @@ fn random_play_stays_inside_every_published_reward_range() {
 fn native_terminal_states_absorb() {
     let catalog = NativeEnvCatalog::new().expect("catalog");
     let mut checked = BTreeSet::new();
-    for variant in catalog.host_variants() {
+    for identity in catalog.registry().identities() {
+        let variant = catalog
+            .resolve(identity.id(), identity.options())
+            .expect("registered identity");
         let descriptor = catalog
             .descriptor_with_options(variant.row_id(), variant.options())
             .expect("every host variant has a descriptor");
 
         let id = descriptor.id().to_string();
-        if is_reference(&id) {
+        if is_reference(&id, variant.options()) {
             continue;
         }
         let mut env = catalog
@@ -169,7 +184,10 @@ fn native_terminal_states_absorb() {
 #[test]
 fn every_row_admits_actions_the_same_way() {
     let catalog = NativeEnvCatalog::new().expect("catalog");
-    for variant in catalog.host_variants() {
+    for identity in catalog.registry().identities() {
+        let variant = catalog
+            .resolve(identity.id(), identity.options())
+            .expect("registered identity");
         let descriptor = catalog
             .descriptor_with_options(variant.row_id(), variant.options())
             .expect("every host variant has a descriptor");

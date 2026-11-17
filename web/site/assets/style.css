@@ -343,6 +343,9 @@ h3 { margin: 0; font-size: 18px; }
 }
 .lab-keys {
   grid-area: 3 / 1;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  justify-content: center;
   justify-self: center;
   max-width: 100%;
   display: flex;
@@ -355,9 +358,14 @@ h3 { margin: 0; font-size: 18px; }
   font: 12px var(--mono);
   color: var(--scene-muted);
 }
+.lab-keys > span { flex-basis: 100%; text-align: center; }
 .lab-keys button {
-  width: 44px;
-  height: 40px;
+  width: auto;
+  min-width: 44px;
+  min-height: 40px;
+  padding: 8px 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid #4a4a4a;
   border-radius: 10px;
   background: #2f2f2f;
@@ -576,6 +584,11 @@ details.policy-editor > summary { cursor: pointer; font-size: 13px; margin-botto
 .obs { display: flex; flex-direction: column; gap: 4px; }
 .obs.frame { display: grid; grid-template-columns: repeat(var(--side), 1fr); gap: 2px; width: min(100%, 208px); aspect-ratio: 1; }
 .obs.frame i { border-radius: 2px; background: var(--cyan); }
+@media (max-width: 600px) {
+  /* Keep complete vectors reachable without letting long rows dominate the Lab. */
+  #lab-obs:not(.frame) { max-height: 20rem; overflow-y: auto; overscroll-behavior: contain; }
+  #lab-obs .bar { flex-shrink: 0; }
+}
 .bar { display: grid; grid-template-columns: 64px 1fr 64px; gap: 8px; align-items: center; font: 11px var(--mono); color: var(--muted); }
 .bar .track { position: relative; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--demo-border) 55%, var(--demo-surface)); }
 .bar .track::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--line-strong); }

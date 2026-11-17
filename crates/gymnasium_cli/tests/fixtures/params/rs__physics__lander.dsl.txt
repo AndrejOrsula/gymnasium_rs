@@ -1,12 +1,14 @@
 $ gymnasium params rs/physics/lander
 # option action=continuous|discrete default=continuous
-# variant action=continuous
+# option dynamics=fixed|hidden default=fixed
+# variant action=continuous,dynamics=fixed
 gravity=uniform(7, 12)
 main_thrust=uniform(12, 28)
 side_torque=uniform(0.2, 0.7)
 $ gymnasium params rs/physics/lander --all
 # option action=continuous|discrete default=continuous
-# variant action=continuous
+# option dynamics=fixed|hidden default=fixed
+# variant action=continuous,dynamics=fixed
 gravity=uniform(7, 12)
 main_thrust=uniform(12, 28)
 side_torque=uniform(0.2, 0.7)

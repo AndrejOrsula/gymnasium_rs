@@ -39,7 +39,7 @@ _NATIVE_CASES = [
     ("rs/fields/cell_garden", {}, (3, 32, 32), "discrete", 6, 600),
     ("rs/fields/echo_locate", {}, (35,), "box", (3,), 400),
     ("rs/swarm/shepherd", {}, (103,), "box", (2,), 600),
-    ("rs/meta/hidden_lander", {}, (7,), "box", (2,), 500),
+    ("rs/physics/lander", {"dynamics": "hidden"}, (7,), "box", (2,), 500),
     ("rs/physics/lander", {"action": "discrete"}, (9,), "discrete", 4, 600),
     ("rs/physics/lander", {}, (9,), "box", (2,), 600),
     ("rs/physics/reacher", {}, (14,), "box", (2,), 200),
@@ -106,7 +106,7 @@ _RESET_INFO_KEYS = {
     "rs/fields/cell_garden": {"garden_alive", "key", "ring_alive", "ticks"},
     "rs/fields/echo_locate": {"key", "reflector_distance"},
     "rs/swarm/shepherd": {"key", "penned"},
-    "rs/meta/hidden_lander": {"key", "outcome"},
+    "lander_hidden": {"key", "outcome"},
 }
 
 
@@ -128,11 +128,12 @@ def _assert_vector_reset_info(
             np.testing.assert_array_equal(np.asarray(lane), np.asarray(control_lane))
 
 
-def _require_case_available(native_id: str) -> None:
+def _require_case_available(native_id: str, options: dict) -> None:
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
     if (
-        native_id in _OPTIONAL_RAPIER_IDS | _OPTIONAL_RAPIER3D_IDS
+        options.get("dynamics") != "hidden"
+        and native_id in _OPTIONAL_RAPIER_IDS | _OPTIONAL_RAPIER3D_IDS
         and native_id not in set(gymnasium_rs.available_env_ids())
     ):
         pytest.skip("rapier feature is not enabled")
@@ -183,7 +184,7 @@ def test_expanded_native_scalar_and_vector_adapters(
     action_spec: int | tuple[int, ...],
     horizon: int,
 ) -> None:
-    _require_case_available(native_id)
+    _require_case_available(native_id, options)
     public_id = gymnasium_rs._native_id_to_public_id(native_id)
 
     scalar = gymnasium_rs.make(native_id, seed=731, **options)
@@ -196,6 +197,8 @@ def test_expanded_native_scalar_and_vector_adapters(
     implementation_id = (
         ("maze_" + scalar.options["task"]) if identity == "rs/maze/maze" else identity
     )
+    if identity == "rs/physics/lander" and scalar.options["dynamics"] == "hidden":
+        implementation_id = "lander_hidden"
     try:
         assert vector._inner.env_id == identity
         assert vector.options == scalar.options
@@ -268,7 +271,7 @@ def test_expanded_native_adapters_reject_invalid_actions(
     action_spec: int | tuple[int, ...],
     _horizon: int,
 ) -> None:
-    _require_case_available(native_id)
+    _require_case_available(native_id, options)
     env = gymnasium_rs.make(native_id, seed=59, **options)
     try:
         env.reset(seed=59)

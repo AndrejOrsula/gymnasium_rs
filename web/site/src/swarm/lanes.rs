@@ -35,7 +35,7 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("shepherd", "rs/swarm/shepherd"),
     ("fourinarow", "rs/board_games/four_in_a_row"),
     ("tsp", "rs/combinatorial/tsp"),
-    ("hiddenlander", "rs/meta/hidden_lander"),
+    ("volleyball", "rs/arcade/volleyball"),
 ];
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -373,14 +373,26 @@ fn write_host_lanes(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::Policy;
+
+    #[test]
+    fn bridge_roster_has_eighteen_distinct_public_rows() {
+        let ids: BTreeSet<_> = ENVIRONMENTS.iter().map(|(_, id)| *id).collect();
+        assert_eq!(ENVIRONMENTS.len(), 18);
+        assert_eq!(ids.len(), 18);
+        assert!(!ids.contains("rs/meta/hidden_lander"));
+        assert!(resolve("hiddenlander").is_err());
+    }
 
     fn seeded_return(short: &str, seed: u64, policy: &Policy) -> f32 {
         let mut swarm = Swarm::try_new(short, 16, seed).unwrap();
         let mut returns = [0.0; 16];
         let mut finished = [false; 16];
-        for _ in 0..1000 {
+        let limit = swarm.host_batch().max_episode_steps().unwrap();
+        for _ in 0..limit {
             swarm.step(policy).unwrap();
             for lane in 0..16 {
                 if !finished[lane] {
@@ -437,6 +449,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn volleyball_bridge_draws_and_beats_random() {
+        draws_host_row("volleyball", "rs/arcade/volleyball", 12);
+        let swarm = Swarm::try_new("volleyball", 2, 7).unwrap();
+        assert_eq!(swarm.discrete_actions(), 6);
+        beats_random("volleyball", -1.0, 3.0);
+    }
+
     fn pixel_editor_fits_share_budget(short: &str) {
         let swarm = Swarm::try_new(short, 1, 7).unwrap();
         // JS serializes f32 weights as f64 numbers. The complete export must fit 64 KiB,
@@ -472,12 +492,6 @@ mod tests {
         assert_eq!(max_lanes("shepherd").unwrap(), 1024);
         assert!(Swarm::try_new("shepherd", 1025, 7).is_err());
         beats_random("shepherd", 0.25, 0.15);
-    }
-
-    #[test]
-    fn hiddenlander_bridge_draws_and_beats_random() {
-        draws_host_row("hiddenlander", "rs/meta/hidden_lander", 7);
-        beats_random("hiddenlander", -0.5, 0.25);
     }
 
     #[test]

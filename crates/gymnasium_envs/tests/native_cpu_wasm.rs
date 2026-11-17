@@ -53,7 +53,7 @@ const NEW_IDS: [(&str, &[(&str, &str)]); 40] = [
     ("rs/fields/cell_garden", &[]),
     ("rs/fields/echo_locate", &[]),
     ("rs/swarm/shepherd", &[]),
-    ("rs/meta/hidden_lander", &[]),
+    ("rs/physics/lander", &[("dynamics", "hidden")]),
     ("rs/swarm/flocking", &[]),
     ("rs/swarm/target_tracking", &[]),
 ];

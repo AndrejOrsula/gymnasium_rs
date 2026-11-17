@@ -5,6 +5,26 @@ use crate::legal::LegalActions;
 
 pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
     match env {
+        "volleyball" => Some(&[
+            Parameter {
+                name: "stand_back",
+                label: "Stand behind ball",
+                description: "Distance behind the predicted interception, in observation units (court units / 10).",
+                default: 0.06,
+                min: 0.0,
+                max: 0.2,
+                step: 0.01,
+            },
+            Parameter {
+                name: "jump_height",
+                label: "Jump trigger height",
+                description: "Jump when the falling ball is this close overhead, in observation units.",
+                default: 0.55,
+                min: 0.2,
+                max: 0.8,
+                step: 0.05,
+            },
+        ]),
         "tsp" => Some(&[Parameter {
             name: "horizontal_weight",
             label: "Horizontal distance weight",
@@ -22,15 +42,6 @@ pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
             min: 0.0,
             max: 6.0,
             step: 1.0,
-        }]),
-        "hiddenlander" => Some(&[Parameter {
-            name: "descent_gain",
-            label: "Descent velocity gain",
-            description: "Correct vertical speed using the observed height and velocity.",
-            default: 2.0,
-            min: 1.0,
-            max: 4.0,
-            step: 0.1,
         }]),
         "shepherd" => Some(&[Parameter {
             name: "stand_off",
@@ -64,16 +75,16 @@ pub(super) fn schema(env: &str) -> Option<&'static [Parameter]> {
 }
 
 pub(super) fn act(env: &str, obs: &[f32], values: &[f32], action: &mut Vec<f32>) -> bool {
+    if env == "volleyball" && obs.len() == 12 {
+        action.push(volleyball(obs, values));
+        return true;
+    }
     if env == "wildfire" && obs.len() == 3072 {
         action.push(super::pixels::wildfire(obs, values[0] as usize));
         return true;
     }
     if env == "shepherd" && obs.len() == 103 {
         shepherd(obs, values[0], action);
-        return true;
-    }
-    if env == "hiddenlander" && obs.len() == 7 {
-        hidden_lander(obs, values[0], action);
         return true;
     }
     if env == "fourinarow" && obs.len() == 91 {
@@ -151,23 +162,6 @@ fn four_in_a_row(obs: &[f32], preferred: usize, action: &mut Vec<f32>) -> bool {
     }
 }
 
-fn hidden_lander(obs: &[f32], descent_gain: f32, action: &mut Vec<f32>) {
-    let x = 15.0 * obs[0];
-    let height = 10.0 * (obs[1] + 1.0);
-    let vx = 5.0 * obs[2];
-    let vy = 5.0 * obs[3];
-    let angle = obs[4].atan2(obs[5]);
-    let spin = 5.0 * obs[6];
-    // Positive tilt accelerates left. Aim into the offset and damp horizontal drift.
-    let target_angle = (0.22 * x + 0.65 * vx).clamp(-0.5, 0.5);
-    let torque = (6.0 * (target_angle - angle) - 3.0 * spin).clamp(-1.0, 1.0);
-    let target_vy = -0.5 - (0.2 * height).clamp(0.0, 1.0);
-    // Nominal gravity and thrust, with velocity feedback compensating the hidden factors.
-    let throttle =
-        ((2.0 + descent_gain * (target_vy - vy)) / (5.4 * angle.cos().max(0.5))).clamp(0.0, 1.0);
-    action.extend([2.0 * throttle - 1.0, torque]);
-}
-
 fn shepherd(obs: &[f32], stand_off: f32, action: &mut Vec<f32>) {
     let distance = |sheep: &&[f32; 2]| (sheep[0] - obs[4]).hypot(sheep[1] - obs[5]);
     // Sheep inside the visible pen are already penned; the observation exposes no flags.
@@ -190,4 +184,37 @@ fn shepherd(obs: &[f32], stand_off: f32, action: &mut Vec<f32>) {
         ((x - obs[0]) * 20.0).clamp(-1.0, 1.0),
         ((y - obs[1]) * 20.0).clamp(-1.0, 1.0),
     ]);
+}
+
+/// Ballistic interception with side-wall reflection, in the row's agent-frame / 10 units.
+/// Default court gravity is fixed; no state, opponent actions or hidden serve timer are read.
+fn volleyball(obs: &[f32], values: &[f32]) -> f32 {
+    let [x, y, _, _, bx, by, bvx, bvy, ..] = *obs else {
+        return f32::NAN;
+    };
+    // Meet the descending ball one player-plus-ball radius above the floor. Predicting from
+    // floor height avoids chasing an interception that changes as the player jumps.
+    let time = (bvy + (bvy * bvy + 2.0 * 2.94 * (by - 0.35)).max(0.0).sqrt()) / 2.94;
+    let raw = bx + bvx * time;
+    // Reflect into the court between the ball-centre side-wall bounds (-2.35, 2.35).
+    let folded = (raw + 2.35).rem_euclid(9.4);
+    let landing = if folded <= 4.7 {
+        folded - 2.35
+    } else {
+        7.05 - folded
+    };
+    let target = if landing > 0.0 {
+        (landing + values[0]).clamp(0.2, 2.25)
+    } else {
+        1.2
+    };
+    let jump = bx > 0.0 && (bx - x).abs() < 0.25 && by > y && by - y < values[1] && bvy < 0.0;
+    match (target - x, jump) {
+        (offset, false) if offset < -0.04 => 1.0,
+        (offset, true) if offset < -0.04 => 2.0,
+        (offset, false) if offset > 0.04 => 5.0,
+        (offset, true) if offset > 0.04 => 4.0,
+        (_, true) => 3.0,
+        _ => 0.0,
+    }
 }
