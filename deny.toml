@@ -37,6 +37,13 @@ ignore = [
     # `burn-core` under the optional burn capability; upstream `burn` owns the
     # migration. Revisit when `burn` moves.
     { id = "RUSTSEC-2025-0141", reason = "unmaintained transitive dependency via burn-core; upstream-owned migration" },
+    # Author-accepted 2026-11-17 (default and all-features graphs): `chrono`
+    # is flagged unmaintained (informational, no vulnerability, no patched
+    # release). It arrives only transitively: through `arrow-array` under
+    # gymnasium_core's Arrow datasets, and through burn-std ->
+    # cubecl-environment -> turso/turso_core. Arrow and Burn own the
+    # migration; Oniro accepts the same advisory. Revisit when either moves off chrono.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained transitive dependency via arrow-array and burn-std/cubecl-environment/turso; no patched release; upstream-owned migration" },
 ]
 
 # Considered when running `cargo deny check licenses`
