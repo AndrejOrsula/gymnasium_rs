@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use gymnasium::{RenderMode, VectorAutoResetMode};
 
+use crate::params::{OptionAssignment, ParamAssignment};
 use crate::{params, parsing};
 
 pub(crate) const DEFAULT_RECORD_CHUNK_EPISODES: usize = 64;
@@ -220,7 +221,7 @@ pub(crate) struct ParamArgs {
     /// `Static` field is writable. Names may be canonical or declared aliases; see
     /// `gymnasium params <id>`.
     #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
-    pub(crate) param: Vec<params::ParamAssignment>,
+    pub(crate) param: Vec<ParamAssignment>,
     #[command(flatten)]
     pub(crate) option: OptionArgs,
 }
@@ -233,7 +234,7 @@ pub(crate) struct OptionArgs {
     /// Selects one combination of a row that declares options; omitted options take the row's
     /// defaults, and an unlisted combination is refused. See `gymnasium params <id>`.
     #[arg(long = "option", value_name = "NAME=VALUE", value_parser = params::parse_option_assignment)]
-    pub(crate) option: Vec<params::OptionAssignment>,
+    pub(crate) option: Vec<OptionAssignment>,
 }
 
 // Terminal picture switches shared by `view` and `watch`; `crate::picture` maps them onto the

@@ -25,14 +25,10 @@ use gymnasium_core::{
 use rand::rngs::StdRng;
 
 use super::contract::{self, ClassicState};
-use super::integration::{
-    draw_between, draw_symmetric, ensure_observable_state, extract_vector_action, rk4_step,
-    wrap_angle,
-};
 use super::lanes::{LaneDynamics, LaneStep};
 use super::{
-    ContinuousAction, Observation, finish_spec, impl_classic_config, needs_reset_text, observation,
-    render_frame, scene_before_reset, seeded_rng, step_before_reset, write_f64_observation,
+    ContinuousAction, Observation, RenderSize, impl_classic_config, integration, lifecycle,
+    numeric, render, validation,
 };
 
 /// Canonical registry ID for the planar quadrotor environment.
@@ -326,7 +322,7 @@ impl Quadrotor2DState {
     /// [`TensorLike::from_shape_vec`] errors;
     /// the shape is always the nine values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation(self.observation_values())
+        numeric::observation(self.observation_values())
     }
 
     /// Euclidean distance from the vehicle to the target, in meters.
@@ -440,7 +436,7 @@ impl Quadrotor2DEnv {
             .with_max_episode_steps(QUADROTOR_2D_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(20))?
             .with_reward_range(Some(-0.01), Some(1.0))
-            .map(finish_spec)
+            .map(render::finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
@@ -491,7 +487,7 @@ impl Quadrotor2DEnv {
                     super::visual::target_strip(state.x, state.target_x, -width, width, 'Q'),
                 )
             }
-            None => needs_reset_text(ENV_NAME),
+            None => lifecycle::needs_reset_text(ENV_NAME),
         }
     }
 }
@@ -522,7 +518,7 @@ impl Env for Quadrotor2DEnv {
         let speed = params.max_speed as f32;
         let angular = params.max_angular_speed as f32;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: validation::seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -545,8 +541,10 @@ impl Env for Quadrotor2DEnv {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_vector_action::<2>(&action, ENV_NAME)?;
-        let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        let action = integration::extract_vector_action::<2>(&action, ENV_NAME)?;
+        let state = self
+            .state
+            .ok_or_else(|| lifecycle::step_before_reset(ENV_NAME))?;
         // A finished episode absorbs: the terminal state is held and pays nothing.
         if self.ended {
             return Ok(StepReturn {
@@ -585,13 +583,15 @@ impl Env for Quadrotor2DEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        render::render_frame(
             &self.cfg.render_mode,
             ENV_NAME,
-            super::RenderSize::AspectAtHeight { height: 450 },
+            RenderSize::AspectAtHeight { height: 450 },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset(ENV_NAME))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| lifecycle::scene_before_reset(ENV_NAME))?;
                 Ok(quadrotor_scene(state, &self.cfg.params))
             },
         )
@@ -657,11 +657,11 @@ impl LaneDynamics for Quadrotor2DEnv {
         let margin = params.spawn_margin;
         let width = params.arena_half_width - margin;
         let (floor, ceiling) = (margin, params.arena_height - margin);
-        let x = draw_between(rng, -width, width);
-        let z = draw_between(rng, floor, ceiling);
-        let phi = draw_symmetric(rng, params.reset_tilt);
-        let target_x = draw_between(rng, -width, width);
-        let target_z = draw_between(rng, floor, ceiling);
+        let x = integration::draw_between(rng, -width, width);
+        let z = integration::draw_between(rng, floor, ceiling);
+        let phi = integration::draw_symmetric(rng, params.reset_tilt);
+        let target_x = integration::draw_between(rng, -width, width);
+        let target_z = integration::draw_between(rng, floor, ceiling);
         Quadrotor2DState::new(x, z, phi, 0.0, 0.0, 0.0, target_x, target_z)
     }
 
@@ -690,7 +690,7 @@ impl LaneDynamics for Quadrotor2DEnv {
             state.phi_dot,
         ];
         for _ in 0..substeps {
-            values = rk4_step(values, h, |y| derivative(params, y, thrusts));
+            values = integration::rk4_step(values, h, |y| derivative(params, y, thrusts));
         }
         let [x, z, phi, x_dot, z_dot, phi_dot] = values;
         let (width, height) = (params.arena_half_width, params.arena_height);
@@ -699,14 +699,14 @@ impl LaneDynamics for Quadrotor2DEnv {
             // Keep even the terminating observation inside the declared box.
             x.clamp(-2.0 * width, 2.0 * width),
             z.clamp(-height, 2.0 * height),
-            wrap_angle(phi),
+            integration::wrap_angle(phi),
             x_dot.clamp(-speed, speed),
             z_dot.clamp(-speed, speed),
             phi_dot.clamp(-params.max_angular_speed, params.max_angular_speed),
             state.target_x,
             state.target_z,
         );
-        ensure_observable_state(
+        integration::ensure_observable_state(
             ENV_NAME,
             &[
                 ("x", next.x),
@@ -726,7 +726,7 @@ impl LaneDynamics for Quadrotor2DEnv {
     }
 
     fn write_observation(_params: &Quadrotor2DParams, state: &Quadrotor2DState, out: &mut [f32]) {
-        write_f64_observation(out, state.observation_values());
+        numeric::write_f64_observation(out, state.observation_values());
     }
 
     fn frame_rate(_params: &Quadrotor2DParams) -> u32 {
@@ -913,8 +913,9 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use gymnasium_core::Space;
+
+    use super::*;
 
     fn hovering(x: f64, z: f64) -> Quadrotor2DState {
         Quadrotor2DState::new(x, z, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5)

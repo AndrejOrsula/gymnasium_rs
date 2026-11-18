@@ -28,6 +28,7 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+pub use super::FLAPPY_ID;
 use super::contract::{self, ClassicState, MAGNITUDE_MAX};
 use super::flappy_params::{
     BIRD_COLUMN, BIRD_HALF_EXTENT, FlappyParams, PIPE_HALF_WIDTH, PIPE_RESPAWN_X, SPAWN_Y,
@@ -35,12 +36,9 @@ use super::flappy_params::{
 };
 use super::lanes::{LaneDynamics, LaneStep};
 use super::{
-    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, impl_classic_parameterized, needs_reset_text, render_frame,
-    scene_before_reset, seeded_rng, step_before_reset, validate_state_field,
+    DiscreteAction, Observation, RenderSize, actions, impl_classic_config,
+    impl_classic_parameterized, lifecycle, render, validation,
 };
-
-pub use super::FLAPPY_ID;
 /// Episode limit applied by the registry wrapper; the bare environment does not truncate.
 pub const FLAPPY_MAX_EPISODE_STEPS: u64 = 500;
 
@@ -145,15 +143,15 @@ impl ClassicState for FlappyState {
     /// Positions inside the frame, velocity finite; the frame is not a parameter, so `params`
     /// constrains nothing here.
     fn validate(&self, _params: &FlappyParams) -> GymnasiumResult<()> {
-        validate_state_field("Flappy", "bird_y", self.bird_y, 0.0..=WORLD_HEIGHT)?;
-        validate_state_field(
+        validation::validate_state_field("Flappy", "bird_y", self.bird_y, 0.0..=WORLD_HEIGHT)?;
+        validation::validate_state_field(
             "Flappy",
             "bird_vy",
             self.bird_vy,
             -MAX_INITIAL_SPEED..=MAX_INITIAL_SPEED,
         )?;
-        validate_state_field("Flappy", "pipe_x", self.pipe_x, 0.0..=PIPE_RESPAWN_X)?;
-        validate_state_field("Flappy", "gap_y", self.gap_y, 0.0..=WORLD_HEIGHT)
+        validation::validate_state_field("Flappy", "pipe_x", self.pipe_x, 0.0..=PIPE_RESPAWN_X)?;
+        validation::validate_state_field("Flappy", "gap_y", self.gap_y, 0.0..=WORLD_HEIGHT)
     }
 }
 
@@ -209,7 +207,7 @@ impl FlappyEnv {
     /// not fail in practice. `action` is not checked against the action space here;
     /// [`Env::step`] refuses an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
-        discrete_action(action)
+        actions::discrete_action(action)
     }
 
     /// The registration spec: canonical ID, episode limit and declared metadata.
@@ -225,7 +223,7 @@ impl FlappyEnv {
             // One decision per rendered frame, at the row's 30 frames per second.
             .with_decision_interval(Duration::from_secs_f64(1.0 / 30.0))?
             .with_reward_range(Some(STEP_REWARD), Some(STEP_REWARD))
-            .map(finish_spec)
+            .map(render::finish_spec)
     }
 
     fn reset_core_with(
@@ -251,7 +249,7 @@ impl FlappyEnv {
 
     fn render_text(&self) -> String {
         let Some(state) = self.state else {
-            return needs_reset_text("Flappy");
+            return lifecycle::needs_reset_text("Flappy");
         };
         let mut text = format!(
             "Flappy bird_y={:.6} bird_vy={:.6} pipe_x={:.6} gap_y={:.6}",
@@ -296,7 +294,7 @@ impl Env for FlappyEnv {
         contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
 
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: validation::seeded_rng(cfg.seed),
             cfg,
             action_space: DiscreteSpace::new(2)?,
             observation_space: BoxSpace::new(
@@ -312,8 +310,10 @@ impl Env for FlappyEnv {
     where
         Self: Sized,
     {
-        let action = extract_discrete_action(&self.action_space, &action, "Flappy")?;
-        let state = self.state.ok_or_else(|| step_before_reset("Flappy"))?;
+        let action = actions::extract_discrete_action(&self.action_space, &action, "Flappy")?;
+        let state = self
+            .state
+            .ok_or_else(|| lifecycle::step_before_reset("Flappy"))?;
 
         // A finished episode absorbs: the terminal state is held and pays nothing.
         if self.ended {
@@ -359,13 +359,15 @@ impl Env for FlappyEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        render::render_frame(
             &self.cfg.render_mode,
             "Flappy",
-            super::RenderSize::AspectAtHeight { height: 400 },
+            RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset("Flappy"))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| lifecycle::scene_before_reset("Flappy"))?;
                 Ok(super::visual::flappy_scene(state, &self.cfg.params))
             },
         )

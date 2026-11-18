@@ -437,8 +437,8 @@ impl FlappySearch<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Config, Memory, Scratch, act, act_configured, follow};
-    use super::{FLAPPY_EDGE, FLAPPY_FRAME, FlappyView, frame};
+    use super::super::{Config, Memory, Scratch};
+    use super::{FLAPPY_EDGE, FLAPPY_FRAME, FlappyView};
 
     #[test]
     fn flappy_settings_change_the_search_decision() {
@@ -449,10 +449,10 @@ mod tests {
         'frames: for bird in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0] {
             for pipe in [7.0, 10.0, 13.0, 16.0] {
                 for gap in [3.0, 6.0, 9.0, 12.0] {
-                    let obs = frame(bird, pipe, gap, 2.0);
+                    let obs = super::frame(bird, pipe, gap, 2.0);
                     let mut default_action = Vec::new();
                     let mut changed_action = Vec::new();
-                    assert!(act_configured(
+                    assert!(super::super::dispatch::act_configured(
                         "flappy",
                         &obs,
                         &default,
@@ -460,7 +460,7 @@ mod tests {
                         &mut Scratch::default(),
                         &mut default_action,
                     ));
-                    assert!(act_configured(
+                    assert!(super::super::dispatch::act_configured(
                         "flappy",
                         &obs,
                         &narrow,
@@ -484,13 +484,13 @@ mod tests {
     #[test]
     fn a_tall_gap_still_shows_its_pipe() {
         // Half-height 6.5 around row 8 leaves the pipe rows 0, 1 and 15 only.
-        let view = FlappyView::read(&frame(8.0, 10.0, 8.0, 6.5), None);
+        let view = FlappyView::read(&super::frame(8.0, 10.0, 8.0, 6.5), None);
         assert_eq!(view.pipe_x, Some(10.0));
         assert!(view.pipe_whole);
         assert_eq!(view.gap, Some((2.0, 14.0)));
         assert_eq!(view.bird, Some(8.0));
         // Inside the bird's columns a pipe still needs more rows than the bird has.
-        let view = FlappyView::read(&frame(8.0, 4.0, 8.0, 3.0), None);
+        let view = FlappyView::read(&super::frame(8.0, 4.0, 8.0, 3.0), None);
         assert_eq!(view.pipe_x, Some(4.0));
         assert_eq!(view.gap, None);
     }
@@ -561,7 +561,7 @@ mod tests {
         for bird_y in -2..=17 {
             for pipe_x in -2..=17 {
                 for (gap_y, gap_half) in [(8.0, 3.0), (3.0, 2.0), (12.5, 1.5), (8.0, 6.5)] {
-                    frames.push(frame(bird_y as f32, pipe_x as f32, gap_y, gap_half));
+                    frames.push(super::frame(bird_y as f32, pipe_x as f32, gap_y, gap_half));
                 }
             }
         }
@@ -594,8 +594,8 @@ mod tests {
     #[test]
     fn a_parameter_write_refits_without_forgetting_the_frames() {
         let mut memory = Memory::Empty;
-        let first = frame(8.0, 16.0, 8.0, 3.0);
-        assert!(act(
+        let first = super::frame(8.0, 16.0, 8.0, 3.0);
+        assert!(super::super::dispatch::act(
             "flappy",
             &first,
             &mut memory,
@@ -618,7 +618,12 @@ mod tests {
         assert_eq!(state.pipe_x, Some(16.0));
         let seeded = state.fit;
         // Its flight is observed next, and must not be fitted.
-        follow("flappy", &frame(6.0, 15.0, 8.0, 3.0), &[0.0], &mut memory);
+        super::super::dispatch::follow(
+            "flappy",
+            &super::frame(6.0, 15.0, 8.0, 3.0),
+            &[0.0],
+            &mut memory,
+        );
         let Memory::Flappy(state) = &memory else {
             panic!("follow dropped the memory")
         };

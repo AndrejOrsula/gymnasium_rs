@@ -29,12 +29,10 @@ pub(crate) fn is_software_adapter(label: &str, fallback: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_software_adapter;
-
     #[test]
     fn the_fallback_flag_alone_marks_software() {
-        assert!(is_software_adapter("", true));
-        assert!(is_software_adapter("nvidia ada RTX 4090", true));
+        assert!(super::is_software_adapter("", true));
+        assert!(super::is_software_adapter("nvidia ada RTX 4090", true));
     }
 
     #[test]
@@ -47,7 +45,7 @@ mod tests {
             "Software Adapter",
             "Microsoft Basic Render Driver",
         ] {
-            assert!(is_software_adapter(label, false), "{label}");
+            assert!(super::is_software_adapter(label, false), "{label}");
         }
     }
 
@@ -59,7 +57,7 @@ mod tests {
             "apple metal-3 Apple M2",
             "intel xe",
         ] {
-            assert!(!is_software_adapter(label, false), "{label}");
+            assert!(!super::is_software_adapter(label, false), "{label}");
         }
     }
 }

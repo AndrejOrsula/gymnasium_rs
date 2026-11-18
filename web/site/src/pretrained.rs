@@ -292,12 +292,18 @@ mod artifact_validation;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::{env, fs, iter, process, time};
+
+    use artifact_validation::ArtifactPreprocessing;
+    use time::SystemTime;
+
     use super::{
         ActionRule, Activation, DenseLayer, ObsNorm, Preprocessing, PretrainedPolicy,
         artifact_validation,
     };
-    use std::path::Path;
-    use std::{collections::BTreeSet, env, fs, iter, process, time};
+    use crate::{Policy, Swarm, Transition};
 
     type Mutation = (&'static str, fn(&mut serde_json::Value));
 
@@ -499,7 +505,7 @@ mod tests {
             let scratch = env::temp_dir().join(format!(
                 "gymnasium-web-policy-test-{}-{name}-{}",
                 process::id(),
-                time::SystemTime::now()
+                SystemTime::now()
                     .duration_since(time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos()
@@ -584,7 +590,7 @@ mod tests {
             let scratch = env::temp_dir().join(format!(
                 "gymnasium-web-preprocessing-test-{}-{name}-{}",
                 process::id(),
-                time::SystemTime::now()
+                SystemTime::now()
                     .duration_since(time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos()
@@ -613,7 +619,7 @@ mod tests {
         let scratch = env::temp_dir().join(format!(
             "gymnasium-web-preprocessing-valid-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -659,10 +665,7 @@ mod tests {
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
         let loaded = artifact_validation::validate_policy(&manifest_path).unwrap();
-        assert_eq!(
-            loaded.preprocessing,
-            artifact_validation::ArtifactPreprocessing::FlappyPixelsV1
-        );
+        assert_eq!(loaded.preprocessing, ArtifactPreprocessing::FlappyPixelsV1);
         assert_eq!(loaded.env_id, "rs/classic_control/flappy");
         assert_eq!((loaded.layers[0].input, loaded.layers[0].output), (6, 2));
         assert_eq!(
@@ -725,13 +728,9 @@ mod tests {
             env_id: leak_str(loaded.env_id),
             family: leak_str(loaded.family),
             preprocessing: match loaded.preprocessing {
-                artifact_validation::ArtifactPreprocessing::Identity => Preprocessing::Identity,
-                artifact_validation::ArtifactPreprocessing::FlappyPixelsV1 => {
-                    Preprocessing::FlappyPixelsV1
-                }
-                artifact_validation::ArtifactPreprocessing::TaxiOneHotV1 => {
-                    Preprocessing::TaxiOneHotV1
-                }
+                ArtifactPreprocessing::Identity => Preprocessing::Identity,
+                ArtifactPreprocessing::FlappyPixelsV1 => Preprocessing::FlappyPixelsV1,
+                ArtifactPreprocessing::TaxiOneHotV1 => Preprocessing::TaxiOneHotV1,
             },
             layers,
             obs_norm,
@@ -889,9 +888,9 @@ mod tests {
 
     /// One greedy episode of `policy` in this site's environment from `seed`.
     fn site_episode(policy: &PretrainedPolicy, seed: u64) -> (f64, Option<bool>) {
-        let mut swarm = crate::Swarm::try_new(policy.short_name, 1, seed).unwrap();
+        let mut swarm = Swarm::try_new(policy.short_name, 1, seed).unwrap();
         for _ in 0..10_000 {
-            swarm.step(&crate::Policy::Pretrained).unwrap();
+            swarm.step(&Policy::Pretrained).unwrap();
             if swarm.episodes() > 0 {
                 let transition = swarm
                     .last_transition(0)
@@ -949,7 +948,7 @@ mod tests {
         assert!(
             crate::ENVIRONMENTS
                 .iter()
-                .any(|(short_name, _)| *short_name == policy.short_name),
+                .any(|environment| environment.short == policy.short_name),
             "unsupported shipped environment {:?}",
             policy.short_name
         );
@@ -1040,7 +1039,7 @@ mod tests {
     }
 
     /// Completion rules use native task signals. Unknown native info cannot become success.
-    fn task_completion(short_name: &str, transition: &crate::Transition) -> Option<bool> {
+    fn task_completion(short_name: &str, transition: &Transition) -> Option<bool> {
         match short_name {
             "taxi" => Some(transition.terminated),
             "pusher" => Some(transition.success == Some(true)),
@@ -1060,12 +1059,12 @@ mod tests {
 
     #[test]
     fn new_task_completion_uses_native_flags_and_ceil_rates() {
-        let transition = |terminated, truncated, episode_step, success| crate::Transition {
+        let transition = |terminated, truncated, episode_step, success| Transition {
             terminated,
             truncated,
             success,
             episode_step,
-            ..crate::Transition::default()
+            ..Transition::default()
         };
         assert_eq!(
             task_completion("taxi", &transition(true, false, 8, None)),

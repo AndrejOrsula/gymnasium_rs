@@ -16,16 +16,13 @@
 //! Shared helpers (CLI invocation, output decoding, fixture/temp paths, Python
 //! module scaffolding) live here at the crate root; submodules import them.
 
-use std::env;
 use std::ffi::OsStr;
-use std::fs;
-use std::io;
 #[cfg(any(feature = "dataset", feature = "arrow"))]
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
-use std::time;
 use std::time::SystemTime;
+use std::{env, fs, io, time};
 
 mod dataset_inspect;
 mod help;

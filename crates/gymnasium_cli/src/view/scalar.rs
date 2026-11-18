@@ -318,7 +318,7 @@ mod tests {
     use gymnasium::{RenderOutput, TensorLike};
 
     use super::*;
-    use crate::view::support::{DEFAULT_FALLBACK_FPS, visual_from_output};
+    use crate::view::support::DEFAULT_FALLBACK_FPS;
 
     #[test]
     fn scalar_live_catalog_tiles_start_from_deterministic_visible_resets() {
@@ -468,7 +468,8 @@ mod tests {
         assert!(matches!(visual, TileVisual::Scene(_)));
 
         let visual =
-            visual_from_output(RenderOutput::text("fallback"), "test environment").unwrap();
+            support::visual_from_output(RenderOutput::text("fallback"), "test environment")
+                .unwrap();
         assert_eq!(visual, TileVisual::Text("fallback".to_string()));
         app.close_all().unwrap();
     }

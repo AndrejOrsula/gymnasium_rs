@@ -1,3 +1,5 @@
+//! Limits an environment's episode length.
+
 use crate::env::StepReturn;
 use crate::{Env, GymnasiumError, Result, Wrapper};
 
@@ -101,11 +103,13 @@ impl<E: Env> Wrapper<E> for TimeLimit {
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::space::BoxSpace;
     use crate::{EnvConfig, Info, ResetReturn};
 
-    type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+    type Tensor = Array<f32, IxDyn>;
 
     #[derive(Clone)]
     struct Config;
@@ -155,7 +159,7 @@ mod tests {
         }
         fn reset(&mut self) -> Result<ResetReturn<Self>> {
             Ok(ResetReturn {
-                observation: Tensor::zeros(ndarray::IxDyn(&[1])),
+                observation: Tensor::zeros(IxDyn(&[1])),
                 info: Info::new(),
             })
         }
@@ -170,7 +174,7 @@ mod tests {
         };
         for _ in 0..3 {
             let mut step = env
-                .step(Tensor::zeros(ndarray::IxDyn(&[1])))
+                .step(Tensor::zeros(IxDyn(&[1])))
                 .expect("probe step should succeed");
             wrapper
                 .post_step(&env)
@@ -185,7 +189,7 @@ mod tests {
             .post_reset(&env)
             .expect("time limit should reset after probe reset");
         let mut step = env
-            .step(Tensor::zeros(ndarray::IxDyn(&[1])))
+            .step(Tensor::zeros(IxDyn(&[1])))
             .expect("probe step should succeed");
         wrapper
             .post_step(&env)

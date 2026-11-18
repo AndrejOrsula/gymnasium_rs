@@ -32,7 +32,6 @@ use gymnasium_core::{
     CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
 };
 
-use super::mountain_car_params as param_layout;
 use super::mountain_car_params::{MOUNTAIN_CAR_PARAM_COUNT, MountainCarParams};
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
@@ -41,8 +40,8 @@ use super::resident::family::{
 };
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentDiscreteEnv, ResidentSceneEnv,
-    autoreset_flag_index, hash_draw,
 };
+use super::{mountain_car_params as param_layout, resident};
 
 /// The step cap at which a non-terminating lane autoresets, derived from the host env's
 /// registered TimeLimit so the two cannot drift apart.
@@ -93,13 +92,13 @@ fn mc_autoreset_step(
     if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
         let p = idx * MOUNTAIN_CAR_PARAM_COUNT;
-        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        let flag = resident::autoreset_flag_index(idx, out_reward.len(), 2);
         if counters[flag] == 1u32 {
             let ep = counters[idx * 2];
             let lane = u32::cast_from(idx);
             let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let low = params[p + param_layout::IDX_RESET_LOW];
-            out_state[idx * 2] = hash_draw(
+            out_state[idx * 2] = resident::hash_draw(
                 base ^ 1u32,
                 low,
                 params[p + param_layout::IDX_RESET_HIGH] - low,

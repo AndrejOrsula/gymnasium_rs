@@ -456,7 +456,6 @@ mod scalar;
 mod text_frame;
 mod vector;
 
-use access::{action_space_of, observation_space_of, params_schema_of, worker_params_schema_of};
 pub use any_native_batch_env::AnyNativeBatchEnv;
 pub(in crate::catalog) use host_instance_spec::HostInstanceSpec;
 pub use scalar::{AnyNativeContinuousEnv, AnyNativeEnv};

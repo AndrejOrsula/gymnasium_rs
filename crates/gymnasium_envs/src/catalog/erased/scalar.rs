@@ -8,13 +8,7 @@ use gymnasium_core::{
     ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
 
-use super::admission::{admit_continuous_action, admit_discrete_action};
-use super::convert::{reset_return, step_return};
-use super::text_frame::text_frame;
-use super::{
-    AnyNativeContinuousEnvInner, AnyNativeEnvInner, HostInstanceSpec, action_space_of,
-    observation_space_of, params_schema_of,
-};
+use super::{AnyNativeContinuousEnvInner, AnyNativeEnvInner, HostInstanceSpec};
 use crate::catalog::{NativeEnvCatalog, NativeEnvConfig, NativeEnvKind};
 use crate::classic_control::{self, ContinuousAction, DiscreteAction, Observation};
 
@@ -93,7 +87,7 @@ impl AnyNativeEnv {
     /// if the configured render mode produces no text.
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
         let output = self.render()?;
-        text_frame(self.spec.id(), output)
+        super::text_frame::text_frame(self.spec.id(), output)
     }
 
     /// The parameter schema this environment publishes.
@@ -103,7 +97,7 @@ impl AnyNativeEnv {
     /// environment it deliberately never names.
     #[must_use]
     pub fn params_schema(&self) -> ParamSchema {
-        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => params_schema_of(env))
+        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => super::access::params_schema_of(env))
     }
 
     /// Every parameter of this environment, by canonical name.
@@ -155,11 +149,11 @@ impl Env for AnyNativeEnv {
         // `WrappedEnv` also has an inherent, wrapper-folding `action_space()` that shadows the
         // `Env` trait method and returns `Cow` instead of `&Self::ActionSpace`; qualify the call
         // to reach the trait method this impl's own signature needs.
-        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => action_space_of(env))
+        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => super::access::action_space_of(env))
     }
 
     fn observation_space(&self) -> &Self::ObservationSpace {
-        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => observation_space_of(env))
+        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => super::access::observation_space_of(env))
     }
 
     fn new(cfg: Self::Config) -> GymnasiumResult<Self>
@@ -179,10 +173,14 @@ impl Env for AnyNativeEnv {
             MutationDisposition::Unchanged
         );
         if operable {
-            admit_discrete_action(self.spec.id(), <Self as Env>::action_space(self), &action)?;
+            super::admission::admit_discrete_action(
+                self.spec.id(),
+                <Self as Env>::action_space(self),
+                &action,
+            )?;
         }
         dispatch_discrete!(AnyNativeEnvInner, &mut self.inner, env => {
-            Ok(step_return(env.step(action)?))
+            Ok(super::convert::step_return(env.step(action)?))
         })
     }
 
@@ -191,7 +189,7 @@ impl Env for AnyNativeEnv {
         Self: Sized,
     {
         dispatch_discrete!(AnyNativeEnvInner, &mut self.inner, env => {
-            Ok(reset_return(env.reset()?))
+            Ok(super::convert::reset_return(env.reset()?))
         })
     }
 
@@ -200,7 +198,7 @@ impl Env for AnyNativeEnv {
         Self: Sized,
     {
         dispatch_discrete!(AnyNativeEnvInner, &mut self.inner, env => {
-            Ok(reset_return(env.reset_with(options)?))
+            Ok(super::convert::reset_return(env.reset_with(options)?))
         })
     }
 
@@ -289,7 +287,7 @@ impl AnyNativeContinuousEnv {
     /// if the configured render mode produces no text.
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
         let output = self.render()?;
-        text_frame(self.spec.id(), output)
+        super::text_frame::text_frame(self.spec.id(), output)
     }
 
     /// The parameter schema this environment publishes.
@@ -299,7 +297,7 @@ impl AnyNativeContinuousEnv {
     /// environment it deliberately never names.
     #[must_use]
     pub fn params_schema(&self) -> ParamSchema {
-        dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => params_schema_of(env))
+        dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => super::access::params_schema_of(env))
     }
 
     /// Every parameter of this environment, by canonical name.
@@ -351,12 +349,12 @@ impl Env for AnyNativeContinuousEnv {
     type InfoType = Info;
 
     fn action_space(&self) -> &Self::ActionSpace {
-        dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => action_space_of(env))
+        dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => super::access::action_space_of(env))
     }
 
     fn observation_space(&self) -> &Self::ObservationSpace {
         dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => {
-            observation_space_of(env)
+            super::access::observation_space_of(env)
         })
     }
 
@@ -379,10 +377,14 @@ impl Env for AnyNativeContinuousEnv {
             MutationDisposition::Unchanged
         );
         if operable {
-            admit_continuous_action(self.spec.id(), <Self as Env>::action_space(self), &action)?;
+            super::admission::admit_continuous_action(
+                self.spec.id(),
+                <Self as Env>::action_space(self),
+                &action,
+            )?;
         }
         dispatch_continuous!(AnyNativeContinuousEnvInner, &mut self.inner, env => {
-            Ok(step_return(env.step(action)?))
+            Ok(super::convert::step_return(env.step(action)?))
         })
     }
 
@@ -391,7 +393,7 @@ impl Env for AnyNativeContinuousEnv {
         Self: Sized,
     {
         dispatch_continuous!(AnyNativeContinuousEnvInner, &mut self.inner, env => {
-            Ok(reset_return(env.reset()?))
+            Ok(super::convert::reset_return(env.reset()?))
         })
     }
 
@@ -400,7 +402,7 @@ impl Env for AnyNativeContinuousEnv {
         Self: Sized,
     {
         dispatch_continuous!(AnyNativeContinuousEnvInner, &mut self.inner, env => {
-            Ok(reset_return(env.reset_with(options)?))
+            Ok(super::convert::reset_return(env.reset_with(options)?))
         })
     }
 

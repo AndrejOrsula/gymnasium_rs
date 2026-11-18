@@ -2,7 +2,7 @@
 
 use gymnasium_core::{GymnasiumResult, RenderOutput};
 
-use crate::catalog::unsupported_capability;
+use crate::catalog;
 
 /// Convert one typed render output into its text frame.
 ///
@@ -14,7 +14,7 @@ use crate::catalog::unsupported_capability;
 /// it never mutates environment state.
 pub(super) fn text_frame(environment_id: &str, output: RenderOutput) -> GymnasiumResult<String> {
     let RenderOutput::Text(text) = output else {
-        return Err(unsupported_capability(
+        return Err(catalog::unsupported_capability(
             environment_id,
             text_conversion_capability(&output),
         ));

@@ -1,8 +1,8 @@
 //! Per-lane parameter doors.
 
-use super::{SyncVectorEnv, vector_operation_error};
+use super::SyncVectorEnv;
 use crate::env::Env;
-use crate::utils::error::catch_provider_call;
+use crate::utils::error;
 use crate::{
     EnvParams, EnvironmentOperation, GymnasiumError, InfoValue, ParameterizedEnv, Result,
     VectorOperation,
@@ -36,7 +36,7 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
 
     fn ensure_params_allowed(&self) -> Result<()> {
         if self.close_started || self.poisoned {
-            return Err(vector_operation_error(
+            return Err(super::vector_operation_error(
                 VectorOperation::SetParams,
                 None,
                 Vec::new(),
@@ -60,7 +60,7 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
                 )),
             )
         })?;
-        catch_provider_call(EnvironmentOperation::SetParams, || {
+        error::catch_provider_call(EnvironmentOperation::SetParams, || {
             env.validate_params(candidate)
         })
         .map_err(|source| super::refuse(VectorOperation::SetParams, Some(worker_index), source))
@@ -79,7 +79,7 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
         params: E::Params,
         committed_prefix: usize,
     ) -> Result<()> {
-        match catch_provider_call(EnvironmentOperation::SetParams, || {
+        match error::catch_provider_call(EnvironmentOperation::SetParams, || {
             self.envs[worker_index].set_params(params)
         }) {
             Ok(()) => Ok(()),
@@ -166,11 +166,12 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
         self.preflight_all_params(params)?;
         let mut prepared = Vec::with_capacity(params.len());
         for (worker_index, candidate) in params.iter().enumerate() {
-            let candidate =
-                catch_provider_call(EnvironmentOperation::SetParams, || Ok(candidate.clone()))
-                    .map_err(|source| {
-                        super::refuse(VectorOperation::SetParams, Some(worker_index), source)
-                    })?;
+            let candidate = error::catch_provider_call(EnvironmentOperation::SetParams, || {
+                Ok(candidate.clone())
+            })
+            .map_err(|source| {
+                super::refuse(VectorOperation::SetParams, Some(worker_index), source)
+            })?;
             prepared.push(candidate);
         }
         self.commit_all_params_owned(prepared)
@@ -203,7 +204,7 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
         self.ensure_params_allowed()?;
         let mut updated = Vec::with_capacity(self.envs.len());
         for (worker_index, env) in self.envs.iter().enumerate() {
-            let params = catch_provider_call(EnvironmentOperation::SetParams, || {
+            let params = error::catch_provider_call(EnvironmentOperation::SetParams, || {
                 let mut params = env.params().clone();
                 params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
                 Ok(params)
@@ -259,7 +260,7 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
                 )),
             )
         })?;
-        let params = catch_provider_call(EnvironmentOperation::SetParams, || {
+        let params = error::catch_provider_call(EnvironmentOperation::SetParams, || {
             let mut params = current.params().clone();
             params.apply_map(map, ParamWritePolicy::DynamicOnly)?;
             Ok(params)

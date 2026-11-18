@@ -380,15 +380,18 @@ where
 
 #[cfg(all(test, feature = "ndarray"))]
 mod factory_determinism_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::env::EnvCheckMode;
     use crate::space::BoxSpace;
     use crate::{
-        Env, EnvConfig, GymnasiumError, Info, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
+        Env, EnvConfig, GymnasiumError, Info, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+        SyncVectorEnv,
     };
-    use ndarray::{Array, IxDyn};
-    use std::cell::Cell;
-    use std::rc::Rc;
 
     type ArrayF32 = Array<f32, IxDyn>;
 
@@ -497,10 +500,10 @@ mod factory_determinism_tests {
         }
 
         fn reset(&mut self) -> Result<ResetReturn<Self>> {
-            self.reset_with(crate::ResetOptions::new())
+            self.reset_with(ResetOptions::new())
         }
 
-        fn reset_with(&mut self, options: crate::ResetOptions) -> Result<ResetReturn<Self>> {
+        fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>> {
             if self.closed {
                 return Err(GymnasiumError::EnvLifecycleError(
                     "vector probe reset after close".into(),

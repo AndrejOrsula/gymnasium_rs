@@ -3,8 +3,6 @@
 
 use std::fs;
 
-use crate::workspace_root;
-
 fn job_block(workflow: &str, name: &str) -> String {
     let marker = format!("  {name}:\n");
     let (_, rest) = workflow
@@ -23,7 +21,7 @@ fn job_block(workflow: &str, name: &str) -> String {
 
 #[test]
 fn rust_ci_checks_gymnasium_tui_supported_profiles() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
 
@@ -48,7 +46,7 @@ fn rust_ci_checks_gymnasium_tui_supported_profiles() {
 
 #[test]
 fn stable_linux_ci_runs_the_node_resident_harness_once() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
@@ -75,7 +73,7 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
 
 #[test]
 fn stable_linux_ci_runs_the_web_gate_unit_tests_once() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
@@ -100,7 +98,7 @@ fn stable_linux_ci_runs_the_web_gate_unit_tests_once() {
 
 #[test]
 fn wasm_ci_lints_the_wasm_only_targets_with_stable_clippy() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let wasm = job_block(&workflow, "wasm");
@@ -133,7 +131,7 @@ fn wasm_ci_lints_the_wasm_only_targets_with_stable_clippy() {
 
 #[test]
 fn rust_ci_owns_every_cargo_pre_commit_hook() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let config = fs::read_to_string(root.join(".pre-commit-config.yaml"))
         .expect(".pre-commit-config.yaml should be readable");
     let pre_commit = fs::read_to_string(root.join(".github/workflows/pre-commit.yml"))
@@ -193,7 +191,7 @@ fn rust_ci_owns_every_cargo_pre_commit_hook() {
 
 #[test]
 fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
@@ -246,7 +244,7 @@ fn rust_ci_cargo_job_links_with_cc_on_x64() {
     // The trusted runner's account Cargo config reaches the checkout through
     // Cargo's parent-directory walk and links with clang 14, whose binaries hang
     // in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
@@ -264,7 +262,7 @@ fn rust_ci_cargo_job_links_with_cc_on_x64() {
 fn ci_builds_with_cargo_dev_defaults_and_bounded_parallelism_on_trusted_runner() {
     // The trusted runner's account Cargo config also raises every dependency to
     // opt-level 3 and wraps rustc in sccache; both multiply compile memory on the shared host.
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let read = |path: &str| {
         fs::read_to_string(root.join(path)).unwrap_or_else(|_| panic!("{path} should be readable"))
     };
@@ -322,7 +320,7 @@ fn ci_builds_with_cargo_dev_defaults_and_bounded_parallelism_on_trusted_runner()
 fn pages_refuses_a_stale_oniro_pin_before_compiling() {
     // The pin cycle needs only git; it used to fail after the bridge's lints and
     // native tests had spent minutes on the trusted runner.
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let read = |path: &str| {
         fs::read_to_string(root.join(path)).unwrap_or_else(|_| panic!("{path} should be readable"))
     };
@@ -377,7 +375,7 @@ fn pages_refuses_a_stale_oniro_pin_before_compiling() {
 
 #[test]
 fn publish_job_publishes_crates_in_dependency_order() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let propagation_script = fs::read_to_string(root.join(".github/scripts/wait-for-crate.sh"))
@@ -460,7 +458,7 @@ fn publish_job_publishes_crates_in_dependency_order() {
 
 #[test]
 fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
 
@@ -501,7 +499,7 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
 
 #[test]
 fn deny_ci_checks_locked_default_and_all_feature_graphs() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let deny = workflow
@@ -536,7 +534,7 @@ fn deny_ci_checks_locked_default_and_all_feature_graphs() {
 
 #[test]
 fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let python_job = workflow
@@ -589,7 +587,7 @@ fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
 #[test]
 fn docker_image_builds_only_on_main_releases_and_dispatch() {
     // The image build holds the trusted X64 runner for 40-80 minutes.
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/docker.yml"))
         .expect(".github/workflows/docker.yml should be readable");
     let gate = "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}";
@@ -603,7 +601,7 @@ fn docker_image_builds_only_on_main_releases_and_dispatch() {
 
 #[test]
 fn docker_ci_runs_the_image_resolution_truth_table() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/docker.yml"))
         .expect(".github/workflows/docker.yml should be readable");
     assert!(
@@ -622,7 +620,7 @@ fn docker_ci_runs_the_image_resolution_truth_table() {
 
 #[test]
 fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let dockerfile =
         fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
     let dockerignore =
@@ -706,7 +704,7 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
         "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}";
     const DEFERRED_CONDITION: &str = "if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms) }}";
 
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
         .expect(".github/workflows/python.yml should be readable");
     let dispatch = workflow
@@ -777,7 +775,7 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
 fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
     const TOOLCHAIN: &str = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87";
 
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
         .expect(".github/workflows/python.yml should be readable");
     for (job, cargo_marker) in [
@@ -826,7 +824,7 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
 
 #[test]
 fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
         .expect(".github/workflows/python.yml should be readable");
     let pytest = job_block(&workflow, "pytest");
@@ -937,7 +935,7 @@ fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
 
 #[test]
 fn linux_wheel_job_uses_private_rust_home_and_runner_owned_output_parent() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
         .expect(".github/workflows/python.yml should be readable");
     let linux = job_block(&workflow, "wheels_linux");
@@ -973,7 +971,7 @@ fn linux_wheel_job_uses_private_rust_home_and_runner_owned_output_parent() {
 fn release_publication_fails_closed_and_verifies_every_registry_result() {
     const MATURIN_ACTION_REVISION: &str = "e83996d129638aa358a18fbd1dfb82f0b0fb5d3b";
 
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let rust_workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let python_workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
@@ -1184,7 +1182,7 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
 
 #[test]
 fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let artifact_checker = root.join(".github/scripts/check_release_artifacts.py");
     let wheel_smoke = root.join(".github/scripts/wheel_smoke.py");
     let pypi_checker = root.join(".github/scripts/verify_pypi_release.py");
@@ -1357,7 +1355,7 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
 
 #[test]
 fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     for required in [
@@ -1377,7 +1375,7 @@ fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
 
 #[test]
 fn cli_feature_test_lanes_use_distinct_target_directories() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     for (name, target_dir) in [
@@ -1414,7 +1412,7 @@ fn cli_feature_test_lanes_use_distinct_target_directories() {
 
 #[test]
 fn ci_builds_are_locked_and_runtime_tests_exclude_benchmarks() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let rust_workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let python_workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
@@ -1461,7 +1459,7 @@ fn ci_builds_are_locked_and_runtime_tests_exclude_benchmarks() {
 
 #[test]
 fn python_pytest_harness_build_uses_the_committed_lockfile() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let harness = fs::read_to_string(root.join("crates/gymnasium_py/tests/pytest.rs"))
         .expect("Python pytest harness should exist");
     let cargo_invocation = harness
@@ -1483,7 +1481,7 @@ fn python_pytest_harness_build_uses_the_committed_lockfile() {
 
 #[test]
 fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     for path in [
         ".docker/build.bash",
         ".docker/join.bash",
@@ -1548,7 +1546,7 @@ fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries()
 
 #[test]
 fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let rust = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let python = fs::read_to_string(root.join(".github/workflows/python.yml"))
@@ -1659,7 +1657,7 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
 
 #[test]
 fn dependabot_remains_read_only_until_required_checks_are_established() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/dependabot.yml"))
         .expect(".github/workflows/dependabot.yml should be readable");
     let active: String = workflow
@@ -1714,7 +1712,7 @@ fn dependabot_remains_read_only_until_required_checks_are_established() {
 #[test]
 fn workflows_write_no_actions_storage() {
     // CI keeps no caches, build records or non-release artifacts.
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let workflows = root.join(".github/workflows");
     let mut entries: Vec<_> = fs::read_dir(&workflows)
         .expect("workflow directory should be readable")

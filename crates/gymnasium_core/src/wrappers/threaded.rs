@@ -8,10 +8,10 @@ use std::{panic, thread};
 use super::WrappedEnv;
 use crate::env::{
     Env, StepReturn, SyncVectorEnv, VectorResetPreparationPhase, VectorStepReturn, WorkerState,
-    WorkerStep, vector_operation_error,
+    WorkerStep,
 };
 use crate::utils::error;
-use crate::{EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result};
+use crate::{EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, env};
 
 /// One worker's inner step, run on whichever thread owns its chunk.
 struct InnerStep<'step, E: Env> {
@@ -191,7 +191,7 @@ where
                 disposition
             }
         };
-        vector_operation_error(
+        env::vector_operation_error(
             operation,
             failed_worker,
             committed_workers,

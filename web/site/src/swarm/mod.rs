@@ -19,7 +19,7 @@ mod stats;
 )]
 mod swarm;
 
-pub use lanes::{ENVIRONMENTS, MAX_LANES, SweepAxis, max_lanes};
+pub use lanes::{DemoEnvironment, ENVIRONMENTS, MAX_LANES, SweepAxis, max_lanes};
 pub use policy::Policy;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use resident::{refresh, step_resident};
@@ -28,23 +28,23 @@ pub use swarm::Swarm;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::pack_scene;
     use gymnasium::envs::{ContinuousAction, NativeEnvCatalog, NativeVectorEnvConfig};
-    use gymnasium::{TensorLike, VectorAutoResetMode, VectorEnv};
+    use gymnasium::{TensorLike, VectorAutoResetMode, VectorEnv, VectorResetOptions};
+
+    use super::*;
 
     #[test]
     fn every_environment_builds_steps_and_renders() {
-        for (short, id) in ENVIRONMENTS {
+        for &DemoEnvironment { short, id } in ENVIRONMENTS {
             for policy in [Policy::Random, Policy::Controller, Policy::Editable] {
                 let mut swarm = Swarm::try_new(short, 3, 7).unwrap();
-                assert_eq!(swarm.env_id(), *id);
+                assert_eq!(swarm.env_id(), id);
                 for _ in 0..50 {
                     swarm.step(&policy).unwrap();
                 }
                 assert_eq!(swarm.total_steps(), 150);
                 let mut packed = Vec::new();
-                pack_scene(&swarm.scene(2).unwrap(), &mut packed);
+                crate::pack_scene(&swarm.scene(2).unwrap(), &mut packed);
                 assert!(packed[0] >= 1.0, "{short} rendered no primitives");
                 assert!(
                     swarm.render_fps().is_some_and(|fps| fps > 0),
@@ -68,7 +68,7 @@ mod tests {
                     .with_auto_reset_mode(VectorAutoResetMode::SameStep),
             )
             .unwrap();
-        let initial = direct.reset(gymnasium::VectorResetOptions::new()).unwrap();
+        let initial = direct.reset(VectorResetOptions::new()).unwrap();
         let mut swarm = Swarm::try_new("reacher", lanes, 73).unwrap();
         assert_eq!(
             initial.observations.to_vec().unwrap(),
@@ -137,7 +137,7 @@ mod tests {
                     .with_auto_reset_mode(VectorAutoResetMode::SameStep),
             )
             .unwrap();
-        direct.reset(gymnasium::VectorResetOptions::new()).unwrap();
+        direct.reset(VectorResetOptions::new()).unwrap();
         let mut swarm = Swarm::try_new("lander", 1, 31).unwrap();
         let mut saw_terminal_reset = false;
         for _ in 0..100 {
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_reset_swarm_replays_a_new_one() {
-        for (short, _) in ENVIRONMENTS {
+        for &DemoEnvironment { short, .. } in ENVIRONMENTS {
             let mut used = Swarm::try_new(short, 3, 8).unwrap();
             for _ in 0..30 {
                 used.step(&Policy::Random).unwrap();

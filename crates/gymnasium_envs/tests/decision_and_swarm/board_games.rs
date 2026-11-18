@@ -11,7 +11,7 @@ use gymnasium_envs::{
 use std::array;
 use std::cmp::Ordering;
 
-use super::{Mix, float_of, mask_of, values};
+use super::Mix;
 
 const ROWS: usize = 6;
 const COLUMNS: usize = 7;
@@ -95,17 +95,17 @@ fn every_four_in_a_row_transition_is_a_legal_move_and_reply_with_the_engines_ver
         )
         .expect("environment");
         let reset = env.reset().expect("reset");
-        let mut grid = grid_of(&values(&reset.observation));
+        let mut grid = grid_of(&super::values(&reset.observation));
         let stones: usize = grid.iter().flatten().filter(|cell| **cell != 0).count();
         assert!(stones <= 1, "seed {seed}: at most the opponent's opening");
-        assert_eq!(mask_of(&reset.info), legal_columns(&grid));
+        assert_eq!(super::mask_of(&reset.info), legal_columns(&grid));
         let mut mix = Mix(seed);
         loop {
             let column = mix.legal(&legal_columns(&grid));
             let step = env
                 .step(FourInARowEnv::action(column).expect("action"))
                 .expect("step");
-            let next = grid_of(&values(&step.observation));
+            let next = grid_of(&super::values(&step.observation));
             let moved = drop(&grid, column, 1);
             let expected_reward = if wins(&moved, 1) {
                 assert_eq!(next, moved, "seed {seed}: no reply after a win");
@@ -123,9 +123,13 @@ fn every_four_in_a_row_transition_is_a_legal_move_and_reply_with_the_engines_ver
             };
             assert_eq!(f64::from(step.reward), expected_reward, "seed {seed}");
             assert_eq!(step.terminated, over(&next), "seed {seed}");
-            assert_eq!(mask_of(&step.info), legal_columns(&next), "seed {seed}");
+            assert_eq!(
+                super::mask_of(&step.info),
+                legal_columns(&next),
+                "seed {seed}"
+            );
             if step.terminated {
-                assert_eq!(float_of(&step.info, "outcome"), expected_reward);
+                assert_eq!(super::float_of(&step.info, "outcome"), expected_reward);
                 break;
             }
             grid = next;
@@ -151,13 +155,13 @@ fn four_in_a_row_score(
                 .with_params(params),
         )
         .expect("environment");
-        let mut grid = grid_of(&values(&env.reset().expect("reset").observation));
+        let mut grid = grid_of(&super::values(&env.reset().expect("reset").observation));
         let mut mix = Mix(seed);
         loop {
             let step = env
                 .step(FourInARowEnv::action(policy(&grid, &mut mix)).expect("action"))
                 .expect("step");
-            grid = grid_of(&values(&step.observation));
+            grid = grid_of(&super::values(&step.observation));
             if step.terminated {
                 total += f64::from(step.reward);
                 break;
@@ -280,9 +284,9 @@ fn every_reversi_transition_is_a_legal_move_and_reply_with_the_engines_verdict()
         let mut env = ReversiEnv::new(ReversiConfig::default().with_seed(seed).with_params(params))
             .expect("environment");
         let reset = env.reset().expect("reset");
-        let mut board = board_of(&values(&reset.observation));
+        let mut board = board_of(&super::values(&reset.observation));
         assert_eq!(
-            mask_of(&reset.info),
+            super::mask_of(&reset.info),
             reversi_mask(&board),
             "seed {seed} reset"
         );
@@ -293,7 +297,7 @@ fn every_reversi_transition_is_a_legal_move_and_reply_with_the_engines_verdict()
             let step = env
                 .step(ReversiEnv::action(action).expect("action"))
                 .expect("step");
-            let next = board_of(&values(&step.observation));
+            let next = board_of(&super::values(&step.observation));
             let moved = if action == 64 {
                 board
             } else {
@@ -310,7 +314,11 @@ fn every_reversi_transition_is_a_legal_move_and_reply_with_the_engines_verdict()
             }
             let ended = placements(&next, 1).is_empty() && placements(&next, 2).is_empty();
             assert_eq!(step.terminated, ended, "seed {seed}");
-            assert_eq!(mask_of(&step.info), reversi_mask(&next), "seed {seed}");
+            assert_eq!(
+                super::mask_of(&step.info),
+                reversi_mask(&next),
+                "seed {seed}"
+            );
             let count = |player: u8| {
                 next.iter()
                     .map(|cell| usize::from(*cell == player))
@@ -349,13 +357,13 @@ fn the_reversi_opponent_beats_random_play_once_it_searches() {
                     .with_params(params),
             )
             .expect("environment");
-            let mut board = board_of(&values(&env.reset().expect("reset").observation));
+            let mut board = board_of(&super::values(&env.reset().expect("reset").observation));
             let mut mix = Mix(seed);
             loop {
                 let step = env
                     .step(ReversiEnv::action(mix.legal(&reversi_mask(&board))).expect("action"))
                     .expect("step");
-                board = board_of(&values(&step.observation));
+                board = board_of(&super::values(&step.observation));
                 if step.terminated {
                     total += f64::from(step.reward);
                     break;

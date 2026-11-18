@@ -10,7 +10,7 @@ use gymnasium_core::{
 };
 use ndarray::{Array, IxDyn};
 
-use crate::{Act, CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, Obs, values};
+use crate::{Act, CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, Obs};
 
 // ---------------------------------------------------------------------------
 // `VectorNormalizeObservation` — one running mean/variance estimator
@@ -196,12 +196,12 @@ fn vector_normalize_observation_matches_scalar_wrapper_bitwise_for_one_worker() 
     let mut wrapped_scalar = WrappedEnv::new(CounterEnv::with(0, 100).unwrap())
         .with_wrapper(ScalarNormalizeObservation::<CounterEnv>::new());
     let mut wrapped_scalar_observations =
-        vec![values(&wrapped_scalar.reset().unwrap().observation)];
+        vec![crate::values(&wrapped_scalar.reset().unwrap().observation)];
     for action in action_sequence {
         let step = wrapped_scalar
             .step(vector_normalize_observation_scalar_action(action))
             .unwrap();
-        wrapped_scalar_observations.push(values(&step.observation));
+        wrapped_scalar_observations.push(crate::values(&step.observation));
     }
 
     // Arm B: the same scalar wrapper driven directly, so its `state()` stays observable
@@ -211,13 +211,13 @@ fn vector_normalize_observation_matches_scalar_wrapper_bitwise_for_one_worker() 
     let mut scalar_observations = Vec::new();
     let mut reset = scalar_env.reset().unwrap();
     Wrapper::wrap_observation(&mut scalar_wrapper, &scalar_env, &mut reset.observation).unwrap();
-    scalar_observations.push(values(&reset.observation));
+    scalar_observations.push(crate::values(&reset.observation));
     for action in action_sequence {
         let mut step = scalar_env
             .step(vector_normalize_observation_scalar_action(action))
             .unwrap();
         Wrapper::wrap_observation(&mut scalar_wrapper, &scalar_env, &mut step.observation).unwrap();
-        scalar_observations.push(values(&step.observation));
+        scalar_observations.push(crate::values(&step.observation));
     }
 
     // Arm C: the vector normalizer over a single-worker `SyncVectorEnv`.
@@ -227,7 +227,7 @@ fn vector_normalize_observation_matches_scalar_wrapper_bitwise_for_one_worker() 
     )
     .unwrap();
     let mut wrapped_vector = WrappedVectorEnv::new(vector_env, VectorNormalizeObservation::new());
-    let mut vector_observations = vec![values(
+    let mut vector_observations = vec![crate::values(
         &wrapped_vector
             .reset(VectorResetOptions::new())
             .unwrap()
@@ -235,7 +235,7 @@ fn vector_normalize_observation_matches_scalar_wrapper_bitwise_for_one_worker() 
     )];
     for action in action_sequence {
         let step = wrapped_vector.step(crate::actions(&[action])).unwrap();
-        vector_observations.push(values(&step.observations));
+        vector_observations.push(crate::values(&step.observations));
     }
 
     assert_eq!(
@@ -316,7 +316,7 @@ fn vector_normalize_observation_shares_statistics_across_all_workers() {
     for state in 0..=steps {
         for offset in offsets {
             let row = offset_obs(offset, state);
-            rows.push(values(&row).iter().map(|v| f64::from(*v)).collect());
+            rows.push(crate::values(&row).iter().map(|v| f64::from(*v)).collect());
         }
     }
     let (expected_mean, expected_m2, expected_count) = vector_normalize_observation_oracle(&rows);
@@ -395,7 +395,7 @@ fn vector_normalize_observation_normalizes_final_observations_without_updating_s
     let variance = expected_m2[0] / expected_count as f64;
     let expected_final =
         ((terminal_at as f64 - expected_mean[0]) / (variance + 1e-8).sqrt()) as f32;
-    let final_observations = values(
+    let final_observations = crate::values(
         step.final_observations
             .as_ref()
             .expect("SameStep autoreset carries final observations"),
@@ -464,8 +464,8 @@ fn vector_normalize_observation_state_serde_round_trip_reproduces_normalization(
     VectorWrapper::wrap_batched_observation(&mut restored, &restored_env, &mut restored_next)
         .unwrap();
 
-    let original_values = values(&original_next);
-    let restored_values = values(&restored_next);
+    let original_values = crate::values(&original_next);
+    let restored_values = crate::values(&restored_next);
     assert_eq!(original_values.len(), restored_values.len());
     for (index, (original, restored)) in original_values
         .iter()
@@ -506,7 +506,7 @@ fn vector_normalize_observation_normalizes_every_lane_with_the_same_post_batch_s
     assert_eq!(state.m2, vec![2.0]);
 
     let expected = |x: f64| ((x - 2.0) / (1.0_f64 + 1e-8).sqrt()) as f32;
-    let normalized = values(&observations);
+    let normalized = crate::values(&observations);
     assert_eq!(
         normalized[0].to_bits(),
         expected(1.0).to_bits(),

@@ -1,10 +1,8 @@
-use super::num_elements;
+//! Tensor spaces whose elements are binary values.
+
 use crate::backend::TensorLike;
-use crate::space::{
-    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
-    with_checked_tensor_values,
-};
-use crate::{GymnasiumError, Result};
+use crate::space::{Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics};
+use crate::{GymnasiumError, Result, space};
 use rand::distr::{Distribution, Uniform};
 use rand::rngs::StdRng;
 
@@ -36,7 +34,7 @@ where
             });
         }
 
-        with_checked_tensor_values(value, |values| self.check_values(values))
+        space::with_checked_tensor_values(value, |values| self.check_values(values))
     }
 
     /// Batched validation hands this space one contiguous worker run at a time, so the
@@ -75,7 +73,7 @@ where
 {
     fn sample(&self, rng: &mut StdRng) -> Result<T> {
         let num_elements = self.num_elements();
-        let mut data = try_reserve_space(num_elements, "a MultiBinary space sample")?;
+        let mut data = space::try_reserve_space(num_elements, "a MultiBinary space sample")?;
         data.extend((0..num_elements).map(|_| Distribution::sample(&self.dist, rng)));
         T::from_shape_vec(self.shape.as_slice(), data)
     }
@@ -134,7 +132,7 @@ impl MultiBinarySpace {
                 "MultiBinary probability must have {len} finite values in [0, 1]"
             )));
         }
-        let mut values = try_reserve_space(len, "a MultiBinary space sample")?;
+        let mut values = space::try_reserve_space(len, "a MultiBinary space sample")?;
         for index in 0..len {
             values.push(if let Some(mask) = mask {
                 match mask[index] {
@@ -181,7 +179,7 @@ impl MultiBinarySpace {
     /// Returns [`GymnasiumError::SpaceError`] if the shape's element count is zero
     /// or overflows `usize`.
     pub fn new(shape: Vec<usize>) -> Result<Self> {
-        let num_elements = num_elements("MultiBinary", &shape)?;
+        let num_elements = super::num_elements("MultiBinary", &shape)?;
         if num_elements == 0 {
             return Err(GymnasiumError::SpaceError(
                 "MultiBinary space must contain at least one element".to_string(),
@@ -221,6 +219,6 @@ impl MultiBinarySpace {
     /// count overflows `usize`, and the private shape is never changed afterwards.
     #[must_use]
     pub fn num_elements(&self) -> usize {
-        num_elements("MultiBinary", &self.shape).expect("validated MultiBinary shape")
+        super::num_elements("MultiBinary", &self.shape).expect("validated MultiBinary shape")
     }
 }

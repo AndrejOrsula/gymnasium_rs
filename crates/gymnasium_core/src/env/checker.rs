@@ -1,7 +1,8 @@
-use rand::rngs::StdRng;
 use std::collections::BTreeMap;
-use std::fmt;
-use std::result;
+use std::{fmt, result};
+
+use num_traits::Float;
+use rand::rngs::StdRng;
 
 use super::{Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions};
 use crate::backend::{DType, TensorLike};
@@ -62,13 +63,15 @@ impl Default for CheckOptions {
 
 #[cfg(all(test, feature = "ndarray"))]
 mod factory_determinism_tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::env::{EnvConfig, Info};
     use crate::space::BoxSpace;
     use crate::{RenderOutput, ResetReturn, StepReturn};
-    use ndarray::{Array, IxDyn};
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
 
     type ArrayF32 = Array<f32, IxDyn>;
 
@@ -1098,7 +1101,7 @@ where
 }
 
 /// Compare two rewards with [`probe_floats_close`].
-pub(super) fn probe_rewards_equal<R: num_traits::Float>(left: R, right: R) -> bool {
+pub(super) fn probe_rewards_equal<R: Float>(left: R, right: R) -> bool {
     match (left.to_f64(), right.to_f64()) {
         (Some(left), Some(right)) => probe_floats_close(left, right),
         _ => left == right,

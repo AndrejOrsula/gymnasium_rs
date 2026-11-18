@@ -20,9 +20,8 @@ use std::f32::consts::{PI, TAU};
 
 use gymnasium_core::{Info, InfoValue, Primitive, Scene};
 
-use super::{
-    DeviceTask, HEADER, STEP, TERMINAL, clamp, device_row, hash3, key_of, start_row, unit,
-};
+use super::{DeviceTask, HEADER, STEP, TERMINAL, device_row};
+use crate::device_tasks;
 use crate::task_env::ContinuousActions;
 use crate::task_params::task_params;
 
@@ -85,8 +84,9 @@ pub struct HiddenFactors {
 /// The episode's hidden gravity, wind and efficiency under the parameter row `params`.
 #[must_use]
 pub fn hidden(key: u32, params: &[f32]) -> HiddenFactors {
-    let between =
-        |draw: u32, low: f32, high: f32| low + (high - low) * unit(hash3(key, SALT_HIDDEN, draw));
+    let between = |draw: u32, low: f32, high: f32| {
+        low + (high - low) * device_tasks::unit(device_tasks::hash3(key, SALT_HIDDEN, draw))
+    };
     let gravity = between(0, params[P_GRAVITY_LOW], params[P_GRAVITY_HIGH]);
     let wind = between(1, -params[P_MAX_WIND], params[P_MAX_WIND]);
     let efficiency = between(2, params[P_EFFICIENCY_LOW], params[P_EFFICIENCY_HIGH]);
@@ -98,12 +98,12 @@ pub fn hidden(key: u32, params: &[f32]) -> HiddenFactors {
 }
 
 fn spawn(key: u32, state: &mut [f32]) {
-    start_row(key, state);
-    state[X] = 16.0 * unit(hash3(key, SALT_SPAWN, 0)) - 8.0;
+    device_tasks::start_row(key, state);
+    state[X] = 16.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 0)) - 8.0;
     state[Y] = 12.0;
-    state[VX] = 2.0 * unit(hash3(key, SALT_SPAWN, 1)) - 1.0;
-    state[ANGLE] = 0.4 * unit(hash3(key, SALT_SPAWN, 2)) - 0.2;
-    state[PAD] = 12.0 * unit(hash3(key, SALT_SPAWN, 3)) - 6.0;
+    state[VX] = 2.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 1)) - 1.0;
+    state[ANGLE] = 0.4 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 2)) - 0.2;
+    state[PAD] = 12.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 3)) - 6.0;
 }
 
 #[allow(
@@ -115,9 +115,9 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
         gravity,
         wind,
         efficiency,
-    } = hidden(key_of(state), params);
-    let throttle = (clamp(action[0], -1.0, 1.0) + 1.0) * 0.5;
-    let torque = clamp(action[1], -1.0, 1.0);
+    } = hidden(device_tasks::key_of(state), params);
+    let throttle = (device_tasks::clamp(action[0], -1.0, 1.0) + 1.0) * 0.5;
+    let torque = device_tasks::clamp(action[1], -1.0, 1.0);
     let spin = state[SPIN] + torque * TORQUE * DT;
     // Wrapped to `(-π, π]`, so a craft that spun a full turn and lands upright is upright.
     let mut angle = state[ANGLE] + spin * DT;
@@ -157,13 +157,13 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
 }
 
 fn observe(state: &[f32], out: &mut [f32]) {
-    out[0] = clamp((state[X] - state[PAD]) / BOX_HALF_WIDTH, -1.0, 1.0);
-    out[1] = clamp(state[Y] / CEILING * 2.0 - 1.0, -1.0, 1.0);
-    out[2] = clamp(state[VX] / 5.0, -1.0, 1.0);
-    out[3] = clamp(state[VY] / 5.0, -1.0, 1.0);
+    out[0] = device_tasks::clamp((state[X] - state[PAD]) / BOX_HALF_WIDTH, -1.0, 1.0);
+    out[1] = device_tasks::clamp(state[Y] / CEILING * 2.0 - 1.0, -1.0, 1.0);
+    out[2] = device_tasks::clamp(state[VX] / 5.0, -1.0, 1.0);
+    out[3] = device_tasks::clamp(state[VY] / 5.0, -1.0, 1.0);
     out[4] = state[ANGLE].sin();
     out[5] = state[ANGLE].cos();
-    out[6] = clamp(state[SPIN] / 5.0, -1.0, 1.0);
+    out[6] = device_tasks::clamp(state[SPIN] / 5.0, -1.0, 1.0);
 }
 
 task_params! {
@@ -244,7 +244,7 @@ impl DeviceTask for HiddenLander {
             state[VY],
             state[ANGLE],
             state[PAD],
-            key_of(state)
+            device_tasks::key_of(state)
         )
     }
 

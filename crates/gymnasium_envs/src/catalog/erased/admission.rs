@@ -2,7 +2,7 @@
 //! make itself, reported as truthfully unchanged instead of as unknown provider state.
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
-use gymnasium_core::{GymnasiumError, GymnasiumResult};
+use gymnasium_core::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition};
 
 use crate::classic_control::{ContinuousAction, DiscreteAction};
 
@@ -55,8 +55,8 @@ pub(super) fn admit_continuous_action(
 
 fn unchanged_step_error(message: String) -> GymnasiumError {
     GymnasiumError::environment_operation(
-        gymnasium_core::EnvironmentOperation::Step,
-        gymnasium_core::MutationDisposition::Unchanged,
+        EnvironmentOperation::Step,
+        MutationDisposition::Unchanged,
         GymnasiumError::ValueError(message),
     )
 }

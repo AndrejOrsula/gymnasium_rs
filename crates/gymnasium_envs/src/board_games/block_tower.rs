@@ -51,11 +51,13 @@
 //! by the agent, `1` by the opponent), then the 108-action mask. Offsets encode as `(units +
 //! 128) / 256`.
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
 use rand::rngs::StdRng;
 
 use crate::masked;
-use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask, legal_iter, uniform_member};
+use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask};
 use crate::task_params::{ResetState, task_params};
 
 /// Registration ID of the block-tower row.
@@ -835,7 +837,7 @@ fn move_scores(params: &BlockTowerParams, state: &BlockTowerState) -> [f64; TOWE
     let (placed, new_slot) = state.place_with(0, [0.0; 2]);
     let placed_margins = placed.margins();
     let placed_centre = placed.centre(new_slot);
-    for slot in legal_iter(legal) {
+    for slot in masked::legal_iter(legal) {
         let level = slot / 3;
         let centre = state.centre(slot);
         let units = state.drag_units(params, slot, 1.0);
@@ -891,16 +893,16 @@ fn opponent_move(params: &BlockTowerParams, state: &BlockTowerState, rng: &mut S
     let legal = state.extractable();
     debug_assert_ne!(legal, 0, "a live tower must have an extractable block");
     if params.opponent_noise > 0.0 && rng.random_range(0.0..1.0) < params.opponent_noise {
-        return uniform_member(legal, rng);
+        return masked::uniform_member(legal, rng);
     }
     let scores = move_scores(params, state);
-    let best = legal_iter(legal)
+    let best = masked::legal_iter(legal)
         .map(|slot| scores[slot])
         .fold(f64::NEG_INFINITY, f64::max);
-    let ties = legal_iter(legal)
+    let ties = masked::legal_iter(legal)
         .filter(|slot| scores[*slot] == best)
         .fold(0, |set, slot| set | 1 << slot);
-    uniform_member(ties, rng)
+    masked::uniform_member(ties, rng)
 }
 
 /// The block-tower task marker; see [`BlockTowerEnv`].
@@ -1267,14 +1269,15 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     masked::register_task::<BlockTower>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rand::SeedableRng;
+
+    use super::*;
 
     /// The highest-grade present blocks of each level, slot by slot.
     fn naive_load_bearing(state: &BlockTowerState) -> u128 {
@@ -1426,7 +1429,7 @@ mod tests {
                 let next = play(
                     &params,
                     &tower,
-                    uniform_member(legal, &mut rng),
+                    masked::uniform_member(legal, &mut rng),
                     TowerOutcome::ToppledByAgent,
                     &mut rng,
                 );

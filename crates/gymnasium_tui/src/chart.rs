@@ -362,7 +362,7 @@ mod tests {
     use std::iter;
 
     use super::*;
-    use crate::{PushOutcome, buffer_to_string};
+    use crate::{PushOutcome, headless};
 
     fn scalar(key: &[&str], label: &str, points: &[(u64, f64)]) -> ScalarSeries {
         let mut series = ScalarSeries::new(SeriesKey::from_parts(key.iter().copied()), label);
@@ -460,7 +460,7 @@ mod tests {
         let latest = u64::MAX;
         let values = scalar(&["metric"], "metric", &[(first, 1.0), (latest, 2.0)]);
 
-        let rendered = buffer_to_string(&render(
+        let rendered = headless::buffer_to_string(&render(
             &TrendChart::new([&values]),
             Rect::new(0, 0, 160, 12),
         ));
@@ -477,7 +477,7 @@ mod tests {
         assert_eq!(chart.warning_count(), 2);
         assert!(chart.prepare().threshold.is_none());
 
-        let rendered = buffer_to_string(&render(&chart, Rect::new(0, 0, 64, 12)));
+        let rendered = headless::buffer_to_string(&render(&chart, Rect::new(0, 0, 64, 12)));
         assert!(rendered.contains("warnings=2"));
         assert!(!rendered.contains("threshold: bad"));
     }
@@ -546,7 +546,7 @@ mod tests {
             let buffer = render(&TrendChart::new([&values]), area);
             println!(
                 "CAPTURE chart_{name}\n{}END_CAPTURE",
-                buffer_to_string(&buffer)
+                headless::buffer_to_string(&buffer)
             );
             let plotted_rows = (area.top()..area.bottom())
                 .filter(|&y| {
@@ -576,7 +576,7 @@ mod tests {
         let values = scalar(&["metric"], "metric", &[(0, -f64::MAX), (1, 0.0)]);
         let chart = TrendChart::new([&values]).threshold("limit", f64::MAX);
         let buffer = render(&chart, Rect::new(0, 0, 80, 20));
-        let text = buffer_to_string(&buffer);
+        let text = headless::buffer_to_string(&buffer);
         println!("CAPTURE chart_threshold\n{text}END_CAPTURE");
         assert!(text.contains("-1.8e308"), "original lower label missing");
         assert!(text.contains("1.8e308"), "original upper label missing");

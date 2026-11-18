@@ -7,7 +7,6 @@
 //! is supposed to make. A kernel that ignored its parameter row would pass every other resident
 //! test and fail exactly these.
 
-use super::{HostCartPole, Rt};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl_runtime::runtime::Runtime;
@@ -20,10 +19,12 @@ use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 use gymnasium_envs::classic_control::point_mass_params::PointMassParams;
 use gymnasium_envs::{
-    ResidentAcrobot, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy,
+    CartPoleEnv, ResidentAcrobot, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy,
     ResidentMountainCar, ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv,
     ResidentPointMass,
 };
+
+use super::{HostCartPole, Rt};
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
@@ -345,8 +346,8 @@ fn the_accelerated_cart_pole_vector_env_passes_its_parameters_to_the_kernel() {
             .expect("accelerated CartPole vector env");
         env.reset(VectorResetOptions::new()).expect("seeded reset");
         let actions = gymnasium_core::batch_tensors(&[
-            gymnasium_envs::CartPoleEnv::action(1).expect("action"),
-            gymnasium_envs::CartPoleEnv::action(1).expect("action"),
+            CartPoleEnv::action(1).expect("action"),
+            CartPoleEnv::action(1).expect("action"),
         ])
         .expect("batched actions");
         let step = env.step(actions).expect("vector step");

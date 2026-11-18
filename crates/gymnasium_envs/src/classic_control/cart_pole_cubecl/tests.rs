@@ -1,17 +1,20 @@
 //! Host-state CartPole provider-boundary tests: malformed, panicking and erroring physics
 //! providers, and the post-commit poisoning of the host orchestration.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gymnasium_core::space::{BoxBounds, Space};
+use gymnasium_core::{
+    EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions,
+};
+use ndarray::{Array, IxDyn};
+
 use super::{CartPoleConfig, CartPoleCubeVectorEnv, CartPolePhysics, Observation};
 use crate::classic_control::cart_pole::CartPoleState;
 use crate::classic_control::cart_pole_cubecl::CartPolePhysicsOutput;
 use crate::classic_control::cart_pole_params::CartPoleParams;
-use crate::classic_control::{DiscreteAction, observation};
-use gymnasium_core::space::{BoxBounds, Space};
-use gymnasium_core::{
-    EnvironmentOperation, GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions,
-};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::classic_control::{self, DiscreteAction};
 
 struct ShortPhysics;
 
@@ -209,7 +212,7 @@ impl CartPolePhysics for ErrorPhysics {
         _in_theta: &[f64],
         _in_theta_dot: &[f64],
         _in_action: &[u32],
-    ) -> gymnasium_core::GymnasiumResult<CartPolePhysicsOutput> {
+    ) -> GymnasiumResult<CartPolePhysicsOutput> {
         ERROR_PROVIDER_CALLS.fetch_add(1, Ordering::SeqCst);
         Err(GymnasiumError::DependencyError(
             "custom CartPole physics provider error".to_string(),
@@ -274,8 +277,7 @@ fn action() -> DiscreteAction {
 }
 
 fn action_for(num_envs: usize) -> DiscreteAction {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[num_envs, 1]), vec![0usize; num_envs])
-        .expect("valid test action")
+    Array::from_shape_vec(IxDyn(&[num_envs, 1]), vec![0usize; num_envs]).expect("valid test action")
 }
 
 fn expected_observation_bounds(params: &CartPoleParams) -> BoxBounds<f32> {
@@ -522,7 +524,9 @@ fn flat_observation_batch_matches_stacked_scalar_observations() {
     let flat = HostEnv::obs_batch(states.len(), rows).expect("flat observation batch");
     let singles = states
         .iter()
-        .map(|state| observation([state.x, state.x_dot, state.theta, state.theta_dot]))
+        .map(|state| {
+            classic_control::observation([state.x, state.x_dot, state.theta, state.theta_dot])
+        })
         .collect::<Result<Vec<_>, _>>()
         .expect("scalar observations");
     let stacked = gymnasium_core::batch_tensors::<f32, Observation>(singles.iter())
@@ -548,7 +552,7 @@ fn same_step_final_observation_keeps_terminal_row_without_nonterminal_clones() {
             .expect("valid same-step test environment");
     env.reset(VectorResetOptions::default())
         .expect("valid same-step test reset");
-    let actions = ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![0usize, 0])
+    let actions = Array::from_shape_vec(IxDyn(&[2, 1]), vec![0usize, 0])
         .expect("valid same-step test action");
 
     let step = env.step(actions).expect("terminating test step");

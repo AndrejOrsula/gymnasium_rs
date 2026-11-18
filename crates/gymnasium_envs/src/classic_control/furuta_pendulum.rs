@@ -27,12 +27,10 @@ use gymnasium_core::{
 use rand::rngs::StdRng;
 
 use super::contract::{self, ClassicState};
-use super::integration::{draw_symmetric, ensure_observable_state, rk4_step, wrap_angle};
 use super::lanes::{LaneDynamics, LaneStep};
 use super::{
-    ContinuousAction, Observation, extract_continuous_action, finish_spec, impl_classic_config,
-    needs_reset_text, observation, render_frame, scene_before_reset, seeded_rng, step_before_reset,
-    write_f64_observation,
+    ContinuousAction, Observation, RenderSize, actions, impl_classic_config, integration,
+    lifecycle, numeric, render, validation,
 };
 
 /// Canonical registry ID for the Furuta pendulum environment.
@@ -337,7 +335,7 @@ impl FurutaPendulumState {
     /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
     /// the shape is always the six values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation(self.observation_values())
+        numeric::observation(self.observation_values())
     }
 }
 
@@ -448,7 +446,7 @@ impl FurutaPendulumEnv {
             .with_max_episode_steps(FURUTA_PENDULUM_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(20))?
             .with_reward_range(Some(-0.06), Some(1.0))
-            .map(finish_spec)
+            .map(render::finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
@@ -494,7 +492,7 @@ impl FurutaPendulumEnv {
                     super::visual::position_strip(state.theta, -limit, limit, 'A'),
                 )
             }
-            None => needs_reset_text(ENV_NAME),
+            None => lifecycle::needs_reset_text(ENV_NAME),
         }
     }
 }
@@ -523,7 +521,7 @@ impl Env for FurutaPendulumEnv {
         let arm = params.max_arm_speed as f32;
         let pendulum = params.max_pendulum_speed as f32;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: validation::seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -543,8 +541,10 @@ impl Env for FurutaPendulumEnv {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_continuous_action(&action, ENV_NAME)?;
-        let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        let action = actions::extract_continuous_action(&action, ENV_NAME)?;
+        let state = self
+            .state
+            .ok_or_else(|| lifecycle::step_before_reset(ENV_NAME))?;
         // A finished episode absorbs: the terminal state is held and pays nothing.
         if self.ended {
             return Ok(StepReturn {
@@ -583,16 +583,18 @@ impl Env for FurutaPendulumEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        render::render_frame(
             &self.cfg.render_mode,
             ENV_NAME,
-            super::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 500,
                 height: 500,
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset(ENV_NAME))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| lifecycle::scene_before_reset(ENV_NAME))?;
                 Ok(furuta_scene(state, &self.cfg.params))
             },
         )
@@ -657,10 +659,10 @@ impl LaneDynamics for FurutaPendulumEnv {
     fn sample_state(params: &FurutaPendulumParams, rng: &mut StdRng) -> FurutaPendulumState {
         let perturb = params.reset_perturbation;
         FurutaPendulumState::new(
-            draw_symmetric(rng, perturb),
-            wrap_angle(PI + draw_symmetric(rng, perturb)),
-            draw_symmetric(rng, perturb),
-            draw_symmetric(rng, perturb),
+            integration::draw_symmetric(rng, perturb),
+            integration::wrap_angle(PI + integration::draw_symmetric(rng, perturb)),
+            integration::draw_symmetric(rng, perturb),
+            integration::draw_symmetric(rng, perturb),
         )
     }
 
@@ -678,16 +680,16 @@ impl LaneDynamics for FurutaPendulumEnv {
         let h = params.dt / substeps as f64;
         let mut values = [state.theta, state.alpha, state.theta_dot, state.alpha_dot];
         for _ in 0..substeps {
-            values = rk4_step(values, h, |y| model.derivative(y, voltage));
+            values = integration::rk4_step(values, h, |y| model.derivative(y, voltage));
         }
         let [theta, alpha, theta_dot, alpha_dot] = values;
         let next = FurutaPendulumState::new(
             theta,
-            wrap_angle(alpha),
+            integration::wrap_angle(alpha),
             theta_dot.clamp(-params.max_arm_speed, params.max_arm_speed),
             alpha_dot.clamp(-params.max_pendulum_speed, params.max_pendulum_speed),
         );
-        ensure_observable_state(
+        integration::ensure_observable_state(
             ENV_NAME,
             &[
                 ("theta", next.theta),
@@ -708,7 +710,7 @@ impl LaneDynamics for FurutaPendulumEnv {
         state: &FurutaPendulumState,
         out: &mut [f32],
     ) {
-        write_f64_observation(out, state.observation_values());
+        numeric::write_f64_observation(out, state.observation_values());
     }
 
     fn frame_rate(_params: &FurutaPendulumParams) -> u32 {
@@ -922,8 +924,9 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use gymnasium_core::Space;
+
+    use super::*;
 
     fn env(state: FurutaPendulumState) -> FurutaPendulumEnv {
         let mut env =
@@ -991,7 +994,7 @@ mod tests {
         let mut env = env(FurutaPendulumState::new(0.0, PI, 0.0, 0.0));
         let before_state = env.state();
         let before_params = *env.params();
-        let bad_action = super::super::actions::continuous_action(f32::NAN)
+        let bad_action = actions::continuous_action(f32::NAN)
             .expect("construct the intentionally non-finite action fixture");
         assert!(env.step(bad_action).is_err());
         let reset = ResetOptions::default().with_initial_state(vec![2.5, 0.0, 0.0, 0.0]);

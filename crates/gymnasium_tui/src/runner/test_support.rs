@@ -16,12 +16,11 @@ use ratatui::widgets::{Paragraph, Widget};
 
 #[cfg(feature = "graphics")]
 use crate::GraphicsContext;
-use crate::buffer_to_string;
-use crate::event::lock_recover;
 
-use super::drive::{Clock, EventSource, run_loop};
+use super::drive::{self, Clock, EventSource};
 use super::session::{FailureInjection, OutputTarget, RestoreSession, TerminalOps};
 use super::{RunnerConfig, RunnerMode, RunnerState, TerminalApp};
+use crate::{event, headless};
 
 #[derive(Clone)]
 pub(super) struct ManualClock {
@@ -300,7 +299,7 @@ pub(super) fn run_script(
 ) -> Result<String, String> {
     let backend = TestBackend::new(120, 12);
     let mut terminal = Terminal::new(backend).expect("test terminal");
-    run_loop(
+    drive::run_loop(
         &mut terminal,
         app,
         config,
@@ -310,7 +309,7 @@ pub(super) fn run_script(
         None,
         FailureInjection::default(),
     )?;
-    Ok(buffer_to_string(terminal.backend().buffer()))
+    Ok(headless::buffer_to_string(terminal.backend().buffer()))
 }
 
 #[derive(Default)]
@@ -336,13 +335,13 @@ impl FakeTerminalOps {
     }
 
     pub(super) fn fail(&self, operation: &str, count: usize) {
-        lock_recover(&self.state)
+        event::lock_recover(&self.state)
             .failures
             .insert(operation.to_string(), count);
     }
 
     pub(super) fn call(&self, operation: &str) -> Result<(), String> {
-        let mut state = lock_recover(&self.state);
+        let mut state = event::lock_recover(&self.state);
         state.calls.push(operation.to_string());
         let remaining = state.failures.entry(operation.to_string()).or_default();
         if *remaining == 0 {
@@ -354,23 +353,23 @@ impl FakeTerminalOps {
     }
 
     pub(super) fn calls(&self) -> Vec<String> {
-        lock_recover(&self.state).calls.clone()
+        event::lock_recover(&self.state).calls.clone()
     }
 
     pub(super) fn clear_calls(&self) {
-        lock_recover(&self.state).calls.clear();
+        event::lock_recover(&self.state).calls.clear();
     }
 }
 
 impl TerminalOps for FakeTerminalOps {
     fn raw_enabled(&self) -> Result<bool, String> {
         self.call("raw_enabled")?;
-        Ok(lock_recover(&self.state).raw_enabled)
+        Ok(event::lock_recover(&self.state).raw_enabled)
     }
 
     fn enable_raw(&self) -> Result<(), String> {
         self.call("enable_raw")?;
-        lock_recover(&self.state).raw_enabled = true;
+        event::lock_recover(&self.state).raw_enabled = true;
         Ok(())
     }
 
@@ -396,7 +395,7 @@ impl TerminalOps for FakeTerminalOps {
 
     fn disable_raw(&self) -> Result<(), String> {
         self.call("disable_raw")?;
-        lock_recover(&self.state).raw_enabled = false;
+        event::lock_recover(&self.state).raw_enabled = false;
         Ok(())
     }
 }

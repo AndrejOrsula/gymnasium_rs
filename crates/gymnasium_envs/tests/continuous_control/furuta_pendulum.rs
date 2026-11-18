@@ -10,6 +10,7 @@ use gymnasium_envs::{
 };
 
 use super::lqr;
+use super::lqr::Matrix;
 
 fn env_at(params: FurutaPendulumParams, state: FurutaPendulumState) -> FurutaPendulumEnv {
     let mut env = FurutaPendulumEnv::new(
@@ -178,7 +179,7 @@ fn wrapped(alpha: f64) -> f64 {
     (alpha + PI).rem_euclid(2.0 * PI) - PI
 }
 
-fn upright_lqr(params: FurutaPendulumParams) -> lqr::Matrix {
+fn upright_lqr(params: FurutaPendulumParams) -> Matrix {
     let one_step = |x: &[f64], u: &[f64]| {
         let mut probe = env_at(params, FurutaPendulumState::new(x[0], x[1], x[2], x[3]));
         let s = step(&mut probe, u[0] as f32);

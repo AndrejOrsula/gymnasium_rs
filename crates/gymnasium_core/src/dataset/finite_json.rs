@@ -5,9 +5,10 @@
 //! different value on the second call is still refused there; on a direct stream that refusal
 //! closes the writer and reports a possible partial record.
 
+use std::fmt;
+
 use serde::ser::{self, Error as _, SerializeMap};
 use serde::{Serialize, Serializer};
-use std::fmt;
 
 pub(super) struct Finite<T>(pub T);
 
@@ -176,17 +177,22 @@ structure! { SerializeStruct; SerializeStructVariant; }
 
 #[cfg(test)]
 mod tests {
+    use std::{cell, collections, env, fs, process, time};
+
+    use cell::Cell;
+    use collections::BTreeMap;
+    use time::SystemTime;
+
     use super::Finite;
     use crate::dataset::{
         AutoResetMode, DatasetMetadata, Episode, JsonlTrajectoryWriter, ResetRecord, TensorRecord,
         TrajectoryBatch, Transition,
     };
     use crate::{Info, InfoValue};
-    use std::{cell, collections, env, fs, process, time};
 
     #[test]
     fn recursive_admission_preserves_finite_wire_shapes_and_calls_serializers_once() {
-        struct Once(cell::Cell<u32>);
+        struct Once(Cell<u32>);
         impl serde::Serialize for Once {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 assert!(serializer.is_human_readable());
@@ -200,9 +206,7 @@ mod tests {
             Unit,
             Newtype(Option<f64>),
             Tuple(f32, f64),
-            Struct {
-                values: collections::BTreeMap<String, Vec<f64>>,
-            },
+            Struct { values: BTreeMap<String, Vec<f64>> },
         }
         for value in [
             1.25,
@@ -216,7 +220,7 @@ mod tests {
                 Payload::Newtype(Some(value)),
                 Payload::Tuple(0.0, value),
                 Payload::Struct {
-                    values: collections::BTreeMap::from([("values".to_owned(), vec![value])]),
+                    values: BTreeMap::from([("values".to_owned(), vec![value])]),
                 },
             ];
             for payload in payloads {
@@ -238,7 +242,7 @@ mod tests {
                 serde_json::to_vec(&payload).expect("finite payload should serialize")
             );
         }
-        let once = Once(cell::Cell::new(0));
+        let once = Once(Cell::new(0));
         assert!(serde_json::to_vec(&Finite(&once)).is_err());
         assert_eq!(once.0.get(), 1);
     }
@@ -345,7 +349,7 @@ mod tests {
         let directory = env::temp_dir().join(format!(
             "gymnasium-finite-json-{}-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .expect("test clock should be after the Unix epoch")
                 .as_nanos(),

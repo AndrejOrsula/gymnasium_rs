@@ -1,3 +1,5 @@
+//! `#[serde(with)]` adapter for one return.
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::EpisodeReturn;

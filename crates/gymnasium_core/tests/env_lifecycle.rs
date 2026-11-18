@@ -6,19 +6,18 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use ndarray::Array;
-
 use gymnasium_core::space::{BoxBounds, BoxSpace};
 use gymnasium_core::{
     ActionClipping, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
     RenderOutput, ResetOptions, ResetReturn, StepReturn, TensorLike, TimeLimit, WrappedEnv,
     Wrapper,
 };
+use ndarray::{Array, IxDyn};
 
-type ArrayF32 = Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, IxDyn>;
 
 fn array(data: Vec<f32>) -> ArrayF32 {
-    Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+    Array::from_shape_vec(IxDyn(&[data.len()]), data).expect("valid test array")
 }
 
 struct TestEnv {

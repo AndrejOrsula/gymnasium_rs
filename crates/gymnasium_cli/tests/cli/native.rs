@@ -1,13 +1,12 @@
 //! Native env command routing: list discovery, check, and the envs-feature gate.
 
-use crate::{gymnasium, stderr, stdout};
 #[cfg(feature = "envs")]
 use ::gymnasium::envs::NativeEnvCatalog;
 
 #[test]
 #[cfg(feature = "envs")]
 fn check_runs_against_native_cart_pole() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "check",
         "rs/classic_control/cart_pole",
         "--option",
@@ -16,13 +15,17 @@ fn check_runs_against_native_cart_pole() {
         "1",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let stdout = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let stdout = crate::stdout(&output);
     assert!(stdout.contains("env_id: rs/classic_control/cart_pole"));
     assert!(stdout.contains("check: ok"));
     assert!(stdout.contains("issues: 0"));
 
-    let strict = gymnasium(&[
+    let strict = crate::gymnasium(&[
         "check",
         "rs/classic_control/cart_pole",
         "--option",
@@ -31,15 +34,23 @@ fn check_runs_against_native_cart_pole() {
         "1",
         "--strict",
     ]);
-    assert!(strict.status.success(), "stderr: {}", stderr(&strict));
+    assert!(
+        strict.status.success(),
+        "stderr: {}",
+        crate::stderr(&strict)
+    );
 }
 
 #[test]
 #[cfg(feature = "envs")]
 fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
-    let listed = gymnasium(&["list"]);
-    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
-    let listed = stdout(&listed);
+    let listed = crate::gymnasium(&["list"]);
+    assert!(
+        listed.status.success(),
+        "stderr: {}",
+        crate::stderr(&listed)
+    );
+    let listed = crate::stdout(&listed);
     assert!(
         listed.contains("rs/classic_control/pendulum"),
         "stdout: {listed}"
@@ -55,25 +66,25 @@ fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
 
     let catalog = NativeEnvCatalog::new().expect("native environment catalog should construct");
     for env_id in catalog.continuous_ids() {
-        let checked = gymnasium(&["check", env_id, "--seed", "1"]);
+        let checked = crate::gymnasium(&["check", env_id, "--seed", "1"]);
         assert!(
             checked.status.success(),
             "{env_id} stderr: {}",
-            stderr(&checked)
+            crate::stderr(&checked)
         );
         assert!(
-            stdout(&checked).contains("check: ok"),
+            crate::stdout(&checked).contains("check: ok"),
             "{env_id}: {}",
-            stdout(&checked)
+            crate::stdout(&checked)
         );
 
-        let rollout = gymnasium(&["rollout", env_id, "--steps", "2", "--seed", "2"]);
+        let rollout = crate::gymnasium(&["rollout", env_id, "--steps", "2", "--seed", "2"]);
         assert!(
             rollout.status.success(),
             "{env_id} stderr: {}",
-            stderr(&rollout)
+            crate::stderr(&rollout)
         );
-        let rollout = stdout(&rollout);
+        let rollout = crate::stdout(&rollout);
         let expected_shape = match env_id {
             "rs/classic_control/pendulum" => "[3]".to_owned(),
             "rs/classic_control/mountain_car" => "[2]".to_owned(),
@@ -100,13 +111,17 @@ fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
 #[test]
 #[cfg(not(feature = "envs"))]
 fn native_commands_report_missing_envs_feature() {
-    let output = gymnasium(&["check", "rs/classic_control/cart_pole"]);
+    let output = crate::gymnasium(&["check", "rs/classic_control/cart_pole"]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
     assert!(
-        stderr(&output).contains("rebuild the CLI with the envs feature"),
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    assert!(
+        crate::stderr(&output).contains("rebuild the CLI with the envs feature"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
@@ -118,9 +133,13 @@ fn native_commands_report_missing_envs_feature() {
 #[test]
 #[cfg(feature = "envs")]
 fn list_leaves_every_host_row_bare_and_flappy_builds() {
-    let listed = gymnasium(&["list"]);
-    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
-    let listed = stdout(&listed);
+    let listed = crate::gymnasium(&["list"]);
+    assert!(
+        listed.status.success(),
+        "stderr: {}",
+        crate::stderr(&listed)
+    );
+    let listed = crate::stdout(&listed);
 
     assert!(!listed.contains("[resident-only]"), "stdout: {listed}");
 
@@ -134,7 +153,11 @@ fn list_leaves_every_host_row_bare_and_flappy_builds() {
         assert_eq!(line.trim(), id, "a host-constructible row must list bare");
     }
 
-    let checked = gymnasium(&["check", "rs/classic_control/flappy", "--seed", "1"]);
-    assert!(checked.status.success(), "stderr: {}", stderr(&checked));
-    assert!(!stdout(&checked).is_empty(), "check printed nothing");
+    let checked = crate::gymnasium(&["check", "rs/classic_control/flappy", "--seed", "1"]);
+    assert!(
+        checked.status.success(),
+        "stderr: {}",
+        crate::stderr(&checked)
+    );
+    assert!(!crate::stdout(&checked).is_empty(), "check printed nothing");
 }

@@ -5,16 +5,11 @@ use std::time::Duration;
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
-    EnvSpec, GymnasiumResult, InfoValue, ParamSchema, RenderOutput, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    BatchSpace, EnvSpec, GymnasiumResult, InfoValue, ParamSchema, RenderOutput,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 
-use super::convert::{vector_reset_return, vector_step_return};
-use super::text_frame::text_frame;
-use super::{
-    AnyNativeContinuousVectorEnvInner, AnyNativeVectorEnvInner, RowVectorStep,
-    worker_params_schema_of,
-};
+use super::{AnyNativeContinuousVectorEnvInner, AnyNativeVectorEnvInner, RowVectorStep};
 use crate::catalog::NativeEnvKind;
 use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
 
@@ -74,7 +69,7 @@ impl AnyNativeVectorEnv {
     #[must_use]
     pub fn params_schema(&self) -> ParamSchema {
         dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
-            worker_params_schema_of(env)
+            super::access::worker_params_schema_of(env)
         })
     }
 
@@ -150,7 +145,7 @@ impl AnyNativeVectorEnv {
         let environment_id = self.spec.id();
         outputs
             .into_iter()
-            .map(|output| text_frame(environment_id, output))
+            .map(|output| super::text_frame::text_frame(environment_id, output))
             .collect()
     }
 
@@ -175,8 +170,8 @@ impl VectorEnv for AnyNativeVectorEnv {
     type BatchedActionTensorLike = DiscreteAction;
     type ActionSpace = DiscreteSpace;
     type ObservationSpace = BoxSpace<f32>;
-    type BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>;
-    type BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
+    type BatchedActionSpace = BatchSpace<DiscreteSpace>;
+    type BatchedObservationSpace = BatchSpace<BoxSpace<f32>>;
     type RewardType = f32;
 
     fn num_envs(&self) -> usize {
@@ -212,7 +207,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         Self: Sized,
     {
         dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
-            Ok(vector_reset_return(env.reset(options)?))
+            Ok(super::convert::vector_reset_return(env.reset(options)?))
         })
     }
 
@@ -224,7 +219,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         Self: Sized,
     {
         dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
-            Ok(vector_step_return(env.step_row(actions)?))
+            Ok(super::convert::vector_step_return(env.step_row(actions)?))
         })
     }
 
@@ -269,7 +264,7 @@ impl AnyNativeContinuousVectorEnv {
     #[must_use]
     pub fn params_schema(&self) -> ParamSchema {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
-            worker_params_schema_of(env)
+            super::access::worker_params_schema_of(env)
         })
     }
 
@@ -345,7 +340,7 @@ impl AnyNativeContinuousVectorEnv {
         let environment_id = self.spec.id();
         outputs
             .into_iter()
-            .map(|output| text_frame(environment_id, output))
+            .map(|output| super::text_frame::text_frame(environment_id, output))
             .collect()
     }
 
@@ -370,8 +365,8 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
     type BatchedActionTensorLike = ContinuousAction;
     type ActionSpace = BoxSpace<f32>;
     type ObservationSpace = BoxSpace<f32>;
-    type BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
-    type BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
+    type BatchedActionSpace = BatchSpace<BoxSpace<f32>>;
+    type BatchedObservationSpace = BatchSpace<BoxSpace<f32>>;
     type RewardType = f32;
 
     fn num_envs(&self) -> usize {
@@ -413,7 +408,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         Self: Sized,
     {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
-            Ok(vector_reset_return(env.reset(options)?))
+            Ok(super::convert::vector_reset_return(env.reset(options)?))
         })
     }
 
@@ -425,7 +420,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         Self: Sized,
     {
         dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
-            Ok(vector_step_return(env.step_row(actions)?))
+            Ok(super::convert::vector_step_return(env.step_row(actions)?))
         })
     }
 
@@ -459,7 +454,7 @@ impl AnyNativeVectorEnv {
         &mut self,
         timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorStepReturn<Self>> {
-        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(vector_step_return))
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(super::convert::vector_step_return))
     }
     /// Split-phase reset async; requires asynchronous construction.
     ///
@@ -476,7 +471,7 @@ impl AnyNativeVectorEnv {
         &mut self,
         timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorResetReturn<Self>> {
-        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(vector_reset_return))
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(super::convert::vector_reset_return))
     }
 }
 
@@ -499,7 +494,7 @@ impl AnyNativeContinuousVectorEnv {
         &mut self,
         timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorStepReturn<Self>> {
-        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(vector_step_return))
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.step_wait(timeout).map(super::convert::vector_step_return))
     }
     /// Split-phase reset async; requires asynchronous construction.
     ///
@@ -516,6 +511,6 @@ impl AnyNativeContinuousVectorEnv {
         &mut self,
         timeout: Option<Duration>,
     ) -> GymnasiumResult<VectorResetReturn<Self>> {
-        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(vector_reset_return))
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.reset_wait(timeout).map(super::convert::vector_reset_return))
     }
 }

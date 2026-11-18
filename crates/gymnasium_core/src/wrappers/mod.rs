@@ -1,7 +1,7 @@
-/// Repeats actions and accumulates their rewards.
+//! Environment transformations and wrapper implementations.
+
 pub mod action_repeat;
 pub mod clip_action;
-/// Clips actions and observations to configured bounds.
 pub mod clipping;
 pub mod delay_observation;
 pub mod domain_randomization;
@@ -18,7 +18,6 @@ mod record_episode_statistics_shared;
 pub mod rescale_action;
 mod stats;
 mod threaded;
-/// Limits an environment's episode length.
 pub mod time_limit;
 pub mod transform;
 pub mod vector;
@@ -40,4 +39,3 @@ mod wrapper;
 
 pub use wrapped_env::WrappedEnv;
 pub use wrapper::Wrapper;
-pub(in crate::wrappers) use wrapper::update_host;

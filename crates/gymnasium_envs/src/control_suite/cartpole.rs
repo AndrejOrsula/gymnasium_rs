@@ -14,14 +14,11 @@
 
 use crate::catalog::options;
 use crate::classic_control;
-use crate::classic_control::CART_POLE_ID;
-use crate::classic_control::lanes;
-use crate::classic_control::visual;
-use std::any;
+use crate::classic_control::{CART_POLE_ID, lanes, visual};
 use std::f64::consts::PI;
-use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
+use std::{any, fmt};
 
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
@@ -33,14 +30,9 @@ use rand::rngs::StdRng;
 
 use super::rewards::{self, Sigmoid, StdMath};
 use crate::classic_control::contract::{self, ClassicState};
-use crate::classic_control::integration::{
-    ensure_observable_state, rk4_step, standard_normal, wrap_angle,
-};
 use crate::classic_control::lanes::{LaneDynamics, LaneStep};
 use crate::classic_control::{
-    ContinuousAction, Observation, RenderSize, extract_continuous_action, finish_spec,
-    impl_classic_config, needs_reset_text, observation, render_frame, scene_before_reset,
-    seeded_rng, step_before_reset, write_f64_observation,
+    ContinuousAction, Observation, RenderSize, impl_classic_config, integration,
 };
 
 /// Episode limit applied by the registry wrapper (10 s at 0.01 s per step), for every cartpole
@@ -264,7 +256,7 @@ impl CartpoleSwingupState {
     /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
     /// the shape is always five values, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation(self.observation_values())
+        classic_control::observation(self.observation_values())
     }
 }
 
@@ -368,7 +360,7 @@ impl<V: CartpoleTask> CartpoleEnv<V> {
             .with_max_episode_steps(CARTPOLE_SWINGUP_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(10))?
             .with_reward_range(Some(0.0), Some(1.0))
-            .map(finish_spec)
+            .map(classic_control::finish_spec)
     }
 
     fn reset_core_with(
@@ -404,7 +396,7 @@ impl<V: CartpoleTask> CartpoleEnv<V> {
                 state.theta_dot,
                 visual::position_strip(state.x, -VIEW_HALF_WIDTH, VIEW_HALF_WIDTH, 'C'),
             ),
-            None => needs_reset_text(V::NAME),
+            None => classic_control::needs_reset_text(V::NAME),
         }
     }
 }
@@ -431,7 +423,7 @@ impl<V: CartpoleTask> Env for CartpoleEnv<V> {
         contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let unbounded = (f32::NEG_INFINITY, f32::INFINITY);
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: classic_control::seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -444,8 +436,10 @@ impl<V: CartpoleTask> Env for CartpoleEnv<V> {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_continuous_action(&action, V::NAME)?;
-        let state = self.state.ok_or_else(|| step_before_reset(V::NAME))?;
+        let action = classic_control::extract_continuous_action(&action, V::NAME)?;
+        let state = self
+            .state
+            .ok_or_else(|| classic_control::step_before_reset(V::NAME))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
         self.state = Some(step.state);
         Ok(StepReturn {
@@ -473,7 +467,7 @@ impl<V: CartpoleTask> Env for CartpoleEnv<V> {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        classic_control::render_frame(
             &self.cfg.render_mode,
             V::NAME,
             RenderSize::Fixed {
@@ -482,7 +476,9 @@ impl<V: CartpoleTask> Env for CartpoleEnv<V> {
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset(V::NAME))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| classic_control::scene_before_reset(V::NAME))?;
                 Ok(cartpole_scene(
                     state.x,
                     [state.theta.cos() as f32, state.theta.sin() as f32],
@@ -555,14 +551,17 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
         use rand::RngExt;
 
         let (x, theta) = if V::SWING_UP {
-            let x = RESET_NOISE * standard_normal(rng);
-            (x, wrap_angle(PI + RESET_NOISE * standard_normal(rng)))
+            let x = RESET_NOISE * integration::standard_normal(rng);
+            (
+                x,
+                integration::wrap_angle(PI + RESET_NOISE * integration::standard_normal(rng)),
+            )
         } else {
             let x = rng.random_range(-BALANCE_CART_NOISE..BALANCE_CART_NOISE);
             (x, rng.random_range(-BALANCE_POLE_NOISE..BALANCE_POLE_NOISE))
         };
-        let x_dot = RESET_NOISE * standard_normal(rng);
-        let theta_dot = RESET_NOISE * standard_normal(rng);
+        let x_dot = RESET_NOISE * integration::standard_normal(rng);
+        let theta_dot = RESET_NOISE * integration::standard_normal(rng);
         CartpoleSwingupState::new(x, theta, x_dot, theta_dot)
     }
 
@@ -579,11 +578,15 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
         let h = params.dt / INTEGRATION_SUBSTEPS as f64;
         let mut values = [state.x, state.theta, state.x_dot, state.theta_dot];
         for _ in 0..INTEGRATION_SUBSTEPS {
-            values = rk4_step(values, h, |y| derivative(params, y, force));
+            values = integration::rk4_step(values, h, |y| derivative(params, y, force));
         }
-        let next =
-            CartpoleSwingupState::new(values[0], wrap_angle(values[1]), values[2], values[3]);
-        ensure_observable_state(
+        let next = CartpoleSwingupState::new(
+            values[0],
+            integration::wrap_angle(values[1]),
+            values[2],
+            values[3],
+        );
+        integration::ensure_observable_state(
             V::NAME,
             &[
                 ("x", next.x),
@@ -604,7 +607,7 @@ impl<V: CartpoleTask> LaneDynamics for CartpoleEnv<V> {
         state: &CartpoleSwingupState,
         out: &mut [f32],
     ) {
-        write_f64_observation(out, state.observation_values());
+        classic_control::write_f64_observation(out, state.observation_values());
     }
 
     fn frame_rate(_params: &CartpoleSwingupParams) -> u32 {

@@ -74,8 +74,9 @@
 #[cfg(all(test, feature = "cubecl-cpu"))]
 #[path = "."]
 mod failure_disposition_cpu {
+    use cpu::CpuRuntime;
     use cubecl::cpu;
-    type Rt = cpu::CpuRuntime;
+    type Rt = CpuRuntime;
     #[path = "failure_disposition.rs"]
     #[allow(
         clippy::duplicate_mod,
@@ -96,24 +97,20 @@ mod failure_disposition_wgpu {
     mod witnesses;
 }
 
-pub(crate) use runtime::{
-    catch_provider_panic, kernel_array, launch_dims, runtime_client, validate_launch_elements,
+use gymnasium_core::{
+    CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult, VectorAutoResetMode,
 };
-
-pub(crate) use lease::{ActionValidationSpec, validate_host_discrete_action_rows};
-
 #[cfg(test)]
 pub(super) use host::provider_read_count;
 use host::read_lease_f32;
 pub(super) use host::{DeviceRead, read_device_bytes_batch, read_device_values};
-
+pub(crate) use lease::{ActionValidationSpec, validate_host_discrete_action_rows};
+pub(crate) use runtime::{
+    catch_provider_panic, kernel_array, launch_dims, runtime_client, validate_launch_elements,
+};
 #[cfg(test)]
 pub(crate) use simulation::ResidentFailureStage;
 pub(crate) use simulation::{ResidentCore, autoreset_flag_index, check_resident_params, hash_draw};
-
-use gymnasium_core::{
-    CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult, VectorAutoResetMode,
-};
 
 /// Declares a public resident trait or struct generic over its CubeCL runtime `R`. With
 /// `cubecl-wgpu` enabled, `R` defaults to WGPU (the only resident runtime before CubeCL CPU), so

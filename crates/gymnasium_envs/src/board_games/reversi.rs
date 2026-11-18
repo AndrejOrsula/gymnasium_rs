@@ -17,10 +17,12 @@
 
 use std::array;
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
 use rand::rngs::StdRng;
 
-use super::{WIN_SCORE, cell_names, choose_move, decode_cell};
+use super::{WIN_SCORE, cell_names, choose_move};
 use crate::masked;
 use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask};
 use crate::task_params::{ResetState, task_params};
@@ -298,7 +300,7 @@ fn negamax(own: u64, other: u64, depth: u32, mut alpha: i32, beta: i32, passed: 
 /// legal placement.
 fn opponent_move(params: &ReversiParams, own: u64, other: u64, rng: &mut StdRng) -> usize {
     let depth = params.opponent_depth;
-    choose_move(
+    choose_move::choose_move(
         moves(own, other),
         depth,
         params.opponent_noise,
@@ -342,7 +344,7 @@ impl ResetState for ReversiState {
         }
         let mut cells = [0; CELLS];
         for (cell, value) in cells.iter_mut().zip(values) {
-            *cell = decode_cell(*value).unwrap_or(3);
+            *cell = choose_move::decode_cell(*value).unwrap_or(3);
         }
         let mut state = Self::from_cells(&cells);
         if cells.contains(&3) {
@@ -562,7 +564,7 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     masked::register_task::<Reversi>(registry)
 }
 

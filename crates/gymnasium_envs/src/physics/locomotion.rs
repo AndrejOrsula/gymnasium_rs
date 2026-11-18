@@ -18,7 +18,7 @@ use gymnasium_core::backend::TensorLike;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvConfig, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv,
-    Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
+    Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, Scene, Space, StepReturn,
 };
 use rand::rngs::StdRng;
 
@@ -380,10 +380,7 @@ impl<T: LocomotionTask> LocomotionEnv<T> {
         let model = T::model(&params);
         let observation_space = observation_space(T::observation_bounds(&params, &model)).ok()?;
         let tensor: Observation = TensorLike::from_shape_vec(&[obs.len()], obs.to_vec()).ok()?;
-        if gymnasium_core::Space::check(&observation_space, &tensor)
-            .issue()
-            .is_some()
-        {
+        if Space::check(&observation_space, &tensor).issue().is_some() {
             return None;
         }
         let qpos = T::qpos_from_observation(&params, &model, obs)?;

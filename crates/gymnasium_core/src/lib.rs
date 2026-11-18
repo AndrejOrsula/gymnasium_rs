@@ -31,17 +31,14 @@
 pub mod backend;
 #[cfg(feature = "dataset")]
 pub mod dataset;
-/// Environment traits, spaces, vector environments, and wrappers' underlying contracts.
 pub mod env;
 pub mod metrics;
 pub mod pacing;
-/// Environment registration and construction APIs.
 pub mod registration;
 pub mod reward;
 pub mod space;
 pub mod telemetry;
 pub mod utils;
-/// Environment transformations and wrapper implementations.
 pub mod wrappers;
 
 #[cfg(feature = "cubecl-cpu")]

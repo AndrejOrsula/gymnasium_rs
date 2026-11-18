@@ -9,8 +9,8 @@
 //! observation and seeded trajectory parity with upstream Gymnasium is not
 //! claimed.
 
-use super::GRID_WORLD_ID;
-use std::{any, time::Duration};
+use std::any;
+use std::time::Duration;
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -20,6 +20,7 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+use super::GRID_WORLD_ID;
 use crate::catalog::options;
 use crate::classic_control;
 use crate::classic_control::contract::{self, ClassicState};
@@ -422,9 +423,9 @@ impl LaneDynamics for FrozenLakeEnv {
             if draw < 1.0 - params.slippery_rate {
                 *action
             } else if draw < 1.0 - params.slippery_rate / 2.0 {
-                perpendicular(*action, false)
+                perpendicular(*action).counterclockwise
             } else {
-                perpendicular(*action, true)
+                perpendicular(*action).clockwise
             }
         };
         let position = move_agent(state.position, actual);
@@ -456,14 +457,25 @@ fn is_terminal(position: usize) -> bool {
     matches!(CELLS[position], b'H' | b'G')
 }
 
+/// The two moves at right angles to an action, named by the turn that reaches each.
+#[derive(Clone, Copy, Debug)]
+struct Perpendicular {
+    counterclockwise: usize,
+    clockwise: usize,
+}
+
 #[must_use]
-fn perpendicular(action: usize, clockwise: bool) -> usize {
-    match (action, clockwise) {
-        (0, false) | (2, true) => 1,
-        (0, true) | (2, false) => 3,
-        (1, false) | (3, true) => 0,
-        (1, true) | (3, false) => 2,
-        _ => action,
+fn perpendicular(action: usize) -> Perpendicular {
+    let (counterclockwise, clockwise) = match action {
+        0 => (1, 3),
+        1 => (0, 2),
+        2 => (3, 1),
+        3 => (2, 0),
+        _ => (action, action),
+    };
+    Perpendicular {
+        counterclockwise,
+        clockwise,
     }
 }
 
@@ -549,6 +561,8 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use gymnasium_core::InfoValue;
+
     use super::*;
 
     fn env(params: FrozenLakeParams, seed: u64) -> FrozenLakeEnv {
@@ -617,7 +631,7 @@ mod tests {
             .with_seed(999)
             .with_params(BTreeMap::from([(
                 "slippery_rate".to_string(),
-                gymnasium_core::InfoValue::F64(0.2),
+                InfoValue::F64(0.2),
             )]))
             .with_initial_state(vec![1.5]);
         assert!(lake.reset_with(bad).is_err());

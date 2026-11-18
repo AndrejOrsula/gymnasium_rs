@@ -2,18 +2,17 @@
 
 #![cfg(feature = "ndarray")]
 
-use std::env;
 use std::error::Error;
-use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::{env, panic};
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace, TextSpace};
 use gymnasium_core::{
-    Env, EnvConfig, GymnasiumError, GymnasiumResult, MutationDisposition, ResetReturn, StepReturn,
-    SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorWrapper, WrappedEnv, WrappedVectorEnv,
-    Wrapper,
+    Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, MutationDisposition, ResetReturn,
+    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorWrapper, WrappedEnv,
+    WrappedVectorEnv, Wrapper,
 };
 use ndarray::{Array, IxDyn};
 
@@ -79,7 +78,7 @@ impl Env for TrackedEnv {
     type ActionSpace = DiscreteSpace;
     type ObservationSpace = BoxSpace<f32>;
     type RewardType = f32;
-    type InfoType = gymnasium_core::Info;
+    type InfoType = Info;
 
     fn action_space(&self) -> &Self::ActionSpace {
         &self.action_space
@@ -263,7 +262,7 @@ impl Env for UnbatchableEnv {
     type ActionSpace = TextSpace<u8>;
     type ObservationSpace = TextSpace<u8>;
     type RewardType = f32;
-    type InfoType = gymnasium_core::Info;
+    type InfoType = Info;
 
     fn action_space(&self) -> &Self::ActionSpace {
         &self.action_space

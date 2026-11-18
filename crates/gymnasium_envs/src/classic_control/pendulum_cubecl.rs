@@ -41,10 +41,11 @@ use gymnasium_core::{
 
 use super::pendulum_params as param_layout;
 use super::pendulum_params::{PENDULUM_PARAM_COUNT, PendulumParams};
+use super::resident::ResidentSceneEnv;
 
 /// Pendulum's per-lane scene: the rod length comes from the lane's own parameters, so a lane
 /// retargeted to a longer rod is drawn with one.
-impl<R: CubeClBackend> resident::ResidentSceneEnv for ResidentPendulum<R> {
+impl<R: CubeClBackend> ResidentSceneEnv for ResidentPendulum<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let observations = <Self as ResidentContinuousEnv<R>>::lane_observations(self)?;
         family::lane_scenes(
@@ -591,10 +592,12 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::{PI, TAU};
+
+    use gymnasium_core::{DeviceDType, Env};
+
     use super::*;
     use crate::classic_control::pendulum::{PendulumConfig, PendulumEnv, PendulumState};
-    use gymnasium_core::{DeviceDType, Env};
-    use std::f64::consts::{PI, TAU};
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]

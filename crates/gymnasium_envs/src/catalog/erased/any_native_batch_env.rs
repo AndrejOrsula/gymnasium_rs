@@ -7,8 +7,8 @@ use gymnasium_core::{
 };
 
 use super::AnyNativeBatchEnvInner;
+use crate::catalog;
 use crate::catalog::NativeActionKind;
-use crate::catalog::unsupported_capability;
 
 /// A [`HostBatchEnv`](crate::classic_control::batch::HostBatchEnv) of any catalog row, built by
 /// [`NativeEnvCatalog::make_batch`](crate::catalog::NativeEnvCatalog::make_batch).
@@ -252,6 +252,6 @@ impl AnyNativeBatchEnv {
     }
 
     fn wrong_family(&self, capability: &'static str) -> GymnasiumError {
-        unsupported_capability(self.spec.id(), capability)
+        catalog::unsupported_capability(self.spec.id(), capability)
     }
 }

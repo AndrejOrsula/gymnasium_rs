@@ -4,10 +4,12 @@
 //! Gymnasium's packed integer this is a native encoding. Passenger `4` means aboard. Rainy
 //! movement and fickle passengers are intentionally absent.
 
-use std::any;
-use std::array;
 use std::time::Duration;
+use std::{any, array};
 
+use classic_control::contract::ClassicState;
+use classic_control::lanes::{LaneDynamics, LaneStep};
+use classic_control::{DiscreteAction, Observation, impl_classic_config, lanes};
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
@@ -17,9 +19,7 @@ use gymnasium_core::{
 use rand::rngs::StdRng;
 
 use crate::classic_control;
-use classic_control::contract::ClassicState;
-use classic_control::lanes::{LaneDynamics, LaneStep};
-use classic_control::{DiscreteAction, Observation, impl_classic_config, lanes};
+use crate::classic_control::RenderSize;
 
 /// Stable registry ID for the native Taxi environment.
 pub const TAXI_ID: &str = "rs/toy_text/taxi";
@@ -385,7 +385,7 @@ impl Env for TaxiEnv {
         classic_control::render_frame(
             &self.cfg.render_mode,
             "Taxi",
-            classic_control::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 550,
                 height: 350,
             },

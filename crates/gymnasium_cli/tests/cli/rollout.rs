@@ -1,16 +1,12 @@
 //! Rollout command semantics: alias routing, render-mode validation, and Arrow publication.
 
 #[cfg(feature = "arrow")]
-use crate::temp_path;
-#[cfg(any(feature = "envs", feature = "arrow"))]
-use crate::{gymnasium, stderr, stdout};
-#[cfg(feature = "arrow")]
 use std::fs;
 
 #[test]
 #[cfg(feature = "envs")]
 fn rollout_runs_against_native_alias() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/mountaincar",
         "--steps",
@@ -19,8 +15,12 @@ fn rollout_runs_against_native_alias() {
         "2",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let stdout = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let stdout = crate::stdout(&output);
     assert!(stdout.contains("env_id: rs/classic_control/mountain_car"));
     assert!(stdout.contains("reset: shape=[2]"));
     assert!(stdout.contains("step=1"));
@@ -29,7 +29,7 @@ fn rollout_runs_against_native_alias() {
 #[test]
 #[cfg(feature = "envs")]
 fn rollout_rejects_undeclared_render_modes_before_construction() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -38,10 +38,18 @@ fn rollout_rejects_undeclared_render_modes_before_construction() {
         "holographic",
     ]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    assert!(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
     // Failing before construction means no rollout output was produced.
-    assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
-    let diagnostic = stderr(&output);
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let diagnostic = crate::stderr(&output);
     assert!(
         diagnostic.contains("does not support render mode 'holographic'"),
         "stderr: {diagnostic}"
@@ -55,7 +63,7 @@ fn rollout_rejects_undeclared_render_modes_before_construction() {
 #[test]
 #[cfg(feature = "envs")]
 fn rollout_accepts_rgb_render_mode() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -64,11 +72,15 @@ fn rollout_accepts_rgb_render_mode() {
         "rgb_array",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(
-        stdout(&output).contains("step=1"),
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    assert!(
+        crate::stdout(&output).contains("step=1"),
         "stdout: {}",
-        stdout(&output)
+        crate::stdout(&output)
     );
 }
 
@@ -92,7 +104,7 @@ fn rollout_rejects_byte_bound_without_recording_output() {
 
 #[cfg(feature = "envs")]
 fn assert_recording_option_requires_output(option: &'static str) {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -101,20 +113,28 @@ fn assert_recording_option_requires_output(option: &'static str) {
         "1",
     ]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
     assert!(
-        stderr(&output).contains("rollout recording options require --record or --arrow"),
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    assert!(
+        crate::stderr(&output).contains("rollout recording options require --record or --arrow"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
 #[test]
 #[cfg(feature = "arrow")]
 fn rollout_writes_arrow_ipc_dataset() {
-    let path = temp_path("gymnasium-rollout", "arrow");
-    let output = gymnasium(&[
+    let path = crate::temp_path("gymnasium-rollout", "arrow");
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -125,11 +145,15 @@ fn rollout_writes_arrow_ipc_dataset() {
         path.to_str().expect("temporary dataset path must be UTF-8"),
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(
-        stdout(&output).contains("arrow:"),
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    assert!(
+        crate::stdout(&output).contains("arrow:"),
         "stdout: {}",
-        stdout(&output)
+        crate::stdout(&output)
     );
     let bytes = fs::read(&path).expect("failed to read recorded dataset");
     assert!(bytes.starts_with(b"ARROW1"));
@@ -139,9 +163,9 @@ fn rollout_writes_arrow_ipc_dataset() {
 #[test]
 #[cfg(feature = "arrow")]
 fn rollout_writes_both_recording_outputs_with_default_bounds() {
-    let jsonl_path = temp_path("gymnasium-rollout-both", "jsonl");
-    let arrow_path = temp_path("gymnasium-rollout-both", "arrow");
-    let output = gymnasium(&[
+    let jsonl_path = crate::temp_path("gymnasium-rollout-both", "jsonl");
+    let arrow_path = crate::temp_path("gymnasium-rollout-both", "arrow");
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -156,8 +180,12 @@ fn rollout_writes_both_recording_outputs_with_default_bounds() {
             .expect("temporary dataset path must be UTF-8"),
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let stdout = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let stdout = crate::stdout(&output);
     assert!(stdout.contains("recorded:"), "stdout: {stdout}");
     assert!(stdout.contains("arrow:"), "stdout: {stdout}");
     assert!(jsonl_path.exists());
@@ -179,9 +207,9 @@ fn rollout_writes_both_recording_outputs_with_default_bounds() {
 #[test]
 #[cfg(feature = "arrow")]
 fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
-    let path = temp_path("gymnasium-rollout-alias", "data");
+    let path = crate::temp_path("gymnasium-rollout-alias", "data");
     fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -192,8 +220,12 @@ fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
         path.to_str().expect("temporary dataset path must be UTF-8"),
     ]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    let diagnostic = stderr(&output);
+    assert!(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let diagnostic = crate::stderr(&output);
     assert!(diagnostic.contains("alias"), "stderr: {diagnostic}");
     assert!(
         diagnostic.contains("published paths: []"),
@@ -209,7 +241,7 @@ fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
 #[test]
 #[cfg(all(feature = "arrow", unix))]
 fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
-    let path = temp_path("gymnasium-rollout-normalized-alias", "data");
+    let path = crate::temp_path("gymnasium-rollout-normalized-alias", "data");
     fs::write(&path, b"existing destination").expect("failed to write dataset fixture");
     let alternate = path
         .parent()
@@ -219,7 +251,7 @@ fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
             path.file_name()
                 .expect("temporary destination must have a file name"),
         );
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -232,8 +264,12 @@ fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
             .expect("temporary dataset path must be UTF-8"),
     ]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    let diagnostic = stderr(&output);
+    assert!(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let diagnostic = crate::stderr(&output);
     assert!(diagnostic.contains("alias"), "stderr: {diagnostic}");
     assert!(
         diagnostic.contains("published paths: []"),

@@ -3,15 +3,17 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use wasm_bindgen::prelude::*;
-
 use gymnasium::GymnasiumError;
 use gymnasium::envs::NativeEnvCatalog;
+use js_sys::{Float32Array, Promise};
+use wasm_bindgen::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
 use crate::device::Adapter;
-use crate::{ENVIRONMENTS, Policy, Swarm, SweepAxis};
-use crate::{controller, pretrained, software_adapter, wire};
+use crate::{
+    DemoEnvironment, ENVIRONMENTS, Policy, Swarm, SweepAxis, controller, pretrained,
+    software_adapter, wire,
+};
 
 fn js_error(error: &GymnasiumError) -> JsError {
     JsError::new(&error.to_string())
@@ -39,7 +41,7 @@ pub fn start() {
 pub fn environment_ids() -> Vec<String> {
     ENVIRONMENTS
         .iter()
-        .map(|(short, _)| (*short).to_owned())
+        .map(|environment| environment.short.to_owned())
         .collect()
 }
 
@@ -51,7 +53,7 @@ pub fn environment_ids() -> Vec<String> {
 pub fn environment_catalog() -> Result<String, JsError> {
     let catalog = NativeEnvCatalog::new().map_err(|error| js_error(&error))?;
     let mut out = String::from("[");
-    for (index, (short, id)) in ENVIRONMENTS.iter().enumerate() {
+    for (index, &DemoEnvironment { short, id }) in ENVIRONMENTS.iter().enumerate() {
         let descriptor = catalog.descriptor(id).map_err(|error| js_error(&error))?;
         if index > 0 {
             out.push(',');
@@ -268,7 +270,7 @@ impl WebSwarm {
         policy: &str,
         action: &[f32],
         repeat: u32,
-    ) -> Result<js_sys::Promise, JsError> {
+    ) -> Result<Promise, JsError> {
         let short_name = self.swarm().short_name();
         let policy = parse_policy(short_name, policy, action)?;
         #[cfg(target_arch = "wasm32")]
@@ -289,12 +291,12 @@ impl WebSwarm {
         for _ in 0..repeat {
             swarm.step(&policy).map_err(|e| js_error(&e))?;
         }
-        Ok(js_sys::Promise::resolve(&JsValue::UNDEFINED))
+        Ok(Promise::resolve(&JsValue::UNDEFINED))
     }
 
     /// Resolves once the host copy of a resident swarm is current after a reset or a parameter
     /// write that redrew its lanes; at once for the host batch.
-    pub fn refresh(&self) -> js_sys::Promise {
+    pub fn refresh(&self) -> Promise {
         #[cfg(target_arch = "wasm32")]
         if self.swarm().simulator() != "rust" {
             use crate::swarm;
@@ -307,7 +309,7 @@ impl WebSwarm {
                 Ok(JsValue::UNDEFINED)
             });
         }
-        js_sys::Promise::resolve(&JsValue::UNDEFINED)
+        Promise::resolve(&JsValue::UNDEFINED)
     }
 
     /// See [`Swarm::reset`].
@@ -341,9 +343,9 @@ impl WebSwarm {
     ///
     /// Returns a [`JsError`] carrying the message of the first error from [`Swarm::scene`] for
     /// one of those lanes, such as a frame the environment cannot draw.
-    pub fn scenes(&mut self, max_lanes: u32) -> Result<js_sys::Float32Array, JsError> {
+    pub fn scenes(&mut self, max_lanes: u32) -> Result<Float32Array, JsError> {
         self.pack_scenes(max_lanes)?;
-        Ok(js_sys::Float32Array::from(self.packed.as_slice()))
+        Ok(Float32Array::from(self.packed.as_slice()))
     }
 
     /// [`WebSwarm::scenes`] written over the start of `out` when it is long enough, else into a
@@ -358,8 +360,8 @@ impl WebSwarm {
     pub fn scenes_into(
         &mut self,
         max_lanes: u32,
-        out: Option<js_sys::Float32Array>,
-    ) -> Result<js_sys::Float32Array, JsError> {
+        out: Option<Float32Array>,
+    ) -> Result<Float32Array, JsError> {
         self.pack_scenes(max_lanes)?;
         let len = self.packed.len() as u32;
         match out {
@@ -367,7 +369,7 @@ impl WebSwarm {
                 out.subarray(0, len).copy_from(&self.packed);
                 Ok(out)
             }
-            _ => Ok(js_sys::Float32Array::from(self.packed.as_slice())),
+            _ => Ok(Float32Array::from(self.packed.as_slice())),
         }
     }
 
@@ -706,7 +708,7 @@ impl WebSwarm {
     /// Returns a [`JsError`] carrying the message of any error from [`Swarm::scene`], such as a
     /// `lane` out of range or a frame the environment cannot draw.
     #[wasm_bindgen(js_name = sceneOf)]
-    pub fn scene_of(&mut self, lane: u32) -> Result<js_sys::Float32Array, JsError> {
+    pub fn scene_of(&mut self, lane: u32) -> Result<Float32Array, JsError> {
         self.packed.clear();
         self.packed.push(1.0);
         let scene = self
@@ -714,7 +716,7 @@ impl WebSwarm {
             .scene(lane as usize)
             .map_err(|e| js_error(&e))?;
         wire::pack_scene(&scene, &mut self.packed);
-        Ok(js_sys::Float32Array::from(self.packed.as_slice()))
+        Ok(Float32Array::from(self.packed.as_slice()))
     }
 }
 

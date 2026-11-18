@@ -7,7 +7,10 @@ use std::io::Cursor;
 
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::WgpuDevice;
-use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig};
+use gymnasium_envs::{
+    NativeEnvCatalog, NativeEnvConfig, NativeTextPreview, NativeTextPreviewConfig,
+    NativeVectorEnvConfig,
+};
 
 const RETIRED: &[&str] = &[
     "rs/meta/hidden_lander",
@@ -29,7 +32,7 @@ fn retired_ids_are_unknown_at_every_catalog_door() {
     for id in RETIRED {
         let expected = format!("Value error: Environment ID '{id}' not found in registry");
         let scalar = || NativeEnvConfig::new(*id);
-        let vector = || gymnasium_envs::NativeVectorEnvConfig::new(*id, 2);
+        let vector = || NativeVectorEnvConfig::new(*id, 2);
         let errors = [
             catalog.resolve(id, &BTreeMap::new()).err().unwrap(),
             catalog.options(id).err().unwrap(),
@@ -55,12 +58,9 @@ fn retired_ids_are_unknown_at_every_catalog_door() {
                 .err()
                 .unwrap(),
             catalog.text_frames(id, 1, 7).err().unwrap(),
-            gymnasium_envs::NativeTextPreview::render(
-                &catalog,
-                gymnasium_envs::NativeTextPreviewConfig::new(*id),
-            )
-            .err()
-            .unwrap(),
+            NativeTextPreview::render(&catalog, NativeTextPreviewConfig::new(*id))
+                .err()
+                .unwrap(),
             catalog.supports_batch(id).err().unwrap(),
             catalog.registry().spec(id).err().unwrap(),
             catalog.make(scalar()).err().unwrap(),

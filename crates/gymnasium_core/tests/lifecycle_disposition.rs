@@ -1,24 +1,24 @@
 //! Regression tests for environment and vector lifecycle mutation outcomes.
 #![cfg(feature = "ndarray")]
 
-use std::borrow;
 use std::cell::{Cell, RefCell};
-use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::{borrow, panic};
 
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState, EnvironmentOperation, GymnasiumError,
     GymnasiumResult, Info, MutationDisposition, RenderOutput, ResetOptions, ResetReturn,
-    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorOperation, VectorResetOptions,
-    VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper,
+    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorOperation,
+    VectorResetOptions, VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper,
 };
+use ndarray::{Array, IxDyn};
 
-type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+type Tensor = Array<f32, IxDyn>;
 
 #[derive(Default)]
 struct CloneControl {
@@ -54,7 +54,7 @@ impl TensorLike<f32> for CloneAction {
 
     fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
         Ok(Self {
-            tensor: Tensor::from_shape_vec(ndarray::IxDyn(shape), data)?,
+            tensor: Tensor::from_shape_vec(IxDyn(shape), data)?,
             control: Rc::default(),
         })
     }
@@ -235,7 +235,7 @@ fn action_repeat_clones_lazily_and_moves_the_last_action() {
 }
 
 fn tensor(value: f32) -> Tensor {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[1]), vec![value]).expect("valid tensor")
+    Array::from_shape_vec(IxDyn(&[1]), vec![value]).expect("valid tensor")
 }
 
 fn action() -> Tensor {
@@ -480,11 +480,7 @@ impl VectorWrapper<SyncVectorEnv<TestEnv>> for UnsupportedResetHook {
     ) -> GymnasiumResult<()> {
         self.reject_at(ResetHookStage::Observation)
     }
-    fn wrap_infos(
-        &self,
-        _: &SyncVectorEnv<TestEnv>,
-        _: &mut gymnasium_core::VectorInfo,
-    ) -> GymnasiumResult<()> {
+    fn wrap_infos(&self, _: &SyncVectorEnv<TestEnv>, _: &mut VectorInfo) -> GymnasiumResult<()> {
         self.reject_at(ResetHookStage::Info)
     }
 }
@@ -566,7 +562,7 @@ fn vector_post_reset_unsupported_hook_requires_full_recovery() {
                 enabled: enabled.clone(),
             },
         );
-        let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+        let actions = || Tensor::zeros(IxDyn(&[2, 1]));
         wrapped.reset(VectorResetOptions::new()).unwrap();
         wrapped.step(actions()).unwrap();
         enabled.store(true, Ordering::Relaxed);
@@ -641,7 +637,7 @@ fn unsupported_vector_pre_reset_hook_still_preserves_admission_state() {
             enabled: enabled.clone(),
         },
     );
-    let actions = || Tensor::zeros(ndarray::IxDyn(&[1, 1]));
+    let actions = || Tensor::zeros(IxDyn(&[1, 1]));
     wrapped.reset(VectorResetOptions::new()).unwrap();
     wrapped.step(actions()).unwrap();
     enabled.store(true, Ordering::Relaxed);
@@ -927,9 +923,8 @@ fn wrappers_pass_an_unchanged_inner_refusal_through_and_stay_usable() {
             enabled: Arc::new(AtomicBool::new(false)),
         },
     );
-    let actions = |first: f32| {
-        Tensor::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![first, 0.0]).expect("actions")
-    };
+    let actions =
+        |first: f32| Tensor::from_shape_vec(IxDyn(&[2, 1]), vec![first, 0.0]).expect("actions");
     wrapped.reset(VectorResetOptions::new()).unwrap();
     wrapped.step(actions(0.0)).unwrap();
     let steps = control.borrow().steps;
@@ -992,7 +987,7 @@ fn a_refused_worker_reset_option_changes_no_worker_and_keeps_the_vector_usable()
             VectorAutoResetMode::NextStep,
         )
         .unwrap();
-        let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+        let actions = || Tensor::zeros(IxDyn(&[2, 1]));
         envs.reset(VectorResetOptions::new()).unwrap();
         envs.step(actions()).unwrap();
         control.borrow_mut().preflight_refuses_seed = preflight_refuses_seed;
@@ -1035,7 +1030,7 @@ fn an_unchanged_next_step_autoreset_refusal_poisons_only_after_a_commit() {
             VectorAutoResetMode::NextStep,
         )
         .unwrap();
-        let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+        let actions = || Tensor::zeros(IxDyn(&[2, 1]));
         envs.reset(VectorResetOptions::new()).unwrap();
         let ended = envs.step(actions()).unwrap();
         assert!(ended.terminations[done_worker]);
@@ -1239,7 +1234,7 @@ fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
             typed: false,
         },
     );
-    let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+    let actions = || Tensor::zeros(IxDyn(&[2, 1]));
     vector.reset(VectorResetOptions::new()).unwrap();
     refuse.store(true, Ordering::Relaxed);
     assert_environment_error(

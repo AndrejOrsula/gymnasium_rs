@@ -1,15 +1,12 @@
 use super::TrajectoryBatch;
 use crate::{GymnasiumError, GymnasiumResult};
-use std::env;
 use std::ffi::OsStr;
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io;
 use std::io::{BufWriter, Write};
 use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf};
-use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fmt, io, process};
 
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;

@@ -11,7 +11,7 @@
 use gymnasium_core::{GymnasiumResult, ParamMutability, Scale};
 
 use super::mountain_car_params::TrackRules;
-use super::params_spec::{ensure_below, params_spec};
+use super::params_spec::{self, params_spec};
 
 pub(crate) const DEFAULT_MIN_POSITION: f64 = -1.2;
 pub(crate) const DEFAULT_MAX_POSITION: f64 = 0.6;
@@ -126,7 +126,7 @@ impl MountainCarContinuousParams {
             max_speed: self.max_speed,
         }
         .check(ENV)?;
-        ensure_below(
+        params_spec::ensure_below(
             ENV,
             ("min_action", self.min_action),
             ("max_action", self.max_action),

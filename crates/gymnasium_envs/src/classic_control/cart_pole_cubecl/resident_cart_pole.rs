@@ -796,7 +796,7 @@ mod rollout_chunk_tests {
     use core::num::NonZeroUsize;
 
     use super::{ResidentCartPole, ResidentRollout};
-    use crate::classic_control::resident::provider_read_count;
+    use crate::classic_control::resident;
 
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
@@ -825,9 +825,9 @@ mod rollout_chunk_tests {
         let mut env = ResidentCartPole::<Rt>::new(LANES, 11);
         env.set_rollout_chunk_steps(chunk);
         env.try_reset().expect("resident reset");
-        let before = provider_read_count();
+        let before = resident::provider_read_count();
         let rollout = env.step_k(&actions()).expect("resident rollout");
-        (rollout, provider_read_count() - before)
+        (rollout, resident::provider_read_count() - before)
     }
 
     /// Every rollout value, floats as their bit patterns.
@@ -888,9 +888,9 @@ mod rollout_chunk_tests {
         );
         assert_eq!(env.rollout_chunk_steps().get(), 256);
         env.try_reset().expect("resident reset");
-        let before = provider_read_count();
+        let before = resident::provider_read_count();
         let rollout = env.step_k(&[]).expect("empty resident rollout");
         assert!(rollout.observations.is_empty() && rollout.first.is_empty());
-        assert_eq!(provider_read_count() - before, 0);
+        assert_eq!(resident::provider_read_count() - before, 0);
     }
 }

@@ -3,7 +3,8 @@
 //! already draws — while alive lanes report the full count in `infos`.
 
 use gymnasium_core::{
-    ActionRepeat, ELAPSED_STEPS_KEY, InfoValue, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    ActionRepeat, ELAPSED_STEPS_KEY, InfoValue, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
+    VectorResetOptions,
 };
 
 use crate::CounterEnv;
@@ -11,7 +12,7 @@ use crate::CounterEnv;
 #[test]
 fn action_repeat_elapsed_count_rides_final_infos_when_a_lane_ends_mid_repeat() {
     // Lane 0 terminates at state 2 (mid-repeat for n = 3); lane 1 stays alive well past it.
-    let mut env = gymnasium_core::SyncVectorEnv::from_envs(
+    let mut env = SyncVectorEnv::from_envs(
         vec![
             ActionRepeat::try_new(
                 CounterEnv::with(0, 2).expect("the counter worker configuration is valid"),

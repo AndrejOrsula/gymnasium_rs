@@ -26,6 +26,7 @@ use gymnasium_envs::{
     AcrobotEnv, CartPoleEnv, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarEnv, PendulumConfig, PendulumEnv, PointMassEnv,
 };
+use ndarray::{Array, IxDyn};
 use rand::SeedableRng;
 
 fn pendulum() -> PendulumEnv {
@@ -62,7 +63,10 @@ fn log_uniform_rejects_rounded_endpoint_without_consuming_rng() {
             Err(error) => panic!("unexpected sampler error: {error}"),
         }
     }
-    assert!(accepted > 0 && rejected > 0);
+    assert!(
+        accepted > 0 && rejected > 0,
+        "both outcomes must occur; accepted {accepted}, rejected {rejected}"
+    );
 }
 
 #[test]
@@ -111,7 +115,7 @@ fn limited_pendulum_with_limit(
     .with_wrapper(TimeLimit::new(max_steps))
 }
 
-fn two_pendulum_actions() -> ndarray::Array<f32, ndarray::IxDyn> {
+fn two_pendulum_actions() -> Array<f32, IxDyn> {
     gymnasium_core::batch_tensors(&[
         PendulumEnv::action(0.0).unwrap(),
         PendulumEnv::action(0.0).unwrap(),

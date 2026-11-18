@@ -2,25 +2,7 @@
 
 #![cfg(all(feature = "dataset", feature = "ndarray"))]
 
-#[cfg(feature = "arrow")]
-use gymnasium_core::DatasetLimit;
-#[cfg(feature = "arrow")]
-use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
-use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
-use gymnasium_core::space::{BoxSpace, DiscreteSpace};
-use gymnasium_core::{
-    AutoResetMode, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, Env, EnvConfig, Episode,
-    GymnasiumError, GymnasiumResult, Info, InfoFilter, InfoValue, InfoValueKind,
-    JsonlTrajectoryReader, JsonlTrajectoryWriter, RecorderOptions, RenderOutput,
-    ScalarTrajectoryRecorder, StepRecordRef, StepReturn, SyncVectorEnv, TensorRecord, Transition,
-    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder,
-};
-#[cfg(feature = "arrow")]
-use gymnasium_core::{summarize_arrow_ipc, summarize_arrow_ipc_with_limits};
-use ndarray::{Array, IxDyn, arr1};
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
 #[cfg(feature = "arrow")]
 use std::io;
 use std::path::Path;
@@ -28,7 +10,22 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(feature = "arrow")]
 use std::process;
-use std::ptr;
+use std::{env, fs, ptr};
+
+#[cfg(feature = "arrow")]
+use dataset::ArrowIpcTrajectoryWriter;
+use dataset::{TrajectoryBatch, TrajectoryWriter};
+#[cfg(feature = "arrow")]
+use gymnasium_core::DatasetLimit;
+use gymnasium_core::space::{BoxSpace, DiscreteSpace};
+use gymnasium_core::{
+    AutoResetMode, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, Env, EnvConfig, Episode,
+    GymnasiumError, GymnasiumResult, Info, InfoFilter, InfoValue, InfoValueKind,
+    JsonlTrajectoryReader, JsonlTrajectoryWriter, RecorderOptions, RenderOutput, ResetReturn,
+    ScalarTrajectoryRecorder, StepRecordRef, StepReturn, SyncVectorEnv, TensorRecord, Transition,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder, dataset,
+};
+use ndarray::{Array, IxDyn};
 
 type F32Tensor = Array<f32, IxDyn>;
 type UsizeTensor = Array<usize, IxDyn>;
@@ -147,12 +144,12 @@ impl Env for CounterEnv {
         })
     }
 
-    fn reset(&mut self) -> GymnasiumResult<gymnasium_core::ResetReturn<Self>>
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
         self.state = Some(0);
-        Ok(gymnasium_core::ResetReturn {
+        Ok(ResetReturn {
             observation: observation(&[0.0]),
             info: counter_info(self.worker_id, 0),
         })
@@ -164,11 +161,11 @@ impl Env for CounterEnv {
 }
 
 fn observation(values: &[f32]) -> F32Tensor {
-    arr1(values).into_dyn()
+    ndarray::arr1(values).into_dyn()
 }
 
 fn action(value: usize) -> UsizeTensor {
-    arr1(&[value]).into_dyn()
+    ndarray::arr1(&[value]).into_dyn()
 }
 
 fn batched_actions(values: &[usize]) -> UsizeTensor {
@@ -837,12 +834,13 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
 }
 
 mod reward_diagnostics {
-    use super::*;
     use gymnasium_core::reward::{
         REWARD_BREAKDOWN_KEY, RewardComponent, RewardComposer, RewardNormalization, RewardShape,
         RewardTerm, RewardTiming,
     };
     use gymnasium_core::{WrappedEnv, Wrapper};
+
+    use super::*;
 
     struct CounterReward(RewardComposer);
 
@@ -1063,12 +1061,13 @@ mod reward_diagnostics {
 }
 
 mod episode_metrics {
-    use super::*;
     use gymnasium_core::VectorStepInfoSource;
     use gymnasium_core::metrics::{
         EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource,
         MissingMetric, VectorEpisodeMetrics,
     };
+
+    use super::*;
 
     fn definitions() -> Vec<EpisodeMetric> {
         vec![
@@ -1392,10 +1391,11 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
-    use arrow_array::{Array, Float64Array, StringArray, UInt64Array};
-    use arrow_ipc::reader::FileReader;
     use std::fs::File;
     use std::io::Cursor;
+
+    use arrow_array::{Array, Float64Array, StringArray, UInt64Array};
+    use arrow_ipc::reader::FileReader;
 
     let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(
         RecorderOptions::new().with_info_filter(InfoFilter::all()),
@@ -1661,7 +1661,7 @@ fn arrow_ipc_summary_validates_schema_metadata_and_counts_rows() {
     let path = temp_path("gymnasium_dataset_summary", "arrow");
     batch.write_arrow_ipc(&path).unwrap();
 
-    let summary = summarize_arrow_ipc(&path).unwrap();
+    let summary = dataset::summarize_arrow_ipc(&path).unwrap();
 
     assert_eq!(summary.num_batches(), 1);
     assert_eq!(summary.num_rows(), 2);
@@ -1688,11 +1688,12 @@ fn arrow_ipc_summary_validates_schema_metadata_and_counts_rows() {
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
+    use std::fs::File;
+    use std::sync::Arc;
+
     use arrow_array::{ArrayRef, RecordBatch, StringArray};
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::{DataType, Field, Schema};
-    use std::fs::File;
-    use std::sync::Arc;
 
     let path = temp_path("gymnasium_dataset_wrong_schema", "arrow");
     let schema = Arc::new(Schema::new(vec![Field::new(
@@ -1712,7 +1713,7 @@ fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
         writer.finish().unwrap();
     }
 
-    let err = summarize_arrow_ipc(&path).unwrap_err();
+    let err = dataset::summarize_arrow_ipc(&path).unwrap_err();
 
     assert!(format!("{err}").contains("gymnasium_rs.arrow_schema"));
 
@@ -1722,10 +1723,11 @@ fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
-    use arrow_ipc::writer::FileWriter;
-    use arrow_schema::Schema;
     use std::fs::File;
     use std::sync::Arc;
+
+    use arrow_ipc::writer::FileWriter;
+    use arrow_schema::Schema;
 
     let domain_batch = TrajectoryBatch::<f32, usize, f32>::new(
         DatasetMetadata::new("invalid-version", "rs/test"),
@@ -1748,7 +1750,7 @@ fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
         writer.finish().unwrap();
     }
 
-    let error = summarize_arrow_ipc(&path).unwrap_err();
+    let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
     assert!(
         error.to_string().contains(&format!(
             "Unsupported dataset schema version {}; expected {DATASET_SCHEMA_VERSION}",
@@ -1879,10 +1881,11 @@ fn arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys() {
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_ipc_summary_rejects_an_unsupported_arrow_schema_marker_value() {
-    use arrow_ipc::writer::FileWriter;
-    use arrow_schema::Schema;
     use std::fs::File;
     use std::sync::Arc;
+
+    use arrow_ipc::writer::FileWriter;
+    use arrow_schema::Schema;
 
     let domain_batch = TrajectoryBatch::<f32, usize, f32>::new(
         DatasetMetadata::new("unsupported-marker", "rs/test"),
@@ -1905,7 +1908,7 @@ fn arrow_ipc_summary_rejects_an_unsupported_arrow_schema_marker_value() {
         writer.finish().unwrap();
     }
 
-    let error = summarize_arrow_ipc(&path).unwrap_err();
+    let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
     assert!(
         error
             .to_string()
@@ -2156,7 +2159,7 @@ fn recorder_rejects_mid_episode_tensor_shape_drift_before_mutation() {
     assert!(error.to_string().contains("observation shape"), "{error}");
     assert!(error.to_string().contains("was not modified"), "{error}");
 
-    let wide_action = arr1(&[0_usize, 1]).into_dyn();
+    let wide_action = ndarray::arr1(&[0_usize, 1]).into_dyn();
     let error = recorder
         .record_step(
             &wide_action,
@@ -2187,14 +2190,17 @@ fn recorder_rejects_mid_episode_tensor_shape_drift_before_mutation() {
 
 #[cfg(feature = "arrow")]
 mod arrow_ingress {
-    use super::*;
+    use std::fs::File;
+    use std::sync::Arc;
+
     use arrow_array::{
         ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
     };
     use arrow_ipc::writer::FileWriter;
+    use arrow_ipc::{Footer, KeyValue, Message, MetadataVersion};
     use arrow_schema::{DataType, Field, Schema};
-    use std::fs::File;
-    use std::sync::Arc;
+
+    use super::*;
 
     #[derive(Clone)]
     struct ArrowRow {
@@ -2384,7 +2390,7 @@ mod arrow_ingress {
 
         let schema = canonical_schema();
         let batch = make_record_batch(&[], Arc::clone(&schema));
-        let options = IpcWriteOptions::try_new(8, true, arrow_ipc::MetadataVersion::V4).unwrap();
+        let options = IpcWriteOptions::try_new(8, true, MetadataVersion::V4).unwrap();
         let mut bytes = Vec::new();
         let mut writer =
             FileWriter::try_new_with_options(&mut bytes, schema.as_ref(), options).unwrap();
@@ -2527,9 +2533,9 @@ mod arrow_ingress {
             let metadata = footer.custom_metadata().unwrap();
             let entry = metadata.get(0);
             let slot = if value {
-                arrow_ipc::KeyValue::VT_VALUE
+                KeyValue::VT_VALUE
             } else {
-                arrow_ipc::KeyValue::VT_KEY
+                KeyValue::VT_KEY
             };
             let table_location = entry._tab.loc();
             let relative = i32::from_le_bytes(
@@ -2549,7 +2555,7 @@ mod arrow_ingress {
     fn assert_malformed_fixture(bytes: Vec<u8>, expected: &str) {
         let path = temp_path("gymnasium_dataset_arrow_malformed", "arrow");
         fs::write(&path, &bytes).unwrap();
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(
             error.to_string().contains(expected),
             "expected `{expected}` in `{error}`"
@@ -2567,7 +2573,7 @@ mod arrow_ingress {
             missing_metadata,
         ));
         let path = write_schema_only(missing_schema, None);
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(
             error.to_string().contains("gymnasium_rs.arrow_schema"),
             "{error}"
@@ -2575,7 +2581,7 @@ mod arrow_ingress {
         fs::remove_file(path).unwrap();
 
         let path = write_schema_only(canonical, Some(("untrusted.key", "value")));
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(
             error.to_string().contains("unknown key `untrusted.key`"),
             "{error}"
@@ -2593,7 +2599,7 @@ mod arrow_ingress {
             canonical.metadata().clone(),
         ));
         let path = write_schema_only(extra_schema, None);
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("expected exactly 18"), "{error}");
         fs::remove_file(path).unwrap();
 
@@ -2614,7 +2620,7 @@ mod arrow_ingress {
             canonical.metadata().clone(),
         ));
         let path = write_schema_only(retyped_schema, None);
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("unsupported type"), "{error}");
         fs::remove_file(path).unwrap();
     }
@@ -2632,7 +2638,7 @@ mod arrow_ingress {
         let mut bytes = fs::read(&path).unwrap();
         patch_footer_metadata_field(&mut bytes, true);
         fs::write(&path, &bytes).unwrap();
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("missing its value"), "{error}");
         fs::remove_file(path).unwrap();
     }
@@ -2644,7 +2650,7 @@ mod arrow_ingress {
             canonical_schema(),
             Some(("gymnasium_rs.env_id", oversized.as_str())),
         );
-        let error = summarize_arrow_ipc_with_limits(
+        let error = dataset::summarize_arrow_ipc_with_limits(
             &path,
             DatasetLimits::default().with_max_string_bytes(64),
         )
@@ -2664,7 +2670,7 @@ mod arrow_ingress {
     fn arrow_preflight_bounds_unknown_metadata_keys_before_rejection() {
         let oversized = "x".repeat(128);
         let path = write_schema_only(canonical_schema(), Some((oversized.as_str(), "value")));
-        let error = summarize_arrow_ipc_with_limits(
+        let error = dataset::summarize_arrow_ipc_with_limits(
             &path,
             DatasetLimits::default().with_max_string_bytes(64),
         )
@@ -2683,14 +2689,11 @@ mod arrow_ingress {
     #[test]
     fn arrow_preflight_rejects_missing_footer_schema_and_record_batches() {
         let mut missing_schema = empty_ipc_bytes(0);
-        patch_footer_uoffset(&mut missing_schema, arrow_ipc::Footer::VT_SCHEMA as usize);
+        patch_footer_uoffset(&mut missing_schema, Footer::VT_SCHEMA as usize);
         assert_malformed_fixture(missing_schema, "footer is missing its schema");
 
         let mut missing_batches = empty_ipc_bytes(0);
-        patch_footer_uoffset(
-            &mut missing_batches,
-            arrow_ipc::Footer::VT_RECORDBATCHES as usize,
-        );
+        patch_footer_uoffset(&mut missing_batches, Footer::VT_RECORDBATCHES as usize);
         assert_malformed_fixture(missing_batches, "has no record-batch blocks");
     }
 
@@ -2719,12 +2722,7 @@ mod arrow_ingress {
         assert_malformed_fixture(bad_buffers, "buffer descriptors");
 
         let mut bad_body_length = empty_ipc_bytes(1);
-        patch_message_i64(
-            &mut bad_body_length,
-            0,
-            arrow_ipc::Message::VT_BODYLENGTH as usize,
-            8,
-        );
+        patch_message_i64(&mut bad_body_length, 0, Message::VT_BODYLENGTH as usize, 8);
         assert_malformed_fixture(bad_body_length, "body length does not match");
     }
 
@@ -2771,7 +2769,7 @@ mod arrow_ingress {
 
         let path = temp_path("gymnasium_dataset_arrow_legacy_eos", "arrow");
         fs::write(&path, bytes).unwrap();
-        let summary = summarize_arrow_ipc(&path).unwrap();
+        let summary = dataset::summarize_arrow_ipc(&path).unwrap();
         assert_eq!(summary.num_batches(), 1);
         assert_eq!(summary.num_rows(), 0);
         fs::remove_file(path).unwrap();
@@ -2815,7 +2813,7 @@ mod arrow_ingress {
             (worker_drift, "worker_index"),
         ] {
             let path = write_rows(&rows, Arc::clone(&schema));
-            let error = summarize_arrow_ipc(&path).unwrap_err();
+            let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
             assert!(
                 error.to_string().contains(expected),
                 "expected `{expected}` in `{error}`"
@@ -2848,7 +2846,7 @@ mod arrow_ingress {
             writer.finish().unwrap();
         }
 
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(error.to_string().contains("gymnasium_rs.env_id"), "{error}");
         assert!(error.to_string().contains("dataset_metadata"), "{error}");
         fs::remove_file(path).unwrap();
@@ -2872,7 +2870,7 @@ mod arrow_ingress {
 
         let path = temp_path("gymnasium_dataset_autoreset_accept", "arrow");
         batch.write_arrow_ipc(&path).unwrap();
-        let summary = summarize_arrow_ipc(&path).unwrap();
+        let summary = dataset::summarize_arrow_ipc(&path).unwrap();
         assert_eq!(summary.num_reset_rows(), 4);
         assert_eq!(summary.num_transition_rows(), 2);
         fs::remove_file(path).unwrap();
@@ -2880,7 +2878,7 @@ mod arrow_ingress {
 
     fn assert_arrow_limit(rows: &[ArrowRow], limits: DatasetLimits, resource: DatasetLimit) {
         let path = write_rows(rows, canonical_schema());
-        let error = summarize_arrow_ipc_with_limits(&path, limits).unwrap_err();
+        let error = dataset::summarize_arrow_ipc_with_limits(&path, limits).unwrap_err();
         match error {
             GymnasiumError::DatasetLimitExceeded {
                 resource: actual,
@@ -2968,7 +2966,7 @@ mod arrow_ingress {
         );
 
         let exact_path = write_rows(&[row.clone()], canonical_schema());
-        summarize_arrow_ipc_with_limits(
+        dataset::summarize_arrow_ipc_with_limits(
             &exact_path,
             DatasetLimits::default().with_max_json_elements(11),
         )
@@ -2976,7 +2974,7 @@ mod arrow_ingress {
         fs::remove_file(exact_path).unwrap();
 
         let over_path = write_rows(&[row], canonical_schema());
-        let error = summarize_arrow_ipc_with_limits(
+        let error = dataset::summarize_arrow_ipc_with_limits(
             &over_path,
             DatasetLimits::default().with_max_json_elements(10),
         )
@@ -2999,7 +2997,7 @@ mod arrow_ingress {
         transition.final_observation_values = Some("[0.5]".to_string());
         transition.info = Some(r#"{"values":{"x":{"U64":1}}}"#.to_string());
         let exact_path = write_rows(&[reset_row(0), transition.clone()], canonical_schema());
-        summarize_arrow_ipc_with_limits(
+        dataset::summarize_arrow_ipc_with_limits(
             &exact_path,
             DatasetLimits::default().with_max_json_elements(9),
         )
@@ -3007,7 +3005,7 @@ mod arrow_ingress {
         fs::remove_file(exact_path).unwrap();
 
         let over_path = write_rows(&[reset_row(0), transition], canonical_schema());
-        let error = summarize_arrow_ipc_with_limits(
+        let error = dataset::summarize_arrow_ipc_with_limits(
             &over_path,
             DatasetLimits::default().with_max_json_elements(8),
         )
@@ -3037,7 +3035,7 @@ mod arrow_ingress {
         // The transition row's non-null UTF-8 strings total 72 raw bytes:
         // fixed row/column text (28), final observation (9), and info (35).
         let exact_path = write_rows(&rows, canonical_schema());
-        summarize_arrow_ipc_with_limits(
+        dataset::summarize_arrow_ipc_with_limits(
             &exact_path,
             DatasetLimits::default().with_max_record_bytes(72),
         )
@@ -3045,7 +3043,7 @@ mod arrow_ingress {
         fs::remove_file(exact_path).unwrap();
 
         let over_path = write_rows(&rows, canonical_schema());
-        let error = summarize_arrow_ipc_with_limits(
+        let error = dataset::summarize_arrow_ipc_with_limits(
             &over_path,
             DatasetLimits::default().with_max_record_bytes(71),
         )
@@ -3079,7 +3077,7 @@ mod arrow_ingress {
         writer.write_batch(&batch).unwrap();
         writer.finish().unwrap();
 
-        let summary = summarize_arrow_ipc_with_limits(
+        let summary = dataset::summarize_arrow_ipc_with_limits(
             &path,
             DatasetLimits::default()
                 .with_max_batches(2)
@@ -3111,7 +3109,7 @@ mod arrow_ingress {
             writer.finish().unwrap();
         }
 
-        let summary = summarize_arrow_ipc(&path).unwrap();
+        let summary = dataset::summarize_arrow_ipc(&path).unwrap();
         assert_eq!(summary.num_batches(), 2);
         assert_eq!(summary.num_rows(), 4);
         assert_eq!(summary.num_reset_rows(), 2);
@@ -3136,7 +3134,7 @@ mod arrow_ingress {
             writer.finish().unwrap();
         }
 
-        let error = summarize_arrow_ipc(&path).unwrap_err();
+        let error = dataset::summarize_arrow_ipc(&path).unwrap_err();
         assert!(
             error.to_string().contains("without a preceding reset row"),
             "{error}"
@@ -3150,7 +3148,7 @@ mod arrow_ingress {
         rows[0].reset_info = Some(r#"{"values":{"text":{"String":"\u00e9"}}}"#.to_string());
         let path = write_rows(&rows, canonical_schema());
         let limits = DatasetLimits::default().with_max_string_bytes(64);
-        let summary = summarize_arrow_ipc_with_limits(&path, limits).unwrap();
+        let summary = dataset::summarize_arrow_ipc_with_limits(&path, limits).unwrap();
         assert_eq!(summary.num_rows(), 1);
         fs::remove_file(path).unwrap();
     }
@@ -3165,14 +3163,14 @@ mod arrow_ingress {
             "é".repeat(32)
         ));
         let path = write_rows(&near_limit, canonical_schema());
-        summarize_arrow_ipc_with_limits(&path, limits).unwrap();
+        dataset::summarize_arrow_ipc_with_limits(&path, limits).unwrap();
         fs::remove_file(path).unwrap();
 
         for text in ["a".repeat(64 * 1024), "é".repeat(32 * 1024)] {
             let mut rows = vec![reset_row(0)];
             rows[0].reset_info = Some(format!(r#"{{"values":{{"text":{{"String":"{text}"}}}}}}"#));
             let path = write_rows(&rows, canonical_schema());
-            let error = summarize_arrow_ipc_with_limits(&path, limits).unwrap_err();
+            let error = dataset::summarize_arrow_ipc_with_limits(&path, limits).unwrap_err();
             match error {
                 GymnasiumError::DatasetLimitExceeded {
                     resource: DatasetLimit::StringBytes,
@@ -3197,7 +3195,7 @@ mod arrow_ingress {
         let mut actual = String::new();
         for (label, payload, limits) in json_scan_golden_cases() {
             let summarize = |path: PathBuf| {
-                let verdict = match summarize_arrow_ipc_with_limits(&path, limits) {
+                let verdict = match dataset::summarize_arrow_ipc_with_limits(&path, limits) {
                     Ok(summary) => format!("Ok(rows={})", summary.num_rows()),
                     Err(error) => format!("Err({error:?})"),
                 };
@@ -3558,9 +3556,10 @@ fn json_scan_golden_cases() -> Vec<(String, String, DatasetLimits)> {
 /// positions, and admission order stay pinned across refactors.
 #[test]
 fn jsonl_json_scanner_matches_its_golden_error_matrix() {
-    use gymnasium_core::dataset::JsonlTrajectoryRecord;
     use std::fmt::Write as _;
     use std::io::Cursor;
+
+    use dataset::JsonlTrajectoryRecord;
 
     let mut actual = String::new();
     for (label, payload, limits) in json_scan_golden_cases() {
@@ -3756,8 +3755,9 @@ const PINNED_PUBLISHED_SHA256: [(&str, &str); 2] = [
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_roundtrips_options_and_refuses_a_different_combination() {
-    use arrow_ipc::reader::FileReader;
     use std::io::Cursor;
+
+    use arrow_ipc::reader::FileReader;
 
     let options = BTreeMap::from([("map".into(), "frozen_lake".into())]);
     let metadata = DatasetMetadata::new("identity", "rs/toy_text/grid_world").with_identity(

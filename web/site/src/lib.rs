@@ -47,7 +47,9 @@ pub use bindings::{
     WebSwarm, environment_catalog, environment_ids, has_heuristic, is_software_adapter,
     pretrained_info, start,
 };
-pub use swarm::{ENVIRONMENTS, MAX_LANES, Policy, Swarm, SweepAxis, Transition, max_lanes};
+pub use swarm::{
+    DemoEnvironment, ENVIRONMENTS, MAX_LANES, Policy, Swarm, SweepAxis, Transition, max_lanes,
+};
 pub use wire::{TAG_CIRCLE, TAG_LINE, TAG_POLYGON, TAG_RECT, pack_scene, schema_json};
 
 #[cfg(test)]

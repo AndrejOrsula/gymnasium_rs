@@ -6,13 +6,12 @@ use core::f32::consts::TAU;
 
 use cubecl::prelude::*;
 
-use super::{clampf, hash3, start_row, unit};
 use crate::device_tasks::fluid_herding::{
     CELLS, CLOUD, DIVERGENCE, FRACTION, JET_SIGMA, JET_X, JET_Y, N, P_DAMPING, P_ITERATIONS,
     P_JET_SPEED, P_PUSH, P_SUCCESS, PRESSURE, SALT_SPAWN, STATE_DIM, TARGET_RADIUS, TARGET_X,
     TARGET_Y, TRACERS, U, V,
 };
-use crate::device_tasks::{DeviceTask, FluidHerding};
+use crate::device_tasks::{DeviceTask, FluidHerding, resident};
 
 const WIDTH: usize = STATE_DIM;
 const OBS: usize = <FluidHerding as DeviceTask>::OBSERVATION_LEN;
@@ -21,8 +20,8 @@ const CAP: u32 = <FluidHerding as DeviceTask>::MAX_EPISODE_STEPS as u32;
 /// The host `sample`: bilinear, clamped to the interior cell centres, of the field at `off`.
 #[cube]
 fn sample(row: &[f32], off: usize, x: f32, y: f32) -> f32 {
-    let cx = clampf(x, 0.5f32, f32::cast_from(N) - 1.5f32);
-    let cy = clampf(y, 0.5f32, f32::cast_from(N) - 1.5f32);
+    let cx = resident::clampf(x, 0.5f32, f32::cast_from(N) - 1.5f32);
+    let cy = resident::clampf(y, 0.5f32, f32::cast_from(N) - 1.5f32);
     let i0 = u32::cast_from(cx.floor());
     let j0 = u32::cast_from(cy.floor());
     let i = usize::cast_from(i0);
@@ -41,8 +40,8 @@ fn sample(row: &[f32], off: usize, x: f32, y: f32) -> f32 {
 /// `sample` of the row being written (CubeCL does not reborrow `&mut` as `&`).
 #[cube]
 fn sample_next(row: &mut [f32], off: usize, x: f32, y: f32) -> f32 {
-    let cx = clampf(x, 0.5f32, f32::cast_from(N) - 1.5f32);
-    let cy = clampf(y, 0.5f32, f32::cast_from(N) - 1.5f32);
+    let cx = resident::clampf(x, 0.5f32, f32::cast_from(N) - 1.5f32);
+    let cy = resident::clampf(y, 0.5f32, f32::cast_from(N) - 1.5f32);
     let i0 = u32::cast_from(cx.floor());
     let j0 = u32::cast_from(cy.floor());
     let i = usize::cast_from(i0);
@@ -90,19 +89,22 @@ fn target_fraction(row: &mut [f32], base: usize) -> f32 {
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
-    let blob_x = 8.0f32 + 16.0f32 * unit(hash3(key, SALT_SPAWN, 0u32));
-    let blob_y = 8.0f32 + 16.0f32 * unit(hash3(key, SALT_SPAWN, 1u32));
+    resident::start_row(key, state, base, WIDTH);
+    let blob_x = 8.0f32 + 16.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 0u32));
+    let blob_y = 8.0f32 + 16.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 1u32));
     let far_x = select(blob_x < 16.0f32, 23.0f32, 8.0f32);
     let far_y = select(blob_y < 16.0f32, 23.0f32, 8.0f32);
-    state[base + TARGET_X] = far_x + 6.0f32 * unit(hash3(key, SALT_SPAWN, 2u32)) - 3.0f32;
-    state[base + TARGET_Y] = far_y + 6.0f32 * unit(hash3(key, SALT_SPAWN, 3u32)) - 3.0f32;
-    state[base + JET_X] = 4.0f32 + 24.0f32 * unit(hash3(key, SALT_SPAWN, 4u32));
-    state[base + JET_Y] = 4.0f32 + 24.0f32 * unit(hash3(key, SALT_SPAWN, 5u32));
+    state[base + TARGET_X] =
+        far_x + 6.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 2u32)) - 3.0f32;
+    state[base + TARGET_Y] =
+        far_y + 6.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 3u32)) - 3.0f32;
+    state[base + JET_X] = 4.0f32 + 24.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 4u32));
+    state[base + JET_Y] = 4.0f32 + 24.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 5u32));
     for t in 0..TRACERS {
         let draw = u32::cast_from(t);
-        let angle = unit(hash3(key, SALT_SPAWN, 6u32 + 2u32 * draw)) * TAU;
-        let radius = 2.5f32 * unit(hash3(key, SALT_SPAWN, 7u32 + 2u32 * draw)).sqrt();
+        let angle = resident::unit(resident::hash3(key, SALT_SPAWN, 6u32 + 2u32 * draw)) * TAU;
+        let radius =
+            2.5f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 7u32 + 2u32 * draw)).sqrt();
         state[base + CLOUD + 2 * t] = blob_x + radius * angle.cos();
         state[base + CLOUD + 2 * t + 1] = blob_y + radius * angle.sin();
     }
@@ -122,20 +124,20 @@ fn advance(
     let jet_speed = params[p + P_JET_SPEED];
     let push = params[p + P_PUSH];
     let keep = 1.0f32 - params[p + P_DAMPING];
-    let iterations = u32::cast_from(clampf(params[p + P_ITERATIONS], 0.0f32, 1.0e6f32));
+    let iterations = u32::cast_from(resident::clampf(params[p + P_ITERATIONS], 0.0f32, 1.0e6f32));
     let edge = f32::cast_from(N) - 2.5f32;
-    let jet_x = clampf(
-        state[base + JET_X] + clampf(action[a], -1.0f32, 1.0f32) * jet_speed,
+    let jet_x = resident::clampf(
+        state[base + JET_X] + resident::clampf(action[a], -1.0f32, 1.0f32) * jet_speed,
         1.5f32,
         edge,
     );
-    let jet_y = clampf(
-        state[base + JET_Y] + clampf(action[a + 1], -1.0f32, 1.0f32) * jet_speed,
+    let jet_y = resident::clampf(
+        state[base + JET_Y] + resident::clampf(action[a + 1], -1.0f32, 1.0f32) * jet_speed,
         1.5f32,
         edge,
     );
-    let force_x = clampf(action[a + 2], -1.0f32, 1.0f32) * push;
-    let force_y = clampf(action[a + 3], -1.0f32, 1.0f32) * push;
+    let force_x = resident::clampf(action[a + 2], -1.0f32, 1.0f32) * push;
+    let force_y = resident::clampf(action[a + 3], -1.0f32, 1.0f32) * push;
     next[base + JET_X] = jet_x;
     next[base + JET_Y] = jet_y;
     for j in 0..N {
@@ -210,8 +212,8 @@ fn advance(
         let y = state[base + CLOUD + 2 * t + 1];
         let u = sample_next(next, base + U, x, y);
         let v = sample_next(next, base + V, x, y);
-        next[base + CLOUD + 2 * t] = clampf(x + u, 1.0f32, far);
-        next[base + CLOUD + 2 * t + 1] = clampf(y + v, 1.0f32, far);
+        next[base + CLOUD + 2 * t] = resident::clampf(x + u, 1.0f32, far);
+        next[base + CLOUD + 2 * t + 1] = resident::clampf(y + v, 1.0f32, far);
     }
     next[base + 3] = state[base + 3] + 1.0f32;
     let fraction = target_fraction(next, base);
@@ -238,7 +240,7 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
                 0.5f32,
                 0.0f32,
             );
-            out[o + 2 * CELLS + pixel] = clampf(
+            out[o + 2 * CELLS + pixel] = resident::clampf(
                 footprint(state[base + JET_X], state[base + JET_Y], i, j),
                 0.0f32,
                 1.0f32,

@@ -7,6 +7,15 @@
     reason = "the backend trait is an implementation detail and is not re-exported"
 )]
 
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::marker::PhantomData;
+
+use num_traits::FromPrimitive;
+use pyo3::types::{PyAny, PyAnyMethods, PyDict};
+use pyo3::{Bound, Py, Python};
+use rand::distr::uniform::SampleUniform;
+
 use super::env_backend::{ObsElement, ObsTensor};
 use super::{env_backend, space_extract, transition};
 use crate::backend::TensorLike;
@@ -16,12 +25,6 @@ use crate::{
     DType, DynSpaceSampleUniform, Env, EnvConfig, EnvironmentOperation, GymnasiumError, InfoValue,
     MutationDisposition, RenderMode, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
 };
-use pyo3::types::{PyAny, PyAnyMethods, PyDict};
-use pyo3::{Bound, Py, Python};
-use rand::distr::uniform::SampleUniform;
-use std::collections::BTreeMap;
-use std::fmt::Debug;
-use std::marker::PhantomData;
 
 type ObsDynSpace<T> = DynSpaceSampleUniform<T, ObsTensor<T>>;
 type PythonResetOutput<T> = (ObsTensor<T>, Py<PyDict>);
@@ -104,14 +107,7 @@ fn extract_adapter_spaces<T, A, F>(
     extract_action_space: F,
 ) -> Result<(A, ObsDynSpace<T>)>
 where
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
+    T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static,
     <T as SampleUniform>::Sampler: Clone,
     F: FnOnce(&Bound<'_, PyAny>, &str) -> Result<A>,
 {
@@ -139,14 +135,7 @@ fn python_reset<T>(
     info: Option<&BTreeMap<String, InfoValue>>,
 ) -> Result<PythonResetOutput<T>>
 where
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
+    T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static,
     <T as SampleUniform>::Sampler: Clone,
 {
     let seed = *pending_seed;
@@ -162,14 +151,7 @@ fn python_reset_attempt<T>(
     info: Option<&BTreeMap<String, InfoValue>>,
 ) -> Result<PythonResetOutput<T>>
 where
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
+    T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static,
     <T as SampleUniform>::Sampler: Clone,
 {
     let result = Python::attach(|py| {
@@ -214,14 +196,7 @@ fn python_reset_with_options<T>(
     options: ResetOptions,
 ) -> Result<PythonResetOutput<T>>
 where
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
+    T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static,
     <T as SampleUniform>::Sampler: Clone,
 {
     let seed = options.seed().or(*pending_seed);
@@ -240,14 +215,7 @@ fn python_step_tail<T>(
     label: &str,
 ) -> Result<PythonStepOutput<T>>
 where
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
+    T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static,
     <T as SampleUniform>::Sampler: Clone,
 {
     let output = transition::expect_step_output(output)?;
@@ -271,16 +239,8 @@ fn python_env_ctor_fields<T>(
     (cfg.seed, cfg, env.clone().unbind(), PhantomData)
 }
 
-impl<
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
-> Env for PythonEnv<T>
+impl<T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static>
+    Env for PythonEnv<T>
 where
     <T as SampleUniform>::Sampler: Clone,
 {
@@ -394,16 +354,8 @@ where
     }
 }
 
-impl<
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
-> Env for PythonMultiBinaryActionEnv<T>
+impl<T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static>
+    Env for PythonMultiBinaryActionEnv<T>
 where
     <T as SampleUniform>::Sampler: Clone,
 {
@@ -528,16 +480,8 @@ where
     }
 }
 
-impl<
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
-> Env for PythonDiscreteActionEnv<T>
+impl<T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static>
+    Env for PythonDiscreteActionEnv<T>
 where
     <T as SampleUniform>::Sampler: Clone,
 {
@@ -663,16 +607,8 @@ where
     }
 }
 
-impl<
-    T: Copy
-        + num_traits::FromPrimitive
-        + DType
-        + ObsElement
-        + SampleUniform
-        + PartialOrd
-        + Debug
-        + 'static,
-> Env for PythonMultiDiscreteActionEnv<T>
+impl<T: Copy + FromPrimitive + DType + ObsElement + SampleUniform + PartialOrd + Debug + 'static>
+    Env for PythonMultiDiscreteActionEnv<T>
 where
     <T as SampleUniform>::Sampler: Clone,
 {
@@ -818,7 +754,7 @@ impl<T: DType + ObsElement> PythonEnv<T> {
     /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         transition::from_py_env(cfg, env, Self::from_bound_env)
@@ -826,7 +762,7 @@ impl<T: DType + ObsElement> PythonEnv<T> {
 
     fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         let action_space = Self::extract_space(
@@ -855,7 +791,7 @@ impl<T: DType + ObsElement> PythonEnv<T> {
         space_label: &str,
     ) -> Result<ObsDynSpace<T>>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         let space = space_extract::extract_box_space(
@@ -892,7 +828,7 @@ impl<T: DType + ObsElement> PythonDiscreteActionEnv<T> {
     /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         transition::from_py_env(cfg, env, Self::from_bound_env)
@@ -900,7 +836,7 @@ impl<T: DType + ObsElement> PythonDiscreteActionEnv<T> {
 
     fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         let (action_space, observation_space) =
@@ -947,7 +883,7 @@ impl<T: DType + ObsElement> PythonMultiBinaryActionEnv<T> {
     /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         transition::from_py_env(cfg, env, Self::from_bound_env)
@@ -955,7 +891,7 @@ impl<T: DType + ObsElement> PythonMultiBinaryActionEnv<T> {
 
     fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         let (action_space, observation_space) =
@@ -1005,7 +941,7 @@ impl<T: DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
     /// [`GymnasiumError::PrimaryAndCleanupError`].
     pub fn from_py_env(cfg: PythonEnvConfig, env: Py<PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         transition::from_py_env(cfg, env, Self::from_bound_env)
@@ -1013,7 +949,7 @@ impl<T: DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
 
     fn from_bound_env<'py>(cfg: PythonEnvConfig, env: &'py Bound<'py, PyAny>) -> Result<Self>
     where
-        T: Copy + num_traits::FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
+        T: Copy + FromPrimitive + SampleUniform + PartialOrd + Debug + 'static,
         <T as SampleUniform>::Sampler: Clone,
     {
         let (action_space, observation_space) =

@@ -8,7 +8,7 @@
 
 use gymnasium_core::{
     CheckOptions, Env, GymnasiumError, VectorAutoResetMode, VectorEnv, VectorResetOptions,
-    VectorWorkerStepKind, batch_tensors, check_vector_env, split_batched_tensor,
+    VectorWorkerStepKind, split_batched_tensor,
 };
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState, CubeCartPoleVectorEnv, DiscreteAction, Observation,
@@ -72,7 +72,7 @@ fn batched_actions(values: &[usize]) -> DiscreteAction {
         .iter()
         .map(|&a| CartPoleEnv::action(a).expect("CartPole test action is in range"))
         .collect();
-    batch_tensors::<usize, DiscreteAction>(singles.iter())
+    gymnasium_core::batch_tensors::<usize, DiscreteAction>(singles.iter())
         .expect("CartPole test actions form a batched tensor")
 }
 
@@ -335,8 +335,9 @@ fn cube_cart_pole_passes_strict_vector_checker() {
         let cfg = CartPoleConfig::default().with_seed(7);
         let mut env = CubeCartPoleVectorEnv::new(cfg, 2, mode)
             .expect("construct the CubeCL CartPole vector fixture");
-        let report = check_vector_env(&mut env, CheckOptions::strict().with_seed(1))
-            .expect("run the strict CartPole vector checker");
+        let report =
+            gymnasium_core::check_vector_env(&mut env, CheckOptions::strict().with_seed(1))
+                .expect("run the strict CartPole vector checker");
         assert!(report.is_ok(), "mode {mode:?}: {:?}", report.issues());
     }
 }

@@ -3,8 +3,8 @@
 //! Observations are a one-element `f32` Box containing the row-major cell index. This is an
 //! explicit native encoding; it differs from Gymnasium's `Discrete(48)` observation.
 
-use super::GRID_WORLD_ID;
-use std::{any, time::Duration};
+use std::any;
+use std::time::Duration;
 
 use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -14,6 +14,7 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
+use super::GRID_WORLD_ID;
 use crate::catalog::options;
 use crate::classic_control;
 use crate::classic_control::contract::{self, ClassicState};
@@ -526,6 +527,8 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use gymnasium_core::RenderFrame;
+
     use super::*;
 
     fn make_env(state: usize) -> CliffWalkingEnv {
@@ -611,7 +614,7 @@ mod tests {
         let frame = scene(CliffWalkingState::new(24), &CliffWalkingParams::default())
             .rasterize(1200, 400, [0, 0, 0])
             .expect("render scene");
-        let gymnasium_core::RenderFrame::RgbArray { data, width, .. } = frame else {
+        let RenderFrame::RgbArray { data, width, .. } = frame else {
             panic!("scene rasterization returns RGB pixels");
         };
         let marker = [245_u8, 190, 35];

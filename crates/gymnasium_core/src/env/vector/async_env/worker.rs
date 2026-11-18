@@ -1,6 +1,7 @@
 //! Persistent provider ownership and typed calls; no vector lifecycle policy lives here.
 
 use std::fmt;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -48,8 +49,8 @@ pub(super) fn receive<T>(rx: &mpsc::Receiver<T>, deadline: Option<Instant>) -> R
         Some(deadline) => rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => GymnasiumError::AsyncTimeout("wait"),
-                mpsc::RecvTimeoutError::Disconnected => disconnected(),
+                RecvTimeoutError::Timeout => GymnasiumError::AsyncTimeout("wait"),
+                RecvTimeoutError::Disconnected => disconnected(),
             }),
     }
 }

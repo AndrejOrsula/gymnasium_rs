@@ -11,7 +11,8 @@
 //! time limit. This is a crate-native contract, with no upstream observation or
 //! seeded-trajectory parity claim.
 
-use std::{any, time::Duration};
+use std::any;
+use std::time::Duration;
 
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
@@ -474,19 +475,30 @@ fn sample_direction(action: usize, slipperiness: f64, rng: &mut StdRng) -> usize
     if draw < 1.0 - slipperiness {
         action
     } else if draw < 1.0 - slipperiness / 2.0 {
-        perpendicular(action, false)
+        perpendicular(action).counterclockwise
     } else {
-        perpendicular(action, true)
+        perpendicular(action).clockwise
     }
 }
 
-fn perpendicular(action: usize, clockwise: bool) -> usize {
-    match (action, clockwise) {
-        (0, false) | (2, true) => 3,
-        (0, true) | (2, false) => 1,
-        (1, false) | (3, true) => 0,
-        (1, true) | (3, false) => 2,
-        _ => action,
+/// The two moves at right angles to an action, named by the turn that reaches each.
+#[derive(Clone, Copy, Debug)]
+struct Perpendicular {
+    counterclockwise: usize,
+    clockwise: usize,
+}
+
+fn perpendicular(action: usize) -> Perpendicular {
+    let (counterclockwise, clockwise) = match action {
+        0 => (3, 1),
+        1 => (0, 2),
+        2 => (1, 3),
+        3 => (2, 0),
+        _ => (action, action),
+    };
+    Perpendicular {
+        counterclockwise,
+        clockwise,
     }
 }
 

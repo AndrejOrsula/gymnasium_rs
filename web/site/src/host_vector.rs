@@ -2,13 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use gymnasium::envs;
 use gymnasium::envs::{
     AnyNativeContinuousEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, Observation,
 };
 use gymnasium::{
-    Env, GymnasiumError, GymnasiumResult, IS_SUCCESS_KEY, Info, InfoValue, ParamSchema,
-    ResetOptions, Scene, TensorLike,
+    Env, EnvIdentity, GymnasiumError, GymnasiumResult, IS_SUCCESS_KEY, Info, InfoValue,
+    ParamSchema, ResetOptions, Scene, TensorLike, envs,
 };
 
 use crate::params;
@@ -24,7 +23,7 @@ pub(crate) struct StepSignals {
 /// limits; this adapter supplies `SameStep` autoreset and retains flat observations for the
 /// bridge.
 pub(crate) struct HostVector {
-    identity: gymnasium::EnvIdentity,
+    identity: EnvIdentity,
     lanes: Vec<AnyNativeContinuousEnv>,
     width: usize,
     schema: ParamSchema,
@@ -33,15 +32,15 @@ pub(crate) struct HostVector {
 }
 
 impl HostVector {
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         descriptor: &NativeEnvDescriptor<'_>,
         seeds: Vec<Option<u64>>,
     ) -> GymnasiumResult<Self> {
         let maps = vec![BTreeMap::new(); seeds.len()];
-        Self::new_with_maps(descriptor, seeds, &maps)
+        Self::try_new_with_maps(descriptor, seeds, &maps)
     }
 
-    fn new_with_maps(
+    fn try_new_with_maps(
         descriptor: &NativeEnvDescriptor<'_>,
         seeds: Vec<Option<u64>>,
         maps: &[BTreeMap<String, InfoValue>],
@@ -172,7 +171,7 @@ impl HostVector {
                 .apply_map(&mut values, map, ParamWritePolicy::DynamicOnly)?;
             complete_maps.push(schema_map(self.schema, &values));
         }
-        *self = Self::new_with_maps(&descriptor, seeds, &complete_maps)?;
+        *self = Self::try_new_with_maps(&descriptor, seeds, &complete_maps)?;
         Ok(())
     }
 
@@ -365,9 +364,9 @@ mod tests {
         let descriptor = catalog
             .descriptor("rs/physics/reacher")
             .expect("Reacher is in the native catalog");
-        let mut changed = HostVector::new(&descriptor, vec![Some(8), Some(9)])
+        let mut changed = HostVector::try_new(&descriptor, vec![Some(8), Some(9)])
             .expect("changed host vector builds");
-        let mut control = HostVector::new(&descriptor, vec![Some(8), Some(9)])
+        let mut control = HostVector::try_new(&descriptor, vec![Some(8), Some(9)])
             .expect("control host vector builds");
         let target = changed
             .observation(1)

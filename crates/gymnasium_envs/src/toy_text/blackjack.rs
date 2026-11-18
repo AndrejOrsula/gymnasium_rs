@@ -4,7 +4,9 @@
 //! each hand's current soft-ace bit and whether its original two-card deal was a natural. Render
 //! paths accept only the observation, so the dealer's hidden hand is never exposed.
 
-use std::{any, cmp::Ordering, time::Duration};
+use std::any;
+use std::cmp::Ordering;
+use std::time::Duration;
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -216,16 +218,27 @@ fn boolean(value: f64) -> Option<bool> {
     }
 }
 
+/// A two-card deal scored as [`BlackjackState`] records each hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DealtHand {
+    /// Ace-adjusted total.
+    sum: u8,
+    /// Whether one ace counts as 11.
+    usable_ace: bool,
+    /// Whether the deal is an ace and a ten-card.
+    natural: bool,
+}
+
 #[must_use]
-fn effective_hand(cards: [u8; 2]) -> (u8, bool, bool) {
+fn effective_hand(cards: [u8; 2]) -> DealtHand {
     let raw = cards[0] + cards[1];
     let ace = cards.contains(&1);
-    let usable = ace && raw + 10 <= 21;
-    (
-        raw + if usable { 10 } else { 0 },
-        usable,
-        ace && cards.contains(&10),
-    )
+    let usable_ace = ace && raw + 10 <= 21;
+    DealtHand {
+        sum: raw + if usable_ace { 10 } else { 0 },
+        usable_ace,
+        natural: ace && cards.contains(&10),
+    }
 }
 
 #[must_use]
@@ -235,9 +248,12 @@ fn realizable_two_card_hand(sum: u8, usable: bool, natural: bool, upcard: Option
             return false;
         }
         (1..=10).any(|second| {
-            let (candidate_sum, candidate_usable, candidate_natural) =
-                effective_hand([first, second]);
-            candidate_sum == sum && candidate_usable == usable && candidate_natural == natural
+            effective_hand([first, second])
+                == DealtHand {
+                    sum,
+                    usable_ace: usable,
+                    natural,
+                }
         })
     })
 }
@@ -597,17 +613,17 @@ fn draw_card(rng: &mut StdRng) -> u8 {
 
 #[must_use]
 fn state_from_cards(player: [u8; 2], dealer: [u8; 2]) -> BlackjackState {
-    let (player_sum, player_usable_ace, player_natural) = effective_hand(player);
-    let (dealer_sum, dealer_usable_ace, dealer_natural) = effective_hand(dealer);
-    BlackjackState::new(
-        player_sum,
-        player_usable_ace,
-        player_natural,
-        dealer_sum,
-        dealer_usable_ace,
-        dealer_natural,
-        dealer[0],
-    )
+    let player_hand = effective_hand(player);
+    let dealer_hand = effective_hand(dealer);
+    BlackjackState {
+        player_sum: player_hand.sum,
+        player_usable_ace: player_hand.usable_ace,
+        player_natural: player_hand.natural,
+        dealer_sum: dealer_hand.sum,
+        dealer_usable_ace: dealer_hand.usable_ace,
+        dealer_natural: dealer_hand.natural,
+        dealer_upcard: dealer[0],
+    }
 }
 
 fn add_card(sum: &mut u8, usable_ace: &mut bool, card: u8) {

@@ -17,7 +17,7 @@ use std::f64::consts::PI;
 use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
 use super::contract::MAGNITUDE_MAX;
-use super::params_spec::{ensure_below, params_spec};
+use super::params_spec::{self, params_spec};
 
 pub(crate) const DEFAULT_GRAVITY: f64 = 9.8;
 pub(crate) const DEFAULT_MASS_CART: f64 = 1.0;
@@ -148,7 +148,7 @@ params_spec! {
 impl CartPoleParams {
     /// The cross-field rules `validate` runs, in reporting order.
     fn cross_field_rules(&self) -> GymnasiumResult<()> {
-        ensure_below(
+        params_spec::ensure_below(
             "CartPole",
             ("reset_low", self.reset_low),
             ("reset_high", self.reset_high),

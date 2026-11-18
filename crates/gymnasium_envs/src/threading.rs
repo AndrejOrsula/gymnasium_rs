@@ -58,26 +58,26 @@ pub(crate) fn available_threads() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_SPLIT_WORKERS, SPAWN_NS, available_threads, split_workers};
+    use super::{MIN_SPLIT_WORKERS, SPAWN_NS};
 
     #[test]
     fn workers_follow_the_square_root_of_the_serial_work() {
-        let available = available_threads();
-        assert_eq!(split_workers(0, 1_000), 1);
-        assert_eq!(split_workers(1, u64::MAX), available);
+        let available = super::available_threads();
+        assert_eq!(super::split_workers(0, 1_000), 1);
+        assert_eq!(super::split_workers(1, u64::MAX), available);
         // Below sixteen spawn costs of work the root is under four: no thread.
         assert_eq!(MIN_SPLIT_WORKERS, 4);
-        assert_eq!(split_workers(15, SPAWN_NS), 1);
-        assert_eq!(split_workers(16, SPAWN_NS), available.min(4));
-        assert_eq!(split_workers(100, SPAWN_NS), available.min(10));
+        assert_eq!(super::split_workers(15, SPAWN_NS), 1);
+        assert_eq!(super::split_workers(16, SPAWN_NS), available.min(4));
+        assert_eq!(super::split_workers(100, SPAWN_NS), available.min(10));
         // CartPole's 19 ns lane-steps: serial below 8,422 lanes, then the root of the work.
-        assert_eq!(split_workers(8_421, 19), 1);
-        assert_eq!(split_workers(8_422, 19), available.min(4));
-        assert_eq!(split_workers(16_384, 19), available.min(5));
-        assert_eq!(split_workers(65_536, 19), available.min(11));
+        assert_eq!(super::split_workers(8_421, 19), 1);
+        assert_eq!(super::split_workers(8_422, 19), available.min(4));
+        assert_eq!(super::split_workers(16_384, 19), available.min(5));
+        assert_eq!(super::split_workers(65_536, 19), available.min(11));
         // The eight-world lander stays serial; the eight-world reacher splits.
-        assert_eq!(split_workers(8, 6_400), 1);
-        assert_eq!(split_workers(8, 31_500), available.min(5));
-        assert_eq!(split_workers(usize::MAX, u64::MAX), available);
+        assert_eq!(super::split_workers(8, 6_400), 1);
+        assert_eq!(super::split_workers(8, 31_500), available.min(5));
+        assert_eq!(super::split_workers(usize::MAX, u64::MAX), available);
     }
 }

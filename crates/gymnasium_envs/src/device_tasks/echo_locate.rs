@@ -19,10 +19,8 @@ use std::f32::consts::TAU;
 
 use gymnasium_core::{Info, InfoValue, Primitive, Scene};
 
-use super::{
-    DeviceTask, HEADER, STEP, TERMINAL, clamp, device_row, hash3, key_of, row_count, start_row,
-    unit,
-};
+use super::{DeviceTask, HEADER, STEP, TERMINAL, device_row};
+use crate::device_tasks;
 use crate::task_env::ContinuousActions;
 use crate::task_params::task_params;
 
@@ -98,8 +96,8 @@ fn in_reflector(state: &[f32], x: f32, y: f32) -> bool {
 
 /// Bilinear sample of the pressure copy at `offset`, clamped to the grid.
 fn sample(row: &[f32], offset: usize, x: f32, y: f32) -> f32 {
-    let x = clamp(x, 0.0, N as f32 - 1.001);
-    let y = clamp(y, 0.0, N as f32 - 1.001);
+    let x = device_tasks::clamp(x, 0.0, N as f32 - 1.001);
+    let y = device_tasks::clamp(y, 0.0, N as f32 - 1.001);
     let (i0, j0) = (x.floor() as usize, y.floor() as usize);
     let (fx, fy) = (x - i0 as f32, y - j0 as f32);
     let p = |i: usize, j: usize| row[offset + at(i, j)];
@@ -109,14 +107,14 @@ fn sample(row: &[f32], offset: usize, x: f32, y: f32) -> f32 {
 }
 
 fn spawn(key: u32, state: &mut [f32]) {
-    start_row(key, state);
+    device_tasks::start_row(key, state);
     // The reflector stays clear of the sponge; the probe starts exactly `START_DISTANCE` cells
     // from it, inside the probe's range `[2, N - 3]`.
-    let rx = 7.0 + 18.0 * unit(hash3(key, SALT_SPAWN, 0));
-    let ry = 7.0 + 18.0 * unit(hash3(key, SALT_SPAWN, 1));
+    let rx = 7.0 + 18.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 0));
+    let ry = 7.0 + 18.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 1));
     state[REFLECTOR_X] = rx;
     state[REFLECTOR_Y] = ry;
-    let angle = unit(hash3(key, SALT_SPAWN, 2)) * TAU;
+    let angle = device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 2)) * TAU;
     state[PROBE_X] = start_offset(rx, angle.cos());
     state[PROBE_Y] = start_offset(ry, angle.sin());
 }
@@ -136,13 +134,13 @@ pub(crate) fn start_offset(centre: f32, along: f32) -> f32 {
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
     let speed = params[P_PROBE_SPEED];
     let edge = N as f32 - 3.0;
-    let x = clamp(
-        state[PROBE_X] + clamp(action[0], -1.0, 1.0) * speed,
+    let x = device_tasks::clamp(
+        state[PROBE_X] + device_tasks::clamp(action[0], -1.0, 1.0) * speed,
         2.0,
         edge,
     );
-    let y = clamp(
-        state[PROBE_Y] + clamp(action[1], -1.0, 1.0) * speed,
+    let y = device_tasks::clamp(
+        state[PROBE_Y] + device_tasks::clamp(action[1], -1.0, 1.0) * speed,
         2.0,
         edge,
     );
@@ -155,7 +153,7 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
     next[PROBE_Y] = y;
     // `next` holds a copy of `state`, so both time levels evolve in place.
     let mut phase = state[PHASE];
-    let mut cooldown = clamp(state[COOLDOWN] - 1.0, 0.0, 1.0e6);
+    let mut cooldown = device_tasks::clamp(state[COOLDOWN] - 1.0, 0.0, 1.0e6);
     if action[2] > 0.0 && state[COOLDOWN] <= 0.0 {
         let current = if phase < 0.5 { P_A } else { P_B };
         let amplitude = params[P_PING];
@@ -170,7 +168,7 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
                 next[current + at(i, j)] += amplitude * (-(dx * dx + dy * dy) * 0.5).exp();
             }
         }
-        cooldown = row_count(params[P_COOLDOWN]) as f32;
+        cooldown = device_tasks::row_count(params[P_COOLDOWN]) as f32;
     }
     next[COOLDOWN] = cooldown;
     let c2 = params[P_WAVE_SPEED] * params[P_WAVE_SPEED];
@@ -192,7 +190,8 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
                 let down = if j > 0 { p(i, j - 1) } else { 0.0 };
                 let up = if j + 1 < N { p(i, j + 1) } else { 0.0 };
                 let edge_distance = (i.min(j).min(N - 1 - i).min(N - 1 - j)) as f32;
-                let sponge = 1.0 - absorb * clamp((SPONGE - edge_distance) / SPONGE, 0.0, 1.0);
+                let sponge =
+                    1.0 - absorb * device_tasks::clamp((SPONGE - edge_distance) / SPONGE, 0.0, 1.0);
                 let lap = left + right + down + up - 4.0 * centre;
                 next[target] = (2.0 * centre - next[target] + c2 * lap) * sponge;
             }
@@ -225,7 +224,7 @@ fn observe(state: &[f32], out: &mut [f32]) {
     out[1] = state[PROBE_Y] / (N as f32 - 1.0) * 2.0 - 1.0;
     out[2] = if state[COOLDOWN] <= 0.0 { 1.0 } else { 0.0 };
     for k in 0..4 * HISTORY {
-        out[3 + k] = clamp(4.0 * state[READINGS + k], -1.0, 1.0);
+        out[3 + k] = device_tasks::clamp(4.0 * state[READINGS + k], -1.0, 1.0);
     }
 }
 
@@ -304,7 +303,7 @@ impl DeviceTask for EchoLocate {
             } else {
                 format!("in {}", state[COOLDOWN])
             },
-            key_of(state)
+            device_tasks::key_of(state)
         )
     }
 

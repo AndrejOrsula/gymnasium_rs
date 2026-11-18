@@ -6,8 +6,7 @@ use std::fmt::Debug;
 
 use rand::distr::uniform::SampleUniform;
 
-use super::clipping::clamp_partial;
-use super::update_host;
+use super::{clipping, wrapper};
 use crate::backend::{DType, TensorLike};
 use crate::space::{BoxBounds, BoxSpace, Space};
 use crate::{Env, GymnasiumError, Result, Wrapper};
@@ -63,7 +62,7 @@ where
 
 /// Clamp `value` into `[low, high]`; an unordered value (NaN) compares false and is kept.
 fn clamp_element<V: PartialOrd + Copy>(value: &mut V, (low, high): (V, V)) {
-    *value = clamp_partial(*value, low, high);
+    *value = clipping::clamp_partial(*value, low, high);
 }
 
 impl<E, V> Wrapper<E> for ClipAction<E>
@@ -114,16 +113,17 @@ where
 
         // Borrowed-host fast path, as in `ActionClipping`: `Ok(None)` means the backend has no
         // sound borrowed path, so fall back to the owned export/import.
-        update_host(action, clip)
+        wrapper::update_host(action, clip)
     }
 }
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::wrappers::TransformAction;
-    use crate::{EnvConfig, Info, ResetReturn, StepReturn, WrappedEnv};
-    use ndarray::{Array, IxDyn};
+    use crate::{EnvConfig, Info, MutationDisposition, ResetReturn, StepReturn, WrappedEnv};
 
     type Tensor = Array<f32, IxDyn>;
 
@@ -288,12 +288,12 @@ mod tests {
         assert!(matches!(
             env.step(tensor(vec![0.0, 0.0])),
             Err(GymnasiumError::EnvironmentOperationError {
-                disposition: crate::MutationDisposition::Unchanged,
+                disposition: MutationDisposition::Unchanged,
                 ..
             })
         ));
         assert_eq!(env.inner().steps, 0);
-        assert_eq!(env.disposition(), crate::MutationDisposition::Unchanged);
+        assert_eq!(env.disposition(), MutationDisposition::Unchanged);
         env.step(tensor(vec![0.0, 0.0, 0.0]))
             .expect("no recovery reset is needed");
         assert_eq!(env.inner().steps, 1);

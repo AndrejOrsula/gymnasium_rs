@@ -24,10 +24,8 @@ use std::f32::consts::{PI, TAU};
 
 use gymnasium_core::{Info, InfoValue, Scene};
 
-use super::{
-    DeviceTask, HEADER, STEP, TERMINAL, clamp, device_row, hash3, key_of, rgb_scene, start_row,
-    unit,
-};
+use super::{DeviceTask, HEADER, STEP, TERMINAL, device_row};
+use crate::device_tasks;
 use crate::task_env::DiscreteActions;
 use crate::task_params::task_params;
 
@@ -101,7 +99,7 @@ pub fn opening(key: u32, cx: i32, cy: i32) -> u32 {
     } else if right {
         2
     } else {
-        1 + (hash3(key, SALT_WALLS, (cx + CELLS * cy) as u32) & 1)
+        1 + (device_tasks::hash3(key, SALT_WALLS, (cx + CELLS * cy) as u32) & 1)
     }
 }
 
@@ -148,7 +146,7 @@ fn on_root_path(key: u32, from: (i32, i32), cell: (i32, i32)) -> bool {
 /// off the start's root path means no path from the start to one special cell passes the other.
 /// The root path crosses a quadrant in at most 7 of its 16 cells, so a candidate always exists.
 fn place(key: u32, index: u32, qx: i32, qy: i32, start: (i32, i32)) -> (i32, i32) {
-    let base = hash3(key, SALT_PLACE, index) & 15;
+    let base = device_tasks::hash3(key, SALT_PLACE, index) & 15;
     for offset in 0..16 {
         let at = (base + offset) & 15;
         let cell = (qx + (at & 3).cast_signed(), qy + (at >> 2).cast_signed());
@@ -163,7 +161,7 @@ fn place(key: u32, index: u32, qx: i32, qy: i32, start: (i32, i32)) -> (i32, i32
 /// and goal B. Neither special cell lies on the way from the start to the other.
 #[must_use]
 pub fn layout(key: u32) -> [(i32, i32); 3] {
-    let h = hash3(key, SALT_PLACE, 0);
+    let h = device_tasks::hash3(key, SALT_PLACE, 0);
     let start = ((h & 3).cast_signed(), ((h >> 2) & 3).cast_signed());
     [
         start,
@@ -174,7 +172,7 @@ pub fn layout(key: u32) -> [(i32, i32); 3] {
 
 /// The special cells of a variant with their colours, in priority order.
 fn specials(variant: Variant, state: &[f32]) -> [((i32, i32), [f32; 3]); 2] {
-    let [_, a, b] = layout(key_of(state));
+    let [_, a, b] = layout(device_tasks::key_of(state));
     match variant {
         Variant::Beacon => [(a, [0.2, 0.9, 0.3]), (a, [0.2, 0.9, 0.3])],
         Variant::Keys => {
@@ -198,15 +196,15 @@ pub(crate) const fn tile(cell: (i32, i32)) -> (i32, i32) {
 
 /// Write the start of the episode keyed `key`.
 pub fn spawn(variant: Variant, key: u32, state: &mut [f32]) {
-    start_row(key, state);
+    device_tasks::start_row(key, state);
     let [start, _, _] = layout(key);
     let (tx, ty) = tile(start);
     state[X] = tx as f32 + 0.5;
     state[Y] = ty as f32 + 0.5;
-    state[HEADING] = unit(hash3(key, SALT_PLACE, 3)) * TAU - PI;
+    state[HEADING] = device_tasks::unit(device_tasks::hash3(key, SALT_PLACE, 3)) * TAU - PI;
     if variant == Variant::Recall {
         state[FLAG] = CUE_STEPS;
-        state[CUE] = (hash3(key, SALT_PLACE, 4) & 1) as f32;
+        state[CUE] = (device_tasks::hash3(key, SALT_PLACE, 4) & 1) as f32;
     }
 }
 
@@ -231,7 +229,7 @@ pub fn advance(
     action: &[f32],
     next: &mut [f32],
 ) -> f32 {
-    let key = key_of(state);
+    let key = device_tasks::key_of(state);
     let choice = action[0];
     let mut heading = state[HEADING];
     let (mut x, mut y) = (state[X], state[Y]);
@@ -281,7 +279,7 @@ pub fn advance(
             }
         }
         Variant::Recall => {
-            next[FLAG] = clamp(state[FLAG] - 1.0, 0.0, CUE_STEPS);
+            next[FLAG] = device_tasks::clamp(state[FLAG] - 1.0, 0.0, CUE_STEPS);
             let named = if state[CUE] < 0.5 { a } else { b };
             let other = if state[CUE] < 0.5 { b } else { a };
             if at_cell(x, y, named) {
@@ -366,7 +364,7 @@ pub fn cast(key: u32, x: f32, y: f32, heading: f32, column: usize) -> RayHit {
 
 /// Render the raycast view of `state` into `out` (`[3, 32, 32]`, values in `[0, 1]`).
 pub fn observe(variant: Variant, state: &[f32], out: &mut [f32]) {
-    let key = key_of(state);
+    let key = device_tasks::key_of(state);
     let marks = specials(variant, state);
     // The recall cue fills the top `CUE_ROWS` rows whatever the view shows.
     let cue = if variant == Variant::Recall && state[FLAG] > 0.5 {
@@ -411,7 +409,7 @@ pub fn observe(variant: Variant, state: &[f32], out: &mut [f32]) {
                 floor
             };
             for (channel, value) in pixel.iter().enumerate() {
-                out[channel * plane + row * VIEW + column] = clamp(*value, 0.0, 1.0);
+                out[channel * plane + row * VIEW + column] = device_tasks::clamp(*value, 0.0, 1.0);
             }
         }
     }
@@ -497,7 +495,7 @@ macro_rules! maze_row {
             }
 
             fn scene_from_observation(_params: &$params, observation: &[f32]) -> Option<Scene> {
-                rgb_scene(observation, VIEW, VIEW)
+                device_tasks::rgb_scene(observation, VIEW, VIEW)
             }
         }
     };

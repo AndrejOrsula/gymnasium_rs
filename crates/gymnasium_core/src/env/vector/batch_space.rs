@@ -4,9 +4,8 @@ use rand::rngs::StdRng;
 
 use super::batching;
 use crate::backend::{DType, TensorLike};
-use crate::space;
 use crate::space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics};
-use crate::{GymnasiumError, Result, Space};
+use crate::{GymnasiumError, Result, Space, space};
 
 /// A single space repeated across a leading vector dimension.
 #[derive(Clone, Debug)]

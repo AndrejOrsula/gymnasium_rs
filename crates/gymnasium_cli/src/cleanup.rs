@@ -1,6 +1,7 @@
+use std::io;
+
 use gymnasium::utils::cleanup::{self, CleanupPolicy};
 use gymnasium::{EnvironmentOperation, GymnasiumError, GymnasiumResult};
-use std::io;
 
 use crate::{CliError, CliResult};
 
@@ -64,12 +65,16 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::telemetry;
-    use gymnasium::MutationDisposition;
     use std::cell::Cell;
     use std::rc::Rc;
     use std::{env, panic, process};
+
+    use gymnasium::MutationDisposition;
+    use panic::AssertUnwindSafe;
+    use process::Command;
+
+    use super::*;
+    use crate::telemetry;
 
     struct Resource {
         close_attempts: Rc<Cell<usize>>,
@@ -156,7 +161,7 @@ mod tests {
     fn drop_performs_best_effort_close_only_when_unattempted() {
         let (resource, attempts) = resource(false);
         // An unwinding operation skips the normal close, leaving it to the guard's `Drop`.
-        let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
             run_with_cleanup::<_, (), _, _>(resource, |_| panic!("injected primary panic"), close)
         }));
         assert!(unwound.is_err());
@@ -171,7 +176,7 @@ mod tests {
         if env::var_os(CHILD).is_some() {
             telemetry::init().expect("child telemetry should initialize");
             let (resource, _) = resource(true);
-            let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                 run_with_cleanup::<_, (), _, _>(
                     resource,
                     |_| panic!("injected primary panic"),
@@ -182,16 +187,16 @@ mod tests {
         }
 
         let run_child = |filter| {
-            process::Command::new(
-                env::current_exe().expect("test executable path should be available"),
-            )
-            .arg("--exact")
-            .arg("cleanup::tests::drop_close_failure_remains_visible_when_telemetry_is_disabled")
-            .arg("--nocapture")
-            .env(CHILD, "1")
-            .env("RUST_LOG", filter)
-            .output()
-            .expect("cleanup child process output should be available")
+            Command::new(env::current_exe().expect("test executable path should be available"))
+                .arg("--exact")
+                .arg(
+                    "cleanup::tests::drop_close_failure_remains_visible_when_telemetry_is_disabled",
+                )
+                .arg("--nocapture")
+                .env(CHILD, "1")
+                .env("RUST_LOG", filter)
+                .output()
+                .expect("cleanup child process output should be available")
         };
         let disabled = run_child("off");
         let disabled_stderr = String::from_utf8_lossy(&disabled.stderr);

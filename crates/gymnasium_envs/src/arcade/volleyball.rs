@@ -30,13 +30,15 @@
 //! `opponent_action` (the opponent's action index this step) and `opponent_observation` (the
 //! 12 values from the opponent's side).
 
-use crate::task_env;
 use std::f32::consts::PI;
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
 use rand::rngs::StdRng;
 
-use super::{Body, arc_points, count, uniform, uniform_in};
+use super::{Body, body};
+use crate::task_env;
 use crate::task_env::{DiscreteActions, HostTask, HostTaskConfig, HostTaskEnv};
 use crate::task_params::{ResetState, task_params};
 
@@ -132,8 +134,8 @@ pub struct Volleyball;
 
 /// A fresh serve: the ball held at `(0, 12)` with its release velocity drawn (two draws).
 fn serve(rng: &mut StdRng) -> (Body, u32) {
-    let vx = uniform_in(rng, -20.0, 20.0);
-    let vy = uniform_in(rng, 10.0, 25.0);
+    let vx = body::uniform_in(rng, -20.0, 20.0);
+    let vy = body::uniform_in(rng, 10.0, 25.0);
     (
         Body {
             x: 0.0,
@@ -491,9 +493,9 @@ impl ResetState for VolleyballState {
                 vx: bvx,
                 vy: bvy,
             },
-            serve_delay: count(delay),
-            lives: count(lives),
-            opponent_lives: count(other),
+            serve_delay: body::count(delay),
+            lives: body::count(lives),
+            opponent_lives: body::count(other),
             opponent_action: 0,
         })
     }
@@ -547,7 +549,7 @@ impl HostTask for Volleyball {
         rng: &mut StdRng,
     ) -> (VolleyballState, f64) {
         let action = action.first().copied().unwrap_or(NOOP);
-        let (noise, pick) = (uniform(rng), uniform(rng));
+        let (noise, pick) = (body::uniform(rng), body::uniform(rng));
         let opponent_action = if noise < params.opponent_noise {
             ((pick * 6.0) as usize).min(5)
         } else {
@@ -645,7 +647,7 @@ impl HostTask for Volleyball {
             let centre = to_frame(centre.0, centre.1);
             let radius = frame_length(PLAYER_RADIUS);
             Primitive::Polygon {
-                points: arc_points(centre, (radius, radius * SCENE_ASPECT), 0.0, PI, 24),
+                points: body::arc_points(centre, (radius, radius * SCENE_ASPECT), 0.0, PI, 24),
                 color,
             }
         };
@@ -705,14 +707,15 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     task_env::register_task::<Volleyball>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rand::SeedableRng;
+
+    use super::*;
 
     fn play(policy: impl Fn(&VolleyballState) -> usize, seed: u64) -> (f64, u64) {
         let params = VolleyballParams::default();

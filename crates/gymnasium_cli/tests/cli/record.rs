@@ -1,9 +1,6 @@
 //! Record command output: JSONL datasets, vector worker-step semantics, and the dataset-feature gate.
 
 #[cfg(feature = "dataset")]
-use crate::temp_path;
-use crate::{gymnasium, stderr, stdout};
-#[cfg(feature = "dataset")]
 use std::fs;
 #[cfg(all(unix, feature = "envs"))]
 use std::process::Output;
@@ -11,7 +8,7 @@ use std::process::Output;
 #[test]
 #[cfg(not(feature = "dataset"))]
 fn recording_paths_require_dataset_feature() {
-    let record = gymnasium(&[
+    let record = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--option",
@@ -19,22 +16,26 @@ fn recording_paths_require_dataset_feature() {
         "--record",
         "rollout-\u{1b}.jsonl",
     ]);
-    assert!(!record.status.success(), "stdout: {}", stdout(&record));
     assert!(
-        stderr(&record)
+        !record.status.success(),
+        "stdout: {}",
+        crate::stdout(&record)
+    );
+    assert!(
+        crate::stderr(&record)
             .lines()
             .flat_map(str::chars)
             .all(|character| !character.is_control()),
         "stderr contains a terminal control: {:?}",
-        stderr(&record)
+        crate::stderr(&record)
     );
     assert!(
-        stderr(&record).contains("trajectory recording"),
+        crate::stderr(&record).contains("trajectory recording"),
         "stderr: {}",
-        stderr(&record)
+        crate::stderr(&record)
     );
 
-    let arrow = gymnasium(&[
+    let arrow = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--option",
@@ -42,27 +43,27 @@ fn recording_paths_require_dataset_feature() {
         "--arrow",
         "rollout-\u{85}.arrow",
     ]);
-    assert!(!arrow.status.success(), "stdout: {}", stdout(&arrow));
+    assert!(!arrow.status.success(), "stdout: {}", crate::stdout(&arrow));
     assert!(
-        stderr(&arrow)
+        crate::stderr(&arrow)
             .lines()
             .flat_map(str::chars)
             .all(|character| !character.is_control()),
         "stderr contains a terminal control: {:?}",
-        stderr(&arrow)
+        crate::stderr(&arrow)
     );
     assert!(
-        stderr(&arrow).contains("Arrow export"),
+        crate::stderr(&arrow).contains("Arrow export"),
         "stderr: {}",
-        stderr(&arrow)
+        crate::stderr(&arrow)
     );
 }
 
 #[test]
 #[cfg(feature = "dataset")]
 fn record_writes_jsonl_dataset() {
-    let path = temp_path("gymnasium-rollout", "jsonl");
-    let output = gymnasium(&[
+    let path = crate::temp_path("gymnasium-rollout", "jsonl");
+    let output = crate::gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
         "--option",
@@ -74,15 +75,19 @@ fn record_writes_jsonl_dataset() {
         "4",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(
-        stdout(&output).contains("recorded:"),
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    assert!(
+        crate::stdout(&output).contains("recorded:"),
         "stdout: {}",
-        stdout(&output)
+        crate::stdout(&output)
     );
     #[cfg(feature = "envs")]
     {
-        let stdout = stdout(&output);
+        let stdout = crate::stdout(&output);
         assert!(stdout.contains("reset: shape=[4]"), "stdout: {stdout}");
         assert!(stdout.contains("step=1 reward="), "stdout: {stdout}");
         assert!(stdout.contains("observation=shape=[4]"), "stdout: {stdout}");
@@ -97,8 +102,8 @@ fn record_writes_jsonl_dataset() {
 #[test]
 #[cfg(all(feature = "dataset", feature = "envs"))]
 fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
-    let path = temp_path("gymnasium-record-rgb", "jsonl");
-    let output = gymnasium(&[
+    let path = crate::temp_path("gymnasium-record-rgb", "jsonl");
+    let output = crate::gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
         "--option",
@@ -110,8 +115,12 @@ fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
         "rgb_array",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let text = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let text = crate::stdout(&output);
     assert!(text.contains("reset: shape=[4]"), "stdout: {text}");
     assert!(text.contains("step=1 reward="), "stdout: {text}");
     assert!(text.contains("recorded:"), "stdout: {text}");
@@ -125,8 +134,8 @@ fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
 #[test]
 #[cfg(all(feature = "dataset", unix))]
 fn record_output_escapes_path_controls() {
-    let path = temp_path("gymnasium-record-\u{1b}\n", "jsonl");
-    let output = gymnasium(&[
+    let path = crate::temp_path("gymnasium-record-\u{1b}\n", "jsonl");
+    let output = crate::gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
         "--option",
@@ -138,8 +147,12 @@ fn record_output_escapes_path_controls() {
         "4",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let stdout = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let stdout = crate::stdout(&output);
     assert!(stdout.contains("recorded: ") && stdout.contains(r"\u{1b}"));
     assert!(
         stdout
@@ -154,8 +167,8 @@ fn record_output_escapes_path_controls() {
 #[test]
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn record_vector_output_reports_worker_step_semantics() {
-    let path = temp_path("gymnasium-vector-rollout", "jsonl");
-    let output = gymnasium(&[
+    let path = crate::temp_path("gymnasium-vector-rollout", "jsonl");
+    let output = crate::gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
         "--option",
@@ -169,8 +182,12 @@ fn record_vector_output_reports_worker_step_semantics() {
         "8",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let stdout = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let stdout = crate::stdout(&output);
     assert!(stdout.contains("num_envs: 2"), "stdout: {stdout}");
     assert!(
         stdout.contains("auto_reset_mode: next_step"),
@@ -197,8 +214,8 @@ fn record_vector_output_reports_worker_step_semantics() {
 #[test]
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn record_uses_bounded_streaming_and_does_not_publish_on_active_limit() {
-    let path = temp_path("gymnasium-bounded-rollout", "jsonl");
-    let output = gymnasium(&[
+    let path = crate::temp_path("gymnasium-bounded-rollout", "jsonl");
+    let output = crate::gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
         "--option",
@@ -212,8 +229,12 @@ fn record_uses_bounded_streaming_and_does_not_publish_on_active_limit() {
         "1",
     ]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    let stderr = stderr(&output);
+    assert!(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let stderr = crate::stderr(&output);
     assert!(stderr.contains("Active episode"), "stderr: {stderr}");
     assert!(stderr.contains("worker index None"), "stderr: {stderr}");
     assert!(
@@ -221,9 +242,9 @@ fn record_uses_bounded_streaming_and_does_not_publish_on_active_limit() {
         "stderr: {stderr}"
     );
     assert!(
-        !stdout(&output).contains("recorded:"),
+        !crate::stdout(&output).contains("recorded:"),
         "stdout: {}",
-        stdout(&output)
+        crate::stdout(&output)
     );
     assert!(
         !path.exists(),
@@ -235,8 +256,8 @@ fn record_uses_bounded_streaming_and_does_not_publish_on_active_limit() {
 #[test]
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn record_undeclared_render_mode_fails_before_writer_or_stdout() {
-    let path = temp_path("gymnasium-invalid-render", "jsonl");
-    let output = gymnasium(&[
+    let path = crate::temp_path("gymnasium-invalid-render", "jsonl");
+    let output = crate::gymnasium(&[
         "record",
         "rs/classic_control/cart_pole",
         "--option",
@@ -248,12 +269,20 @@ fn record_undeclared_render_mode_fails_before_writer_or_stdout() {
         "holographic",
     ]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    assert!(stdout(&output).is_empty(), "stdout: {}", stdout(&output));
     assert!(
-        stderr(&output).contains("does not support render mode"),
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    assert!(
+        crate::stdout(&output).is_empty(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    assert!(
+        crate::stderr(&output).contains("does not support render mode"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
     assert!(
         !path.exists(),
@@ -268,9 +297,13 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
     // The catalog's own list is the source of truth, so a row added later is covered without
     // touching this test. Both action families must record: the continuous rows were the last
     // place a capability said "discrete-only".
-    let listing = gymnasium(&["list"]);
-    assert!(listing.status.success(), "stderr: {}", stderr(&listing));
-    let ids = stdout(&listing)
+    let listing = crate::gymnasium(&["list"]);
+    assert!(
+        listing.status.success(),
+        "stderr: {}",
+        crate::stderr(&listing)
+    );
+    let ids = crate::stdout(&listing)
         .lines()
         .map(str::trim)
         // A row marked resident-only would ship no host implementation and so not record here;
@@ -286,14 +319,14 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
     assert!(
         !ids.is_empty(),
         "catalog listing was empty: {}",
-        stdout(&listing)
+        crate::stdout(&listing)
     );
 
     for id in ids {
         let slug = id.replace('/', "-");
 
-        let scalar_path = temp_path(&format!("gymnasium-record-scalar-{slug}"), "jsonl");
-        let scalar = gymnasium(&[
+        let scalar_path = crate::temp_path(&format!("gymnasium-record-scalar-{slug}"), "jsonl");
+        let scalar = crate::gymnasium(&[
             "record",
             &id,
             scalar_path
@@ -305,7 +338,7 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
         assert!(
             scalar.status.success(),
             "scalar recording failed for {id}: {}",
-            stderr(&scalar)
+            crate::stderr(&scalar)
         );
         assert!(
             scalar_path.exists(),
@@ -319,8 +352,8 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
         );
         let _ = fs::remove_file(&scalar_path);
 
-        let vector_path = temp_path(&format!("gymnasium-record-vector-{slug}"), "jsonl");
-        let vector = gymnasium(&[
+        let vector_path = crate::temp_path(&format!("gymnasium-record-vector-{slug}"), "jsonl");
+        let vector = crate::gymnasium(&[
             "record",
             &id,
             vector_path
@@ -334,7 +367,7 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
         assert!(
             vector.status.success(),
             "vector recording failed for {id}: {}",
-            stderr(&vector)
+            crate::stderr(&vector)
         );
         assert!(
             vector_path.exists(),
@@ -363,18 +396,22 @@ fn gymnasium_into_closed_pipe(args: &[&str]) -> Output {
 #[cfg(all(unix, feature = "envs"))]
 fn a_closed_stdout_reader_is_not_a_failure() {
     let listed = gymnasium_into_closed_pipe(&["list"]);
-    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
     assert!(
-        !stderr(&listed).contains("panicked"),
+        listed.status.success(),
         "stderr: {}",
-        stderr(&listed)
+        crate::stderr(&listed)
+    );
+    assert!(
+        !crate::stderr(&listed).contains("panicked"),
+        "stderr: {}",
+        crate::stderr(&listed)
     );
 }
 
 #[test]
 #[cfg(all(unix, feature = "envs", feature = "dataset"))]
 fn record_publishes_its_dataset_when_the_stdout_reader_is_gone() {
-    let path = temp_path("gymnasium-closed-stdout", "jsonl");
+    let path = crate::temp_path("gymnasium-closed-stdout", "jsonl");
     let output = gymnasium_into_closed_pipe(&[
         "record",
         "rs/classic_control/cart_pole",
@@ -386,7 +423,11 @@ fn record_publishes_its_dataset_when_the_stdout_reader_is_gone() {
         "--seed",
         "4",
     ]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
     let contents = fs::read_to_string(&path).expect("failed to read recorded dataset");
     assert!(contents.contains("\"type\":\"episode\""), "{contents}");
     fs::remove_file(&path).expect("failed to remove temporary dataset");

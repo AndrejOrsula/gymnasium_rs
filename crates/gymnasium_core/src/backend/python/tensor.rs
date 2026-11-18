@@ -1,14 +1,14 @@
-use crate::space;
-use crate::{BackendKind, DType, DeviceKind, GymnasiumError, Result, TensorLike};
-use pyo3::types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods};
-use pyo3::{Bound, FromPyObject, IntoPyObject, IntoPyObjectExt, Py, PyAny, Python};
 use std::any;
 use std::borrow::Cow;
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 use std::fmt;
 use std::marker::PhantomData;
 
-use super::limits::{PythonConversionBudget, optional_shape};
+use pyo3::types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods};
+use pyo3::{Bound, FromPyObject, IntoPyObject, IntoPyObjectExt, Py, PyAny, PyResult, Python};
+
+use super::limits::{self, PythonConversionBudget};
+use crate::{BackendKind, DType, DeviceKind, GymnasiumError, Result, TensorLike, space};
 
 /// Tensor backed by a Python object, with shape metadata and bounded value conversion.
 #[derive(Debug)]
@@ -71,7 +71,7 @@ impl<T: DType> PyTensor<T> {
         // that is too large must fail without materializing the provider's
         // object graph.
         let shape_budget = PythonConversionBudget::default();
-        let declared_shape = optional_shape(object, "tensor", &shape_budget)?;
+        let declared_shape = limits::optional_shape(object, "tensor", &shape_budget)?;
         let converted = if object.hasattr("tolist").map_err(|err| {
             GymnasiumError::TypeError(format!(
                 "Python object tolist availability check failed: {err}"
@@ -294,7 +294,7 @@ where
 
 fn validate_live_shape_metadata(object: &Bound<'_, PyAny>, recorded: &[usize]) -> Result<()> {
     let budget = PythonConversionBudget::default();
-    let Some(live) = optional_shape(object, "tensor", &budget)? else {
+    let Some(live) = limits::optional_shape(object, "tensor", &budget)? else {
         return Ok(());
     };
     if live != recorded {
@@ -387,7 +387,7 @@ fn infer_sequence_shape<'py, T, F>(
 ) -> Result<Vec<usize>>
 where
     T: for<'object> FromPyObject<'object, 'py>,
-    F: FnMut(usize) -> pyo3::PyResult<Bound<'py, PyAny>>,
+    F: FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
 {
     budget.charge_elements(len, "tensor")?;
     if len == 0 {

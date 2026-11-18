@@ -4,10 +4,10 @@
 use std::mem;
 
 use super::step::StepScratch;
-use super::{BatchSpace, SyncVectorEnv, VectorAutoResetMode, WorkerState, vector_operation_error};
+use super::{BatchSpace, SyncVectorEnv, VectorAutoResetMode, WorkerState};
 use crate::env::Env;
 use crate::space::SpaceCompatibility;
-use crate::utils::error::catch_provider_call;
+use crate::utils::error;
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space, VectorOperation,
 };
@@ -64,7 +64,7 @@ impl<E: Env> ConstructionGuard<E> {
             // Mark the stage before entering provider code. A panic or reentrant path must not
             // make this guard attempt that provider a second time.
             self.close_attempted[worker_index] = true;
-            match catch_provider_call(EnvironmentOperation::Close, || {
+            match error::catch_provider_call(EnvironmentOperation::Close, || {
                 self.envs[worker_index].close()
             }) {
                 Ok(()) => committed_workers.push(worker_index),
@@ -87,7 +87,7 @@ impl<E: Env> ConstructionGuard<E> {
                 additional.join("; ")
             ))
         };
-        Err(vector_operation_error(
+        Err(super::vector_operation_error(
             VectorOperation::Close,
             Some(first_worker),
             committed_workers,
@@ -110,7 +110,7 @@ impl<E: Env> Drop for ConstructionGuard<E> {
             // Mark before provider code, including during unwinding. This keeps cleanup
             // at-most-once even if a provider itself panics.
             self.close_attempted[worker_index] = true;
-            let close_result = catch_provider_call(EnvironmentOperation::Close, || {
+            let close_result = error::catch_provider_call(EnvironmentOperation::Close, || {
                 self.envs[worker_index].close()
             });
             match close_result {

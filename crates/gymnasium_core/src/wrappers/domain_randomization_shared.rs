@@ -9,9 +9,9 @@
 //! the scalar wrapper guards each call itself, while the vector environment already runs the
 //! whole preparation inside one guard ([`Guard`]).
 
-use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
+use super::param_sampler::{self, ParamSampler, SamplerRng};
 use crate::env::EnvParams;
-use crate::utils::error::catch_provider_call;
+use crate::utils::error;
 use crate::{EnvironmentOperation, NativeResetRequest, ParameterizedEnv, Result};
 
 /// How a provider call made while staging a candidate is guarded against panics.
@@ -32,7 +32,7 @@ impl Guard {
         call: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         match self {
-            Self::PerCall => catch_provider_call(operation, call),
+            Self::PerCall => error::catch_provider_call(operation, call),
             Self::Enclosing => call(),
         }
     }
@@ -43,7 +43,7 @@ impl Guard {
 /// a rejected reset leaves `rng` unchanged.
 pub(super) fn staged_stream(rng: &SamplerRng, seed: Option<u64>) -> SamplerRng {
     match seed {
-        Some(seed) => sampler_rng(Some(seed)),
+        Some(seed) => param_sampler::sampler_rng(Some(seed)),
         None => SamplerRng::deserialize_state(&rng.serialize_state()),
     }
 }

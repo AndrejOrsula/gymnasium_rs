@@ -20,19 +20,18 @@
 //! read from `/proc` and sysfs are the string `"unknown"` off Linux or when unreadable. Pinning and
 //! governor policy belong to the caller.
 
-use rand::rngs::StdRng;
 use std::collections::BTreeMap;
-use std::env;
+use std::env::VarError;
 use std::fmt::Write as _;
-use std::fs;
-use std::hint::black_box;
 use std::time::{Duration, Instant};
+use std::{env, fs, hint};
 
 use gymnasium_core::{Env, VectorAutoResetMode};
 use gymnasium_envs::{
     CART_POLE_ID, CartPoleConfig, CartPoleEnv, DiscreteAction, MOUNTAIN_CAR_ID, MountainCarConfig,
     MountainCarEnv, NativeEnvCatalog, NativeVectorEnvConfig,
 };
+use rand::rngs::StdRng;
 const SCHEMA: &str = "gymnasium_rs.bench/1";
 const DEFAULT_STEPS: usize = 10_000;
 const DEFAULT_SAMPLES: usize = 5;
@@ -104,7 +103,7 @@ fn main() {
 /// A positive count from the environment variable `name`, or `default` when it is unset.
 fn env_count(name: &str, default: usize) -> usize {
     match env::var(name) {
-        Err(env::VarError::NotPresent) => default,
+        Err(VarError::NotPresent) => default,
         Ok(value) => match value.parse() {
             Ok(count) if count > 0 => count,
             _ => panic!("{name} must be a positive integer, got {value:?}"),
@@ -148,7 +147,7 @@ where
         elapsed += started_at.elapsed();
     }
     env.close().unwrap();
-    (elapsed, black_box(reward_sum))
+    (elapsed, hint::black_box(reward_sum))
 }
 
 /// One batch sample: CartPole lanes stepped together through the host batch door, one trace
@@ -172,7 +171,7 @@ fn batch_sample(catalog: &NativeEnvCatalog, trace: &[usize]) -> (Duration, f32) 
         batch.step_discrete(actions).unwrap();
         reward_sum += batch.rewards().iter().sum::<f32>();
     }
-    (started_at.elapsed(), black_box(reward_sum))
+    (started_at.elapsed(), hint::black_box(reward_sum))
 }
 
 /// Run `plan.samples` samples of one case and print its JSON report line.

@@ -18,12 +18,13 @@
 
 use std::array;
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
 use rand::rngs::StdRng;
 
 use super::{
     Motion, Nearest, SWARM_DT, SwarmConfig, SwarmEnv, SwarmTask, agent_fields, decode_entities,
-    unit, unit_direction,
 };
 use crate::task_params::{ResetState, task_params};
 
@@ -295,7 +296,7 @@ impl SwarmTask for TargetTracking {
         for target in 0..TARGETS {
             state.target_x[target] = rng.random_range(-half..half) as f32;
             state.target_y[target] = rng.random_range(-half..half) as f32;
-            (state.target_hx[target], state.target_hy[target]) = unit_direction(rng);
+            (state.target_hx[target], state.target_hy[target]) = super::unit_direction(rng);
         }
         state
     }
@@ -374,10 +375,10 @@ impl SwarmTask for TargetTracking {
         let speed = params.max_speed as f32;
         let target_speed = params.target_speed as f32;
         for (agent, row) in out.as_chunks_mut::<FEATURES>().0.iter_mut().enumerate() {
-            row[0] = unit(2.0 * state.x[agent] / extent);
-            row[1] = unit(2.0 * state.y[agent] / extent);
-            row[2] = unit(state.vx[agent] / speed);
-            row[3] = unit(state.vy[agent] / speed);
+            row[0] = super::unit(2.0 * state.x[agent] / extent);
+            row[1] = super::unit(2.0 * state.y[agent] / extent);
+            row[2] = super::unit(state.vx[agent] / speed);
+            row[3] = super::unit(state.vy[agent] / speed);
             let mut targets = Nearest::<SENSED>::new();
             for target in 0..TARGETS {
                 targets.offer(target, state.target_distance(agent, target));
@@ -388,22 +389,22 @@ impl SwarmTask for TargetTracking {
             }
             for (slot, target) in targets.indices().enumerate() {
                 let cell = &mut row[4 + 4 * slot..4 + 4 * (slot + 1)];
-                cell[0] = unit((state.target_x[target] - state.x[agent]) / extent);
-                cell[1] = unit((state.target_y[target] - state.y[agent]) / extent);
-                cell[2] = unit(
+                cell[0] = super::unit((state.target_x[target] - state.x[agent]) / extent);
+                cell[1] = super::unit((state.target_y[target] - state.y[agent]) / extent);
+                cell[2] = super::unit(
                     (target_speed * state.target_hx[target] - state.vx[agent]) / (2.0 * speed),
                 );
-                cell[3] = unit(
+                cell[3] = super::unit(
                     (target_speed * state.target_hy[target] - state.vy[agent]) / (2.0 * speed),
                 );
             }
             let base = 4 + 4 * SENSED;
             for (slot, other) in trackers.indices().enumerate() {
                 let cell = &mut row[base + 4 * slot..base + 4 * (slot + 1)];
-                cell[0] = unit((state.x[other] - state.x[agent]) / extent);
-                cell[1] = unit((state.y[other] - state.y[agent]) / extent);
-                cell[2] = unit((state.vx[other] - state.vx[agent]) / (2.0 * speed));
-                cell[3] = unit((state.vy[other] - state.vy[agent]) / (2.0 * speed));
+                cell[0] = super::unit((state.x[other] - state.x[agent]) / extent);
+                cell[1] = super::unit((state.y[other] - state.y[agent]) / extent);
+                cell[2] = super::unit((state.vx[other] - state.vx[agent]) / (2.0 * speed));
+                cell[3] = super::unit((state.vy[other] - state.vy[agent]) / (2.0 * speed));
             }
         }
     }
@@ -514,14 +515,15 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     super::register_task::<TargetTracking>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rand::SeedableRng;
+
+    use super::*;
 
     #[test]
     fn bounce_reflects_off_both_walls() {

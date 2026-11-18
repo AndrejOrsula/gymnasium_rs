@@ -14,7 +14,6 @@ use super::chain::{Chain, ChainSim};
 use super::chain_models;
 use super::locomotion::{
     Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, task_params, task_state,
-    uniform_noise,
 };
 
 /// Registration ID of the three-segment viscous swimmer.
@@ -53,8 +52,12 @@ pub type SwimmerConfig = LocomotionConfig<Swimmer>;
 
 /// Gymnasium's uniform reset: each coordinate, then each rate, plus `U(-scale, scale)`.
 fn uniform_reset(nq: usize, scale: f64, rng: &mut StdRng) -> (Vec<f64>, Vec<f64>) {
-    let qpos = (0..nq).map(|_| uniform_noise(rng, scale)).collect();
-    let qvel = (0..nq).map(|_| uniform_noise(rng, scale)).collect();
+    let qpos = (0..nq)
+        .map(|_| super::locomotion::uniform_noise(rng, scale))
+        .collect();
+    let qvel = (0..nq)
+        .map(|_| super::locomotion::uniform_noise(rng, scale))
+        .collect();
     (qpos, qvel)
 }
 

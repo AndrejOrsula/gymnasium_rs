@@ -13,29 +13,96 @@ use crate::rng::SplitMix64;
 /// Largest lane ceiling (a 128 x 128 map); Rapier and Shepherd cap at 1,024, RGB rows at 256.
 pub const MAX_LANES: usize = 16_384;
 const RAPIER_MAX_LANES: usize = 1_024;
+/// Lane cap of the pixel-observation rows (`maze`, `wildfire`), whose 3,072-value frames make
+/// each lane far larger than a state-vector row.
+const PIXEL_MAX_LANES: usize = 256;
 
-/// Short catalog names the page uses, with their public catalog row IDs. Each row runs its
+/// One environment the page runs: the short name it uses and the public catalog row behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DemoEnvironment {
+    /// The page's short name, such as `cartpole`.
+    pub short: &'static str,
+    /// The public catalog row ID, such as `rs/classic_control/cart_pole`.
+    pub id: &'static str,
+}
+
+/// The environments the page runs, by short name and public catalog row ID. Each row runs its
 /// default option combination: the continuous form of `cartpole` (balance), `acrobot` (the
-/// Control Suite swing-up), `mountaincar` and `lander`, the default `gridworld` map and `maze` beacon task.
-pub const ENVIRONMENTS: &[(&str, &str)] = &[
-    ("cartpole", "rs/classic_control/cart_pole"),
-    ("mountaincar", "rs/classic_control/mountain_car"),
-    ("acrobot", "rs/classic_control/acrobot"),
-    ("pendulum", "rs/classic_control/pendulum"),
-    ("flappy", "rs/classic_control/flappy"),
-    ("pointmass", "rs/classic_control/point_mass"),
-    ("taxi", "rs/toy_text/taxi"),
-    ("blackjack", "rs/toy_text/blackjack"),
-    ("gridworld", "rs/toy_text/grid_world"),
-    ("lander", "rs/physics/lander"),
-    ("reacher", "rs/physics/reacher"),
-    ("pusher", "rs/physics/pusher"),
-    ("maze", "rs/maze/maze"),
-    ("wildfire", "rs/fields/wildfire"),
-    ("shepherd", "rs/swarm/shepherd"),
-    ("fourinarow", "rs/board_games/four_in_a_row"),
-    ("tsp", "rs/combinatorial/tsp"),
-    ("volleyball", "rs/arcade/volleyball"),
+/// Control Suite swing-up), `mountaincar` and `lander`, the default `gridworld` map and the
+/// `maze` beacon task.
+pub const ENVIRONMENTS: &[DemoEnvironment] = &[
+    DemoEnvironment {
+        short: "cartpole",
+        id: "rs/classic_control/cart_pole",
+    },
+    DemoEnvironment {
+        short: "mountaincar",
+        id: "rs/classic_control/mountain_car",
+    },
+    DemoEnvironment {
+        short: "acrobot",
+        id: "rs/classic_control/acrobot",
+    },
+    DemoEnvironment {
+        short: "pendulum",
+        id: "rs/classic_control/pendulum",
+    },
+    DemoEnvironment {
+        short: "flappy",
+        id: "rs/classic_control/flappy",
+    },
+    DemoEnvironment {
+        short: "pointmass",
+        id: "rs/classic_control/point_mass",
+    },
+    DemoEnvironment {
+        short: "taxi",
+        id: "rs/toy_text/taxi",
+    },
+    DemoEnvironment {
+        short: "blackjack",
+        id: "rs/toy_text/blackjack",
+    },
+    DemoEnvironment {
+        short: "gridworld",
+        id: "rs/toy_text/grid_world",
+    },
+    DemoEnvironment {
+        short: "lander",
+        id: "rs/physics/lander",
+    },
+    DemoEnvironment {
+        short: "reacher",
+        id: "rs/physics/reacher",
+    },
+    DemoEnvironment {
+        short: "pusher",
+        id: "rs/physics/pusher",
+    },
+    DemoEnvironment {
+        short: "maze",
+        id: "rs/maze/maze",
+    },
+    DemoEnvironment {
+        short: "wildfire",
+        id: "rs/fields/wildfire",
+    },
+    DemoEnvironment {
+        short: "shepherd",
+        id: "rs/swarm/shepherd",
+    },
+    DemoEnvironment {
+        short: "fourinarow",
+        id: "rs/board_games/four_in_a_row",
+    },
+    DemoEnvironment {
+        short: "tsp",
+        id: "rs/combinatorial/tsp",
+    },
+    DemoEnvironment {
+        short: "volleyball",
+        id: "rs/arcade/volleyball",
+    },
 ];
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -293,7 +360,7 @@ impl Swarm {
 }
 
 /// Check the lane budget and resolve `env` to its short name and canonical ID.
-pub(super) fn admit(env: &str, lanes: usize) -> GymnasiumResult<(&'static str, &'static str)> {
+pub(super) fn admit(env: &str, lanes: usize) -> GymnasiumResult<DemoEnvironment> {
     if lanes == 0 {
         return Err(GymnasiumError::ValueError(format!(
             "lane count must be positive, got {lanes}"
@@ -304,7 +371,7 @@ pub(super) fn admit(env: &str, lanes: usize) -> GymnasiumResult<(&'static str, &
     if lanes > maximum {
         return Err(GymnasiumError::ValueError(format!(
             "lane count for {} must be in 1..={maximum}, got {lanes}",
-            resolved.1
+            resolved.id
         )));
     }
     Ok(resolved)
@@ -317,9 +384,9 @@ pub(super) fn admit(env: &str, lanes: usize) -> GymnasiumResult<(&'static str, &
 /// Returns [`GymnasiumError::ValueError`] if `env` is neither a short name nor a canonical ID in
 /// [`ENVIRONMENTS`].
 pub fn max_lanes(env: &str) -> GymnasiumResult<usize> {
-    let (_, id) = resolve(env)?;
+    let id = resolve(env)?.id;
     Ok(if id == "rs/maze/maze" || id == "rs/fields/wildfire" {
-        256
+        PIXEL_MAX_LANES
     } else if uses_scalar_vector(id) || id == "rs/swarm/shepherd" {
         RAPIER_MAX_LANES
     } else {
@@ -337,11 +404,11 @@ pub(super) fn uses_scalar_vector(id: &str) -> bool {
     )
 }
 
-fn resolve(env: &str) -> GymnasiumResult<(&'static str, &'static str)> {
+fn resolve(env: &str) -> GymnasiumResult<DemoEnvironment> {
     ENVIRONMENTS
         .iter()
         .copied()
-        .find(|(short, id)| *short == env || *id == env)
+        .find(|environment| environment.short == env || environment.id == env)
         .ok_or_else(|| GymnasiumError::ValueError(format!("unknown demo environment {env:?}")))
 }
 
@@ -380,7 +447,10 @@ mod tests {
 
     #[test]
     fn bridge_roster_has_eighteen_distinct_public_rows() {
-        let ids: BTreeSet<_> = ENVIRONMENTS.iter().map(|(_, id)| *id).collect();
+        let ids: BTreeSet<_> = ENVIRONMENTS
+            .iter()
+            .map(|environment| environment.id)
+            .collect();
         assert_eq!(ENVIRONMENTS.len(), 18);
         assert_eq!(ids.len(), 18);
         assert!(!ids.contains("rs/meta/hidden_lander"));
@@ -615,7 +685,7 @@ mod tests {
 
     #[test]
     fn default_randomization_works_for_every_row_at_ui_lane_counts() {
-        for (short, _) in ENVIRONMENTS {
+        for &DemoEnvironment { short, .. } in ENVIRONMENTS {
             for lanes in [1, 7] {
                 for (spread, roll) in [(0.5, 3), (1.0, 29)] {
                     let mut swarm = Swarm::try_new(short, lanes, 41).unwrap();

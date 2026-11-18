@@ -5,14 +5,12 @@
 use gymnasium_core::{EnvConfig, EnvParams, RenderMode};
 use ndarray::{Array, IxDyn};
 
-/// Gymnasium-compatible Acrobot dynamics and configuration.
 pub mod acrobot;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod acrobot_cubecl;
 pub mod acrobot_params;
 pub mod ball_beam;
 pub mod batch;
-/// Gymnasium-compatible CartPole dynamics and configuration.
 pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
@@ -26,9 +24,7 @@ pub mod flappy_params;
 pub mod furuta_pendulum;
 pub(crate) mod integration;
 pub(crate) mod lanes;
-/// Discrete-action MountainCar dynamics and configuration.
 pub mod mountain_car;
-/// Continuous-action MountainCar dynamics and configuration.
 pub mod mountain_car_continuous;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod mountain_car_continuous_cubecl;
@@ -37,7 +33,6 @@ pub mod mountain_car_continuous_params;
 pub mod mountain_car_cubecl;
 pub mod mountain_car_params;
 pub(crate) mod params_spec;
-/// Gymnasium-compatible Pendulum dynamics and configuration.
 pub mod pendulum;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod pendulum_cubecl;
@@ -69,10 +64,7 @@ pub(crate) use render::render_mode_produces_text;
 pub(crate) use render::{
     CLASSIC_CONTROL_RENDER_MODES, RenderSize, finish_spec, is_ansi_alias, render_frame,
 };
-pub(crate) use validation::{
-    seeded_rng, validate_finite_config, validate_observable_config, validate_reset_range,
-    validate_state_field,
-};
+pub(crate) use validation::{seeded_rng, validate_finite_config, validate_state_field};
 
 #[cfg(feature = "cubecl-cpu")]
 pub use acrobot_cubecl::CpuResidentAcrobot;

@@ -11,10 +11,8 @@
 //! credentials and machine data.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fmt, fs, io};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -695,18 +693,18 @@ pub(crate) fn policy_manifests(directory: &Path) -> Result<Vec<PathBuf>, String>
 
 #[cfg(test)]
 mod tests {
-    use super::{ArtifactPreprocessing, sha256_hex, validate_policy};
-    use serde_json::Value;
-    use std::env;
-    use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process;
-    use std::time;
+    use std::{env, fs, process, time};
+
+    use serde_json::Value;
+    use time::SystemTime;
+
+    use super::ArtifactPreprocessing;
 
     #[test]
     fn sha256_hex_encodes_digest_as_lowercase_hex() {
         assert_eq!(
-            sha256_hex(b"abc"),
+            super::sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -749,7 +747,7 @@ mod tests {
         let mut safetensors = (header.len() as u64).to_le_bytes().to_vec();
         safetensors.extend_from_slice(&header);
         safetensors.extend_from_slice(&payload);
-        let digest = sha256_hex(&safetensors);
+        let digest = super::sha256_hex(&safetensors);
         fs::write(directory.join("taxi.safetensors"), safetensors).unwrap();
         let manifest = serde_json::json!({
             "schema": "oniro.policy/2-draft",
@@ -798,7 +796,7 @@ mod tests {
         let scratch = env::temp_dir().join(format!(
             "gymnasium-web-seed-string-test-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -814,7 +812,7 @@ mod tests {
         let manifest_path = scratch.join("cartpole.policy.json");
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
-        let policy = validate_policy(&manifest_path).unwrap();
+        let policy = super::validate_policy(&manifest_path).unwrap();
         assert_eq!(policy.eval_seeds, vec![SEED]);
         let info: Value = serde_json::from_str(&policy.info_json).unwrap();
         assert_eq!(
@@ -832,7 +830,7 @@ mod tests {
         let scratch = env::temp_dir().join(format!(
             "gymnasium-web-duplicate-seed-test-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -848,13 +846,13 @@ mod tests {
         let manifest_path = scratch.join("cartpole.policy.json");
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
-        let error = validate_policy(&manifest_path).unwrap_err();
+        let error = super::validate_policy(&manifest_path).unwrap_err();
         assert!(error.contains("provenance.eval_seeds values must be unique"));
 
         manifest["provenance"]["eval_seeds"] = serde_json::json!([]);
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert_eq!(
-            validate_policy(&manifest_path).unwrap().eval_seeds,
+            super::validate_policy(&manifest_path).unwrap().eval_seeds,
             [] as [u64; 0]
         );
         fs::remove_dir_all(scratch).unwrap();
@@ -865,14 +863,14 @@ mod tests {
         let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-test-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
         fs::create_dir_all(&scratch).unwrap();
         let path = taxi_fixture(&scratch);
-        let policy = validate_policy(&path).unwrap();
+        let policy = super::validate_policy(&path).unwrap();
         assert_eq!(policy.preprocessing, ArtifactPreprocessing::TaxiOneHotV1);
         assert_eq!(policy.family, "q_learning");
         assert_eq!(policy.layers[0].input, 500);
@@ -891,7 +889,7 @@ mod tests {
         let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-invalid-test-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -925,7 +923,7 @@ mod tests {
             }
             fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
             assert!(
-                validate_policy(&path).is_err(),
+                super::validate_policy(&path).is_err(),
                 "accepted malformed Taxi v2 {name}"
             );
         }
@@ -938,7 +936,7 @@ mod tests {
         let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-bias-test-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -952,9 +950,9 @@ mod tests {
         weights[bias_start..bias_start + 4].copy_from_slice(&0.25_f32.to_le_bytes());
         fs::write(&weights_path, &weights).unwrap();
         let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        manifest["weights_sha256"] = Value::String(sha256_hex(&weights));
+        manifest["weights_sha256"] = Value::String(super::sha256_hex(&weights));
         fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        let error = validate_policy(&path).unwrap_err();
+        let error = super::validate_policy(&path).unwrap_err();
         assert!(error.contains("zero biases"));
         fs::remove_dir_all(scratch).unwrap();
     }
@@ -964,7 +962,7 @@ mod tests {
         let scratch = env::temp_dir().join(format!(
             "gymnasium-web-taxi-v2-identity-test-{}-{}",
             process::id(),
-            time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -983,9 +981,9 @@ mod tests {
                 .copy_from_slice(&value.to_le_bytes());
             fs::write(&weights_path, &weights).unwrap();
             let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            manifest["weights_sha256"] = Value::String(sha256_hex(&weights));
+            manifest["weights_sha256"] = Value::String(super::sha256_hex(&weights));
             fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-            let error = validate_policy(&path).unwrap_err();
+            let error = super::validate_policy(&path).unwrap_err();
             assert!(error.contains("identity layer"));
         }
         fs::remove_dir_all(scratch).unwrap();

@@ -10,21 +10,18 @@ use gymnasium::envs::{
 };
 use gymnasium::{GymnasiumError, GymnasiumResult, ParamSchema, Scene, VectorAutoResetMode};
 
-use super::Policy;
-use crate::controller;
-#[cfg(target_arch = "wasm32")]
-use crate::device::Adapter;
-use crate::editable::EditablePolicy;
-use crate::host_vector::HostVector;
-use crate::lane::Lane;
-use crate::pretrained;
-use crate::rng::SplitMix64;
-
 use super::action::{self, ActionDomain};
-use super::lanes;
 #[cfg(target_arch = "wasm32")]
 use super::resident::{self, Resident};
 use super::stats::{self, Signals, Tally};
+use super::{DemoEnvironment, Policy, lanes};
+#[cfg(target_arch = "wasm32")]
+use crate::device::Adapter;
+use crate::editable::{ActionKind, EditablePolicy};
+use crate::host_vector::HostVector;
+use crate::lane::Lane;
+use crate::rng::SplitMix64;
+use crate::{controller, pretrained};
 
 /// What steps a swarm's lanes.
 pub(super) enum Simulator {
@@ -108,7 +105,10 @@ impl Swarm {
     /// descriptor, its batch (or, for a Rapier row, its scalar lanes) and resetting the lanes, and
     /// from building the row's heuristic ([`controller::Config::new`]) and editable policy.
     pub fn try_new(env: &str, lanes: usize, seed: u64) -> GymnasiumResult<Self> {
-        let (short_name, id) = lanes::admit(env, lanes)?;
+        let DemoEnvironment {
+            short: short_name,
+            id,
+        } = lanes::admit(env, lanes)?;
         let catalog = NativeEnvCatalog::new()?;
         let descriptor = catalog.descriptor(id)?;
         // Lane `i` and its random actions are seeded `seed + i`. The batch resets a lane in the
@@ -117,7 +117,7 @@ impl Swarm {
             .map(|lane| Some(seed.wrapping_add(lane as u64)))
             .collect();
         let sim = if lanes::uses_scalar_vector(id) {
-            Simulator::Scalar(HostVector::new(&descriptor, seeds)?)
+            Simulator::Scalar(HostVector::try_new(&descriptor, seeds)?)
         } else {
             let mut batch = catalog.make_batch(
                 NativeVectorEnvConfig::new(descriptor.id().to_owned(), lanes)
@@ -140,7 +140,7 @@ impl Swarm {
     ) -> GymnasiumResult<Self> {
         let heuristic = controller::Config::new(short_name)?;
         let action_schema = descriptor.action_schema();
-        let editable = EditablePolicy::new(
+        let editable = EditablePolicy::try_new(
             short_name,
             descriptor.observation_schema().shape().iter().product(),
             match action_schema {
@@ -153,7 +153,11 @@ impl Swarm {
                     )));
                 }
             },
-            action_schema.is_box(),
+            if action_schema.is_box() {
+                ActionKind::Continuous
+            } else {
+                ActionKind::Discrete
+            },
         )?;
         let editable_scratch = vec![0.0; editable.scratch_len()];
         let domain = action::action_domain(descriptor.action_schema())?;
@@ -299,7 +303,7 @@ impl Swarm {
         let batch = match &mut self.sim {
             Simulator::Host(batch) => batch,
             Simulator::Scalar(vector) => {
-                // Scalar lanes hold box-action rows only (`HostVector::new` refuses others).
+                // Scalar lanes hold box-action rows only (`HostVector::try_new` refuses others).
                 let width = self.domain.width();
                 let signals = vector.step_continuous(&self.actions, width)?;
                 stats::record(

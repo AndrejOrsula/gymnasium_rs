@@ -198,7 +198,7 @@ pub(super) fn neutral_action(domain: &ActionDomain, out: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ENVIRONMENTS, Policy, Swarm};
+    use crate::{DemoEnvironment, ENVIRONMENTS, Policy, Swarm};
 
     #[test]
     fn pretrained_actions_map_discrete_offsets_and_box_bounds() {
@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn all_rows_accept_valid_manual_steps_and_refuse_invalid_actions_atomically() {
-        for (short, _) in ENVIRONMENTS {
+        for &DemoEnvironment { short, .. } in ENVIRONMENTS {
             let mut swarm = Swarm::try_new(short, 2, 31).unwrap();
             let action = if swarm.discrete_actions() > 0 {
                 vec![0.0]

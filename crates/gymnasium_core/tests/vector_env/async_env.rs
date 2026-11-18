@@ -5,7 +5,7 @@ use crate::{
     VectorEnv, VectorResetOptions, VectorStepReturn,
 };
 use gymnasium_core::{
-    AsyncVectorEnv, CheckOptions, MutationDisposition, WrappedEnv, Wrapper, check_vector_env,
+    AsyncVectorEnv, CheckOptions, MutationDisposition, WrappedEnv, Wrapper, env as core_env,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -95,7 +95,8 @@ fn bitwise_parity_all_modes_and_widths() {
 fn conformance_and_reset_plan_admission() {
     for mode in MODES {
         let mut env = AsyncVectorEnv::from_envs(workers(8), mode).unwrap();
-        let report = check_vector_env(&mut env, CheckOptions::strict().with_seed(13)).unwrap();
+        let report =
+            core_env::check_vector_env(&mut env, CheckOptions::strict().with_seed(13)).unwrap();
         assert!(report.is_ok(), "{report:?}");
         let mut env = AsyncVectorEnv::from_envs(workers(8), mode).unwrap();
         let first = env

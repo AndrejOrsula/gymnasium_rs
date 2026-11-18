@@ -4,7 +4,7 @@ use gymnasium_core::space::{BoxSpace, DiscreteSpace, Space, SpaceCheck, SpaceSam
 use gymnasium_core::{
     BatchSpace, CheckOptions, EnvCheckMode, GymnasiumError, GymnasiumResult, RenderOutput,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
-    check_vector_env,
+    env as core_env,
 };
 use ndarray::{Array, IxDyn};
 use rand::rngs::StdRng;
@@ -15,12 +15,13 @@ use crate::{Act, NativeCounterVectorEnv, Obs};
 #[test]
 fn check_vector_env_accepts_sync_and_native_implementations() {
     let mut sync = crate::sync_env(10, VectorAutoResetMode::NextStep);
-    let sync_report = check_vector_env(&mut sync, CheckOptions::strict().with_seed(13)).unwrap();
+    let sync_report =
+        core_env::check_vector_env(&mut sync, CheckOptions::strict().with_seed(13)).unwrap();
     assert!(sync_report.is_ok());
 
     let mut native = NativeCounterVectorEnv::new(3, 10, VectorAutoResetMode::SameStep).unwrap();
     let native_report =
-        check_vector_env(&mut native, CheckOptions::strict().with_seed(21)).unwrap();
+        core_env::check_vector_env(&mut native, CheckOptions::strict().with_seed(21)).unwrap();
     assert!(native_report.is_ok());
 }
 
@@ -92,7 +93,8 @@ fn worker_steps_rejects_oversized_expected_width_before_reserving() {
 #[test]
 fn checker_reports_lifecycle_issues_in_warning_mode() {
     let mut env = NativeCounterVectorEnv::new(2, 10, VectorAutoResetMode::NextStep).unwrap();
-    let report = check_vector_env(&mut env, CheckOptions::warning().with_seed(55)).unwrap();
+    let report =
+        core_env::check_vector_env(&mut env, CheckOptions::warning().with_seed(55)).unwrap();
     assert_eq!(report.issues(), []);
     assert_eq!(CheckOptions::warning().mode, EnvCheckMode::Warn);
 }
@@ -350,7 +352,7 @@ fn checker_uses_complete_step_validation_before_rendering() {
         let expected_error = step.validate_for(&producer).unwrap_err().to_string();
 
         let mut env = FaultVector::new(fault, mode, terminal_at);
-        let report = check_vector_env(&mut env, CheckOptions::warning()).unwrap();
+        let report = core_env::check_vector_env(&mut env, CheckOptions::warning()).unwrap();
         assert_eq!(report.issues().len(), 1, "{fault:?}: {report:?}");
         assert_eq!(report.issues()[0].check, label, "{fault:?}");
         assert!(
@@ -362,7 +364,7 @@ fn checker_uses_complete_step_validation_before_rendering() {
         assert_eq!(env.step_calls, 3, "{fault:?}");
 
         let mut strict = FaultVector::new(fault, mode, terminal_at);
-        let error = check_vector_env(&mut strict, CheckOptions::strict()).unwrap_err();
+        let error = core_env::check_vector_env(&mut strict, CheckOptions::strict()).unwrap_err();
         assert!(error.to_string().contains(label), "{fault:?}: {error}");
         assert_eq!(strict.close_calls, 1, "{fault:?}");
         assert_eq!(strict.active_render_calls, 0, "{fault:?}");
@@ -379,7 +381,7 @@ fn failed_or_invalid_checker_reset_skips_active_step_and_render() {
     ] {
         for options in [CheckOptions::warning(), CheckOptions::strict()] {
             let mut env = FaultVector::new(fault, VectorAutoResetMode::NextStep, 10);
-            let result = check_vector_env(&mut env, options);
+            let result = core_env::check_vector_env(&mut env, options);
             if options.mode == EnvCheckMode::Warn {
                 let report = result.unwrap();
                 assert_eq!(report.issues().len(), 1, "{fault:?}: {report:?}");
@@ -403,7 +405,7 @@ fn failed_or_invalid_checker_reset_skips_active_step_and_render() {
 fn failed_checker_step_skips_render_but_still_closes() {
     for options in [CheckOptions::warning(), CheckOptions::strict()] {
         let mut env = FaultVector::new(Fault::StepFailure, VectorAutoResetMode::NextStep, 10);
-        let result = check_vector_env(&mut env, options);
+        let result = core_env::check_vector_env(&mut env, options);
         if options.mode == EnvCheckMode::Warn {
             let report = result.unwrap();
             assert_eq!(report.issues().len(), 1);
@@ -422,7 +424,7 @@ fn checker_preserves_primary_and_close_failures_without_post_close_probes() {
     for options in [CheckOptions::warning(), CheckOptions::strict()] {
         let mut env = FaultVector::new(Fault::ResetFailure, VectorAutoResetMode::NextStep, 10);
         env.fail_close = true;
-        let result = check_vector_env(&mut env, options);
+        let result = core_env::check_vector_env(&mut env, options);
         if options.mode == EnvCheckMode::Warn {
             let report = result.unwrap();
             let labels: Vec<_> = report.issues().iter().map(|issue| issue.check).collect();
@@ -446,7 +448,7 @@ fn checker_validates_each_observation_tensor_once_in_all_modes() {
     ] {
         for (terminal_at, expected_checks) in [(1, 3), (10, 2)] {
             let mut env = FaultVector::new(Fault::None, mode, terminal_at);
-            let report = check_vector_env(&mut env, CheckOptions::strict()).unwrap();
+            let report = core_env::check_vector_env(&mut env, CheckOptions::strict()).unwrap();
             assert!(report.is_ok());
             assert_eq!(
                 env.observation_space.checks.get(),
@@ -464,7 +466,7 @@ fn checker_never_forwards_rejected_sampled_vector_actions() {
     for options in [CheckOptions::warning(), CheckOptions::strict()] {
         let mut env = FaultVector::new(Fault::None, VectorAutoResetMode::NextStep, 10);
         env.action_space.invalid_samples = true;
-        let result = check_vector_env(&mut env, options);
+        let result = core_env::check_vector_env(&mut env, options);
         if options.mode == EnvCheckMode::Warn {
             let report = result.unwrap();
             let labels: Vec<_> = report.issues().iter().map(|issue| issue.check).collect();

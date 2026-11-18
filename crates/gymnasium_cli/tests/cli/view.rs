@@ -3,16 +3,19 @@
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use sha2::{Digest, Sha256};
 
-use crate::{gymnasium, stderr, stdout};
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use gymnasium::envs::NativeEnvCatalog;
 
 #[test]
 fn view_help_describes_live_mode_and_nonzero_fallback_fps() {
-    let output = gymnasium(&["view", "--help"]);
+    let output = crate::gymnasium(&["view", "--help"]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let help = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let help = crate::stdout(&output);
     assert!(help.contains("live terminal viewer"), "stdout: {help}");
     assert!(help.contains("--fallback-fps"), "stdout: {help}");
     assert!(help.contains("[default: 20]"), "stdout: {help}");
@@ -20,13 +23,13 @@ fn view_help_describes_live_mode_and_nonzero_fallback_fps() {
         assert!(help.contains(flag), "view help missing {flag}: {help}");
     }
 
-    let zero = gymnasium(&[
+    let zero = crate::gymnasium(&[
         "view",
         "rs/classic_control/mountain_car",
         "--fallback-fps",
         "0",
     ]);
-    assert!(!zero.status.success(), "stdout: {}", stdout(&zero));
+    assert!(!zero.status.success(), "stdout: {}", crate::stdout(&zero));
 }
 
 #[test]
@@ -38,12 +41,12 @@ fn view_options_reject_invalid_value_enum_options() {
         ("--color", "pixels"),
         ("--runtime", "pixels"),
     ] {
-        let output = gymnasium(&["view", "rs/classic_control/cart_pole", flag, value]);
+        let output = crate::gymnasium(&["view", "rs/classic_control/cart_pole", flag, value]);
         assert!(!output.status.success(), "{flag} accepted {value}");
         assert!(
-            stderr(&output).contains("possible values"),
+            crate::stderr(&output).contains("possible values"),
             "{flag} did not report valid values: {}",
-            stderr(&output)
+            crate::stderr(&output)
         );
     }
 }
@@ -51,21 +54,21 @@ fn view_options_reject_invalid_value_enum_options() {
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn runtime_requires_resident_mode() {
-    let output = gymnasium(&["view", "rs/classic_control/cart_pole", "--runtime", "cpu"]);
+    let output = crate::gymnasium(&["view", "rs/classic_control/cart_pole", "--runtime", "cpu"]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("view --runtime requires --resident"),
+        crate::stderr(&output).contains("view --runtime requires --resident"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
 #[test]
 #[cfg(not(all(feature = "envs", feature = "ratatui")))]
 fn view_path_is_explicitly_unavailable_without_ratatui() {
-    let view = gymnasium(&["view", "rs/classic_control/cart_pole"]);
-    assert!(!view.status.success(), "stdout: {}", stdout(&view));
-    let error = stderr(&view);
+    let view = crate::gymnasium(&["view", "rs/classic_control/cart_pole"]);
+    assert!(!view.status.success(), "stdout: {}", crate::stdout(&view));
+    let error = crate::stderr(&view);
     assert!(
         error.contains("headless terminal rendering"),
         "stderr: {error}"
@@ -81,26 +84,30 @@ fn view_path_is_explicitly_unavailable_without_ratatui() {
         "stderr: {error}"
     );
 
-    let interactive = gymnasium(&["view", "rs/classic_control/cart_pole", "--interactive"]);
+    let interactive = crate::gymnasium(&["view", "rs/classic_control/cart_pole", "--interactive"]);
     assert!(
         !interactive.status.success(),
         "stdout: {}",
-        stdout(&interactive)
+        crate::stdout(&interactive)
     );
     assert!(
-        stderr(&interactive).contains("interactive terminal viewing"),
+        crate::stderr(&interactive).contains("interactive terminal viewing"),
         "stderr: {}",
-        stderr(&interactive)
+        crate::stderr(&interactive)
     );
 }
 
 #[test]
 #[cfg(not(all(feature = "envs", feature = "ratatui")))]
 fn view_feature_gate_escapes_env_id_controls() {
-    let output = gymnasium(&["view", "rs/test-\u{1b}"]);
+    let output = crate::gymnasium(&["view", "rs/test-\u{1b}"]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    let error = stderr(&output);
+    assert!(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let error = crate::stderr(&output);
     assert!(error.contains(r"\u{1b}"), "ESC must be visible: {error:?}");
     assert!(
         error
@@ -116,7 +123,7 @@ fn view_feature_gate_escapes_env_id_controls() {
 fn view_renders_headless_ratatui_grid() {
     use std::fmt::Write as _;
 
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
         "--option",
@@ -133,8 +140,12 @@ fn view_renders_headless_ratatui_grid() {
         "3",
     ]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let output = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let output = crate::stdout(&output);
     // sha2 0.11 returns a digest that no longer implements `LowerHex`, so format the
     // bytes directly. This produces the same lowercase, unseparated, two-digits-per-byte
     // string the previous `{:x}` did, which is why the pinned digest below is unchanged —
@@ -164,15 +175,15 @@ fn view_renders_headless_grid_for_every_catalog_family() {
     {
         let id = descriptor.id();
         // Wide enough that the longest catalog title fits one of two tiles.
-        let output = gymnasium(&[
+        let output = crate::gymnasium(&[
             "view", id, "--count", "2", "--width", "140", "--height", "12", "--seed", "3",
         ]);
         assert!(
             output.status.success(),
             "{id} headless view failed: {}",
-            stderr(&output)
+            crate::stderr(&output)
         );
-        let text = stdout(&output);
+        let text = crate::stdout(&output);
         assert!(text.contains(&format!("{id} #0")), "{id}: {text}");
         assert!(text.contains(&format!("{id} #1")), "{id}: {text}");
     }
@@ -191,10 +202,10 @@ fn view_pixel_modes_are_deterministic_and_change_rendering() {
         "--seed",
         "8",
     ];
-    let default_a = gymnasium(&args);
-    let default_b = gymnasium(&args);
-    assert!(default_a.status.success(), "{}", stderr(&default_a));
-    assert_eq!(stdout(&default_a), stdout(&default_b));
+    let default_a = crate::gymnasium(&args);
+    let default_b = crate::gymnasium(&args);
+    assert!(default_a.status.success(), "{}", crate::stderr(&default_a));
+    assert_eq!(crate::stdout(&default_a), crate::stdout(&default_b));
 
     let mut rendered_modes = Vec::new();
     for mode in ["auto", "half-block", "braille", "ascii"] {
@@ -214,23 +225,27 @@ fn view_pixel_modes_are_deterministic_and_change_rendering() {
             "--color",
             "truecolor",
         ];
-        let first = gymnasium(&mode_args);
-        let second = gymnasium(&mode_args);
-        assert!(first.status.success(), "{mode}: {}", stderr(&first));
-        assert!(second.status.success(), "{mode}: {}", stderr(&second));
+        let first = crate::gymnasium(&mode_args);
+        let second = crate::gymnasium(&mode_args);
+        assert!(first.status.success(), "{mode}: {}", crate::stderr(&first));
+        assert!(
+            second.status.success(),
+            "{mode}: {}",
+            crate::stderr(&second)
+        );
         assert_eq!(
-            stdout(&first),
-            stdout(&second),
+            crate::stdout(&first),
+            crate::stdout(&second),
             "{mode} must be deterministic"
         );
-        rendered_modes.push((mode, stdout(&first)));
+        rendered_modes.push((mode, crate::stdout(&first)));
     }
     // Auto uses half-block when color is available. The other encoders produce distinct cells.
     assert_eq!(rendered_modes[0].1, rendered_modes[1].1);
     assert_ne!(rendered_modes[1].1, rendered_modes[2].1);
     assert_ne!(rendered_modes[2].1, rendered_modes[3].1);
 
-    let ascii = gymnasium(&[
+    let ascii = crate::gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
         "--render",
@@ -246,9 +261,9 @@ fn view_pixel_modes_are_deterministic_and_change_rendering() {
         "--color",
         "mono",
     ]);
-    assert!(ascii.status.success(), "{}", stderr(&ascii));
+    assert!(ascii.status.success(), "{}", crate::stderr(&ascii));
     let ramp = " .:-=+*#%@";
-    let ascii_stdout = stdout(&ascii);
+    let ascii_stdout = crate::stdout(&ascii);
     let ascii_lines = ascii_stdout.lines().filter(|line| line.starts_with('│'));
     for line in ascii_lines {
         for cell_content in line.trim_matches('│').split("││") {
@@ -280,9 +295,13 @@ fn any_explicit_presentation_flag_selects_picture_tiles() {
     let run = |extra: &[&str]| {
         let mut args = base.to_vec();
         args.extend_from_slice(extra);
-        let output = gymnasium(&args);
-        assert!(output.status.success(), "stderr: {}", stderr(&output));
-        stdout(&output)
+        let output = crate::gymnasium(&args);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            crate::stderr(&output)
+        );
+        crate::stdout(&output)
     };
     let text = run(&[]);
     // Explicit auto values still opt into picture tiles, like any other value.
@@ -315,9 +334,9 @@ fn rgb_render_mode_is_deterministic_for_headless_view() {
         "--seed",
         "8",
     ];
-    let first = gymnasium(&args);
-    let second = gymnasium(&args);
-    let scene = gymnasium(&[
+    let first = crate::gymnasium(&args);
+    let second = crate::gymnasium(&args);
+    let scene = crate::gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
         "--pixels",
@@ -331,16 +350,16 @@ fn rgb_render_mode_is_deterministic_for_headless_view() {
         "--seed",
         "8",
     ]);
-    assert!(first.status.success(), "{}", stderr(&first));
-    assert!(scene.status.success(), "{}", stderr(&scene));
-    assert_eq!(stdout(&first), stdout(&second));
-    assert_ne!(stdout(&first), stdout(&scene));
+    assert!(first.status.success(), "{}", crate::stderr(&first));
+    assert!(scene.status.success(), "{}", crate::stderr(&scene));
+    assert_eq!(crate::stdout(&first), crate::stdout(&second));
+    assert_ne!(crate::stdout(&first), crate::stdout(&scene));
 }
 
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn vector_view_requires_interactive_mode_before_environment_construction() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
         "--vec",
@@ -348,13 +367,17 @@ fn vector_view_requires_interactive_mode_before_environment_construction() {
         "4",
     ]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
     assert!(
-        stderr(&output).contains(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    assert!(
+        crate::stderr(&output).contains(
             "view --vec requires --interactive; headless vector viewing is not supported"
         ),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
@@ -362,7 +385,7 @@ fn vector_view_requires_interactive_mode_before_environment_construction() {
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
 fn headless_resident_view_renders_one_tile_per_device_lane() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "view",
         "rs/classic_control/pendulum",
         "--resident",
@@ -375,8 +398,12 @@ fn headless_resident_view_renders_one_tile_per_device_lane() {
         "--seed",
         "5",
     ]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let rendered = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let rendered = crate::stdout(&output);
     assert_eq!(
         rendered.matches("rs/classic_control/pendulum").count(),
         2,
@@ -384,7 +411,7 @@ fn headless_resident_view_renders_one_tile_per_device_lane() {
     );
 
     // Flappy's device twin is viewable too; it was the resident-only row the flag was built for.
-    let resident_only = gymnasium(&[
+    let resident_only = crate::gymnasium(&[
         "view",
         "rs/classic_control/flappy",
         "--resident",
@@ -398,9 +425,9 @@ fn headless_resident_view_renders_one_tile_per_device_lane() {
     assert!(
         resident_only.status.success(),
         "stderr: {}",
-        stderr(&resident_only)
+        crate::stderr(&resident_only)
     );
-    assert!(stdout(&resident_only).contains("rs/classic_control/flappy"));
+    assert!(crate::stdout(&resident_only).contains("rs/classic_control/flappy"));
 }
 
 /// Both new discrete resident twins draw state-space scenes.
@@ -412,7 +439,7 @@ fn resident_view_draws_new_discrete_twins() {
         "rs/classic_control/mountain_car",
     ] {
         // The resident twins are the Gymnasium (discrete) forms of these rows.
-        let output = gymnasium(&[
+        let output = crate::gymnasium(&[
             "view",
             id,
             "--option",
@@ -425,8 +452,12 @@ fn resident_view_draws_new_discrete_twins() {
             "--height",
             "14",
         ]);
-        assert!(output.status.success(), "{id}: stderr: {}", stderr(&output));
-        assert!(stdout(&output).contains(id));
+        assert!(
+            output.status.success(),
+            "{id}: stderr: {}",
+            crate::stderr(&output)
+        );
+        assert!(crate::stdout(&output).contains(id));
     }
 }
 
@@ -438,19 +469,19 @@ fn resident_view_draws_new_discrete_twins() {
     not(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))
 ))]
 fn resident_view_without_the_feature_names_the_missing_feature() {
-    let output = gymnasium(&["view", "rs/classic_control/cart_pole", "--resident"]);
+    let output = crate::gymnasium(&["view", "rs/classic_control/cart_pole", "--resident"]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("cubecl-wgpu"),
+        crate::stderr(&output).contains("cubecl-wgpu"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui", not(feature = "cubecl-cpu")))]
 fn resident_cpu_runtime_without_feature_names_cubecl_cpu() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
         "--resident",
@@ -459,9 +490,9 @@ fn resident_cpu_runtime_without_feature_names_cubecl_cpu() {
     ]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("cubecl-cpu"),
+        crate::stderr(&output).contains("cubecl-cpu"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
@@ -473,7 +504,7 @@ fn resident_cpu_runtime_without_feature_names_cubecl_cpu() {
     not(feature = "cubecl-wgpu")
 ))]
 fn resident_wgpu_runtime_without_feature_names_cubecl_wgpu() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
         "--resident",
@@ -482,9 +513,9 @@ fn resident_wgpu_runtime_without_feature_names_cubecl_wgpu() {
     ]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("cubecl-wgpu"),
+        crate::stderr(&output).contains("cubecl-wgpu"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
@@ -495,7 +526,7 @@ fn headless_cpu_resident_view_covers_pixel_and_scene_rows() {
         ("rs/classic_control/cart_pole", "scene"),
         ("rs/classic_control/acrobot", "rgb"),
     ] {
-        let output = gymnasium(&[
+        let output = crate::gymnasium(&[
             "view",
             id,
             "--option",
@@ -518,8 +549,12 @@ fn headless_cpu_resident_view_covers_pixel_and_scene_rows() {
             "--seed",
             "5",
         ]);
-        assert!(output.status.success(), "{id}: stderr: {}", stderr(&output));
-        assert!(stdout(&output).contains(id));
+        assert!(
+            output.status.success(),
+            "{id}: stderr: {}",
+            crate::stderr(&output)
+        );
+        assert!(crate::stdout(&output).contains(id));
     }
 
     // Flappy shows its pixel frame unless scenes are requested explicitly.
@@ -540,9 +575,13 @@ fn headless_cpu_resident_view_covers_pixel_and_scene_rows() {
             "5",
         ];
         args.extend_from_slice(render);
-        let output = gymnasium(&args);
-        assert!(output.status.success(), "stderr: {}", stderr(&output));
-        stdout(&output)
+        let output = crate::gymnasium(&args);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            crate::stderr(&output)
+        );
+        crate::stdout(&output)
     };
     let frame = flappy(&[]);
     assert_eq!(flappy(&["--render", "rgb"]), frame);
@@ -557,7 +596,7 @@ fn headless_cpu_resident_view_covers_pixel_and_scene_rows() {
     feature = "cubecl-cpu"
 ))]
 fn resident_runtime_explicit_cpu_is_available_in_dual_runtime_build() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "view",
         "rs/classic_control/cart_pole",
         "--option",
@@ -572,14 +611,18 @@ fn resident_runtime_explicit_cpu_is_available_in_dual_runtime_build() {
         "--height",
         "12",
     ]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
 }
 
 /// `--vec` and `--resident` are refused together rather than one silently winning.
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
 fn resident_view_refuses_the_vector_flag() {
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "view",
         "rs/classic_control/pendulum",
         "--resident",
@@ -588,9 +631,9 @@ fn resident_view_refuses_the_vector_flag() {
     ]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("--vec does not apply"),
+        crate::stderr(&output).contains("--vec does not apply"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }
 
@@ -604,12 +647,17 @@ fn view_refuses_extents_it_cannot_allocate() {
         ("--width", "65535"),
         ("--height", "65535"),
     ] {
-        let output = gymnasium(&["view", "rs/classic_control/cart_pole", flag, value]);
-        assert_eq!(output.status.code(), Some(1), "{flag}: {}", stderr(&output));
-        assert!(
-            stderr(&output).contains("at most 1024"),
+        let output = crate::gymnasium(&["view", "rs/classic_control/cart_pole", flag, value]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
             "{flag}: {}",
-            stderr(&output)
+            crate::stderr(&output)
+        );
+        assert!(
+            crate::stderr(&output).contains("at most 1024"),
+            "{flag}: {}",
+            crate::stderr(&output)
         );
     }
 }

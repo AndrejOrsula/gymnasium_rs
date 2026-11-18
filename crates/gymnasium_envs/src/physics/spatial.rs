@@ -31,6 +31,7 @@
 use std::f64::consts;
 use std::fmt;
 
+use gymnasium_core::Scene;
 use rapier3d_f64::geometry::ContactPair;
 use rapier3d_f64::math::{Pose, Rotation, Vector};
 use rapier3d_f64::prelude::{
@@ -909,9 +910,10 @@ impl super::locomotion::Mechanism for SpatialModel {
 
     /// A side view (`x` right, `z` up) that tracks the root, drawing far bodies (larger `y`)
     /// first. The view uses only `qpos[2..]`, which observations carry.
-    fn scene(&self, qpos: &[f64], view: (f64, f64), aspect: f32) -> gymnasium_core::Scene {
-        use crate::classic_control::visual;
+    fn scene(&self, qpos: &[f64], view: (f64, f64), aspect: f32) -> Scene {
         use gymnasium_core::Primitive;
+
+        use crate::classic_control::visual;
 
         let mut qpos = qpos.to_vec();
         qpos[0] = 0.0;
@@ -973,7 +975,7 @@ impl super::locomotion::Mechanism for SpatialModel {
                 });
             }
         }
-        gymnasium_core::Scene {
+        Scene {
             primitives,
             aspect_ratio: aspect,
         }

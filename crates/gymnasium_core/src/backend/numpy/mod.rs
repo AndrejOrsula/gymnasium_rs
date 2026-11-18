@@ -1,3 +1,5 @@
+//! NumPy tensor interoperability.
+
 use crate::{BackendKind, DType, DeviceKind, GymnasiumError, Result, TensorLike};
 use ::std::borrow::Cow;
 use numpy::{

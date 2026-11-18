@@ -5,9 +5,8 @@
 
 use std::error::Error;
 
-use gymnasium_tui::RunnerConfig;
-use gymnasium_tui::runner;
 use gymnasium_tui::runner::DashboardApp;
+use gymnasium_tui::{RunnerConfig, runner};
 
 fn main() -> Result<(), Box<dyn Error>> {
     // Check the terminal first so a redirected run never spawns the producer.

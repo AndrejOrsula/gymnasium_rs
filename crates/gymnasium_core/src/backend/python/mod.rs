@@ -1,3 +1,5 @@
+//! Python tensor interoperability.
+
 #[cfg(any(feature = "numpy", feature = "python"))]
 mod env;
 #[cfg(any(feature = "numpy", feature = "python"))]

@@ -2,6 +2,7 @@ use super::super::{
     BatchSpace, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn,
     VectorStepReturn, validation,
 };
+use super::step::StepScratch;
 use crate::env::{Env, RenderOutput};
 use crate::utils::error;
 use crate::{
@@ -55,7 +56,7 @@ pub struct SyncVectorEnv<E: Env> {
     pub(in crate::env::vector) close_started: bool,
     pub(super) close_failed: bool,
     /// Step buffers kept between steps (see `step::StepScratch`).
-    pub(super) step_scratch: super::step::StepScratch<E>,
+    pub(super) step_scratch: StepScratch<E>,
 }
 
 /// A typed refusal raised before any worker was touched: the aggregate is exactly as it was.

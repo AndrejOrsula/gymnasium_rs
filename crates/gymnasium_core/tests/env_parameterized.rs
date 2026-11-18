@@ -6,24 +6,23 @@
 
 #![cfg(feature = "ndarray")]
 
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
 use std::collections::BTreeMap;
-
-use ndarray::Array;
 
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     CheckOptions, CheckReport, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info,
     InfoValue, ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, RenderOutput,
     ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv, VectorAutoResetMode, WrappedEnv,
-    check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
+    env as core_env,
 };
+use ndarray::{Array, IxDyn};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 
-type ArrayF32 = Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, IxDyn>;
 
 fn array(data: Vec<f32>) -> ArrayF32 {
-    Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+    Array::from_shape_vec(IxDyn(&[data.len()]), data).expect("valid test array")
 }
 
 /// A falling point mass: `gravity` accelerates it, `spawn_height` seeds it, `lanes` is structural.
@@ -222,9 +221,7 @@ impl Env for DropEnv {
 
         let observation = array(vec![self.height as f32]);
         let observation = if self.reshaped_observation {
-            observation
-                .into_shape_with_order(ndarray::IxDyn(&[1, 1]))
-                .unwrap()
+            observation.into_shape_with_order(IxDyn(&[1, 1])).unwrap()
         } else {
             observation
         };
@@ -311,28 +308,35 @@ fn has(report: &CheckReport, check: &str) -> bool {
 #[test]
 fn a_conforming_environment_passes_every_parameter_check() {
     let mut env = DropEnv::new(DropConfig).expect("valid parameterized test environment");
-    let report = check_parameterized_env(&mut env, CheckOptions::warning())
+    let report = core_env::check_parameterized_env(&mut env, CheckOptions::warning())
         .expect("conforming environment passes the parameter checker");
     assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
 
     let mut perturbed = DropParams::defaults();
     perturbed.gravity = 3.0;
-    let report =
-        check_params_reset_stability(&mut env, CheckOptions::warning().with_seed(5), perturbed)
-            .unwrap();
+    let report = core_env::check_params_reset_stability(
+        &mut env,
+        CheckOptions::warning().with_seed(5),
+        perturbed,
+    )
+    .unwrap();
     assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
 }
 
 #[test]
 fn strict_mode_turns_issues_into_an_error() {
     let mut env = DropEnv::with_fault(Fault::AcceptsStaticWrites);
-    assert!(check_parameterized_env(&mut env, CheckOptions::strict()).is_err());
+    let result = core_env::check_parameterized_env(&mut env, CheckOptions::strict());
+    assert!(
+        result.is_err(),
+        "strict mode must reject a static-write fault; got {result:?}"
+    );
 }
 
 #[test]
 fn accepting_a_static_write_is_reported() {
     let mut env = DropEnv::with_fault(Fault::AcceptsStaticWrites);
-    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    let report = core_env::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
     assert!(has(&report, "params_static_write"), "{:?}", report.issues());
 }
 
@@ -343,15 +347,19 @@ fn clamping_instead_of_rejecting_is_reported() {
         gravity: 101.0,
         ..DropParams::defaults()
     };
-    let report =
-        check_parameterized_env_with_probes(&mut env, CheckOptions::warning(), &[invalid]).unwrap();
+    let report = core_env::check_parameterized_env_with_probes(
+        &mut env,
+        CheckOptions::warning(),
+        &[invalid],
+    )
+    .unwrap();
     assert!(has(&report, "params_domain"), "{:?}", report.issues());
 }
 
 #[test]
 fn a_parameter_write_that_disturbs_the_reset_stream_is_reported() {
     let mut env = DropEnv::with_fault(Fault::DisturbsRngOnWrite);
-    let report = check_params_reset_stability(
+    let report = core_env::check_params_reset_stability(
         &mut env,
         CheckOptions::warning().with_seed(3),
         DropParams::defaults(),
@@ -373,7 +381,7 @@ fn reset_checker_detects_consumption_of_a_reseeded_rng() {
             gravity: 4.0,
             ..DropParams::defaults()
         };
-        let report = check_params_reset_stability(
+        let report = core_env::check_params_reset_stability(
             &mut env,
             CheckOptions::warning().with_seed(11),
             perturbation.clone(),
@@ -385,7 +393,7 @@ fn reset_checker_detects_consumption_of_a_reseeded_rng() {
             report.issues()
         );
         assert!(matches!(
-            check_params_reset_stability(
+            core_env::check_params_reset_stability(
                 &mut env,
                 CheckOptions::strict().with_seed(11),
                 perturbation
@@ -399,7 +407,7 @@ fn reset_checker_detects_consumption_of_a_reseeded_rng() {
 fn reset_checker_accepts_unchanged_rng_continuations() {
     let mut env = DropEnv::new(DropConfig).expect("valid RNG continuation test environment");
     env.use_rng = true;
-    let report = check_params_reset_stability(
+    let report = core_env::check_params_reset_stability(
         &mut env,
         CheckOptions::strict().with_seed(11),
         DropParams {
@@ -408,14 +416,14 @@ fn reset_checker_accepts_unchanged_rng_continuations() {
         },
     )
     .unwrap();
-    assert!(report.is_ok());
+    assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     assert_eq!(env.params, DropParams::defaults());
 }
 
 #[test]
 fn reset_checker_restores_parameters_after_a_mutating_probe_failure() {
     let mut env = DropEnv::with_fault(Fault::RefusesPerturbation);
-    let error = check_params_reset_stability(
+    let error = core_env::check_params_reset_stability(
         &mut env,
         CheckOptions::warning(),
         DropParams {
@@ -431,7 +439,7 @@ fn reset_checker_restores_parameters_after_a_mutating_probe_failure() {
 #[test]
 fn reset_checker_preserves_primary_and_restoration_failures() {
     let mut env = DropEnv::with_fault(Fault::RefusesWrite);
-    let error = check_params_reset_stability(
+    let error = core_env::check_params_reset_stability(
         &mut env,
         CheckOptions::warning(),
         DropParams {
@@ -461,9 +469,12 @@ fn reset_checker_preserves_primary_and_restoration_failures() {
 #[test]
 fn reset_checker_detects_shape_changes_with_identical_exported_values() {
     let mut env = DropEnv::with_fault(Fault::ChangesObservationShape);
-    let report =
-        check_params_reset_stability(&mut env, CheckOptions::warning(), DropParams::defaults())
-            .unwrap();
+    let report = core_env::check_params_reset_stability(
+        &mut env,
+        CheckOptions::warning(),
+        DropParams::defaults(),
+    )
+    .unwrap();
     assert!(has(&report, "params_reset_stability"));
     assert_eq!(env.reset().unwrap().observation.shape(), &[1, 1]);
 }
@@ -473,7 +484,7 @@ fn reset_checker_refuses_invalid_perturbations_before_touching_state_or_rng() {
     let mut env = DropEnv::new(DropConfig).unwrap();
     env.use_rng = true;
     env.height = 123.0;
-    let error = check_params_reset_stability(
+    let error = core_env::check_params_reset_stability(
         &mut env,
         CheckOptions::warning(),
         DropParams {

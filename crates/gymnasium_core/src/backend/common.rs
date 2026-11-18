@@ -1,3 +1,5 @@
+//! Shared backend and device metadata.
+
 use std::any;
 
 use super::{DType, TensorLike};

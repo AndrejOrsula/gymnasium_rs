@@ -5,13 +5,12 @@ use core::f32::consts::TAU;
 
 use cubecl::prelude::*;
 
-use super::{clampf, hash3, key_at, start_row, unit};
 use crate::device_tasks::shepherd::{
     DAMPING, DOG_VX, DOG_VY, DOG_X, DOG_Y, FIELD, FLOCK, NEIGHBOUR, P_COHESION, P_DOG_SPEED,
     P_FLEE, P_FLEE_RADIUS, P_JITTER, P_MAX_SPEED, P_PEN_TARGET, P_SEPARATION, PEN_RADIUS, PEN_X,
     PEN_Y, PENNED, PERSONAL, SALT_JITTER, SALT_SPAWN, SHEEP, SHEEP_WIDTH, STATE_DIM, WALL,
 };
-use crate::device_tasks::{DeviceTask, Shepherd};
+use crate::device_tasks::{DeviceTask, Shepherd, resident};
 
 const WIDTH: usize = STATE_DIM;
 const OBS: usize = <Shepherd as DeviceTask>::OBSERVATION_LEN;
@@ -19,16 +18,17 @@ const CAP: u32 = <Shepherd as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
-    let corner = hash3(key, SALT_SPAWN, 0u32) & 3u32;
+    resident::start_row(key, state, base, WIDTH);
+    let corner = resident::hash3(key, SALT_SPAWN, 0u32) & 3u32;
     state[base + PEN_X] = select((corner & 1u32) == 0u32, 3.0f32, FIELD - 3.0f32);
     state[base + PEN_Y] = select((corner & 2u32) == 0u32, 3.0f32, FIELD - 3.0f32);
-    let cx = 7.0f32 + 6.0f32 * unit(hash3(key, SALT_SPAWN, 1u32));
-    let cy = 7.0f32 + 6.0f32 * unit(hash3(key, SALT_SPAWN, 2u32));
+    let cx = 7.0f32 + 6.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 1u32));
+    let cy = 7.0f32 + 6.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 2u32));
     for s in 0..SHEEP {
         let draw = u32::cast_from(s);
-        let angle = unit(hash3(key, SALT_SPAWN, 3u32 + 2u32 * draw)) * TAU;
-        let radius = 3.0f32 * unit(hash3(key, SALT_SPAWN, 4u32 + 2u32 * draw)).sqrt();
+        let angle = resident::unit(resident::hash3(key, SALT_SPAWN, 3u32 + 2u32 * draw)) * TAU;
+        let radius =
+            3.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 4u32 + 2u32 * draw)).sqrt();
         let at = base + FLOCK + s * SHEEP_WIDTH;
         state[at] = cx + radius * angle.cos();
         state[at + 1] = cy + radius * angle.sin();
@@ -47,13 +47,13 @@ fn advance(
     next: &mut [f32],
     base: usize,
 ) -> f32 {
-    let key = key_at(state, base);
+    let key = resident::key_at(state, base);
     let step = u32::cast_from(state[base + 3]);
     let dog_speed = params[p + P_DOG_SPEED];
-    let dvx = clampf(action[a], -1.0f32, 1.0f32) * dog_speed;
-    let dvy = clampf(action[a + 1], -1.0f32, 1.0f32) * dog_speed;
-    next[base + DOG_X] = clampf(state[base + DOG_X] + dvx, 0.0f32, FIELD);
-    next[base + DOG_Y] = clampf(state[base + DOG_Y] + dvy, 0.0f32, FIELD);
+    let dvx = resident::clampf(action[a], -1.0f32, 1.0f32) * dog_speed;
+    let dvy = resident::clampf(action[a + 1], -1.0f32, 1.0f32) * dog_speed;
+    next[base + DOG_X] = resident::clampf(state[base + DOG_X] + dvx, 0.0f32, FIELD);
+    next[base + DOG_Y] = resident::clampf(state[base + DOG_Y] + dvy, 0.0f32, FIELD);
     next[base + DOG_VX] = dvx;
     next[base + DOG_VY] = dvy;
     let flee_radius = params[p + P_FLEE_RADIUS];
@@ -103,8 +103,12 @@ fn advance(
             }
             let jitter = params[p + P_JITTER];
             let draw = 2u32 * u32::cast_from(s);
-            fx += (unit(hash3(key ^ SALT_JITTER, step, draw)) * 2.0f32 - 1.0f32) * jitter;
-            fy += (unit(hash3(key ^ SALT_JITTER, step, draw + 1u32)) * 2.0f32 - 1.0f32) * jitter;
+            fx += (resident::unit(resident::hash3(key ^ SALT_JITTER, step, draw)) * 2.0f32
+                - 1.0f32)
+                * jitter;
+            fy += (resident::unit(resident::hash3(key ^ SALT_JITTER, step, draw + 1u32)) * 2.0f32
+                - 1.0f32)
+                * jitter;
             let mut vx = state[at + 2] * DAMPING + fx;
             let mut vy = state[at + 3] * DAMPING + fy;
             let speed = (vx * vx + vy * vy).sqrt();
@@ -114,12 +118,12 @@ fn advance(
             }
             let mut nx = x + vx;
             let mut ny = y + vy;
-            if clampf(nx, WALL, FIELD - WALL) != nx {
-                nx = clampf(nx, WALL, FIELD - WALL);
+            if resident::clampf(nx, WALL, FIELD - WALL) != nx {
+                nx = resident::clampf(nx, WALL, FIELD - WALL);
                 vx = 0.0f32;
             }
-            if clampf(ny, WALL, FIELD - WALL) != ny {
-                ny = clampf(ny, WALL, FIELD - WALL);
+            if resident::clampf(ny, WALL, FIELD - WALL) != ny {
+                ny = resident::clampf(ny, WALL, FIELD - WALL);
                 vy = 0.0f32;
             }
             let px = nx - state[base + PEN_X];
@@ -147,15 +151,15 @@ fn advance(
 
 #[cube]
 fn scaled(value: f32) -> f32 {
-    clampf(value / FIELD * 2.0f32 - 1.0f32, -1.0f32, 1.0f32)
+    resident::clampf(value / FIELD * 2.0f32 - 1.0f32, -1.0f32, 1.0f32)
 }
 
 #[cube]
 fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
     out[o] = scaled(state[base + DOG_X]);
     out[o + 1] = scaled(state[base + DOG_Y]);
-    out[o + 2] = clampf(state[base + DOG_VX], -1.0f32, 1.0f32);
-    out[o + 3] = clampf(state[base + DOG_VY], -1.0f32, 1.0f32);
+    out[o + 2] = resident::clampf(state[base + DOG_VX], -1.0f32, 1.0f32);
+    out[o + 3] = resident::clampf(state[base + DOG_VY], -1.0f32, 1.0f32);
     out[o + 4] = scaled(state[base + PEN_X]);
     out[o + 5] = scaled(state[base + PEN_Y]);
     for s in 0..SHEEP {

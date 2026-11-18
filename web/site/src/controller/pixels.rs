@@ -36,9 +36,22 @@ pub(super) fn follow_maze(state: &mut Memory) {
     *state = Memory::Empty;
 }
 
+/// Tangent of half the maze camera's horizontal field of view: camera-plane `x` in `[-1, 1]`
+/// maps to this many units of lateral offset per unit of depth.
+const CAMERA_HALF_FOV_TAN: f32 = 0.649_407_6;
+
+/// One image column's wall estimate.
+#[derive(Clone, Copy, Debug)]
+struct WallHit {
+    /// Range to the wall along the column's ray, in tiles.
+    distance: f32,
+    /// Whether the brighter of the two wall-face shadings (`1.0`, not `0.75`) fits the column.
+    bright_face: bool,
+}
+
 // Wall height resolves which face shading (north/south or east/west) produced the fog colour.
 // This recovers a range from the observation even when a near wall fills the whole image.
-fn ray(obs: &[f32], column: usize) -> (f32, bool) {
+fn ray(obs: &[f32], column: usize) -> WallHit {
     let wall = (0..16)
         .filter(|row| {
             let at = row * 32 + column;
@@ -46,8 +59,12 @@ fn ray(obs: &[f32], column: usize) -> (f32, bool) {
         })
         .count();
     let at = 16 * 32 + column;
-    let g = obs[1024 + at];
-    let shade = if g > 2.0 * obs[at] { g / 0.9 } else { g / 0.55 };
+    let green = obs[1024 + at];
+    let shade = if green > 2.0 * obs[at] {
+        green / 0.9
+    } else {
+        green / 0.55
+    };
     [1.0, 0.75]
         .into_iter()
         .filter_map(|face| {
@@ -61,18 +78,28 @@ fn ray(obs: &[f32], column: usize) -> (f32, bool) {
             Some((distance, face > 0.9, predicted.abs_diff(wall)))
         })
         .min_by_key(|(_, _, error)| *error)
-        .map_or((0.1, true), |(distance, vertical, _)| (distance, vertical))
+        .map_or(
+            WallHit {
+                distance: 0.1,
+                bright_face: true,
+            },
+            |(distance, bright_face, _)| WallHit {
+                distance,
+                bright_face,
+            },
+        )
 }
 
 // On one wall plane inverse range is affine in camera position. Its slope gives grid heading,
 // modulo a half-turn. Navigation only needs the error to the closest grid axis.
 fn heading_error(obs: &[f32]) -> f32 {
     for (left, right) in [(15, 16), (12, 19), (4, 10), (21, 27)] {
-        let (a, av) = ray(obs, left);
-        let (b, bv) = ray(obs, right);
-        if av != bv {
+        let left_hit = ray(obs, left);
+        let right_hit = ray(obs, right);
+        if left_hit.bright_face != right_hit.bright_face {
             continue;
         }
+        let (a, b) = (left_hit.distance, right_hit.distance);
         let camera = |column: usize| 2.0 * (column as f32 + 0.5) / 32.0 - 1.0;
         let slope = (b.recip() - a.recip()) / (camera(right) - camera(left));
         let intercept = a.recip() - slope * camera(left);
@@ -81,16 +108,17 @@ fn heading_error(obs: &[f32]) -> f32 {
         } else {
             usize::midpoint(left, right)
         };
-        let (check, cv) = ray(obs, middle);
-        if cv != av
-            || (check.recip() - (intercept + slope * camera(middle))).abs() > 0.003 * a.recip()
+        let check = ray(obs, middle);
+        if check.bright_face != left_hit.bright_face
+            || (check.distance.recip() - (intercept + slope * camera(middle))).abs()
+                > 0.003 * a.recip()
         {
             continue;
         }
-        let angle = if av {
-            (slope / (intercept * 0.649_407_6)).atan()
+        let angle = if left_hit.bright_face {
+            (slope / (intercept * CAMERA_HALF_FOV_TAN)).atan()
         } else {
-            (-intercept * 0.649_407_6 / slope).atan()
+            (-intercept * CAMERA_HALF_FOV_TAN / slope).atan()
         };
         if angle.is_finite() {
             return (angle + FRAC_PI_4).rem_euclid(FRAC_PI_2) - FRAC_PI_4;
@@ -101,10 +129,10 @@ fn heading_error(obs: &[f32]) -> f32 {
 
 fn front_range(obs: &[f32]) -> f32 {
     let error = heading_error(obs);
-    let column = ((error.tan() / 0.649_407_6 + 1.0) * 16.0 - 0.5)
+    let column = ((error.tan() / CAMERA_HALF_FOV_TAN + 1.0) * 16.0 - 0.5)
         .round()
         .clamp(0.0, 31.0) as usize;
-    ray(obs, column).0 / error.cos()
+    ray(obs, column).distance / error.cos()
 }
 
 fn rotate(state: &mut MazeMemory, direction: usize) {
@@ -241,7 +269,8 @@ pub(super) fn wildfire(obs: &[f32], safety: usize) -> f32 {
     let fires: Vec<usize> = (0..1024)
         .filter(|index| obs[*index] > 0.9 && obs[2048 + index] < 0.1)
         .collect();
-    let mut best = (0.0_f32, 0);
+    let mut best_score = 0.0_f32;
+    let mut best_action = 0;
     // Image rows run downwards; the native action's north direction runs upwards.
     for (action, dx, dy) in [(1, 0, -1), (2, 1, 0), (3, 0, 1), (4, -1, 0)] {
         let (Some(x), Some(y)) = (
@@ -267,10 +296,11 @@ pub(super) fn wildfire(obs: &[f32], safety: usize) -> f32 {
             continue;
         }
         let score = 2.0 + fuel - 0.01 * distance as f32;
-        if score > best.0 {
-            best = (score, action);
+        if score > best_score {
+            best_score = score;
+            best_action = action;
         }
     }
     // The crew's current cell was cleared on the previous step and cannot ignite.
-    best.1 as f32
+    best_action as f32
 }

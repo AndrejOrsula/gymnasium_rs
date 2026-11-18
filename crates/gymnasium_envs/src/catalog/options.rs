@@ -9,14 +9,18 @@
 
 use std::any::TypeId;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use gymnasium_core::{EnvIdentity, GymnasiumError, GymnasiumResult, OptionsRole};
 
 use super::NativeEnvCatalog;
 use crate::classic_control::{ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_ID};
-use crate::device_tasks::MAZE_ID;
+use crate::device_tasks::{HIDDEN_LANDER_ID, MAZE_ID};
 use crate::toy_text::GRID_WORLD_ID;
+use crate::{
+    AcrobotEnv, CartPoleEnv, CartpoleBalanceEnv, CartpoleSwingupEnv, CliffWalkingEnv,
+    FrozenLakeEnv, GridWorldEnv, HiddenLanderEnv, MazeBeaconEnv, MazeKeysEnv, MazeRecallEnv,
+    MountainCarContinuousEnv, MountainCarEnv,
+};
 
 /// The row-option builder methods every native construction config shares: `with_options`,
 /// `with_option` and `options`, over a `options: BTreeMap<String, String>` field. One copy, so
@@ -137,6 +141,13 @@ struct Combination {
     feature: Option<&'static str>,
 }
 
+impl Combination {
+    /// Whether this combination is built by implementation `E`.
+    fn builds<E: 'static>(&self) -> bool {
+        (self.type_id)() == Some(TypeId::of::<E>())
+    }
+}
+
 const fn combination<E: 'static>(
     values: &'static [&'static str],
     feature: Option<&'static str>,
@@ -148,33 +159,22 @@ const fn combination<E: 'static>(
     }
 }
 
-#[cfg(feature = "rapier")]
-const ACROBOT_CONTINUOUS: Combination =
-    combination::<crate::AcrobotSwingupEnv>(&["continuous"], RAPIER);
-#[cfg(not(feature = "rapier"))]
-const ACROBOT_CONTINUOUS: Combination = Combination {
-    values: &["continuous"],
-    type_id: || None,
-    feature: RAPIER,
-};
-#[cfg(feature = "rapier")]
-const LANDER_CONTINUOUS: Combination =
-    combination::<crate::LanderContinuousEnv>(&["continuous", "fixed"], RAPIER);
-#[cfg(not(feature = "rapier"))]
-const LANDER_CONTINUOUS: Combination = Combination {
-    values: &["continuous", "fixed"],
-    type_id: || None,
-    feature: RAPIER,
-};
-#[cfg(feature = "rapier")]
-const LANDER_DISCRETE: Combination =
-    combination::<crate::LanderEnv>(&["discrete", "fixed"], RAPIER);
-#[cfg(not(feature = "rapier"))]
-const LANDER_DISCRETE: Combination = Combination {
-    values: &["discrete", "fixed"],
-    type_id: || None,
-    feature: RAPIER,
-};
+/// A combination whose implementation needs Rapier. Without the `rapier` feature the type does
+/// not exist, so the combination keeps its values and feature and builds nothing; a function
+/// cannot name the missing type, hence the macro.
+macro_rules! rapier_combination {
+    ($env:ident, $values:expr) => {{
+        #[cfg(feature = "rapier")]
+        let combination = combination::<crate::$env>($values, RAPIER);
+        #[cfg(not(feature = "rapier"))]
+        let combination = Combination {
+            values: $values,
+            type_id: || None,
+            feature: RAPIER,
+        };
+        combination
+    }};
+}
 
 /// A public row with options. The first combination is the default one and must equal the
 /// options' defaults; `option_table_is_closed` in this module's tests checks that and that every
@@ -198,37 +198,38 @@ const OPTION_ROWS: &[OptionRow] = &[
             NativeEnvOption::new("task", &["balance", "swingup"], "balance"),
         ],
         combinations: &[
-            combination::<crate::CartpoleBalanceEnv>(&["continuous", "balance"], None),
-            combination::<crate::CartpoleSwingupEnv>(&["continuous", "swingup"], None),
-            combination::<crate::CartPoleEnv>(&["discrete", "balance"], None),
+            combination::<CartpoleBalanceEnv>(&["continuous", "balance"], None),
+            combination::<CartpoleSwingupEnv>(&["continuous", "swingup"], None),
+            combination::<CartPoleEnv>(&["discrete", "balance"], None),
         ],
     },
     OptionRow {
         id: ACROBOT_ID,
         options: &[ACTION_CONTINUOUS_DISCRETE],
         combinations: &[
-            ACROBOT_CONTINUOUS,
-            combination::<crate::AcrobotEnv>(&["discrete"], None),
+            rapier_combination!(AcrobotSwingupEnv, &["continuous"]),
+            combination::<AcrobotEnv>(&["discrete"], None),
         ],
     },
     OptionRow {
         id: MOUNTAIN_CAR_ID,
         options: &[ACTION_CONTINUOUS_DISCRETE],
         combinations: &[
-            combination::<crate::MountainCarContinuousEnv>(&["continuous"], None),
-            combination::<crate::MountainCarEnv>(&["discrete"], None),
+            combination::<MountainCarContinuousEnv>(&["continuous"], None),
+            combination::<MountainCarEnv>(&["discrete"], None),
         ],
     },
     OptionRow {
-        id: "rs/physics/lander",
+        // The hidden-dynamics combination keeps the row's ID, which is defined with it.
+        id: HIDDEN_LANDER_ID,
         options: &[
             ACTION_CONTINUOUS_DISCRETE,
             NativeEnvOption::new("dynamics", &["fixed", "hidden"], "fixed"),
         ],
         combinations: &[
-            LANDER_CONTINUOUS,
-            LANDER_DISCRETE,
-            combination::<crate::HiddenLanderEnv>(&["continuous", "hidden"], None),
+            rapier_combination!(LanderContinuousEnv, &["continuous", "fixed"]),
+            rapier_combination!(LanderEnv, &["discrete", "fixed"]),
+            combination::<HiddenLanderEnv>(&["continuous", "hidden"], None),
         ],
     },
     OptionRow {
@@ -239,9 +240,9 @@ const OPTION_ROWS: &[OptionRow] = &[
             "beacon",
         )],
         combinations: &[
-            combination::<crate::MazeBeaconEnv>(&["beacon"], None),
-            combination::<crate::MazeKeysEnv>(&["keys"], None),
-            combination::<crate::MazeRecallEnv>(&["recall"], None),
+            combination::<MazeBeaconEnv>(&["beacon"], None),
+            combination::<MazeKeysEnv>(&["keys"], None),
+            combination::<MazeRecallEnv>(&["recall"], None),
         ],
     },
     OptionRow {
@@ -252,9 +253,9 @@ const OPTION_ROWS: &[OptionRow] = &[
             "grid_world",
         )],
         combinations: &[
-            combination::<crate::GridWorldEnv>(&["grid_world"], None),
-            combination::<crate::FrozenLakeEnv>(&["frozen_lake"], None),
-            combination::<crate::CliffWalkingEnv>(&["cliff_walking"], None),
+            combination::<GridWorldEnv>(&["grid_world"], None),
+            combination::<FrozenLakeEnv>(&["frozen_lake"], None),
+            combination::<CliffWalkingEnv>(&["cliff_walking"], None),
         ],
     },
 ];
@@ -266,7 +267,7 @@ pub(crate) fn options_for<E: 'static>() -> BTreeMap<String, String> {
         .find_map(|row| {
             row.combinations
                 .iter()
-                .find(|combination| (combination.type_id)() == Some(TypeId::of::<E>()))
+                .find(|combination| combination.builds::<E>())
                 .map(|combination| row.variant(combination).options().clone())
         })
         .unwrap_or_default()
@@ -276,12 +277,8 @@ pub(crate) fn options_for<E: 'static>() -> BTreeMap<String, String> {
 pub(crate) fn options_role_for<E: 'static>() -> OptionsRole {
     let is_default = OPTION_ROWS
         .iter()
-        .find(|row| {
-            row.combinations
-                .iter()
-                .any(|combination| (combination.type_id)() == Some(TypeId::of::<E>()))
-        })
-        .is_none_or(|row| (row.default_combination().type_id)() == Some(TypeId::of::<E>()));
+        .find(|row| row.combinations.iter().any(Combination::builds::<E>))
+        .is_none_or(|row| row.default_combination().builds::<E>());
     if is_default {
         OptionsRole::Default
     } else {
@@ -326,7 +323,8 @@ impl OptionRow {
         }
     }
 
-    /// Resolve requested option values over the row defaults, refusing an undeclared name, an illegal value or an unlisted combination.
+    /// Resolve requested option values over the row defaults, refusing an undeclared name, an
+    /// illegal value or an unlisted combination.
     fn resolve(
         &self,
         base: &[&'static str],
@@ -377,6 +375,8 @@ impl OptionRow {
 
     /// `name=value` pairs in option order, comma-separated.
     fn describe(&self, values: &[&str]) -> String {
+        use std::fmt::Write as _;
+
         let mut text = String::new();
         for (index, (option, value)) in self.options.iter().zip(values).enumerate() {
             if index > 0 {
@@ -396,9 +396,9 @@ impl NativeEnvCatalog {
     /// Public row IDs this catalog can construct on the host, sorted by public ID.
     ///
     /// Each row is listed once, under its public ID, and only when its default combination is
-    /// compiled. Resident-only rows are excluded on purpose: every existing consumer of this list treats an
-    /// ID as constructible, and quietly widening it would turn a discovery change into a runtime
-    /// failure at each of those call sites. Read [`Self::resident_only_ids`] or
+    /// compiled. Resident-only rows are excluded on purpose: every existing consumer of this list
+    /// treats an ID as constructible, and quietly widening it would turn a discovery change into
+    /// a runtime failure at each of those call sites. Read [`Self::resident_only_ids`] or
     /// [`Self::all_ids`] to see them.
     #[must_use]
     pub fn ids(&self) -> Vec<&str> {
@@ -410,7 +410,8 @@ impl NativeEnvCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a row, a resident-only ID, nor a registered alias.
+    /// Returns [`GymnasiumError::ValueError`] if `id_or_alias` is neither a row, a resident-only
+    /// ID, nor a registered alias.
     pub fn options(&self, id_or_alias: &str) -> GymnasiumResult<&'static [NativeEnvOption]> {
         if self.resident_only_ids().contains(&id_or_alias) {
             return Ok(&[]);
@@ -451,9 +452,10 @@ impl NativeEnvCatalog {
             }
             RowRef::Options { row, base } => {
                 let combination = row.resolve(base, options)?;
+                let variant = row.variant(combination);
                 if self
                     .registry
-                    .spec_with_identity(row.variant(combination).identity())
+                    .spec_with_identity(variant.identity())
                     .is_err()
                 {
                     let feature = combination.feature.map_or_else(
@@ -466,7 +468,7 @@ impl NativeEnvCatalog {
                         row.describe(combination.values)
                     )));
                 }
-                Ok(row.variant(combination))
+                Ok(variant)
             }
         }
     }
@@ -485,12 +487,8 @@ impl NativeEnvCatalog {
             RowRef::Options { row, .. } => Ok(row
                 .combinations
                 .iter()
-                .filter(|combination| {
-                    self.registry
-                        .spec_with_identity(row.variant(combination).identity())
-                        .is_ok()
-                })
                 .map(|combination| row.variant(combination))
+                .filter(|variant| self.registry.spec_with_identity(variant.identity()).is_ok())
                 .collect()),
         }
     }

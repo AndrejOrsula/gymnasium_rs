@@ -1,24 +1,20 @@
 //! End-to-end checks for dashboard terminal restoration and producer shutdown.
 
 use std::any::Any;
-use std::env;
 use std::error::Error;
 #[cfg(unix)]
 use std::ffi::CStr;
 use std::ffi::OsString;
-use std::io;
 use std::io::{Read, Write};
-use std::process;
-use std::str;
 use std::sync::{self, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use std::{env, io, process, str};
 
 use gymnasium_tui::RunnerConfig;
 use gymnasium_tui::runner::{self, DashboardApp};
-use portable_pty::{
-    Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
-};
+use portable_pty::{Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize};
+use sync::PoisonError;
 
 const TEST_NAME: &str = "dashboard_pty_restores_terminal_and_closes_producer";
 const CHILD_ENV: &str = "GYMNASIUM_DASHBOARD_PTY_CHILD";
@@ -62,9 +58,7 @@ struct Capture {
 
 impl Capture {
     fn lock(&self) -> MutexGuard<'_, CaptureState> {
-        self.state
-            .lock()
-            .unwrap_or_else(sync::PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn snapshot(&self) -> Vec<u8> {
@@ -118,7 +112,7 @@ impl Capture {
             let waited = self
                 .changed
                 .wait_timeout(state, deadline.saturating_duration_since(now));
-            let (next, _) = waited.unwrap_or_else(sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
     }
@@ -152,7 +146,7 @@ impl Capture {
             let waited = self
                 .changed
                 .wait_timeout(state, deadline.saturating_duration_since(now));
-            let (next, _) = waited.unwrap_or_else(sync::PoisonError::into_inner);
+            let (next, _) = waited.unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
     }
@@ -297,7 +291,7 @@ struct PtyHarness {
 
 impl PtyHarness {
     fn spawn() -> Self {
-        let pair = native_pty_system()
+        let pair = portable_pty::native_pty_system()
             .openpty(PTY_SIZE)
             .expect("failed to create dashboard PTY");
         #[cfg(unix)]

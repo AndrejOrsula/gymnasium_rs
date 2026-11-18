@@ -14,7 +14,7 @@ use gymnasium_core::{
     WrappedEnv, Wrapper,
 };
 
-use crate::{Act, CounterEnv, actions, values};
+use crate::{Act, CounterEnv};
 
 type Wrapped = SyncVectorEnv<WrappedEnv<CounterEnv>>;
 
@@ -105,11 +105,14 @@ fn threads(count: usize) -> NonZeroUsize {
 }
 
 fn step_actions(lanes: usize, step: usize) -> Act {
-    actions(&(0..lanes).map(|lane| (lane + step) % 2).collect::<Vec<_>>())
+    crate::actions(&(0..lanes).map(|lane| (lane + step) % 2).collect::<Vec<_>>())
 }
 
 fn assert_same_step(serial: &VectorStepReturn<Wrapped>, threaded: &VectorStepReturn<Wrapped>) {
-    assert_eq!(values(&serial.observations), values(&threaded.observations));
+    assert_eq!(
+        crate::values(&serial.observations),
+        crate::values(&threaded.observations)
+    );
     assert_eq!(serial.rewards, threaded.rewards);
     assert_eq!(serial.terminations, threaded.terminations);
     assert_eq!(serial.truncations, threaded.truncations);
@@ -120,8 +123,8 @@ fn assert_same_step(serial: &VectorStepReturn<Wrapped>, threaded: &VectorStepRet
         threaded.final_observation_mask
     );
     assert_eq!(
-        serial.final_observations.as_ref().map(values),
-        threaded.final_observations.as_ref().map(values)
+        serial.final_observations.as_ref().map(crate::values),
+        threaded.final_observations.as_ref().map(crate::values)
     );
     assert_eq!(serial.final_infos, threaded.final_infos);
 }

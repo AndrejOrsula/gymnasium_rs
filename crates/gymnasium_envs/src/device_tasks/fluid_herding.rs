@@ -18,10 +18,8 @@ use std::f32::consts::TAU;
 
 use gymnasium_core::{Info, InfoValue, Scene};
 
-use super::{
-    DeviceTask, HEADER, STEP, TERMINAL, clamp, device_row, hash3, key_of, rgb_scene, row_count,
-    start_row, unit,
-};
+use super::{DeviceTask, HEADER, STEP, TERMINAL, device_row};
+use crate::device_tasks;
 use crate::task_env::ContinuousActions;
 use crate::task_params::task_params;
 
@@ -82,8 +80,8 @@ pub(crate) const fn boundary(i: usize, j: usize) -> bool {
 
 /// Bilinear sample of `field` at `(x, y)`, clamped to the interior cell centres.
 fn sample(field: &[f32], x: f32, y: f32) -> f32 {
-    let x = clamp(x, 0.5, N as f32 - 1.5);
-    let y = clamp(y, 0.5, N as f32 - 1.5);
+    let x = device_tasks::clamp(x, 0.5, N as f32 - 1.5);
+    let y = device_tasks::clamp(y, 0.5, N as f32 - 1.5);
     let (i0, j0) = (x.floor() as usize, y.floor() as usize);
     let (fx, fy) = (x - i0 as f32, y - j0 as f32);
     let a = field[at(i0, j0)] + (field[at(i0 + 1, j0)] - field[at(i0, j0)]) * fx;
@@ -125,21 +123,23 @@ pub fn target_fraction(state: &[f32]) -> f32 {
 }
 
 fn spawn(key: u32, state: &mut [f32]) {
-    start_row(key, state);
-    let blob_x = 8.0 + 16.0 * unit(hash3(key, SALT_SPAWN, 0));
-    let blob_y = 8.0 + 16.0 * unit(hash3(key, SALT_SPAWN, 1));
+    device_tasks::start_row(key, state);
+    let blob_x = 8.0 + 16.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 0));
+    let blob_y = 8.0 + 16.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 1));
     // The target sits in the quadrant opposite the blob, jittered by up to 3 cells.
     let away = |blob: f32, draw: u32| {
         let base = if blob < 16.0 { 23.0 } else { 8.0 };
-        base + 6.0 * unit(hash3(key, SALT_SPAWN, draw)) - 3.0
+        base + 6.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, draw)) - 3.0
     };
     state[TARGET_X] = away(blob_x, 2);
     state[TARGET_Y] = away(blob_y, 3);
-    state[JET_X] = 4.0 + 24.0 * unit(hash3(key, SALT_SPAWN, 4));
-    state[JET_Y] = 4.0 + 24.0 * unit(hash3(key, SALT_SPAWN, 5));
+    state[JET_X] = 4.0 + 24.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 4));
+    state[JET_Y] = 4.0 + 24.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 5));
     for t in 0..TRACERS {
-        let angle = unit(hash3(key, SALT_SPAWN, 6 + 2 * t as u32)) * TAU;
-        let radius = 2.5 * unit(hash3(key, SALT_SPAWN, 7 + 2 * t as u32)).sqrt();
+        let angle =
+            device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 6 + 2 * t as u32)) * TAU;
+        let radius =
+            2.5 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 7 + 2 * t as u32)).sqrt();
         state[CLOUD + 2 * t] = blob_x + radius * angle.cos();
         state[CLOUD + 2 * t + 1] = blob_y + radius * angle.sin();
     }
@@ -150,20 +150,20 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
     let jet_speed = params[P_JET_SPEED];
     let push = params[P_PUSH];
     let keep = 1.0 - params[P_DAMPING];
-    let iterations = row_count(params[P_ITERATIONS]);
+    let iterations = device_tasks::row_count(params[P_ITERATIONS]);
     let edge = N as f32 - 2.5;
-    let jet_x = clamp(
-        state[JET_X] + clamp(action[0], -1.0, 1.0) * jet_speed,
+    let jet_x = device_tasks::clamp(
+        state[JET_X] + device_tasks::clamp(action[0], -1.0, 1.0) * jet_speed,
         1.5,
         edge,
     );
-    let jet_y = clamp(
-        state[JET_Y] + clamp(action[1], -1.0, 1.0) * jet_speed,
+    let jet_y = device_tasks::clamp(
+        state[JET_Y] + device_tasks::clamp(action[1], -1.0, 1.0) * jet_speed,
         1.5,
         edge,
     );
-    let force_x = clamp(action[2], -1.0, 1.0) * push;
-    let force_y = clamp(action[3], -1.0, 1.0) * push;
+    let force_x = device_tasks::clamp(action[2], -1.0, 1.0) * push;
+    let force_y = device_tasks::clamp(action[3], -1.0, 1.0) * push;
     next[JET_X] = jet_x;
     next[JET_Y] = jet_y;
     // Advect the velocity along itself (reading the previous row) and add the jet's force.
@@ -240,8 +240,8 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
         let (x, y) = (state[CLOUD + 2 * t], state[CLOUD + 2 * t + 1]);
         let u = sample(&next[U..U + CELLS], x, y);
         let v = sample(&next[V..V + CELLS], x, y);
-        next[CLOUD + 2 * t] = clamp(x + u, 1.0, edge);
-        next[CLOUD + 2 * t + 1] = clamp(y + v, 1.0, edge);
+        next[CLOUD + 2 * t] = device_tasks::clamp(x + u, 1.0, edge);
+        next[CLOUD + 2 * t + 1] = device_tasks::clamp(y + v, 1.0, edge);
     }
     next[STEP] = state[STEP] + 1.0;
     let fraction = target_fraction(next);
@@ -267,7 +267,8 @@ fn observe(state: &[f32], out: &mut [f32]) {
         for i in 0..N {
             let pixel = row * N + i;
             out[CELLS + pixel] = if in_target(state, i, j) { 0.5 } else { 0.0 };
-            out[2 * CELLS + pixel] = clamp(footprint(state[JET_X], state[JET_Y], i, j), 0.0, 1.0);
+            out[2 * CELLS + pixel] =
+                device_tasks::clamp(footprint(state[JET_X], state[JET_Y], i, j), 0.0, 1.0);
         }
     }
 }
@@ -342,12 +343,12 @@ impl DeviceTask for FluidHerding {
             state[JET_X],
             state[JET_Y],
             100.0 * state[FRACTION],
-            key_of(state)
+            device_tasks::key_of(state)
         )
     }
 
     fn scene_from_observation(_params: &FluidHerdingParams, observation: &[f32]) -> Option<Scene> {
-        rgb_scene(observation, N, N)
+        device_tasks::rgb_scene(observation, N, N)
     }
 
     fn invalid(state: &[f32]) -> Option<&'static str> {

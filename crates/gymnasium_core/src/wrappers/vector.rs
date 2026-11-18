@@ -91,12 +91,12 @@
 
 use std::borrow::Cow;
 
-use super::lifecycle::{StackLifecycle, action_hook_error};
+use super::lifecycle::{self, StackLifecycle};
 use crate::env::{
     RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
     VectorResetReturn, VectorStepReturn,
 };
-use crate::utils::error::{catch_provider_call, environment_operation_error, reports_unchanged};
+use crate::utils::error;
 use crate::{EnvironmentOperation, GymnasiumError, MutationDisposition, Result};
 
 /// Abstraction for wrapping [`VectorEnv`] instances with additional functionality.
@@ -504,7 +504,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
 
     fn ensure_mutable_access_allowed(&self) -> Result<()> {
         if self.lifecycle.close_started() {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::InnerMut,
                 MutationDisposition::Closed,
                 GymnasiumError::EnvLifecycleError(
@@ -526,10 +526,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
             .clone()
             .resolve(self.env.num_envs())
             .map_err(|source| {
-                environment_operation_error(EnvironmentOperation::Reset, disposition, source)
+                error::environment_operation_error(EnvironmentOperation::Reset, disposition, source)
             })?;
         if !plan.reset_mask().iter().all(|reset| *reset) {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::Reset,
                 disposition,
                 GymnasiumError::EnvLifecycleError(
@@ -666,7 +666,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     {
         self.lifecycle.ensure(EnvironmentOperation::Step)?;
         let mut inner_refused = false;
-        match catch_provider_call(EnvironmentOperation::Step, || {
+        match error::catch_provider_call(EnvironmentOperation::Step, || {
             self.step_inner(actions, &mut inner_refused)
         }) {
             Ok(step_return) => Ok(step_return),
@@ -690,16 +690,16 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         // vector's own `Unchanged` refusal, as does a pre-step hook that reports `Unchanged`:
         // nothing has reached a worker yet.
         let mut refuse = |error: GymnasiumError| {
-            *inner_refused = reports_unchanged(&error);
+            *inner_refused = error::reports_unchanged(&error);
             error
         };
         self.wrapper
             .wrap_actions(&self.env, &mut actions)
-            .map_err(|error| refuse(action_hook_error(error)))?;
+            .map_err(|error| refuse(lifecycle::action_hook_error(error)))?;
         self.wrapper.pre_step(&self.env).map_err(&mut refuse)?;
 
         let mut step_return = self.env.step(actions).inspect_err(|error| {
-            *inner_refused = reports_unchanged(error);
+            *inner_refused = error::reports_unchanged(error);
         })?;
         step_return.validate_for(&self.env)?;
 
@@ -746,7 +746,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     {
         self.ensure_reset_allowed(&options)?;
         let mut inner_reset_completed = false;
-        match catch_provider_call(EnvironmentOperation::Reset, || {
+        match error::catch_provider_call(EnvironmentOperation::Reset, || {
             self.reset_inner(options, &mut inner_reset_completed)
         }) {
             Ok(reset_return) => {
@@ -797,7 +797,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// [`MutationDisposition::ProviderUnknown`].
     pub fn render(&mut self) -> Result<Vec<RenderOutput>> {
         self.lifecycle.ensure(EnvironmentOperation::Render)?;
-        match catch_provider_call(EnvironmentOperation::Render, || self.render_inner()) {
+        match error::catch_provider_call(EnvironmentOperation::Render, || self.render_inner()) {
             Ok(render_output) => Ok(render_output),
             Err(source) => self.lifecycle.fail(EnvironmentOperation::Render, source),
         }
@@ -921,12 +921,15 @@ impl<V: VectorEnv, W: VectorWrapper<V>> VectorEnv for WrappedVectorEnv<V, W> {
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
+    use crate::InfoValue;
     use crate::env::{Env, EnvConfig, Info, ResetReturn, StepReturn, SyncVectorEnv};
     use crate::space::{BoxSpace, DiscreteSpace};
 
-    type Obs = ndarray::Array<f32, ndarray::IxDyn>;
-    type Act = ndarray::Array<usize, ndarray::IxDyn>;
+    type Obs = Array<f32, IxDyn>;
+    type Act = Array<usize, IxDyn>;
 
     #[derive(Clone, Copy)]
     struct TestEnvConfig {
@@ -1008,19 +1011,19 @@ mod tests {
     }
 
     fn obs(state: usize) -> Obs {
-        Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![state as f32])
+        Obs::from_shape_vec(IxDyn(&[1]), vec![state as f32])
             .expect("single-worker observation fixture shape matches its value")
     }
 
     /// Batched observation with `state` repeated across both workers, matching the shape
     /// [`SyncVectorEnv`] stacks per-worker observations into.
     fn batched_obs(state: usize) -> Obs {
-        Obs::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![state as f32; 2])
+        Obs::from_shape_vec(IxDyn(&[2, 1]), vec![state as f32; 2])
             .expect("two-worker observation fixture shape matches its values")
     }
 
     fn actions(values: &[usize]) -> Act {
-        Act::from_shape_vec(ndarray::IxDyn(&[values.len(), 1]), values.to_vec())
+        Act::from_shape_vec(IxDyn(&[values.len(), 1]), values.to_vec())
             .expect("action fixture shape matches its worker values")
     }
 
@@ -1055,10 +1058,7 @@ mod tests {
 
     impl<V: VectorEnv> VectorWrapper<V> for StampInfos {
         fn wrap_infos(&self, env: &V, infos: &mut VectorInfo) -> Result<()> {
-            infos.insert_column(
-                self.0,
-                vec![Some(crate::InfoValue::Bool(true)); env.num_envs()],
-            )?;
+            infos.insert_column(self.0, vec![Some(InfoValue::Bool(true)); env.num_envs()])?;
             Ok(())
         }
     }

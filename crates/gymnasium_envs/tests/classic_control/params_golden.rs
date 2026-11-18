@@ -13,10 +13,8 @@
 //! fixture, then review the fixture diff as the contract change it is.
 
 use std::collections::BTreeSet;
-use std::env;
 use std::fmt::{Debug, Write as _};
-use std::fs;
-use std::iter;
+use std::{env, fs, iter};
 
 use gymnasium_core::{EnvParams, GymnasiumResult, ParamField, ParamKind, ParamSchema};
 use gymnasium_envs::NativeEnvCatalog;

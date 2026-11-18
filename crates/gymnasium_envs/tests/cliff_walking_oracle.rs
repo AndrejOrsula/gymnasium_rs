@@ -1,13 +1,14 @@
 //! Oracle checks for the native CliffWalking environment.
 #![cfg(feature = "ndarray")]
 
+use std::collections::BTreeMap;
+use std::iter;
+
 use gymnasium_core::{Env, InfoValue, ParameterizedEnv, ResetOptions};
 use gymnasium_envs::{
     CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState, DiscreteAction,
 };
-use ndarray::ArrayD;
-use std::collections::BTreeMap;
-use std::iter;
+use ndarray::{ArrayD, IxDyn};
 
 // An explicit board keeps the expected cliff and goal cells independent of the
 // environment's row-major constants and transition helper.
@@ -52,7 +53,7 @@ fn oracle_step(
 }
 
 fn discrete_action(shape: &[usize], values: Vec<usize>) -> DiscreteAction {
-    ArrayD::from_shape_vec(ndarray::IxDyn(shape), values).unwrap()
+    ArrayD::from_shape_vec(IxDyn(shape), values).unwrap()
 }
 
 #[test]

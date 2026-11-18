@@ -10,12 +10,13 @@ use std::io::BufRead;
 use gymnasium_tui::rendering::{Buffer, Rect, Widget};
 use gymnasium_tui::runner::RunnerState;
 use gymnasium_tui::{PushOutcome, ScalarSeries, SeriesKey, TrendChart};
+use serde::Deserialize;
 
 use super::limits::{self, BoundedLineRead, MetricsLimits, WatchLimit};
 use super::rendering;
 use crate::{CliError, CliResult, formatting};
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Deserialize)]
 struct OniroMetricRow {
     step: u64,
     phase: String,
@@ -23,7 +24,7 @@ struct OniroMetricRow {
     values: BoundedMetricValues,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(transparent)]
 struct BoundedMetricValues(BTreeMap<String, f64>);
 
@@ -484,12 +485,15 @@ impl MetricsJsonScanner<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
+    use gymnasium_tui::headless;
+
     use super::*;
+    use crate::WatchLimitArgs;
     use crate::args::DEFAULT_WATCH_METRIC_SERIES;
     use crate::watch::limits::WatchLimits;
-    use crate::watch::test_support::{METRICS_FIXTURE, assert_buffer_symbols_are_control_free};
-    use gymnasium_tui::buffer_to_string;
-    use std::io::Cursor;
+    use crate::watch::test_support::{self, METRICS_FIXTURE};
 
     /// Default upper bound on distinct metric series (phase/name/value-key triples).
     const METRIC_SERIES_LIMIT: usize = DEFAULT_WATCH_METRIC_SERIES;
@@ -553,7 +557,7 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         metrics.render(&state, area, &mut buffer);
 
-        let rendered = buffer_to_string(&buffer);
+        let rendered = headless::buffer_to_string(&buffer);
         assert!(
             rendered.contains(r"\u{1b}"),
             "ESC must be visible: {rendered}"
@@ -562,7 +566,7 @@ mod tests {
             rendered.contains(r"\u{85}"),
             "C1 must be visible: {rendered}"
         );
-        assert_buffer_symbols_are_control_free(&buffer);
+        test_support::assert_buffer_symbols_are_control_free(&buffer);
     }
 
     #[test]
@@ -660,7 +664,7 @@ mod tests {
             .expect("metrics fixture must contain a first row")
             .len()
             + 1;
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_total_bytes: first_line_bytes as u64,
             ..Default::default()
         };
@@ -674,7 +678,7 @@ mod tests {
             "{error}"
         );
 
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_records: 1,
             ..Default::default()
         };
@@ -695,7 +699,7 @@ mod tests {
     #[test]
     fn watch_metrics_uses_configured_physical_row_limit() {
         let input = "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"v\":1.0}}\n";
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_record_bytes: input.len() - 1,
             ..Default::default()
         };
@@ -715,7 +719,7 @@ mod tests {
 
     #[test]
     fn watch_metrics_limits_points_series_and_strings() {
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_points_per_series: 1,
             ..Default::default()
         };
@@ -732,7 +736,7 @@ mod tests {
         );
         assert!(error.to_string().contains("line 2"), "{error}");
 
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_total_points: 3,
             ..Default::default()
         };
@@ -748,7 +752,7 @@ mod tests {
             "{error}"
         );
 
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_string_bytes: 4,
             ..Default::default()
         };
@@ -770,7 +774,7 @@ mod tests {
             "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"v\":1.0},",
             "\"extra\":{\"nested\":{}}}\n",
         );
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_json_depth: 2,
             ..Default::default()
         };
@@ -786,7 +790,7 @@ mod tests {
             "{error}"
         );
 
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_json_elements: 3,
             ..Default::default()
         };
@@ -806,7 +810,7 @@ mod tests {
             "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{",
             "\"a\":1.0,\"b\":2.0}}\n",
         );
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_values_per_row: 1,
             ..Default::default()
         };

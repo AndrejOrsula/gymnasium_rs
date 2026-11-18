@@ -2,6 +2,8 @@
 //! equations plus live Python Gymnasium parity smokes (skipped only when the
 //! interpreter is absent and the explicit opt-out is set).
 
+use std::cmp::Ordering;
+
 use gymnasium_core::{Env, RenderMode};
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
@@ -11,9 +13,9 @@ use gymnasium_envs::{
     PointMassEnv, PointMassState,
 };
 use ndarray::{Array, ArrayD, Axis, IxDyn};
-use std::cmp::Ordering;
 
 use crate::support;
+use crate::support::{PythonGymnasiumStep, PythonGymnasiumTrace, TraceActions, TraceKwarg};
 
 #[test]
 fn cart_pole_trace_matches_gymnasium_equations() {
@@ -88,7 +90,7 @@ fn cart_pole_trace_matches_python_gymnasium() {
     let Some(trace) = support::python_gymnasium_trace(
         "CartPole-v1",
         &[0.0, 0.0, 0.05, 0.0],
-        &support::TraceActions::Discrete(&[1, 0]),
+        &TraceActions::Discrete(&[1, 0]),
     )
     .unwrap() else {
         return;
@@ -115,7 +117,7 @@ fn mountain_car_trace_matches_python_gymnasium() {
     let Some(trace) = support::python_gymnasium_trace(
         "MountainCar-v0",
         &[-0.5, 0.0],
-        &support::TraceActions::Discrete(&[2, 1, 0]),
+        &TraceActions::Discrete(&[2, 1, 0]),
     )
     .unwrap() else {
         return;
@@ -242,7 +244,7 @@ fn acrobot_trace_matches_python_gymnasium() {
     let Some(trace) = support::python_gymnasium_trace(
         "Acrobot-v1",
         &[0.1, -0.2, 0.3, -0.1],
-        &support::TraceActions::Discrete(&actions),
+        &TraceActions::Discrete(&actions),
     )
     .unwrap() else {
         return;
@@ -403,7 +405,7 @@ fn pendulum_trace_matches_python_gymnasium() {
     let Some(trace) = support::python_gymnasium_trace(
         "Pendulum-v1",
         &[-1.2, 0.7],
-        &support::TraceActions::Continuous(&actions),
+        &TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -529,7 +531,7 @@ fn mountain_car_continuous_trace_matches_python_gymnasium() {
     let Some(trace) = support::python_gymnasium_trace(
         "MountainCarContinuous-v0",
         &[-0.5, 0.0],
-        &support::TraceActions::Continuous(&actions),
+        &TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -717,7 +719,7 @@ fn assert_step_matches_python(
     reward: f32,
     terminated: bool,
     truncated: bool,
-    expected: &support::PythonGymnasiumStep,
+    expected: &PythonGymnasiumStep,
 ) {
     support::assert_observation_close(observation, expected.observation());
     assert_eq!(
@@ -738,11 +740,11 @@ fn assert_step_matches_python(
 }
 
 /// 1-based index of the first terminating step in a Python trace.
-fn first_python_termination(trace: &support::PythonGymnasiumTrace) -> Option<usize> {
+fn first_python_termination(trace: &PythonGymnasiumTrace) -> Option<usize> {
     trace
         .steps()
         .iter()
-        .position(support::PythonGymnasiumStep::terminated)
+        .position(PythonGymnasiumStep::terminated)
         .map(|index| index + 1)
 }
 
@@ -758,12 +760,9 @@ fn cart_pole_termination_and_post_termination_steps_match_python_gymnasium() {
     for sutton_barto_reward in [false, true] {
         let Some(trace) = support::python_gymnasium_trace_with_kwargs(
             "CartPole-v1",
-            &[(
-                "sutton_barto_reward",
-                support::TraceKwarg::Bool(sutton_barto_reward),
-            )],
+            &[("sutton_barto_reward", TraceKwarg::Bool(sutton_barto_reward))],
             &[0.0, 0.0, 0.05, 0.0],
-            &support::TraceActions::Discrete(&actions),
+            &TraceActions::Discrete(&actions),
         )
         .unwrap() else {
             return;
@@ -851,9 +850,9 @@ fn mountain_car_goal_velocity_trace_matches_python_gymnasium() {
 
     let Some(trace) = support::python_gymnasium_trace_with_kwargs(
         "MountainCar-v0",
-        &[("goal_velocity", support::TraceKwarg::Float(GOAL_VELOCITY))],
+        &[("goal_velocity", TraceKwarg::Float(GOAL_VELOCITY))],
         &[-0.5, 0.0],
-        &support::TraceActions::Discrete(&actions),
+        &TraceActions::Discrete(&actions),
     )
     .unwrap() else {
         return;
@@ -883,9 +882,9 @@ fn mountain_car_continuous_goal_velocity_and_out_of_bounds_actions_match_python_
     let actions = [1.5, -3.0, 1.5, 1.5, 1.5, 2.5];
     let Some(trace) = support::python_gymnasium_trace_with_kwargs(
         "MountainCarContinuous-v0",
-        &[("goal_velocity", support::TraceKwarg::Float(GOAL_VELOCITY))],
+        &[("goal_velocity", TraceKwarg::Float(GOAL_VELOCITY))],
         &[0.35, 0.05],
-        &support::TraceActions::Continuous(&actions),
+        &TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -966,9 +965,9 @@ fn pendulum_gravity_and_out_of_bounds_torques_match_python_gymnasium() {
     let actions = [3.5, -2.5, 1.0, -0.7, 2.0];
     let Some(trace) = support::python_gymnasium_trace_with_kwargs(
         "Pendulum-v1",
-        &[("g", support::TraceKwarg::Float(GRAVITY))],
+        &[("g", TraceKwarg::Float(GRAVITY))],
         &[2.0, -1.0],
-        &support::TraceActions::Continuous(&actions),
+        &TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;
@@ -1074,7 +1073,7 @@ fn mountain_car_continuous_long_energy_pumping_run_matches_python_gymnasium_with
     let Some(trace) = support::python_gymnasium_trace(
         "MountainCarContinuous-v0",
         &[-0.5, 0.0],
-        &support::TraceActions::Continuous(&actions),
+        &TraceActions::Continuous(&actions),
     )
     .unwrap() else {
         return;

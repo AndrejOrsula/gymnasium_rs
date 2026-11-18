@@ -14,8 +14,8 @@ use crate::backend::TensorLike;
 use crate::env::Env;
 #[cfg(doc)]
 use crate::space::Space;
-use crate::wrappers::Wrapper;
-use crate::wrappers::normalize_shared::{Layout, ObservationNormalizer, Pass, unbounded};
+use crate::wrappers::normalize_shared::{Layout, ObservationNormalizer, Pass};
+use crate::wrappers::{Wrapper, normalize_shared};
 
 /// A [`Wrapper`] that rescales each observation to (approximately) zero mean and unit variance
 /// with a per-dimension running mean/variance maintained by Welford's online algorithm:
@@ -213,7 +213,7 @@ where
     where
         E::ObservationSpace: Clone,
     {
-        unbounded(space)
+        normalize_shared::unbounded(space)
     }
 
     fn pre_step(&mut self, _env: &E) -> Result<()> {

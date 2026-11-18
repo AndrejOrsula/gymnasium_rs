@@ -1,16 +1,8 @@
 //! CLI entry, validated state, and resident runtime selection for `view`.
 
-use super::dispatch;
-#[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
-use super::resident;
-
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use crate::args::OptionArgs;
-use gymnasium::envs::{NativeEnvCatalog, NativeEnvDescriptor};
-
-use crate::args::{ViewColor, ViewPixels, ViewRender, ViewRuntime};
 #[cfg(feature = "cubecl-cpu")]
 use cubecl::cpu::CpuRuntime;
 #[cfg(feature = "cubecl-wgpu")]
@@ -18,9 +10,13 @@ use cubecl::wgpu::WgpuRuntime;
 use gymnasium::InfoValue;
 #[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
 use gymnasium::backend::CubeClBackend;
-use gymnasium::envs::NativeTextPreviewConfig;
+use gymnasium::envs::{NativeEnvCatalog, NativeEnvDescriptor, NativeTextPreviewConfig};
 
-use crate::{CliError, CliResult, native_env};
+use super::dispatch;
+#[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
+use super::resident;
+use crate::args::{OptionArgs, ViewColor, ViewPixels, ViewRender, ViewRuntime};
+use crate::{CliError, CliResult, ViewRequest, native_env};
 
 /// Upper bound on `--count`, `--width` and `--height`. Each sizes an allocation (one environment
 /// per tile, one cell per headless position), so an unbounded value would abort the process
@@ -134,8 +130,8 @@ fn view_target<'catalog>(
     Ok((descriptor, variant.options().clone()))
 }
 
-pub(crate) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
-    let crate::ViewRequest {
+pub(crate) fn view(request: ViewRequest<'_>) -> CliResult<()> {
+    let ViewRequest {
         env_id,
         interactive,
         vector,

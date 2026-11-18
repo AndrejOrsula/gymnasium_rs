@@ -10,14 +10,15 @@ use core::cell;
 use core::fmt::Display;
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use cubecl::bytes::Bytes;
 use cubecl::future;
 use cubecl::future::reader;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::runtime;
 
@@ -368,18 +369,20 @@ pub(crate) fn read_lease_f32<R: CubeClBackend>(
 
 #[cfg(test)]
 mod tests {
-    use super::{ObserveProviderRead, ReadDrainGuard, provider_read_error};
     use core::pin::Pin;
     use core::task::{Context, Poll, Waker};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
     #[cfg(not(feature = "cubecl-wgpu"))]
     use cubecl::cpu;
     #[cfg(feature = "cubecl-wgpu")]
     use cubecl::wgpu;
     use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::GymnasiumError;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::time::Duration;
+
+    use super::{ObserveProviderRead, ReadDrainGuard, provider_read_error};
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
@@ -749,9 +752,10 @@ mod tests {
     /// reports a malformed extent with the same typed error and message as the single reader.
     #[test]
     fn batched_read_matches_individual_reads_and_their_errors() {
+        use cubecl::prelude::*;
+
         use super::super::runtime::runtime_client;
         use super::{DeviceRead, read_device_bytes_batch, read_device_values};
-        use cubecl::prelude::*;
 
         let client = runtime_client::<Rt>(&<Rt as Runtime>::Device::default());
         let state = [1.5f32, -0.0, f32::MIN_POSITIVE, 3.25e7, -2.5, 0.1];

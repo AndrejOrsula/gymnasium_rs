@@ -8,7 +8,7 @@
 use gymnasium_core::{Env, ResetOptions};
 use gymnasium_envs::{BlockTowerConfig, BlockTowerEnv, BlockTowerParams};
 
-use super::{Mix, float_of, mask_of, values};
+use super::Mix;
 
 const LEVELS: usize = 36;
 const SLOTS: usize = 108;
@@ -265,21 +265,21 @@ fn every_published_margin_matches_a_brute_force_statics_oracle() {
         for seed in 0..16_u64 {
             let mut env = tower_env(seed, params);
             let reset = env.reset().expect("reset");
-            let mut tower = decode(&values(&reset.observation));
+            let mut tower = decode(&super::values(&reset.observation));
             check_statics(&tower, &format!("variant {variant} seed {seed} reset"));
-            assert_eq!(tower.mask, mask_of(&reset.info));
+            assert_eq!(tower.mask, super::mask_of(&reset.info));
             let mut mix = Mix(seed);
             for step_index in 0.. {
                 let step = env
                     .step(BlockTowerEnv::action(mix.legal(&tower.mask)).expect("action"))
                     .expect("step");
-                tower = decode(&values(&step.observation));
+                tower = decode(&super::values(&step.observation));
                 let context = format!("variant {variant} seed {seed} step {step_index}");
                 check_statics(&tower, &context);
                 assert_eq!(tower.mask, rule_mask(&tower), "{context}");
-                assert_eq!(tower.mask, mask_of(&step.info), "{context}");
+                assert_eq!(tower.mask, super::mask_of(&step.info), "{context}");
                 assert_eq!(step.terminated, tower.mask.iter().all(|l| !l), "{context}");
-                let published = float_of(&step.info, "min_margin");
+                let published = super::float_of(&step.info, "min_margin");
                 let oracle = tower
                     .oracle_margins()
                     .into_iter()
@@ -304,7 +304,7 @@ fn each_solo_move_restacks_exactly_the_pulled_block_and_loose_blocks_disturb_not
     let mut loose_pulls = 0;
     for seed in 0..24_u64 {
         let mut env = tower_env(seed, BlockTowerParams::default());
-        let mut tower = decode(&values(&env.reset().expect("reset").observation));
+        let mut tower = decode(&super::values(&env.reset().expect("reset").observation));
         let mut mix = Mix(seed + 100);
         loop {
             let pulled = mix.legal(&tower.mask);
@@ -312,11 +312,11 @@ fn each_solo_move_restacks_exactly_the_pulled_block_and_loose_blocks_disturb_not
             let step = env
                 .step(BlockTowerEnv::action(pulled).expect("action"))
                 .expect("step");
-            let next = decode(&values(&step.observation));
+            let next = decode(&super::values(&step.observation));
             if next.outcome != 0 {
                 assert_eq!(step.reward, 0.0, "seed {seed}: a topple pays nothing solo");
                 assert!(step.terminated);
-                assert_eq!(float_of(&step.info, "outcome"), -1.0);
+                assert_eq!(super::float_of(&step.info, "outcome"), -1.0);
                 break;
             }
             assert_eq!(step.reward, 1.0, "seed {seed}");
@@ -354,7 +354,7 @@ fn solo_return(episodes: u64, mut policy: impl FnMut(&Tower, &mut Mix) -> usize)
     let mut total = 0.0;
     for seed in 0..episodes {
         let mut env = tower_env(200 + seed, BlockTowerParams::default());
-        let mut tower = decode(&values(&env.reset().expect("reset").observation));
+        let mut tower = decode(&super::values(&env.reset().expect("reset").observation));
         let mut mix = Mix(seed);
         loop {
             let step = env
@@ -364,7 +364,7 @@ fn solo_return(episodes: u64, mut policy: impl FnMut(&Tower, &mut Mix) -> usize)
             if step.terminated {
                 break;
             }
-            tower = decode(&values(&step.observation));
+            tower = decode(&super::values(&step.observation));
         }
     }
     total / episodes as f64
@@ -405,15 +405,15 @@ fn the_versus_opponent_beats_a_random_agent_and_rewards_name_the_toppler() {
     let mut total = 0.0;
     for seed in 0..30_u64 {
         let mut env = tower_env(seed, params);
-        let mut tower = decode(&values(&env.reset().expect("reset").observation));
+        let mut tower = decode(&super::values(&env.reset().expect("reset").observation));
         let mut mix = Mix(seed);
         loop {
             let step = env
                 .step(BlockTowerEnv::action(mix.legal(&tower.mask)).expect("action"))
                 .expect("step");
-            let next = decode(&values(&step.observation));
+            let next = decode(&super::values(&step.observation));
             if step.terminated {
-                let outcome = float_of(&step.info, "outcome");
+                let outcome = super::float_of(&step.info, "outcome");
                 assert_eq!(f64::from(step.reward), outcome, "seed {seed}");
                 let expected = match next.outcome {
                     1 => -1.0,
@@ -451,7 +451,7 @@ fn pinned_towers_must_hold_54_blocks_in_fill_order_and_stand() {
     let reset = env
         .reset_with(ResetOptions::new().with_initial_state(fields(&aligned)))
         .expect("aligned tower");
-    let tower = decode(&values(&reset.observation));
+    let tower = decode(&super::values(&reset.observation));
     assert!(
         tower.margins[..18].iter().all(|m| *m == 1.0),
         "1.5-width margins"

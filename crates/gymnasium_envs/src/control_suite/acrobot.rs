@@ -7,17 +7,18 @@
 //! reward is `tolerance(|tip - target|, (0, 0.2), margin)` with the Gaussian fall-off (`margin =
 //! 1`). The task never terminates; 1,000 steps of 0.01 s.
 
-use crate::classic_control::ACROBOT_ID;
-use crate::physics::planar;
+use gymnasium_core::Info;
 use rand::RngExt;
 use rand::rngs::StdRng;
 
 use super::rewards::{self, LibmMath, Sigmoid};
+use crate::classic_control::ACROBOT_ID;
 use crate::physics::chain::{Chain, ChainSim};
 use crate::physics::chain_models::{self, ACROBOT_TARGET, ACROBOT_TARGET_RADIUS, ACROBOT_TIP};
 use crate::physics::locomotion::{
     Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, task_params, task_state,
 };
+use crate::physics::planar;
 
 task_params! {
     /// Acrobot swing-up reward parameters.
@@ -64,7 +65,7 @@ fn acrobot_bounds() -> Vec<(f32, f32)> {
 fn acrobot_transition(model: &Chain, sim: &ChainSim, radius: f64, margin: f64) -> Transition {
     let tip = model.point(&sim.qpos, 1, ACROBOT_TIP);
     let distance = libm::hypot(tip[0] - ACROBOT_TARGET[0], tip[1] - ACROBOT_TARGET[1]);
-    let mut info = gymnasium_core::Info::new();
+    let mut info = Info::new();
     info.insert("to_target", distance);
     Transition {
         reward: rewards::tolerance::<LibmMath>(

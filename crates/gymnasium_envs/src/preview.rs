@@ -1,3 +1,5 @@
+//! Deterministic text previews of native environments for terminals and logs.
+
 use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, RenderMode};
 use rand::rngs::StdRng;
 use std::collections::BTreeMap;

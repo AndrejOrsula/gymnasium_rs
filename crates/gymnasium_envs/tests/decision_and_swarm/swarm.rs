@@ -3,16 +3,19 @@
 //! periodic flock, rewards recomputed from the published state, and threaded host batches that
 //! reproduce serial catalog vectors bit for bit.
 
+use std::collections::BTreeMap;
+
 use gymnasium_core::backend::TensorLike;
-use gymnasium_core::{Env, ResetOptions, VectorAutoResetMode, VectorEnv, VectorResetOptions};
+use gymnasium_core::{
+    Env, InfoValue, ResetOptions, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+};
 use gymnasium_envs::{
     FLOCKING_AGENTS, FlockingConfig, FlockingEnv, FlockingParams, FlockingState, NativeEnvCatalog,
     NativeVectorEnvConfig, TARGET_TRACKING_AGENTS, TARGET_TRACKING_TARGETS, TargetTrackingConfig,
     TargetTrackingEnv, TargetTrackingParams,
 };
-use std::collections::BTreeMap;
 
-use super::{Mix, float_of, values};
+use super::Mix;
 
 const AGENTS: usize = FLOCKING_AGENTS;
 const FEATURES: usize = 34;
@@ -52,7 +55,7 @@ fn a_flock_without_drag_or_command_flies_straight_and_wraps() {
             .step(FlockingEnv::action(vec![0.0; 2 * AGENTS]).expect("action"))
             .expect("step");
         let rewards = match step.info.get("agent_rewards") {
-            Some(gymnasium_core::InfoValue::List(items)) => items.len(),
+            Some(InfoValue::List(items)) => items.len(),
             other => panic!("agent rewards missing: {other:?}"),
         };
         assert_eq!(rewards, AGENTS);
@@ -104,7 +107,7 @@ fn relabelling_the_flock_permutes_its_observation_rows_and_rewards() {
             .step(FlockingEnv::action(action).expect("action"))
             .expect("step");
         (
-            values(&step.observation),
+            super::values(&step.observation),
             env.state().expect("state").rewards,
             step.reward,
         )
@@ -154,7 +157,7 @@ fn translating_a_periodic_flock_leaves_its_rewards_and_neighbourhoods_unchanged(
             .step(FlockingEnv::action(action.clone()).expect("action"))
             .expect("step");
         (
-            values(&step.observation),
+            super::values(&step.observation),
             env.state().expect("state").rewards,
         )
     };
@@ -201,7 +204,7 @@ fn target_tracking_rewards_recompute_from_the_published_state() {
             })
             .count();
         let coverage = covered as f64 / TARGET_TRACKING_TARGETS as f64;
-        assert!((float_of(&step.info, "coverage") - coverage).abs() < 1.0e-9);
+        assert!((super::float_of(&step.info, "coverage") - coverage).abs() < 1.0e-9);
         let mut total = 0.0;
         for agent in 0..TARGET_TRACKING_AGENTS {
             let crowd = (0..TARGET_TRACKING_AGENTS)
@@ -227,7 +230,7 @@ fn target_tracking_rewards_recompute_from_the_published_state() {
             total += expected;
         }
         assert!((f64::from(step.reward) - total / TARGET_TRACKING_AGENTS as f64).abs() < 1.0e-5);
-        for value in values(&step.observation) {
+        for value in super::values(&step.observation) {
             assert!((-1.0..=1.0).contains(&value));
         }
     }

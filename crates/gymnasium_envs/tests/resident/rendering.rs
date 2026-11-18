@@ -7,7 +7,8 @@
 //! picture the stateless host door draws from the same observation. They run on every enabled CubeCL
 //! runtime; a WGPU run needs a real device and is recorded as unavailable without one.
 
-use super::{HostCartPole, Rt};
+use std::{env, fs};
+
 use cubecl::prelude::CubeElement;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
@@ -17,10 +18,11 @@ use gymnasium_core::{
 use gymnasium_envs::classic_control::cart_pole::CartPoleConfig;
 use gymnasium_envs::classic_control::pixels;
 use gymnasium_envs::{
-    ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentMountainCar,
-    ResidentPendulum, ResidentPixelEnv, ResidentSceneEnv, classic_control,
+    ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy,
+    ResidentMountainCar, ResidentPendulum, ResidentPixelEnv, ResidentSceneEnv, classic_control,
 };
-use std::{env, fs};
+
+use super::{HostCartPole, Rt};
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
@@ -30,7 +32,7 @@ type Pendulum = ResidentPendulum<Rt>;
 
 #[test]
 fn new_discrete_resident_scenes_match_the_host_decoder() {
-    fn check<E: gymnasium_envs::ResidentDiscreteEnv<Rt> + ResidentSceneEnv>(id: &str) {
+    fn check<E: ResidentDiscreteEnv<Rt> + ResidentSceneEnv>(id: &str) {
         let mut env = E::new(LANES, 43);
         env.try_reset_device().expect("device reset must succeed");
         let lease = env
@@ -427,12 +429,14 @@ fn cart_pixel_projection_preserves_defaults_and_lookahead_at_nonzero_states() {
 // need a second device selector, which only WGPU has; they live in the `resident_rendering`
 // target's `wgpu` module.
 pub(super) mod external_host_helpers {
-    use super::{Dev, Lease, Rt};
+    use std::cell::Cell;
+
     use cubecl::prelude::*;
     use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::{DeviceDType, GymnasiumError, GymnasiumResult, RenderFrame};
     use gymnasium_envs::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
-    use std::cell::Cell;
+
+    use super::{Dev, Lease, Rt};
 
     pub(crate) struct Provider {
         lanes: usize,

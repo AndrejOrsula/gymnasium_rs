@@ -1,11 +1,12 @@
 use core::future;
 use std::any;
 
-use super::{DeviceStep, lease, read_lease_f32, runtime};
-use crate::classic_control::pixels::{self, LeaseLayout};
 use gymnasium_core::{
     CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult, RenderFrame, VectorAutoResetMode,
 };
+
+use super::{DeviceStep, lease, runtime};
+use crate::classic_control::pixels::{self, LeaseLayout};
 
 runtime_generic! {
 /// A device-resident environment whose observation is an on-device pixel render, drivable by a
@@ -176,7 +177,7 @@ pub trait ResidentPixelEnv {
         )?;
         runtime::validate_host_shape(&shape, DeviceDType::F32, "render")?;
         let buffer = self.render_packed_buffer()?;
-        let values = read_lease_f32(&buffer, &shape, self.device(), "render")?;
+        let values = super::read_lease_f32(&buffer, &shape, self.device(), "render")?;
         pixels::lease_frames(
             &values,
             num_envs,

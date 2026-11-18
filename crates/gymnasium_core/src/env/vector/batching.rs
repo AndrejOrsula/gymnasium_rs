@@ -4,8 +4,7 @@
 use std::iter;
 
 use crate::backend::{DType, TensorLike};
-use crate::space::{checked_element_count, try_reserve_space};
-use crate::{GymnasiumError, Result};
+use crate::{GymnasiumError, Result, space};
 
 /// Stack equally shaped per-worker tensors along a new leading dimension.
 ///
@@ -32,7 +31,7 @@ where
             "Cannot represent a batched shape with this tensor rank".to_string(),
         )
     })?;
-    let mut shape = try_reserve_space(shape_capacity, "a batched tensor shape")?;
+    let mut shape = space::try_reserve_space(shape_capacity, "a batched tensor shape")?;
     shape.push(0);
     shape.extend_from_slice(single_shape.as_slice());
     let single_len = num_elements(single_shape.as_slice())?;
@@ -154,7 +153,8 @@ where
             "Cannot represent a batched shape with this tensor rank".to_string(),
         )
     })?;
-    let mut expected_shape = try_reserve_space(shape_capacity, "a split batched tensor shape")?;
+    let mut expected_shape =
+        space::try_reserve_space(shape_capacity, "a split batched tensor shape")?;
     expected_shape.push(num_envs);
     expected_shape.extend_from_slice(single_shape);
     if tensor.shape().as_ref() != expected_shape.as_slice() {
@@ -175,7 +175,7 @@ where
             "Batched tensor element count overflows usize ({num_envs} * {single_len})"
         ))
     })?;
-    let mut workers = try_reserve_space(num_envs, "split batched tensor outputs")?;
+    let mut workers = space::try_reserve_space(num_envs, "split batched tensor outputs")?;
 
     // Borrowed-host fast path: carve the per-worker chunks directly out of the backend's storage,
     // paying one copy per chunk instead of a whole-tensor export plus a per-chunk copy. Tensor
@@ -190,13 +190,13 @@ where
                     view.len()
                 )));
             }
-            let mut chunks = try_reserve_space(num_envs, "split batched tensor chunks")?;
+            let mut chunks = space::try_reserve_space(num_envs, "split batched tensor chunks")?;
             if single_len == 0 {
                 chunks.resize_with(num_envs, Vec::new);
             } else {
                 for chunk in view.chunks(single_len) {
                     let mut values =
-                        try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
+                        space::try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
                     values.extend_from_slice(chunk);
                     chunks.push(values);
                 }
@@ -232,7 +232,8 @@ where
     }
 
     for chunk in values.chunks(single_len) {
-        let mut chunk_values = try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
+        let mut chunk_values =
+            space::try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
         chunk_values.extend_from_slice(chunk);
         workers.push(T::from_shape_vec(single_shape, chunk_values)?);
     }
@@ -240,7 +241,7 @@ where
 }
 
 pub(super) fn num_elements(shape: &[usize]) -> Result<usize> {
-    checked_element_count(shape).ok_or_else(|| {
+    space::checked_element_count(shape).ok_or_else(|| {
         GymnasiumError::SpaceError(format!(
             "Tensor shape element count overflows usize ({shape:?})"
         ))

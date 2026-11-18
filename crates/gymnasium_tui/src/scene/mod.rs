@@ -42,17 +42,14 @@ use ratatui_core::layout::Rect;
 use ratatui_core::widgets::Widget;
 
 #[cfg(test)]
-use color::nearest_xterm;
-#[cfg(test)]
 use gymnasium::Primitive;
 #[cfg(test)]
-use raster::{ScanlineSpan, polygon_scanline_spans};
+use raster::ScanlineSpan;
 #[cfg(test)]
 use ratatui_core::style::Color;
 
 #[cfg(test)]
 mod tests {
-    use super::primitives::letterboxed_area;
     use super::*;
     use crate::PixelMode;
     use ratatui_core::style::{Modifier, Style};
@@ -204,19 +201,19 @@ mod tests {
     #[test]
     fn scene_letterbox_uses_terminal_cell_geometry_and_centers() {
         assert_eq!(
-            letterboxed_area(Rect::new(10, 20, 100, 20), 1.0),
+            primitives::letterboxed_area(Rect::new(10, 20, 100, 20), 1.0),
             Rect::new(40, 20, 40, 20)
         );
         assert_eq!(
-            letterboxed_area(Rect::new(10, 20, 100, 20), 1.5),
+            primitives::letterboxed_area(Rect::new(10, 20, 100, 20), 1.5),
             Rect::new(30, 20, 60, 20)
         );
         assert_eq!(
-            letterboxed_area(Rect::new(10, 20, 100, 20), 2.0),
+            primitives::letterboxed_area(Rect::new(10, 20, 100, 20), 2.0),
             Rect::new(20, 20, 80, 20)
         );
         assert_eq!(
-            letterboxed_area(Rect::new(10, 20, 40, 20), 2.0),
+            primitives::letterboxed_area(Rect::new(10, 20, 40, 20), 2.0),
             Rect::new(10, 25, 40, 10)
         );
     }
@@ -224,16 +221,16 @@ mod tests {
     #[test]
     fn scene_letterbox_falls_back_for_invalid_aspects_and_keeps_tiny_areas() {
         let area = Rect::new(3, 4, 20, 10);
-        let fallback = letterboxed_area(area, 1.0);
-        assert_eq!(letterboxed_area(area, 0.0), fallback);
-        assert_eq!(letterboxed_area(area, -1.0), fallback);
-        assert_eq!(letterboxed_area(area, f32::NAN), fallback);
-        assert_eq!(letterboxed_area(area, f32::INFINITY), fallback);
+        let fallback = primitives::letterboxed_area(area, 1.0);
+        assert_eq!(primitives::letterboxed_area(area, 0.0), fallback);
+        assert_eq!(primitives::letterboxed_area(area, -1.0), fallback);
+        assert_eq!(primitives::letterboxed_area(area, f32::NAN), fallback);
+        assert_eq!(primitives::letterboxed_area(area, f32::INFINITY), fallback);
         assert_eq!(
-            letterboxed_area(Rect::new(3, 4, 1, 1), f32::MAX),
+            primitives::letterboxed_area(Rect::new(3, 4, 1, 1), f32::MAX),
             Rect::new(3, 4, 1, 1)
         );
-        assert!(letterboxed_area(Rect::new(3, 4, 0, 1), 1.0).is_empty());
+        assert!(primitives::letterboxed_area(Rect::new(3, 4, 0, 1), 1.0).is_empty());
     }
 
     #[test]
@@ -268,10 +265,10 @@ mod tests {
 
     #[test]
     fn scene_indexed_color_uses_only_fixed_xterm_entries() {
-        assert_eq!(nearest_xterm([0, 0, 0]), 16);
-        assert_eq!(nearest_xterm([255, 255, 255]), 231);
-        assert_eq!(nearest_xterm([255, 0, 0]), 196);
-        assert_eq!(nearest_xterm([128, 128, 128]), 244);
+        assert_eq!(color::nearest_xterm([0, 0, 0]), 16);
+        assert_eq!(color::nearest_xterm([255, 255, 255]), 231);
+        assert_eq!(color::nearest_xterm([255, 0, 0]), 196);
+        assert_eq!(color::nearest_xterm([128, 128, 128]), 244);
 
         let indexed = scene(vec![rect([128, 128, 128, 255])], 1.0);
         let buffer = render(
@@ -558,7 +555,7 @@ mod tests {
             (6.0, 1.0),
             (1.0, 1.0),
         ];
-        let spans = polygon_scanline_spans(&concave, 19, 9);
+        let spans = raster::polygon_scanline_spans(&concave, 19, 9);
         let notch_row = spans
             .iter()
             .copied()
@@ -596,17 +593,17 @@ mod tests {
     #[test]
     fn scene_polygon_scanline_spans_reject_degenerate_inputs() {
         let none: [ScanlineSpan; 0] = [];
-        assert_eq!(polygon_scanline_spans(&[], 9, 9), none);
+        assert_eq!(raster::polygon_scanline_spans(&[], 9, 9), none);
         assert_eq!(
-            polygon_scanline_spans(&[(0.0, 0.0), (1.0, 1.0)], 9, 9),
+            raster::polygon_scanline_spans(&[(0.0, 0.0), (1.0, 1.0)], 9, 9),
             none
         );
         assert_eq!(
-            polygon_scanline_spans(&[(0.0, 0.0), (f64::NAN, 1.0), (1.0, 0.0)], 9, 9),
+            raster::polygon_scanline_spans(&[(0.0, 0.0), (f64::NAN, 1.0), (1.0, 0.0)], 9, 9),
             none
         );
         assert_eq!(
-            polygon_scanline_spans(&[(1.0, 2.0), (5.0, 2.0), (9.0, 2.0)], 9, 9),
+            raster::polygon_scanline_spans(&[(1.0, 2.0), (5.0, 2.0), (9.0, 2.0)], 9, 9),
             none
         );
     }

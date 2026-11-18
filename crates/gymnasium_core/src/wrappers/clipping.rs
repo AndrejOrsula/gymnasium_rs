@@ -1,3 +1,5 @@
+//! Clips actions and observations to configured bounds.
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt::Debug;
@@ -5,7 +7,7 @@ use std::fmt::Debug;
 use num_traits::Float;
 use rand::distr::uniform::SampleUniform;
 
-use super::update_host;
+use super::wrapper;
 use crate::backend::{DType, TensorLike};
 use crate::env::BatchSpace;
 use crate::space::{BoxBounds, BoxSpace, Space};
@@ -72,7 +74,7 @@ where
     <T as SampleUniform>::Sampler: Clone,
 {
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
-        update_host(observation, |values| self.apply(values))
+        wrapper::update_host(observation, |values| self.apply(values))
     }
 
     fn observation_space<'env>(
@@ -166,7 +168,7 @@ where
         _env: &V,
         observations: &mut V::BatchedTensorLike,
     ) -> Result<()> {
-        update_host(observations, |values| self.clip.apply(values))
+        wrapper::update_host(observations, |values| self.clip.apply(values))
     }
     fn wrap_final_observations(
         &mut self,
@@ -409,7 +411,7 @@ impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for Actio
         // hand out an empty view without probing writeability, so an empty
         // read-only tensor returns here instead of rebinding through
         // `replace_from_vec`. Clamping no elements is a no-op either way.
-        update_host(action, |values| self.clamp_slice(values))
+        wrapper::update_host(action, |values| self.clamp_slice(values))
     }
 }
 

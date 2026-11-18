@@ -9,7 +9,7 @@ use std::str;
 use serde_json::Value;
 
 use super::limits::{self, BoundedLineRead, WatchLimits};
-use super::metrics::scan_metrics_json;
+use super::metrics;
 use crate::{CliError, CliResult, WatchFormat};
 
 const FORMAT_GUIDANCE: &str = "use --format trajectory|metrics|arrow to select it explicitly";
@@ -73,7 +73,7 @@ fn detect_format_with_limits(path: &Path, limits: WatchLimits) -> CliResult<Watc
             )
         })?;
         if !line.trim().is_empty() {
-            scan_metrics_json(line.as_bytes(), &limits.metrics, line_number)?;
+            metrics::scan_metrics_json(line.as_bytes(), &limits.metrics, line_number)?;
             return classify_json_record(line, line_number);
         }
     }
@@ -125,12 +125,15 @@ fn classify_json_record(line: &str, line_number: usize) -> CliResult<WatchFormat
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::args::DEFAULT_WATCH_RECORD_BYTES;
-    use crate::watch::test_support::{METRICS_FIXTURE, TRAJECTORY_FIXTURE};
     use std::error::Error;
     use std::path::PathBuf;
     use std::{env, fs, process, time};
+
+    use time::SystemTime;
+
+    use super::*;
+    use crate::args::DEFAULT_WATCH_RECORD_BYTES;
+    use crate::watch::test_support::{METRICS_FIXTURE, TRAJECTORY_FIXTURE};
 
     /// Default upper bound on one physical JSONL row read by automatic detection or the metrics
     /// parser. Cardinality alone cannot bound memory when labels are attacker-controlled strings.
@@ -238,7 +241,7 @@ mod tests {
     }
 
     fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-        let nanos = time::SystemTime::now()
+        let nanos = SystemTime::now()
             .duration_since(time::UNIX_EPOCH)
             .expect("system clock must be after the Unix epoch")
             .as_nanos();

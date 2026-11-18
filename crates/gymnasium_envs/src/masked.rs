@@ -43,10 +43,7 @@ use rand::rngs::StdRng;
 
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
-use crate::classic_control::{
-    self, ClassicConfig, DiscreteAction, Observation, RenderSize, needs_reset_text,
-    scene_before_reset, step_before_reset,
-};
+use crate::classic_control::{self, ClassicConfig, DiscreteAction, Observation, RenderSize};
 use crate::task_params::ResetState;
 
 /// Info key of the published action mask.
@@ -346,7 +343,7 @@ impl<T: MaskedTask> MaskedEnv<T> {
                     }
                 )
             }
-            None => needs_reset_text(T::NAME),
+            None => classic_control::needs_reset_text(T::NAME),
         }
     }
 }
@@ -418,7 +415,9 @@ impl<T: MaskedTask> Env for MaskedEnv<T> {
             classic_control::extract_discrete_action(&self.action_space, &action, T::NAME)?;
         let raw = [action];
         <Self as LaneDynamics>::admit_action(&self.cfg.params, &raw)?;
-        let state = self.state().ok_or_else(|| step_before_reset(T::NAME))?;
+        let state = self
+            .state()
+            .ok_or_else(|| classic_control::step_before_reset(T::NAME))?;
         let legal_before = T::legal_actions(&self.cfg.params, &state);
         let mut forfeited = self.forfeited;
         let step = Self::step_lane(&self.cfg.params, state, &mut forfeited, &raw, &mut self.rng)?;
@@ -465,7 +464,9 @@ impl<T: MaskedTask> Env for MaskedEnv<T> {
             RenderSize::Fixed { width, height },
             || self.render_text(),
             || {
-                let state = self.state().ok_or_else(|| scene_before_reset(T::NAME))?;
+                let state = self
+                    .state()
+                    .ok_or_else(|| classic_control::scene_before_reset(T::NAME))?;
                 Ok(T::scene(&self.cfg.params, &state))
             },
         )

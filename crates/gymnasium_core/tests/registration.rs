@@ -1,11 +1,10 @@
 //! Regression tests for environment registration and factory resolution.
 #![cfg(feature = "ndarray")]
 
-use gymnasium_core::OptionsRole;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
-    BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec, GymnasiumResult, Registry,
-    ResetReturn, RewardRange, RewardSemantics, StepReturn, registration,
+    BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec, GymnasiumResult, OptionsRole,
+    Registry, ResetReturn, RewardRange, RewardSemantics, StepReturn, registration,
 };
 use ndarray::{Array, IxDyn};
 use std::any;

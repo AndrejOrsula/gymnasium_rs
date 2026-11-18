@@ -6,8 +6,8 @@ use std::marker::PhantomData;
 use std::result;
 
 use crate::backend::TensorLike;
-use crate::space::{BoxBounds, BoxSpace, checked_element_count};
-use crate::utils::error::environment_operation_error;
+use crate::space::{self, BoxBounds, BoxSpace};
+use crate::utils::error;
 use crate::{Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Wrapper};
 
 /// A scalar or per-coordinate endpoint for [`RescaleAction`].
@@ -109,7 +109,7 @@ where
     ) -> Result<Self> {
         let space = env.action_space();
         let shape = space.shape().to_vec();
-        let width = checked_element_count(&shape).ok_or_else(|| {
+        let width = space::checked_element_count(&shape).ok_or_else(|| {
             GymnasiumError::ValueError("RescaleAction action shape overflows usize".to_string())
         })?;
         if width == 0 {
@@ -247,7 +247,7 @@ where
     fn pre_reset(&mut self, _env: &E) -> Result<()> {
         match &*self.target_bounds.borrow() {
             Ok(_) => Ok(()),
-            Err(message) => Err(environment_operation_error(
+            Err(message) => Err(error::environment_operation_error(
                 EnvironmentOperation::Reset,
                 MutationDisposition::Unchanged,
                 GymnasiumError::SpaceError(message.clone()),

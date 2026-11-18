@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::ResetOptions;
 use crate::env::InfoValue;
 
 /// The two halves of a level map: the parameter writes and the initial state.
@@ -24,8 +25,8 @@ impl SplitLevel {
     /// constraints. Attach provenance with [`crate::ResetOptions::with_tag`] and seed deliberately
     /// afterward.
     #[must_use]
-    pub fn into_reset_options(self) -> crate::ResetOptions {
-        let mut options = crate::ResetOptions::new();
+    pub fn into_reset_options(self) -> ResetOptions {
+        let mut options = ResetOptions::new();
         if !self.params.is_empty() {
             options = options.with_params(self.params);
         }

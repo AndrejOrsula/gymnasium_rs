@@ -34,10 +34,12 @@
 use core::cmp;
 use std::fmt::Write as _;
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
 use rand::rngs::StdRng;
 
-use super::{Body, count, uniform, uniform_in};
+use super::{Body, body};
 use crate::task_env;
 use crate::task_env::{ContinuousActions, HostTask, HostTaskConfig, HostTaskEnv};
 use crate::task_params::{ResetState, task_params};
@@ -138,7 +140,10 @@ fn agent_half(x: f64) -> bool {
 /// Serve the puck at rest to the side `side` (`1` the agent, `-1` the opponent) and send both
 /// mallets home (one draw).
 fn serve(state: &mut AirHockeyState, side: f64, rng: &mut StdRng) {
-    state.puck = Body::at(side * SERVE_X, uniform_in(rng, -SERVE_SPREAD, SERVE_SPREAD));
+    state.puck = Body::at(
+        side * SERVE_X,
+        body::uniform_in(rng, -SERVE_SPREAD, SERVE_SPREAD),
+    );
     state.mallet = Body::at(HOME_X, 0.0);
     state.opponent = Body::at(-HOME_X, 0.0);
     state.possession = 0;
@@ -488,9 +493,9 @@ impl ResetState for AirHockeyState {
                 vx: pvx,
                 vy: pvy,
             },
-            possession: count(possession),
-            score: count(score),
-            opponent_score: count(other),
+            possession: body::count(possession),
+            score: body::count(score),
+            opponent_score: body::count(other),
             touched: false,
         })
     }
@@ -539,7 +544,7 @@ impl HostTask for AirHockey {
     const RENDER_SIZE: (usize, usize) = (800, 400);
 
     fn sample(_params: &AirHockeyParams, rng: &mut StdRng) -> AirHockeyState {
-        let side = if uniform(rng) < 0.5 { 1.0 } else { -1.0 };
+        let side = if body::uniform(rng) < 0.5 { 1.0 } else { -1.0 };
         let mut state = AirHockeyState {
             mallet: Body::at(HOME_X, 0.0),
             opponent: Body::at(-HOME_X, 0.0),
@@ -562,7 +567,7 @@ impl HostTask for AirHockey {
         let command =
             |index: usize| f64::from(action.get(index).copied().unwrap_or(0.0)).clamp(-1.0, 1.0);
         let agent_target = target_velocity((command(0), command(1)), params.mallet_speed);
-        let (noise, cx, cy) = (uniform(rng), uniform(rng), uniform(rng));
+        let (noise, cx, cy) = (body::uniform(rng), body::uniform(rng), body::uniform(rng));
         let opponent_command = if noise < params.opponent_noise {
             (2.0 * cx - 1.0, 2.0 * cy - 1.0)
         } else {
@@ -784,14 +789,15 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     task_env::register_task::<AirHockey>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rand::SeedableRng;
+
+    use super::*;
 
     #[test]
     fn a_wall_bounce_keeps_the_restitution_share_of_the_normal_speed() {

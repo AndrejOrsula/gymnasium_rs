@@ -1,3 +1,5 @@
+//! `#[serde(with)]` adapter for per-lane returns.
+
 use serde::{Deserialize, Deserializer, Serializer};
 
 use super::EpisodeReturn;

@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use gymnasium_core::EnvIdentity;
 use gymnasium_envs::{
     NativeEnvCatalog, NativeEnvConfig, NativeFamilyAction, NativeSpaceSchema, Observation,
 };
@@ -165,7 +166,7 @@ fn native_terminal_states_absorb() {
     let missing: Vec<_> = MUST_ABSORB
         .iter()
         .filter(|(id, options)| {
-            let identity = gymnasium_core::EnvIdentity::new(
+            let identity = EnvIdentity::new(
                 *id,
                 options
                     .iter()

@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::classic_control::contract;
+use crate::classic_control::contract::ClassicState;
 
 /// An `f64`, `bool` or `u32` parameter field, transported as `f64` (`bool` as exactly `0` or
 /// `1`, `u32` as an integral value the schema has already bounded).
@@ -154,7 +154,7 @@ pub trait ResetState: Copy + PartialEq + fmt::Debug + Send + Sync + 'static {
     fn validate(&self, params: &Self::Params) -> gymnasium_core::GymnasiumResult<()>;
 }
 
-impl<S: ResetState> contract::ClassicState for S {
+impl<S: ResetState> ClassicState for S {
     type Params = S::Params;
     const ENV_NAME: &'static str = S::ENV_NAME;
     const FIELD_NAMES: &'static [&'static str] = S::FIELD_NAMES;

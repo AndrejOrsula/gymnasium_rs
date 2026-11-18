@@ -9,10 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::mem;
-use std::str;
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
-use std::thread;
+use std::{mem, str, thread};
 use tracing::field::{Empty, Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::{self, Interest, NoSubscriber};

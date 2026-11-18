@@ -1,6 +1,7 @@
+//! Continuous-action MountainCar dynamics and configuration.
+
 use std::any;
 
-use super::MOUNTAIN_CAR_ID;
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumResult, Info, InfoValue, Registry, RenderMode, RenderOutput,
@@ -8,15 +9,14 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
-use crate::catalog::options;
-
 use super::contract::{self, ClassicState};
 use super::lanes::{self, LaneDynamics, LaneStep};
 use super::mountain_car_continuous_params::MountainCarContinuousParams;
 use super::{
-    ContinuousAction, Observation, actions, impl_classic_config, impl_classic_parameterized,
-    lifecycle, numeric, render, validation,
+    ContinuousAction, MOUNTAIN_CAR_ID, Observation, RenderSize, actions, impl_classic_config,
+    impl_classic_parameterized, lifecycle, numeric, render, validation,
 };
+use crate::catalog::options;
 
 /// Registry time limit for continuous MountainCar, in environment steps.
 pub const MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS: u64 = 999;
@@ -373,7 +373,7 @@ impl Env for MountainCarContinuousEnv {
         render::render_frame(
             &self.cfg.render_mode,
             "MountainCarContinuous",
-            super::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 600,
                 height: 400,
             },

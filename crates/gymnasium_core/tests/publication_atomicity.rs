@@ -6,14 +6,15 @@ use gymnasium_core::dataset::TrajectoryWriter;
 use gymnasium_core::dataset::{
     DatasetMetadata, Episode, JsonlTrajectoryReader, JsonlTrajectoryWriter, TrajectoryBatch,
 };
-use serde::ser;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::env;
-use std::fs;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser};
+#[cfg(unix)]
+use std::os::unix::fs as unix_fs;
+#[cfg(windows)]
+use std::os::windows::fs as windows_fs;
 use std::path::{Path, PathBuf};
-use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs, process};
 
 #[derive(Clone, Debug)]
 struct FailingValue;
@@ -191,12 +192,10 @@ fn public_preflight_rejects_missing_parent_before_any_output_is_opened() {
 #[cfg(unix)]
 #[test]
 fn jsonl_create_rejects_symlink_destination_without_following_or_staging() {
-    use std::os::unix::fs::symlink;
-
     let destination = unique_destination("jsonl");
     let target = unique_destination("target");
     fs::write(&target, b"target contents").unwrap();
-    symlink(&target, &destination).unwrap();
+    unix_fs::symlink(&target, &destination).unwrap();
 
     let Err(error) = JsonlTrajectoryWriter::create(&destination) else {
         panic!("a symlink destination must be rejected")
@@ -218,12 +217,10 @@ fn jsonl_create_rejects_symlink_destination_without_following_or_staging() {
 #[cfg(windows)]
 #[test]
 fn jsonl_create_rejects_reparse_destination_without_following_or_staging() {
-    use std::os::windows::fs::symlink_file;
-
     let destination = unique_destination("jsonl");
     let target = unique_destination("target");
     fs::write(&target, b"target contents").unwrap();
-    match symlink_file(&target, &destination) {
+    match windows_fs::symlink_file(&target, &destination) {
         Ok(()) => {}
         Err(error)
             if matches!(
@@ -253,15 +250,13 @@ fn jsonl_create_rejects_reparse_destination_without_following_or_staging() {
 #[cfg(unix)]
 #[test]
 fn jsonl_create_rejects_symlink_ancestor_before_dotdot_resolution() {
-    use std::os::unix::fs::symlink;
-
     let root = unique_destination("path-root");
     let sandbox = root.join("sandbox");
     let outside = root.join("outside");
     fs::create_dir(&root).unwrap();
     fs::create_dir(&sandbox).unwrap();
     fs::create_dir(&outside).unwrap();
-    symlink(&outside, sandbox.join("link")).unwrap();
+    unix_fs::symlink(&outside, sandbox.join("link")).unwrap();
 
     let destination = sandbox.join("link").join("..").join("victim.jsonl");
     let resolved_victim = root.join("victim.jsonl");
@@ -288,8 +283,6 @@ fn jsonl_create_rejects_symlink_ancestor_before_dotdot_resolution() {
 #[cfg(unix)]
 #[test]
 fn jsonl_create_rejects_symlink_ancestor_without_following() {
-    use std::os::unix::fs::symlink;
-
     let root = unique_destination("ancestor-root");
     let sandbox = root.join("sandbox");
     let outside = root.join("outside");
@@ -298,7 +291,7 @@ fn jsonl_create_rejects_symlink_ancestor_without_following() {
     fs::create_dir(&sandbox).unwrap();
     fs::create_dir(&outside).unwrap();
     fs::create_dir(&outside_nested).unwrap();
-    symlink(&outside, sandbox.join("link")).unwrap();
+    unix_fs::symlink(&outside, sandbox.join("link")).unwrap();
 
     let destination = sandbox.join("link").join("nested").join("victim.jsonl");
     let resolved_victim = outside_nested.join("victim.jsonl");
@@ -325,12 +318,10 @@ fn jsonl_create_rejects_symlink_ancestor_without_following() {
 #[cfg(unix)]
 #[test]
 fn jsonl_append_rejects_symlink_destination_without_following() {
-    use std::os::unix::fs::symlink;
-
     let destination = unique_destination("append");
     let target = unique_destination("append-target");
     fs::write(&target, b"target contents").unwrap();
-    symlink(&target, &destination).unwrap();
+    unix_fs::symlink(&target, &destination).unwrap();
 
     let error = match JsonlTrajectoryWriter::append(&destination) {
         Ok(writer) => {
@@ -420,12 +411,10 @@ fn windows_short_name_and_dos_device_aliases_are_rejected() {
 #[cfg(windows)]
 #[test]
 fn jsonl_append_rejects_reparse_destination_without_following() {
-    use std::os::windows::fs::symlink_file;
-
     let destination = unique_destination("append");
     let target = unique_destination("append-target");
     fs::write(&target, b"target contents").unwrap();
-    match symlink_file(&target, &destination) {
+    match windows_fs::symlink_file(&target, &destination) {
         Ok(()) => {}
         Err(error)
             if matches!(
@@ -543,8 +532,6 @@ fn unpublished_temporary_output_is_owner_only_and_cleaned() {
 #[cfg(unix)]
 #[test]
 fn target_symlink_created_during_write_is_rejected_without_replacement() {
-    use std::os::unix::fs::symlink;
-
     let destination = unique_destination("jsonl");
     let target = unique_destination("target");
     fs::write(&destination, b"old destination").unwrap();
@@ -553,7 +540,7 @@ fn target_symlink_created_during_write_is_rejected_without_replacement() {
     let mut writer = JsonlTrajectoryWriter::create(&destination).unwrap();
     writer.write_batch(&empty_batch::<i64, i64, f64>()).unwrap();
     fs::remove_file(&destination).unwrap();
-    symlink(&target, &destination).unwrap();
+    unix_fs::symlink(&target, &destination).unwrap();
 
     let error = writer.finish().unwrap_err();
     assert!(error.to_string().contains("symlink"), "{error}");

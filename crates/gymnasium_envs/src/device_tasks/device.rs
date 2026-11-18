@@ -3,7 +3,8 @@
 use gymnasium_core::{EnvParams, Info, InfoValue, Scene};
 use rand::rngs::StdRng;
 
-use super::{Device, DeviceRow, LaneAction, TERMINAL, key_of};
+use super::{Device, DeviceRow, LaneAction, TERMINAL};
+use crate::device_tasks;
 use crate::task_env::{HostTask, HostTaskActions};
 use crate::task_params::ResetState;
 
@@ -53,7 +54,10 @@ impl<T: DeviceRow> HostTask for Device<T> {
 
     fn info(_params: &T::Params, state: &T::State, info: &mut Info) {
         let values = state.as_ref();
-        info.insert("key", InfoValue::I64(i64::from(key_of(values))));
+        info.insert(
+            "key",
+            InfoValue::I64(i64::from(device_tasks::key_of(values))),
+        );
         T::info(values, info);
     }
 

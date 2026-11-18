@@ -1,3 +1,5 @@
+//! Environment traits, spaces, vector environments, and wrappers' underlying contracts.
+
 mod checker;
 mod r#dyn;
 mod info;

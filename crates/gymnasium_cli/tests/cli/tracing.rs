@@ -1,30 +1,29 @@
 //! Tracing/stdout-protocol policy: telemetry is opt-in on stderr and never alters the stdout command protocol or fatal-error visibility.
 
-#[cfg(any(feature = "envs", feature = "python"))]
-use crate::{gymnasium_command, stderr, stdout};
-#[cfg(feature = "python")]
-use crate::{python_gymnasium_available, unique_python_module_name, write_python_module};
-
 #[test]
 #[cfg(feature = "envs")]
 fn tracing_is_opt_in_and_never_changes_stdout_protocol() {
-    let plain = gymnasium_command()
+    let plain = crate::gymnasium_command()
         .arg("list")
         .env_remove("RUST_LOG")
         .output()
         .expect("failed to run gymnasium CLI without tracing");
-    let traced = gymnasium_command()
+    let traced = crate::gymnasium_command()
         .arg("list")
         .env("RUST_LOG", "gymnasium=debug")
         .output()
         .expect("failed to run gymnasium CLI with tracing");
 
-    assert!(plain.status.success(), "stderr: {}", stderr(&plain));
-    assert!(traced.status.success(), "stderr: {}", stderr(&traced));
+    assert!(plain.status.success(), "stderr: {}", crate::stderr(&plain));
+    assert!(
+        traced.status.success(),
+        "stderr: {}",
+        crate::stderr(&traced)
+    );
     assert_eq!(plain.stdout, traced.stdout);
-    assert!(plain.stderr.is_empty(), "stderr: {}", stderr(&plain));
+    assert!(plain.stderr.is_empty(), "stderr: {}", crate::stderr(&plain));
 
-    let telemetry = stderr(&traced);
+    let telemetry = crate::stderr(&traced);
     assert!(
         telemetry.contains("gymnasium.cli.command"),
         "stderr: {telemetry}"
@@ -63,7 +62,7 @@ fn tracing_is_opt_in_and_never_changes_stdout_protocol() {
         "traced stderr must carry the schema version: {telemetry}"
     );
     assert!(
-        !stdout(&traced).contains("run_id"),
+        !crate::stdout(&traced).contains("run_id"),
         "run correlation must never leak into the stdout protocol"
     );
 }
@@ -86,15 +85,19 @@ fn cli_run_ids(telemetry: &str) -> Vec<&str> {
 #[test]
 #[cfg(feature = "envs")]
 fn fatal_error_remains_visible_when_tracing_is_disabled() {
-    let output = gymnasium_command()
+    let output = crate::gymnasium_command()
         .args(["check", "rs/does-not-exist"])
         .env("RUST_LOG", "off")
         .output()
         .expect("failed to run gymnasium CLI with tracing disabled");
 
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
-    let diagnostic = stderr(&output);
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let diagnostic = crate::stderr(&output);
     assert!(diagnostic.starts_with("error: "), "stderr: {diagnostic}");
     assert!(
         diagnostic.contains("rs/does-not-exist"),
@@ -109,18 +112,17 @@ fn fatal_error_remains_visible_when_tracing_is_disabled() {
 #[test]
 #[cfg(feature = "python")]
 fn python_close_failure_remains_visible_when_tracing_is_disabled() {
-    use std::env;
-    use std::iter;
+    use std::{env, iter};
 
-    if !python_gymnasium_available() {
+    if !crate::python_gymnasium_available() {
         eprintln!(
             "Skipping Python CLI cleanup regression: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }
 
-    let module_name = unique_python_module_name("gymnasium_cli_close_failure");
-    let module_dir = write_python_module(
+    let module_name = crate::unique_python_module_name("gymnasium_cli_close_failure");
+    let module_dir = crate::write_python_module(
         &module_name,
         r#"
 import gymnasium as gym
@@ -169,15 +171,19 @@ gym.register(
     )
     .expect("failed to build PYTHONPATH");
 
-    let output = gymnasium_command()
+    let output = crate::gymnasium_command()
         .args(["rollout", &env_id, "--steps", "0", "--seed", "3"])
         .env("PYTHONPATH", python_path)
         .env("RUST_LOG", "off")
         .output()
         .expect("failed to run gymnasium CLI with tracing disabled");
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    let diagnostic = stderr(&output);
+    assert!(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let diagnostic = crate::stderr(&output);
     assert!(diagnostic.starts_with("error: "), "stderr: {diagnostic}");
     assert!(
         diagnostic.contains("injected close failure"),

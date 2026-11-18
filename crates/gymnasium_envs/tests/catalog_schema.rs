@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use gymnasium_core::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use gymnasium_core::{
-    BatchSpace, Env, InfoValue, RenderMode, RenderOutput, Space, TensorLike, VectorEnv,
-    VectorResetOptions,
+    BatchSpace, Env, GymnasiumError, InfoValue, RenderMode, RenderOutput, Space, TensorLike,
+    VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
     ContinuousAction, DiscreteAction, NativeActionKind, NativeBoxBounds, NativeCapability,
@@ -1598,7 +1598,7 @@ fn catalog_batch_factories_match_the_pinned_host_batch_roster() {
             assert!(
                 matches!(
                     constructed,
-                    Err(gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability {
+                    Err(GymnasiumError::UnsupportedEnvironmentCapability {
                         ref environment_id,
                         capability: "host batch construction",
                     }) if environment_id == implementation

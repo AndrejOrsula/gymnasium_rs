@@ -19,7 +19,9 @@ use rand::rngs::StdRng;
 use super::contract::ClassicState;
 use super::lanes::{LaneDynamics, LaneStep};
 use super::point_mass_params::PointMassParams;
-use super::{ContinuousAction, Observation, impl_classic_config, impl_classic_parameterized};
+use super::{
+    ContinuousAction, Observation, RenderSize, impl_classic_config, impl_classic_parameterized,
+};
 
 /// Canonical registry ID for the PointMass2D environment.
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";
@@ -360,7 +362,7 @@ impl Env for PointMassEnv {
         super::render_frame(
             &self.cfg.render_mode,
             "PointMass",
-            super::RenderSize::AspectAtHeight { height: 400 },
+            RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
                 let state = self

@@ -10,8 +10,6 @@ use gymnasium_envs::{
 };
 use std::f32::consts::{PI, TAU};
 
-use super::values;
-
 /// Herd from behind: stand on the far side of the flock's free centroid from the pen and walk
 /// towards the pen, sweeping wide of stragglers.
 fn herd(row: &[f32]) -> [f32; 2] {
@@ -72,7 +70,11 @@ fn a_herding_dog_pens_sheep_that_an_idle_dog_never_does() {
             let step = env
                 .step(ShepherdEnv::action(herd(&row).to_vec()).expect("action"))
                 .expect("step");
-            assert!(values(&step.observation).iter().all(|v| v.abs() <= 1.0));
+            assert!(
+                super::values(&step.observation)
+                    .iter()
+                    .all(|v| v.abs() <= 1.0)
+            );
             total += step.reward;
             if step.terminated {
                 break;
@@ -118,12 +120,12 @@ fn a_pd_controller_lands_most_hidden_craft_and_free_fall_never_does() {
         let config =
             || HiddenLanderConfig::default().with_initial_state(HiddenLanderState::spawned(key));
         let mut env = HiddenLanderEnv::new(config()).expect("lander");
-        let mut observation = values(&env.reset().expect("reset").observation);
+        let mut observation = super::values(&env.reset().expect("reset").observation);
         for _ in 0..500 {
             let step = env
                 .step(HiddenLanderEnv::action(land(&observation).to_vec()).expect("action"))
                 .expect("step");
-            observation = values(&step.observation);
+            observation = super::values(&step.observation);
             if step.terminated {
                 break;
             }

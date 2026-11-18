@@ -1,13 +1,15 @@
 //! Policy controls must cover the entire native bridge, including non-featured rows.
 
-use gymnasium_web_demo::{ENVIRONMENTS, Policy, Swarm};
+use gymnasium_web_demo::{DemoEnvironment, ENVIRONMENTS, Policy, Swarm};
 use serde_json::Value;
 
 #[test]
 fn every_native_environment_has_a_real_heuristic() {
     let missing: Vec<_> = ENVIRONMENTS
         .iter()
-        .filter_map(|(id, _)| (!gymnasium_web_demo::has_heuristic(id)).then_some(*id))
+        .filter_map(|environment| {
+            (!gymnasium_web_demo::has_heuristic(environment.short)).then_some(environment.short)
+        })
         .collect();
     assert!(missing.is_empty(), "missing native heuristics: {missing:?}");
 }
@@ -45,7 +47,7 @@ fn assert_policy_action(env: &str, swarm: &Swarm) {
 
 #[test]
 fn every_native_heuristic_steps_with_an_admitted_action() {
-    for (env, _) in ENVIRONMENTS {
+    for &DemoEnvironment { short: env, .. } in ENVIRONMENTS {
         let mut swarm = Swarm::try_new(env, 1, 0x51_7eed)
             .expect("supported native environment should construct");
         for step in 0..64 {
@@ -67,7 +69,7 @@ fn every_native_heuristic_steps_with_an_admitted_action() {
 
 #[test]
 fn rejected_policy_replacements_preserve_state_and_random_streams() {
-    for (env, _) in ENVIRONMENTS {
+    for &DemoEnvironment { short: env, .. } in ENVIRONMENTS {
         let mut tested = Swarm::try_new(env, 1, 0xa11_0bad)
             .expect("supported native environment should construct the tested swarm");
         let mut control = Swarm::try_new(env, 1, 0xa11_0bad)
@@ -172,7 +174,7 @@ fn rejected_policy_replacements_preserve_state_and_random_streams() {
 
 #[test]
 fn policy_settings_are_per_swarm_resettable_and_survive_environment_reset() {
-    for (env, _) in ENVIRONMENTS {
+    for &DemoEnvironment { short: env, .. } in ENVIRONMENTS {
         let mut first = Swarm::try_new(env, 1, 23)
             .expect("supported native environment should construct the first swarm");
         let second = Swarm::try_new(env, 1, 23)

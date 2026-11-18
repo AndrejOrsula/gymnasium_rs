@@ -5,14 +5,15 @@
 use gymnasium_core::space::{BoxSpace, Space, SpaceCheck, SpaceSampleUniform};
 use gymnasium_core::{
     CheckOptions, CheckReport, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState,
-    GymnasiumError, GymnasiumResult, RenderOutput, ResetReturn, StepReturn, check_env,
+    GymnasiumError, GymnasiumResult, RenderOutput, ResetReturn, StepReturn, env as core_env,
 };
+use ndarray::{Array, IxDyn};
 use rand::rngs::StdRng;
 
-type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, IxDyn>;
 
 fn array(data: Vec<f32>) -> ArrayF32 {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+    Array::from_shape_vec(IxDyn(&[data.len()]), data).expect("valid test array")
 }
 
 struct LooseTerminalEnv {
@@ -225,7 +226,7 @@ fn checked_env_reports_explicit_lifecycle_errors() {
 fn check_env_warning_mode_reports_raw_lifecycle_issues() {
     let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
 
-    let report = check_env(&mut env, CheckOptions::warning().with_seed(11)).unwrap();
+    let report = core_env::check_env(&mut env, CheckOptions::warning().with_seed(11)).unwrap();
 
     assert!(has_issue(&report, "step_before_reset"));
     assert!(has_issue(&report, "step_after_done"));
@@ -244,7 +245,7 @@ fn check_env_warning_mode_reports_raw_lifecycle_issues() {
 fn check_env_strict_mode_fails_on_raw_lifecycle_issues() {
     let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
 
-    let error = check_env(&mut env, CheckOptions::strict())
+    let error = core_env::check_env(&mut env, CheckOptions::strict())
         .unwrap_err()
         .to_string();
 
@@ -257,7 +258,7 @@ fn check_env_strict_mode_passes_checked_env() {
     let env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
     let mut env = env.checked();
 
-    let report = check_env(&mut env, CheckOptions::strict().with_seed(13)).unwrap();
+    let report = core_env::check_env(&mut env, CheckOptions::strict().with_seed(13)).unwrap();
 
     assert!(report.is_ok());
     assert_eq!(env.state(), EnvLifecycleState::Closed);
@@ -268,7 +269,7 @@ fn checker_never_forwards_rejected_sampled_scalar_actions() {
     for options in [CheckOptions::warning(), CheckOptions::strict()] {
         let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
         env.action_space.invalid_samples = true;
-        let result = check_env(&mut env, options);
+        let result = core_env::check_env(&mut env, options);
         if options.mode == EnvCheckMode::Warn {
             let report = result.unwrap();
             for label in [
@@ -307,7 +308,7 @@ fn invalid_scalar_reset_skips_normal_step_but_closes() {
         for options in [CheckOptions::warning(), CheckOptions::strict()] {
             let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
             env.fault = fault;
-            let result = check_env(&mut env, options);
+            let result = core_env::check_env(&mut env, options);
             assert_checker_issue(result, options.mode, "reset_observation_space");
             assert_eq!(env.step_calls, 2, "{fault:?}");
             assert_eq!(env.close_calls, 1, "{fault:?}");
@@ -325,7 +326,7 @@ fn invalid_scalar_step_skips_terminal_probe_but_closes() {
         for options in [CheckOptions::warning(), CheckOptions::strict()] {
             let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
             env.fault = fault;
-            let result = check_env(&mut env, options);
+            let result = core_env::check_env(&mut env, options);
             assert_checker_issue(result, options.mode, "step_observation_space");
             assert_eq!(env.step_calls, 3, "{fault:?}");
             assert_eq!(env.close_calls, 1, "{fault:?}");
@@ -346,7 +347,7 @@ fn scalar_checker_result_failures_still_reach_cleanup() {
         for options in [CheckOptions::warning(), CheckOptions::strict()] {
             let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
             env.fault = fault;
-            let result = check_env(&mut env, options);
+            let result = core_env::check_env(&mut env, options);
             assert_checker_issue(result, options.mode, label);
             assert_eq!(env.step_calls, step_calls, "{fault:?}");
             assert_eq!(env.close_calls, 1, "{fault:?}");
@@ -366,7 +367,7 @@ fn scalar_checker_retains_close_failure_and_suppresses_post_close_probes() {
             let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
             env.fault = fault;
             env.fail_close = true;
-            let result = check_env(&mut env, options);
+            let result = core_env::check_env(&mut env, options);
             if options.mode == EnvCheckMode::Warn {
                 assert!(has_issue(result.as_ref().unwrap(), "close"));
             }

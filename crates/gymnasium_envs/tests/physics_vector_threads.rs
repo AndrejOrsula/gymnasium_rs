@@ -11,8 +11,8 @@ use std::num::NonZeroUsize;
 use std::thread;
 
 use gymnasium_core::{
-    Env, GymnasiumResult, Info, Registry, SyncVectorEnv, TimeLimit, VectorAutoResetMode, VectorEnv,
-    VectorInfo, VectorResetOptions, VectorStepReturn, WrappedEnv,
+    Env, EnvIdentity, GymnasiumResult, Info, Registry, SyncVectorEnv, TimeLimit,
+    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorStepReturn, WrappedEnv,
 };
 use gymnasium_envs::physics::{
     LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv, PUSHER_ID,
@@ -308,7 +308,7 @@ where
     let mut registry = Registry::new();
     register(&mut registry).expect("physics environment registers");
     let registry = &registry;
-    let identity = &gymnasium_core::EnvIdentity::new(
+    let identity = &EnvIdentity::new(
         id,
         options
             .iter()

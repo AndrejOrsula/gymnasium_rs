@@ -9,11 +9,11 @@
 //! (how a failed close is classified, which error type carries the dual failure and how an
 //! unobservable failure is logged) is the caller's [`CleanupPolicy`].
 
-use crate::utils::error::catch_provider_call;
+use std::marker::PhantomData;
+use std::{panic, thread};
+
+use crate::utils::error;
 use crate::{EnvironmentOperation, GymnasiumError, GymnasiumResult};
-use std::marker;
-use std::panic;
-use std::thread;
 
 /// Caller-owned rules for [`run_with_cleanup`].
 ///
@@ -53,7 +53,7 @@ where
     close: C,
     close_attempted: bool,
     close_succeeded: bool,
-    policy: marker::PhantomData<fn() -> P>,
+    policy: PhantomData<fn() -> P>,
 }
 
 impl<P, R, C> CleanupGuard<P, R, C>
@@ -67,7 +67,7 @@ where
             close,
             close_attempted: false,
             close_succeeded: false,
-            policy: marker::PhantomData,
+            policy: PhantomData,
         }
     }
 
@@ -125,7 +125,7 @@ where
         // The primary operation is unwinding: a second panic escaping this destructor would abort
         // the process. A panicking close is reported like a failed one, and a panic from the
         // policy's classification or report is dropped because nothing is left to report it to.
-        match catch_provider_call(EnvironmentOperation::Close, || {
+        match error::catch_provider_call(EnvironmentOperation::Close, || {
             (self.close)(&mut self.resource)
         }) {
             Ok(()) => self.close_succeeded = true,
@@ -163,11 +163,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::cell::{Cell, RefCell};
-    use std::env;
-    use std::process;
     use std::rc::Rc;
+    use std::{env, process};
+
+    use process::Command;
+
+    use super::*;
 
     thread_local! {
         static DROP_REPORTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -367,7 +369,7 @@ mod tests {
             return;
         }
 
-        let output = process::Command::new(
+        let output = Command::new(
             env::current_exe().expect("cleanup test executable must be available"),
         )
         .arg("--exact")

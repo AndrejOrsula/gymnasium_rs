@@ -5,6 +5,9 @@
 //! its own `#[cube(launch)]` kernels and env-specific extras (action handles, `step_count`,
 //! `pipe_serial`); the alloc/commit/transition-assembly policy lives here once.
 
+use std::collections::HashSet;
+use std::mem;
+
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl_environment::stream::StreamId;
@@ -12,8 +15,6 @@ use gymnasium_core::{
     CubeClBackend, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
     MutationDisposition,
 };
-use std::collections::HashSet;
-use std::mem;
 
 use super::lease::{ActionValidationCache, ActionValidationSpec};
 use super::{DeviceStep, runtime};
@@ -983,7 +984,8 @@ impl<R: CubeClBackend> ResidentCore<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActionValidationSpec, ResidentCore};
+    use std::thread;
+
     #[cfg(not(feature = "cubecl-wgpu"))]
     use cubecl::cpu;
     use cubecl::prelude::*;
@@ -991,7 +993,8 @@ mod tests {
     #[cfg(feature = "cubecl-wgpu")]
     use cubecl::wgpu;
     use cubecl_runtime::runtime::Runtime;
-    use std::thread;
+
+    use super::{ActionValidationSpec, ResidentCore};
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]

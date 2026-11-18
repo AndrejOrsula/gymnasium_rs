@@ -2,10 +2,8 @@ use super::BoxBounds;
 use crate::backend::{DType, TensorLike};
 use crate::{GymnasiumError, Result};
 use rand::rngs::StdRng;
-use std::error;
-use std::fmt;
 use std::fmt::{Display, Formatter};
-use std::result;
+use std::{error, fmt, result};
 
 /// The alphabet used by a text space.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -4,8 +4,6 @@
 
 use std::fs;
 
-use crate::{docker_arg, quoted_value, workspace_root};
-
 fn assert_workflow_runs_on_default_branch(name: &str, workflow: &str) {
     assert!(
         workflow.contains("push:") && workflow.contains("branches:"),
@@ -19,7 +17,7 @@ fn assert_workflow_runs_on_default_branch(name: &str, workflow: &str) {
 
 #[test]
 fn docker_defaults_follow_workspace_release_policy() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let cargo_toml =
         fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
@@ -27,12 +25,12 @@ fn docker_defaults_follow_workspace_release_policy() {
     let dockerfile =
         fs::read_to_string(root.join("Dockerfile")).expect("Dockerfile should be readable");
 
-    let rust_version = quoted_value(&cargo_toml, "rust-version");
-    let ci_msrv = quoted_value(&workflow, "MSRV");
-    let ci_python = quoted_value(&workflow, "PYTHON_VERSION");
-    let ci_gymnasium = quoted_value(&workflow, "GYMNASIUM_VERSION");
-    let rust_image = docker_arg(&dockerfile, "RUST_IMAGE");
-    let python_image = docker_arg(&dockerfile, "PYTHON_IMAGE");
+    let rust_version = crate::quoted_value(&cargo_toml, "rust-version");
+    let ci_msrv = crate::quoted_value(&workflow, "MSRV");
+    let ci_python = crate::quoted_value(&workflow, "PYTHON_VERSION");
+    let ci_gymnasium = crate::quoted_value(&workflow, "GYMNASIUM_VERSION");
+    let rust_image = crate::docker_arg(&dockerfile, "RUST_IMAGE");
+    let python_image = crate::docker_arg(&dockerfile, "PYTHON_IMAGE");
 
     assert_eq!(
         rust_version, ci_msrv,
@@ -47,7 +45,7 @@ fn docker_defaults_follow_workspace_release_policy() {
         "pinned Docker Python image should match the GitHub Actions Python line: {python_image}"
     );
     assert_eq!(
-        docker_arg(&dockerfile, "GYMNASIUM_VERSION"),
+        crate::docker_arg(&dockerfile, "GYMNASIUM_VERSION"),
         ci_gymnasium,
         "Docker Gymnasium default should match the GitHub Actions Python smoke"
     );
@@ -55,7 +53,7 @@ fn docker_defaults_follow_workspace_release_policy() {
 
 #[test]
 fn github_action_pins_track_current_release_gate_lines() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let rust_workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let python_workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
@@ -137,7 +135,7 @@ fn github_action_pins_track_current_release_gate_lines() {
 
 #[test]
 fn remote_ci_tooling_matches_current_dependency_floor() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let cargo_toml =
         fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
     let rust_workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
@@ -231,7 +229,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
 
 #[test]
 fn pre_commit_dependency_hooks_require_the_committed_lockfile() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let pre_commit = fs::read_to_string(root.join(".pre-commit-config.yaml"))
         .expect("pre-commit config should exist");
 
@@ -275,7 +273,7 @@ fn pre_commit_dependency_hooks_require_the_committed_lockfile() {
 
 #[test]
 fn deny_graph_targets_cover_documented_release_wheels() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let deny_toml = fs::read_to_string(root.join("deny.toml")).expect("deny.toml should exist");
     let python_workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
         .expect(".github/workflows/python.yml should be readable");
@@ -325,7 +323,7 @@ fn deny_graph_targets_cover_documented_release_wheels() {
 
 #[test]
 fn python_bridge_dependencies_track_current_pair() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let cargo_toml =
         fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
 
@@ -341,7 +339,7 @@ fn python_bridge_dependencies_track_current_pair() {
 
 #[test]
 fn arrow_dependencies_track_current_release_line() {
-    let root = workspace_root();
+    let root = crate::workspace_root();
     let cargo_toml =
         fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
 

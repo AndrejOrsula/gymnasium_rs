@@ -26,14 +26,16 @@
 //! across a `CubeCount` grid, and provider memory limits still apply.
 
 use core::f32::consts;
+
 #[cfg(feature = "cubecl-cpu")]
 use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::WgpuRuntime;
-use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
+use gymnasium_core::{
+    CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult, MutationDisposition, Scene,
+};
 
-use super::acrobot_params as param_layout;
 use super::acrobot_params::{ACROBOT_PARAM_COUNT, AcrobotParams};
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
@@ -42,8 +44,9 @@ use super::resident::family::{
 };
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentDiscreteEnv, ResidentSceneEnv,
-    autoreset_flag_index, hash_draw, read_device_values,
+    read_device_values,
 };
+use super::{acrobot_params as param_layout, resident};
 
 /// The step cap at which a non-terminating lane autoresets, derived from the host env's
 /// registered TimeLimit so the two cannot drift apart.
@@ -58,7 +61,7 @@ const TAU_F32: f32 = consts::TAU;
 /// Acrobot's per-lane scene, decoded from the packed observation and drawn with the lane's own
 /// link geometry.
 impl<R: CubeClBackend> ResidentSceneEnv for ResidentAcrobot<R> {
-    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let obs = <Self as ResidentDiscreteEnv<R>>::obs_packed_buffer(self)?;
         let values = read_device_values::<R, f32>(
             &self.core.client(),
@@ -109,17 +112,17 @@ fn ac_autoreset_step(
     if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
         let p = idx * ACROBOT_PARAM_COUNT;
-        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        let flag = resident::autoreset_flag_index(idx, out_reward.len(), 2);
         if counters[flag] == 1u32 {
             let ep = counters[idx * 2];
             let lane = u32::cast_from(idx);
             let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let bound = params[p + param_layout::IDX_RESET_BOUND];
             let span = 2.0f32 * bound;
-            out_state[idx * 4] = hash_draw(base ^ 1u32, 0.0f32 - bound, span);
-            out_state[idx * 4 + 1] = hash_draw(base ^ 2u32, 0.0f32 - bound, span);
-            out_state[idx * 4 + 2] = hash_draw(base ^ 3u32, 0.0f32 - bound, span);
-            out_state[idx * 4 + 3] = hash_draw(base ^ 4u32, 0.0f32 - bound, span);
+            out_state[idx * 4] = resident::hash_draw(base ^ 1u32, 0.0f32 - bound, span);
+            out_state[idx * 4 + 1] = resident::hash_draw(base ^ 2u32, 0.0f32 - bound, span);
+            out_state[idx * 4 + 2] = resident::hash_draw(base ^ 3u32, 0.0f32 - bound, span);
+            out_state[idx * 4 + 3] = resident::hash_draw(base ^ 4u32, 0.0f32 - bound, span);
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             counters[flag] = 0u32;
@@ -533,7 +536,7 @@ impl<R: CubeClBackend> ResidentAcrobot<R> {
     /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
     /// This runtime query also observes failed readbacks drained after cancellation.
     #[must_use]
-    pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
+    pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
     }
 

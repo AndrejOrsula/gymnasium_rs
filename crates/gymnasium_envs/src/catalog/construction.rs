@@ -10,22 +10,22 @@
 
 use std::collections::BTreeMap;
 
-use tracing::field;
-
-#[cfg(feature = "cubecl-wgpu")]
-use crate::classic_control::WgpuResidentFlappy;
-#[cfg(feature = "cubecl-wgpu")]
-use crate::classic_control::flappy_params::FlappyParams;
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::WgpuDevice;
 use gymnasium_core::{
-    EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, RenderMode, VectorAutoResetMode,
+    EnvConfig, EnvIdentity, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue,
+    RenderMode, VectorAutoResetMode,
 };
+use tracing::{Span, field};
 
 use super::{
     AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
     AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog, adapters, descriptors,
 };
+#[cfg(feature = "cubecl-wgpu")]
+use crate::classic_control::WgpuResidentFlappy;
+#[cfg(feature = "cubecl-wgpu")]
+use crate::classic_control::flappy_params::FlappyParams;
 use crate::cleanup;
 #[cfg(feature = "dataset")]
 use crate::rollout::{NativeRolloutConfig, NativeVectorRolloutConfig};
@@ -405,10 +405,7 @@ impl NativeEnvCatalog {
         not(feature = "cubecl-wgpu"),
         allow(dead_code, reason = "only resident WGPU construction calls this")
     )]
-    fn resident_params<P: gymnasium_core::EnvParams>(
-        &self,
-        cfg: &NativeResidentEnvConfig,
-    ) -> GymnasiumResult<P> {
+    fn resident_params<P: EnvParams>(&self, cfg: &NativeResidentEnvConfig) -> GymnasiumResult<P> {
         use gymnasium_core::ParamWritePolicy;
 
         let descriptor = self.descriptor_with_options(cfg.env_id(), cfg.options())?;
@@ -729,7 +726,7 @@ impl NativeEnvCatalog {
     /// combination by that spec's public identity.
     fn traced_spec(
         &self,
-        span: &tracing::Span,
+        span: &Span,
         env_id: &str,
         options: &BTreeMap<String, String>,
     ) -> GymnasiumResult<EnvSpec> {
@@ -750,7 +747,7 @@ impl NativeEnvCatalog {
 fn admit_adapter<A: 'static>(
     spec: &EnvSpec,
     render_mode: &RenderMode,
-    lookup: fn(&gymnasium_core::EnvIdentity) -> Option<&'static A>,
+    lookup: fn(&EnvIdentity) -> Option<&'static A>,
     capability: &'static str,
 ) -> GymnasiumResult<&'static A> {
     let adapter = lookup(spec.identity())

@@ -6,6 +6,14 @@
 //! public checked door, proving that the concrete wrappers do not invent family-specific recovery
 //! semantics.
 
+use cubecl::future;
+use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
+use gymnasium_core::{
+    CubeClBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
+    MutationDisposition,
+};
+
 use super::Rt;
 use crate::classic_control;
 use crate::classic_control::acrobot_cubecl::ResidentAcrobot;
@@ -17,13 +25,6 @@ use crate::classic_control::pendulum_cubecl::ResidentPendulum;
 use crate::classic_control::point_mass_cubecl::ResidentPointMass;
 use crate::classic_control::resident::{
     DeviceStep, ResidentContinuousEnv, ResidentFailureStage, ResidentPixelEnv, ResidentSceneEnv,
-};
-use cubecl::future;
-use cubecl::prelude::*;
-use cubecl_runtime::runtime::Runtime;
-use gymnasium_core::{
-    CubeClBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
-    MutationDisposition,
 };
 
 type Dev = <Rt as Runtime>::Device;
@@ -675,17 +676,15 @@ fn new_discrete_validation_provider_failures_are_terminal() {
 /// resident CartPole's method-call `step_device` ambiguous, and the matrices above call it that
 /// way. Every call here names its trait.
 mod trait_doors {
-    use super::{
-        CartPole, Dev, Flappy, Lease, MountainCar, Pendulum, PointMass, Rt, action_u32,
-        assert_reset_error, read_f32,
-    };
-    use crate::classic_control::resident::{
-        DeviceStep, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFailureStage,
-        ResidentPixelEnv,
-    };
     use cubecl::future;
     use gymnasium_core::{
         DeviceDType, GymnasiumError, GymnasiumResult, MutationDisposition, VectorAutoResetMode,
+    };
+
+    use super::{CartPole, Dev, Flappy, Lease, MountainCar, Pendulum, PointMass, Rt};
+    use crate::classic_control::resident::{
+        DeviceStep, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFailureStage,
+        ResidentPixelEnv,
     };
 
     /// Healthy trait reset succeeds; after an injected reset-provider failure the trait reset
@@ -696,9 +695,9 @@ mod trait_doors {
     ) {
         env.try_reset_env().expect("healthy pixel trait reset");
         inject(&mut env);
-        assert_reset_error(env.try_reset_env(), MutationDisposition::ProviderUnknown);
+        super::assert_reset_error(env.try_reset_env(), MutationDisposition::ProviderUnknown);
         env.reset_env();
-        assert_reset_error(env.try_reset_env(), MutationDisposition::ProviderUnknown);
+        super::assert_reset_error(env.try_reset_env(), MutationDisposition::ProviderUnknown);
     }
 
     fn assert_continuous_try_reset_reports<E: ResidentContinuousEnv<Rt>>(
@@ -707,9 +706,9 @@ mod trait_doors {
     ) {
         env.try_reset().expect("healthy continuous trait reset");
         inject(&mut env);
-        assert_reset_error(env.try_reset(), MutationDisposition::ProviderUnknown);
+        super::assert_reset_error(env.try_reset(), MutationDisposition::ProviderUnknown);
         env.reset();
-        assert_reset_error(env.try_reset(), MutationDisposition::ProviderUnknown);
+        super::assert_reset_error(env.try_reset(), MutationDisposition::ProviderUnknown);
     }
 
     #[test]
@@ -765,32 +764,36 @@ mod trait_doors {
             DeviceDType::F32,
             "discrete observation lease must use f32 values"
         );
-        let reset_obs = read_f32(Ok(lease));
+        let reset_obs = super::read_f32(Ok(lease));
 
         let out_of_domain = u32::try_from(E::N_ACTIONS).expect("small action count");
         assert!(
-            env.step_device(action_u32(&[0, out_of_domain, 1], vec![3]))
+            env.step_device(super::action_u32(&[0, out_of_domain, 1], vec![3]))
                 .is_err(),
             "an out-of-domain action must be rejected"
         );
         assert_eq!(
-            read_f32(env.obs_packed_buffer()),
+            super::read_f32(env.obs_packed_buffer()),
             reset_obs,
             "a rejected action must leave resident state unchanged"
         );
 
         let step = env
-            .step_device(action_u32(&[0, 1, 1], vec![3]))
+            .step_device(super::action_u32(&[0, 1, 1], vec![3]))
             .expect("discrete step");
         assert_eq!(
             step.num_envs(),
             3,
             "discrete step must return one transition per lane"
         );
-        let stepped_obs = read_f32(env.obs_packed_buffer());
-        future::block_on(env.step_device_async(action_u32(&[1, 0, 1], vec![3])))
+        let stepped_obs = super::read_f32(env.obs_packed_buffer());
+        future::block_on(env.step_device_async(super::action_u32(&[1, 0, 1], vec![3])))
             .expect("discrete async step");
-        (reset_obs, stepped_obs, read_f32(env.obs_packed_buffer()))
+        (
+            reset_obs,
+            stepped_obs,
+            super::read_f32(env.obs_packed_buffer()),
+        )
     }
 
     #[test]
@@ -799,19 +802,19 @@ mod trait_doors {
 
         let mut control = CartPole::try_new_on(3, 711, Dev::default()).expect("control build");
         control.try_reset_device().expect("control reset");
-        let reset_obs = read_f32(control.obs_packed_buffer());
+        let reset_obs = super::read_f32(control.obs_packed_buffer());
         <CartPole as ResidentPixelEnv<Rt>>::step_device(
             &mut control,
-            action_u32(&[0, 1, 1], vec![3]),
+            super::action_u32(&[0, 1, 1], vec![3]),
         )
         .expect("control step");
-        let stepped_obs = read_f32(control.obs_packed_buffer());
+        let stepped_obs = super::read_f32(control.obs_packed_buffer());
         future::block_on(<CartPole as ResidentPixelEnv<Rt>>::step_device_async(
             &mut control,
-            action_u32(&[1, 0, 1], vec![3]),
+            super::action_u32(&[1, 0, 1], vec![3]),
         ))
         .expect("control async step");
-        let async_obs = read_f32(control.obs_packed_buffer());
+        let async_obs = super::read_f32(control.obs_packed_buffer());
 
         assert_eq!(through_trait, (reset_obs, stepped_obs, async_obs));
     }
@@ -822,7 +825,7 @@ mod trait_doors {
         <CartPole as ResidentDiscreteEnv<Rt>>::try_reset_device(&mut env)
             .expect("healthy discrete reset");
         env.inject_failure(ResidentFailureStage::ResetProvider);
-        assert_reset_error(
+        super::assert_reset_error(
             <CartPole as ResidentDiscreteEnv<Rt>>::try_reset_device(&mut env),
             MutationDisposition::ProviderUnknown,
         );
@@ -941,7 +944,7 @@ mod trait_doors {
         match future::block_on(
             <LegacyDouble as ResidentDiscreteEnv<Rt>>::step_device_async(
                 &mut env,
-                action_u32(&[0], vec![1]),
+                super::action_u32(&[0], vec![1]),
             ),
         ) {
             Err(GymnasiumError::UnsupportedEnvironmentCapability { capability, .. }) => {

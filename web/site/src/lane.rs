@@ -1,9 +1,11 @@
 //! One lane of a [`Swarm`](crate::Swarm): its seed, action stream and statistics. The lane's
 //! environment state lives in the swarm's host batch.
 
-use crate::rng::SplitMix64;
-use crate::{Transition, controller};
 use gymnasium::envs::FlappyFeaturesV1;
+
+use crate::Transition;
+use crate::controller::Memory;
+use crate::rng::SplitMix64;
 
 pub(crate) struct Lane {
     /// Seed of the lane's environment and of its random actions, restored by
@@ -19,9 +21,10 @@ pub(crate) struct Lane {
     /// The episode in flight crossed a parameter write or policy-return clear, so its return is
     /// not recorded.
     pub(crate) straddles_write: bool,
-    /// [`controller::act`]'s state for this lane, kept through other policies' steps by
-    /// [`controller::follow`] and cleared when the episode ends.
-    pub(crate) memory: controller::Memory,
+    /// [`controller::act`](crate::controller::act)'s state for this lane, kept through other
+    /// policies' steps by [`controller::follow`](crate::controller::follow) and cleared when
+    /// the episode ends.
+    pub(crate) memory: Memory,
     /// Per-lane Flappy temporal history, advanced once for every successful decision.
     pub(crate) flappy_features: FlappyFeaturesV1,
     pub(crate) flappy_features_initialized: bool,
@@ -40,7 +43,7 @@ impl Lane {
             completed: 0,
             return_sum: 0.0,
             straddles_write: false,
-            memory: controller::Memory::Empty,
+            memory: Memory::Empty,
             flappy_features: FlappyFeaturesV1::new(),
             flappy_features_initialized: false,
             last: None,

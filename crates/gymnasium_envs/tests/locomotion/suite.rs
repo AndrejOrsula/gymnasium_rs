@@ -1,10 +1,11 @@
 //! Control Suite semantics: each reward recomputed independently from what the step publishes.
 
-use gymnasium_core::{Env, InfoValue};
-use gymnasium_envs::{FingerSpinConfig, FingerSpinEnv, FingerSpinState};
 use std::f64::consts::PI;
 
-fn info(result: &gymnasium_core::Info, key: &str) -> f64 {
+use gymnasium_core::{Env, Info, InfoValue};
+use gymnasium_envs::{FingerSpinConfig, FingerSpinEnv, FingerSpinState};
+
+fn info(result: &Info, key: &str) -> f64 {
     match result.get(key) {
         Some(InfoValue::F64(value)) => *value,
         other => panic!("{key}: {other:?}"),

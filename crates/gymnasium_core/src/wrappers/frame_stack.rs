@@ -3,16 +3,15 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::fmt;
 use std::marker::PhantomData;
-use std::result;
+use std::{fmt, result};
 
 use num_traits::Zero;
 use rand::distr::uniform::SampleUniform;
 
 use crate::backend::TensorLike;
-use crate::space::{BoxBounds, BoxSpace, checked_element_count};
-use crate::utils::error::environment_operation_error;
+use crate::space::{self, BoxBounds, BoxSpace};
+use crate::utils::error;
 use crate::{
     Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space, Wrapper,
 };
@@ -160,7 +159,7 @@ where
 {
     /// The fixed padding frame for `space`, or `None` when padding repeats the reset observation.
     fn padding_frame(&self, space: &BoxSpace<E::DType>) -> Result<Option<Vec<E::DType>>> {
-        let element_count = checked_element_count(space.shape()).ok_or_else(|| {
+        let element_count = space::checked_element_count(space.shape()).ok_or_else(|| {
             GymnasiumError::SpaceError(
                 "FrameStackObservation observation space size overflows usize".to_owned(),
             )
@@ -211,7 +210,7 @@ where
     /// padding frame; nothing has changed, so the provider is reported unchanged.
     fn pre_reset(&mut self, _env: &E) -> Result<()> {
         match &*self.resolved_padding.borrow() {
-            Some(Err(message)) => Err(environment_operation_error(
+            Some(Err(message)) => Err(error::environment_operation_error(
                 EnvironmentOperation::Reset,
                 MutationDisposition::Unchanged,
                 GymnasiumError::SpaceError(message.clone()),
@@ -228,7 +227,7 @@ where
 
     fn wrap_observation(&mut self, env: &E, observation: &mut E::TensorLike) -> Result<()> {
         let shape = observation.shape().into_owned();
-        let element_count = checked_element_count(&shape).ok_or_else(|| {
+        let element_count = space::checked_element_count(&shape).ok_or_else(|| {
             GymnasiumError::ValueError(
                 "FrameStackObservation input shape overflows usize".to_owned(),
             )
@@ -307,13 +306,15 @@ where
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::{
         ClipObservation, EnvConfig, Info, ResetReturn, StepReturn, SyncVectorEnv,
         VectorAutoResetMode, VectorEnv, VectorResetOptions, WrappedEnv,
     };
 
-    type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+    type Tensor = Array<f32, IxDyn>;
 
     #[derive(Clone)]
     struct Config;
@@ -363,7 +364,7 @@ mod tests {
     }
 
     fn tensor(values: &[f32]) -> Tensor {
-        Tensor::from_shape_vec(ndarray::IxDyn(&[2]), values.to_vec())
+        Tensor::from_shape_vec(IxDyn(&[2]), values.to_vec())
             .expect("tensor shape matches two fixture values")
     }
 
@@ -599,7 +600,7 @@ mod tests {
         fn step(&mut self, _: Tensor) -> Result<StepReturn<Self>> {
             self.count += 1.0;
             Ok(StepReturn {
-                observation: Tensor::from_elem(ndarray::IxDyn(&[1]), self.count),
+                observation: Tensor::from_elem(IxDyn(&[1]), self.count),
                 reward: 0.0,
                 terminated: self.count >= 2.0,
                 truncated: false,
@@ -609,7 +610,7 @@ mod tests {
         fn reset(&mut self) -> Result<ResetReturn<Self>> {
             self.count = 0.0;
             Ok(ResetReturn {
-                observation: Tensor::from_elem(ndarray::IxDyn(&[1]), 0.0),
+                observation: Tensor::from_elem(IxDyn(&[1]), 0.0),
                 info: Info::new(),
             })
         }
@@ -627,7 +628,7 @@ mod tests {
     }
 
     fn vector_action() -> Tensor {
-        Tensor::zeros(ndarray::IxDyn(&[2, 1]))
+        Tensor::zeros(IxDyn(&[2, 1]))
     }
 
     #[test]

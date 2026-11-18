@@ -14,10 +14,13 @@
 //! far, closed at the end) and, at the end, `nearest_neighbour_length`, the tour the greedy
 //! nearest-neighbour rule builds from city `0`, as a baseline.
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
-use rand::rngs::StdRng;
 use std::array;
 use std::f64::consts as f64_consts;
+
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
+use rand::rngs::StdRng;
 
 use crate::masked::{self, MaskedConfig, MaskedEnv, MaskedTask};
 use crate::task_params::{ResetState, task_params};
@@ -371,14 +374,15 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     masked::register_task::<Tsp>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rand::SeedableRng;
+
+    use super::*;
 
     fn square() -> TspState {
         // Twenty cities on the unit square's boundary, counter-clockwise from the origin.

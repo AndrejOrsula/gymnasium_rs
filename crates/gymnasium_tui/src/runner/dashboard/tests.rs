@@ -3,9 +3,8 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gymnasium::Scene;
-use gymnasium::envs;
 use gymnasium::envs::CartPoleEnv;
+use gymnasium::{Scene, envs};
 use ratatui_core::style::Color;
 
 use super::super::{RunnerMode, RunnerState, TerminalApp};

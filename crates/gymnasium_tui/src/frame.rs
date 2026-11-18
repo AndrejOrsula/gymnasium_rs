@@ -6,6 +6,8 @@ use ratatui_core::layout::Rect;
 use ratatui_core::widgets::Widget;
 use thiserror::Error;
 
+use crate::{ColorMode, ImageView, ImageWidget, PixelMode};
+
 /// A validated, borrowed RGB frame rendered with terminal half blocks.
 ///
 /// Each terminal cell represents two resized source pixels. The upper pixel is
@@ -108,11 +110,11 @@ impl Widget for &FrameWidget<'_> {
             return;
         }
 
-        let image = crate::ImageView::rgb8(self.data, self.width as usize, self.height as usize)
+        let image = ImageView::rgb8(self.data, self.width as usize, self.height as usize)
             .expect("FrameWidget construction validated the RGB image");
-        crate::ImageWidget::new(image)
-            .pixel_mode(crate::PixelMode::HalfBlock)
-            .color_mode(crate::ColorMode::TrueColor)
+        ImageWidget::new(image)
+            .pixel_mode(PixelMode::HalfBlock)
+            .color_mode(ColorMode::TrueColor)
             .preserve_aspect(false)
             .render(area, buf);
     }
@@ -173,8 +175,9 @@ pub enum FrameWidgetError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ratatui_core::style::{Color, Modifier};
+
+    use super::*;
 
     fn rgb(data: Vec<u8>, width: usize, height: usize) -> RenderFrame {
         RenderFrame::RgbArray {

@@ -1,17 +1,16 @@
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+use std::{fmt, iter, str};
+
+use serde::Deserialize;
+use spool::Spool;
+
 use super::super::finite_json::Finite;
-use super::super::writer::{
-    AtomicFilePublisher, TrajectoryWriter, Transaction, validate_direct_output_path,
-};
+use super::super::writer::{AtomicFilePublisher, TrajectoryWriter, Transaction};
 use super::preflight;
 use crate::dataset::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch};
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
-use spool::Spool;
-use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
-use std::iter;
-use std::path::Path;
-use std::str;
 
 /// Writes trajectory batches as JSONL records, with transactional file creation and direct append modes.
 pub struct JsonlTrajectoryWriter<W: Write> {
@@ -80,7 +79,7 @@ impl JsonlTrajectoryWriter<File> {
     /// directory (for a relative path) cannot be read or the file cannot be opened
     /// or inspected.
     pub fn append(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
-        let path = validate_direct_output_path(path.as_ref())?;
+        let path = super::super::writer::validate_direct_output_path(path.as_ref())?;
         let writer = OpenOptions::new().create(true).append(true).open(&path)?;
         let needs_separator = writer.metadata()?.len() > 0;
         Ok(Self {
@@ -411,18 +410,16 @@ fn spool_error(error: io::Error) -> GymnasiumError {
 /// the bytes in memory.
 #[cfg(any(unix, windows))]
 mod spool {
-    use std::env;
-    use std::fs::{self, File, OpenOptions};
-    use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-    use std::path::PathBuf;
-    use std::process;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     #[cfg(test)]
     use std::cell::RefCell;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{env, process};
 
     static SPOOL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -565,7 +562,7 @@ mod spool {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub(super) enum JsonlRecord<M, E> {
     Metadata(M),
@@ -574,20 +571,19 @@ pub(super) enum JsonlRecord<M, E> {
 
 #[cfg(test)]
 mod publication_failure_tests {
+    use std::fs::File;
+    use std::io::{self, BufWriter, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{env, fs, process};
+
     use super::super::super::writer::AtomicFilePublisher;
     use super::JsonlTrajectoryWriter;
     use crate::dataset::{
         AutoResetMode, DatasetMetadata, Episode, JsonlTrajectoryReader, ResetRecord, TensorRecord,
         TrajectoryBatch,
     };
-    use std::env;
-    use std::fs;
-    use std::fs::File;
-    use std::io::{self, BufWriter, Write};
-    use std::path::{Path, PathBuf};
-    use std::process;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct FailingFile {
         file: File,
@@ -745,20 +741,20 @@ mod publication_failure_tests {
 
 #[cfg(test)]
 mod staging_tests {
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{env, fs, io, process};
+
+    use serde::Serializer;
+
     use super::JsonlTrajectoryWriter;
     use crate::dataset::{
         AutoResetMode, DatasetLimits, DatasetMetadata, Episode, JsonlTrajectoryReader, ResetRecord,
         TensorRecord, TrajectoryBatch,
     };
     use crate::{DatasetLimit, GymnasiumError};
-    use std::cell::Cell;
-    use std::env;
-    use std::fs;
-    use std::io;
-    use std::path::PathBuf;
-    use std::process;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// The per-record budget of these tests.
     const RECORD_BYTES: usize = 1024;
@@ -771,7 +767,7 @@ mod staging_tests {
     }
 
     impl serde::Serialize for Growing {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             let pass = self.passes.get();
             self.passes.set(pass + 1);
             let width = if pass == 0 { 8 } else { 4 * RECORD_BYTES };

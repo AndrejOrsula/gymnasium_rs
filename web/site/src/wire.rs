@@ -143,11 +143,11 @@ pub fn schema_json(schema: ParamSchema) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ENVIRONMENTS, Swarm};
+    use crate::{DemoEnvironment, ENVIRONMENTS, Swarm};
 
     #[test]
     fn schema_json_is_well_formed_for_every_environment() {
-        for (short, _) in ENVIRONMENTS {
+        for &DemoEnvironment { short, .. } in ENVIRONMENTS {
             let swarm = Swarm::try_new(short, 1, 0)
                 .expect("listed environment should construct for schema serialization");
             let json = schema_json(swarm.schema());

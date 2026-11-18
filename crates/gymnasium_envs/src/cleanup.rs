@@ -79,11 +79,14 @@ pub(crate) fn derive_seed(base: u64, index: usize, overflow_context: &str) -> Gy
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use gymnasium_core::MutationDisposition;
     use std::cell::Cell;
     use std::panic;
     use std::rc::Rc;
+
+    use gymnasium_core::MutationDisposition;
+    use panic::AssertUnwindSafe;
+
+    use super::*;
 
     struct Resource {
         close_attempts: Rc<Cell<usize>>,
@@ -218,7 +221,7 @@ mod tests {
     fn drop_performs_best_effort_close_only_when_unattempted() {
         let (resource, attempts) = make_resource(false);
         // An unwinding operation skips the normal close, leaving it to the guard's `Drop`.
-        let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
             run_with_cleanup::<_, (), _, _>(resource, |_| panic!("injected primary panic"), close)
         }));
         assert!(unwound.is_err());

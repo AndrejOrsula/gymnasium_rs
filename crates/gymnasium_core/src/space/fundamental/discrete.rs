@@ -1,9 +1,8 @@
+//! Scalar integer spaces over half-open ranges.
+
 use crate::backend::TensorLike;
-use crate::space::{
-    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, sample_mask,
-    sample_probability, with_checked_tensor_values,
-};
-use crate::{GymnasiumError, Result};
+use crate::space::{Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics};
+use crate::{GymnasiumError, Result, space};
 use rand::distr::{Distribution, Uniform};
 use rand::rngs::StdRng;
 use std::any;
@@ -38,7 +37,7 @@ where
             });
         }
 
-        with_checked_tensor_values(value, |values| self.check_values(values))
+        space::with_checked_tensor_values(value, |values| self.check_values(values))
     }
 
     /// Batched validation hands this space one contiguous worker run at a time, so the
@@ -122,9 +121,9 @@ impl DiscreteSpace {
                     mask.len()
                 )));
             }
-            sample_mask(mask, rng)
+            space::sample_mask(mask, rng)
         } else if let Some(probability) = probability {
-            sample_probability(probability, self.range.end - self.range.start, rng)?
+            space::sample_probability(probability, self.range.end - self.range.start, rng)?
         } else {
             Distribution::sample(&self.dist, rng) - self.range.start
         };

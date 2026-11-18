@@ -346,8 +346,10 @@ impl Widget for &EnvTile<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use gymnasium::Primitive;
+
+    use super::*;
+    use crate::{EnvGrid, SceneMarker};
 
     fn glyphs(buffer: &Buffer) -> String {
         let area = *buffer.area();
@@ -543,7 +545,7 @@ mod tests {
         let area = Rect::new(0, 0, 10, 6);
         let mut buffer = Buffer::empty(area);
         let tiles = [EnvTile::scene("scene", &scene)];
-        crate::EnvGrid::new(&tiles)
+        EnvGrid::new(&tiles)
             .pixel_mode(PixelMode::Ascii)
             .color_mode(ColorMode::Monochrome)
             .render(area, &mut buffer);
@@ -607,7 +609,7 @@ mod tests {
         let area = Rect::new(0, 0, 8, 4);
         let mut buffer = Buffer::empty(area);
         SceneWidget::new(&scene)
-            .marker(crate::SceneMarker::HalfBlock)
+            .marker(SceneMarker::HalfBlock)
             .color_mode(ColorMode::Monochrome)
             .render(area, &mut buffer);
         // The later rect covers only the top half; the full rect beneath stays lit.

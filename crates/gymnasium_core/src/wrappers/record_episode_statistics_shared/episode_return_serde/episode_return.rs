@@ -7,6 +7,7 @@
 
 use core::fmt;
 
+use serde::de::{Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 pub(super) struct EpisodeReturn(pub(super) f64);
@@ -38,7 +39,7 @@ impl<'de> Deserialize<'de> for EpisodeReturn {
 
 struct EpisodeReturnVisitor;
 
-impl de::Visitor<'_> for EpisodeReturnVisitor {
+impl Visitor<'_> for EpisodeReturnVisitor {
     type Value = EpisodeReturn;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,7 +71,7 @@ impl de::Visitor<'_> for EpisodeReturnVisitor {
             "NaN" => Ok(EpisodeReturn(f64::NAN)),
             "inf" => Ok(EpisodeReturn(f64::INFINITY)),
             "-inf" => Ok(EpisodeReturn(f64::NEG_INFINITY)),
-            _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
+            _ => Err(E::invalid_value(Unexpected::Str(value), &self)),
         }
     }
 }

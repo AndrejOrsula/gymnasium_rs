@@ -16,13 +16,12 @@
 //! the state survives shutdown) and as a `tracing` warning, in both cases
 //! stating what was cleaned up and what was not.
 
-use std::fmt;
-use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use std::{fmt, mem};
 
 use gymnasium::RenderFrame;
 use image::{DynamicImage, ImageBuffer, Rgb};

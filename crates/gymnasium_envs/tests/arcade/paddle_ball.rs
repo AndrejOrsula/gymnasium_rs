@@ -2,10 +2,10 @@
 //! returns that speed the ball up, missed balls, serves towards the conceding side, the match's
 //! end, and random-play invariants.
 
-use gymnasium_core::Env;
+use gymnasium_core::{Env, StepReturn};
 use gymnasium_envs::{Body, PaddleBallConfig, PaddleBallEnv, PaddleBallParams, PaddleBallState};
 
-use super::{Mix, flag, values};
+use super::Mix;
 
 const DT: f64 = 1.0 / 30.0;
 /// The ball centre's `x` at contact with the agent's paddle face: `0.92 - 0.015 - 0.02`.
@@ -42,7 +42,7 @@ fn pinned(state: PaddleBallState) -> PaddleBallEnv {
     env
 }
 
-fn step(env: &mut PaddleBallEnv, action: usize) -> gymnasium_core::StepReturn<PaddleBallEnv> {
+fn step(env: &mut PaddleBallEnv, action: usize) -> StepReturn<PaddleBallEnv> {
     env.step(PaddleBallEnv::action(vec![action]).expect("action"))
         .expect("step")
 }
@@ -91,7 +91,7 @@ fn a_centre_return_is_flat_and_a_tip_return_steep_both_faster() {
         });
         let result = step(&mut env, HOLD);
         let after = env.state().expect("state");
-        assert!(flag(&result.info, "hit"));
+        assert!(super::flag(&result.info, "hit"));
         assert!(after.ball.vx < 0.0);
         assert!((speed(after.ball) - speed(ball) * params.speed_up).abs() < 1e-12);
         assert!(
@@ -181,12 +181,16 @@ fn random_play_keeps_the_court_invariants_and_a_tracker_outplays_it() {
                 };
                 let result = step(&mut env, action);
                 let after = env.state().expect("state");
-                assert!(values(&result.observation).iter().all(|v| v.abs() <= 1.0));
+                assert!(
+                    super::values(&result.observation)
+                        .iter()
+                        .all(|v| v.abs() <= 1.0)
+                );
                 assert!(after.paddle.abs() <= limit && after.opponent.abs() <= limit);
                 assert!(after.ball.y.abs() <= WALL + 1e-12);
                 assert!(speed(after.ball) <= params.max_ball_speed + 1e-9);
                 // Between serves and returns the speed is constant: walls are lossless.
-                if !flag(&result.info, "hit")
+                if !super::flag(&result.info, "hit")
                     && result.reward == 0.0
                     && after.ball.vx.signum() == state.ball.vx.signum()
                 {

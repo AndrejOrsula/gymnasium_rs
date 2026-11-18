@@ -6,8 +6,6 @@ use gymnasium_core::{
 };
 use std::collections::BTreeMap;
 
-use crate::{actions, sync_env, sync_env_n, values};
-
 #[test]
 fn vector_reset_options_resolve_masks_seeds_and_invalid_combinations() {
     let plan = VectorResetOptions::new()
@@ -57,7 +55,7 @@ fn vector_reset_options_resolve_masks_seeds_and_invalid_combinations() {
 
 #[test]
 fn sync_vector_reset_forwards_per_worker_seed_and_info_options() {
-    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env(10, VectorAutoResetMode::Disabled);
     let mut worker_zero_info = BTreeMap::new();
     worker_zero_info.insert(
         "difficulty".to_string(),
@@ -95,7 +93,7 @@ fn sync_vector_reset_forwards_per_worker_seed_and_info_options() {
 
 #[test]
 fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
-    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env(10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
     let states_before = env
         .envs()
@@ -144,7 +142,7 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
     );
 
     assert!(matches!(
-        env.step(actions(&[0, 1])),
+        env.step(crate::actions(&[0, 1])),
         Err(GymnasiumError::VectorOperationError {
             operation: VectorOperation::Step,
             disposition: MutationDisposition::Poisoned,
@@ -160,12 +158,12 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
         })
     ));
     env.reset(VectorResetOptions::new()).unwrap();
-    env.step(actions(&[0, 1])).unwrap();
+    env.step(crate::actions(&[0, 1])).unwrap();
 }
 
 #[test]
 fn sync_vector_reset_batching_failure_keeps_publication_atomic() {
-    let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env_n(3, 10, VectorAutoResetMode::Disabled);
     env.envs_mut()[1].malformed_reset_observation = true;
 
     let Err(error) = env.reset(VectorResetOptions::new()) else {
@@ -208,14 +206,14 @@ fn sync_vector_reset_batching_failure_keeps_publication_atomic() {
     let reset = env
         .reset(VectorResetOptions::new())
         .expect("a full reset recovers the poisoned vector");
-    assert_eq!(values(&reset.observations), vec![0.0, 0.0, 0.0]);
+    assert_eq!(crate::values(&reset.observations), vec![0.0, 0.0, 0.0]);
 }
 
 #[test]
 fn sync_vector_reset_rejects_invalid_plan_before_mutating_workers() {
-    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut env = crate::sync_env(10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
-    env.step(actions(&[0, 1])).unwrap();
+    env.step(crate::actions(&[0, 1])).unwrap();
     let states_before = env
         .envs()
         .iter()

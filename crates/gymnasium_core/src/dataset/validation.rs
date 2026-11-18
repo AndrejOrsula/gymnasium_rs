@@ -6,8 +6,7 @@
 //! and recorder staging all admit records through these rules.
 
 use super::{Episode, TensorRecord, Transition};
-use crate::space;
-use crate::{GymnasiumError, GymnasiumResult};
+use crate::{GymnasiumError, GymnasiumResult, space};
 
 /// Rejects tensor payloads whose declared shape and stored value count disagree.
 ///

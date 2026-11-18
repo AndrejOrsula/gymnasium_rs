@@ -19,10 +19,8 @@ use std::f32::consts::TAU;
 
 use gymnasium_core::{Info, InfoValue, Scene};
 
-use super::{
-    DeviceTask, HEADER, STEP, TERMINAL, clamp, device_row, hash3, key_of, rgb_scene, row_count,
-    start_row, unit, whole_in,
-};
+use super::{DeviceTask, HEADER, STEP, TERMINAL, device_row};
+use crate::device_tasks;
 use crate::task_env::DiscreteActions;
 use crate::task_params::task_params;
 
@@ -75,25 +73,25 @@ pub(crate) const fn at(i: usize, j: usize) -> usize {
 }
 
 fn spawn(key: u32, state: &mut [f32]) {
-    start_row(key, state);
+    device_tasks::start_row(key, state);
     for c in 0..CELLS {
-        let draw = unit(hash3(key, SALT_SPAWN, c as u32));
+        let draw = device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, c as u32));
         state[FUEL + c] = if draw < 0.08 { 0.0 } else { 0.4 + 0.6 * draw };
     }
     // The crew starts in the lower-left quadrant and the fire in the upper-right one.
-    let h = hash3(key, SALT_SPAWN, CELLS as u32);
+    let h = device_tasks::hash3(key, SALT_SPAWN, CELLS as u32);
     let crew_i = 4 + (h & 7) as usize;
     let crew_j = 4 + ((h >> 3) & 7) as usize;
     state[CREW_X] = crew_i as f32;
     state[CREW_Y] = crew_j as f32;
     state[FUEL + at(crew_i, crew_j)] = 0.0;
     for index in 0..2_u32 {
-        let h = hash3(key, SALT_SPAWN, CELLS as u32 + 1 + index);
+        let h = device_tasks::hash3(key, SALT_SPAWN, CELLS as u32 + 1 + index);
         let c = at(20 + (h & 7) as usize, 20 + ((h >> 3) & 7) as usize);
         state[FUEL + c] = 1.0;
         state[FIRE + c] = START_BURN;
     }
-    let angle = unit(hash3(key, SALT_SPAWN, CELLS as u32 + 3)) * TAU;
+    let angle = device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, CELLS as u32 + 3)) * TAU;
     state[WIND_X] = angle.cos();
     state[WIND_Y] = angle.sin();
     let mut burning = 0.0;
@@ -128,11 +126,11 @@ pub fn unburnt(state: &[f32]) -> f32 {
 }
 
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
-    let key = key_of(state);
+    let key = device_tasks::key_of(state);
     let step = state[STEP] as u32;
     let spread = params[P_SPREAD];
     let wind = params[P_WIND];
-    let burn_time = row_count(params[P_BURN_TIME]) as f32;
+    let burn_time = device_tasks::row_count(params[P_BURN_TIME]) as f32;
     let (mut crew_i, mut crew_j) = (state[CREW_X] as i32, state[CREW_Y] as i32);
     match action[0] as u32 {
         1 => crew_j += 1,
@@ -174,11 +172,17 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
                         // Direction from the neighbour to this cell is (-di, -dj).
                         let norm = if weight < 1.0 { 0.707_106_77 } else { 1.0 };
                         let along = (-(di as f32) * wind_x - (dj as f32) * wind_y) * norm;
-                        let chance = clamp(spread * fuel * weight * (1.0 + wind * along), 0.0, 1.0);
+                        let chance = device_tasks::clamp(
+                            spread * fuel * weight * (1.0 + wind * along),
+                            0.0,
+                            1.0,
+                        );
                         spared *= 1.0 - chance;
                     }
                 }
-                if unit(hash3(key ^ SALT_SPREAD, step, c as u32)) < 1.0 - spared {
+                if device_tasks::unit(device_tasks::hash3(key ^ SALT_SPREAD, step, c as u32))
+                    < 1.0 - spared
+                {
                     next[FIRE + c] = burn_time;
                     ignitions += 1.0;
                     burning += 1.0;
@@ -300,11 +304,13 @@ impl DeviceTask for Wildfire {
     }
 
     fn scene_from_observation(_params: &WildfireParams, observation: &[f32]) -> Option<Scene> {
-        rgb_scene(observation, N, N)
+        device_tasks::rgb_scene(observation, N, N)
     }
 
     fn invalid(state: &[f32]) -> Option<&'static str> {
-        if !whole_in(state, CREW_X, N - 1) || !whole_in(state, CREW_Y, N - 1) {
+        if !device_tasks::whole_in(state, CREW_X, N - 1)
+            || !device_tasks::whole_in(state, CREW_Y, N - 1)
+        {
             return Some("the crew must stand on a grid cell");
         }
         state[FUEL..FUEL + CELLS]

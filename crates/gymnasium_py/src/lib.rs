@@ -224,8 +224,6 @@ fn gymnasium_rs(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(all(test, feature = "envs"))]
 mod tests {
     use super::*;
-    use crate::scalar::make_native_env;
-    use crate::vector::make_native_vector_env;
     use gymnasium::{RenderMode, VectorAutoResetMode};
     use pyo3::exceptions::PyValueError;
 
@@ -233,7 +231,7 @@ mod tests {
     fn unknown_render_modes_fail_before_construction_as_python_value_errors() {
         Python::initialize();
         Python::attach(|py| {
-            let Err(error) = make_native_env(
+            let Err(error) = scalar::make_native_env(
                 "rs/classic_control/cart_pole",
                 &BTreeMap::new(),
                 None,
@@ -254,7 +252,7 @@ mod tests {
                 "{message}"
             );
 
-            let Err(error) = make_native_vector_env(
+            let Err(error) = vector::make_native_vector_env(
                 "rs/classic_control/pendulum",
                 BTreeMap::new(),
                 2,

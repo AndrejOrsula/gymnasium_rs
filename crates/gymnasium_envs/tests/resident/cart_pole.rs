@@ -3,7 +3,8 @@
 //! reward and NextStep autoreset all on-device via an in-kernel PRNG) and return the whole
 //! K-step sequence, with one batched read of its retained summary buffers per chunk of steps.
 
-use super::Rt;
+use std::panic;
+
 use cubecl::server::Handle;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
@@ -11,7 +12,8 @@ use gymnasium_core::{
     VectorAutoResetMode,
 };
 use gymnasium_envs::{ResidentCartPole, ResidentPixelEnv};
-use std::panic;
+
+use super::Rt;
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;

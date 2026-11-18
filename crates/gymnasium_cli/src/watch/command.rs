@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Seek};
 use std::time::Duration;
 
@@ -87,7 +87,7 @@ pub(crate) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
         return super::arrow::watch_arrow_summary(request.path, limits);
     }
 
-    let file = fs::File::open(request.path)?;
+    let file = File::open(request.path)?;
     let reader = BufReader::new(file);
     let app = match format {
         WatchFormat::Trajectory => WatchApp::Trajectory(Box::new(
@@ -117,10 +117,12 @@ fn replay_picture(request: &WatchRequest<'_>) -> ReplayPicture {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::watch::test_support::{TRAJECTORY_FIXTURE, assert_buffer_symbols_are_control_free};
-    use gymnasium_tui::buffer_to_string;
     use std::io::Cursor;
+
+    use gymnasium_tui::headless;
+
+    use super::*;
+    use crate::watch::test_support::{self, TRAJECTORY_FIXTURE};
 
     fn trajectory_cursor<S>(app: &WatchApp<S>) -> usize {
         match app {
@@ -180,12 +182,12 @@ mod tests {
         let area = Rect::new(0, 0, 80, 20);
         let mut buffer = Buffer::empty(area);
         app.render(&state, area, &mut buffer);
-        assert!(buffer_to_string(&buffer).contains("reset"));
+        assert!(headless::buffer_to_string(&buffer).contains("reset"));
 
         app.step()
             .expect("trajectory frame must advance for rendering");
         app.render(&state, area, &mut buffer);
-        let rendered = buffer_to_string(&buffer);
+        let rendered = headless::buffer_to_string(&buffer);
         assert!(rendered.contains("transition 1/1"), "{rendered}");
         assert!(rendered.contains("episode_return=1.000000"), "{rendered}");
     }
@@ -202,11 +204,11 @@ mod tests {
 
         app.render(&state, area, &mut buffer);
 
-        let rendered = buffer_to_string(&buffer);
+        let rendered = headless::buffer_to_string(&buffer);
         assert!(
             rendered.contains(r"\u{1b}"),
             "ESC must be visible: {rendered}"
         );
-        assert_buffer_symbols_are_control_free(&buffer);
+        test_support::assert_buffer_symbols_are_control_free(&buffer);
     }
 }

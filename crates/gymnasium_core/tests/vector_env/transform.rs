@@ -1,15 +1,16 @@
 //! Closure transforms: scalar action/observation/reward and vector observation/reward wrappers,
 //! including published-space overrides and final-observation masks.
 
+use std::sync::{Arc, Mutex};
+
 use gymnasium_core::space::{BoxSpace, DiscreteSpace, Space};
 use gymnasium_core::{
-    GymnasiumError, MutationDisposition, TransformAction, TransformObservation, TransformReward,
-    VectorAutoResetMode, VectorResetOptions, VectorTransformObservation, VectorTransformReward,
-    WrappedEnv, WrappedVectorEnv,
+    EnvironmentOperation, GymnasiumError, MutationDisposition, TransformAction,
+    TransformObservation, TransformReward, VectorAutoResetMode, VectorResetOptions,
+    VectorTransformObservation, VectorTransformReward, WrappedEnv, WrappedVectorEnv,
 };
 
 use crate::{Act, CounterEnv, Obs};
-use std::sync::{Arc, Mutex};
 
 #[test]
 fn transform_action_publishes_its_space_and_maps_actions_before_the_inner_check() {
@@ -49,7 +50,7 @@ fn transform_action_publishes_its_space_and_maps_actions_before_the_inner_check(
         .expect_err("unmapped action is outside the inner space");
     match error {
         GymnasiumError::EnvironmentOperationError {
-            operation: gymnasium_core::EnvironmentOperation::Step,
+            operation: EnvironmentOperation::Step,
             disposition: MutationDisposition::ProviderUnknown,
             source,
         } => assert!(

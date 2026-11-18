@@ -8,15 +8,15 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::thread;
+use std::panic::AssertUnwindSafe;
+use std::{panic, thread};
 
 use gymnasium_core::space::{BoxSpace, SpaceSemantics};
 use gymnasium_core::{
     BatchSpace, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
     MutationDisposition, ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv,
     RenderOutput, ResetOptions, ResetReturn, Space, StepReturn, SyncVectorEnv, VectorAutoResetMode,
-    VectorEnv, VectorOperation, VectorResetOptions, batch_tensors,
+    VectorEnv, VectorOperation, VectorResetOptions, env as core_env,
 };
 use ndarray::{Array, IxDyn};
 
@@ -376,7 +376,7 @@ fn candidate_clone_unwind_precedes_every_parameter_write() {
             })
             .collect::<Vec<_>>();
         PREPARATION_FAULT.set(Some((PreparationFault::Clone, worker)));
-        let result = catch_unwind(AssertUnwindSafe(|| vector.set_all_params(&candidates)));
+        let result = panic::catch_unwind(AssertUnwindSafe(|| vector.set_all_params(&candidates)));
         assert_eq!(PREPARATION_FAULT.get(), None);
         assert_eq!(
             snapshots(&vector),
@@ -396,7 +396,7 @@ fn candidate_clone_unwind_precedes_every_parameter_write() {
         );
         VectorEnv::step(
             &mut vector,
-            batch_tensors(&[tensor(0.25), tensor(-0.5), tensor(0.75)]).unwrap(),
+            core_env::batch_tensors(&[tensor(0.25), tensor(-0.5), tensor(0.75)]).unwrap(),
         )
         .unwrap();
     }
@@ -415,7 +415,7 @@ fn parameter_map_preparation_unwinds_preserve_all_lanes() {
             let before = snapshots(&vector);
             let map = BTreeMap::from([("gain".to_owned(), InfoValue::F64(3.0))]);
             PREPARATION_FAULT.set(Some((stage, if all_workers { 2 } else { 0 })));
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
                 if all_workers {
                     vector.set_all_params_map(&map)
                 } else {
@@ -477,7 +477,7 @@ fn typed_and_map_doors_retarget_only_the_requested_lanes() {
 fn preflight_errors_preserve_state_spaces_rng_and_provider_write_counts() {
     let mut vector = vector_with_faults(&[Fault::None, Fault::None, Fault::None]);
     reset_vector(&mut vector);
-    let actions = batch_tensors(&[tensor(0.25), tensor(-0.5), tensor(0.75)]).unwrap();
+    let actions = core_env::batch_tensors(&[tensor(0.25), tensor(-0.5), tensor(0.75)]).unwrap();
     VectorEnv::step(&mut vector, actions).unwrap();
     let before = snapshots(&vector);
 
@@ -705,7 +705,7 @@ fn non_parameterized_vectors_keep_the_ordinary_vector_contract() {
     VectorEnv::reset(&mut vector, VectorResetOptions::new()).unwrap();
     let step = VectorEnv::step(
         &mut vector,
-        batch_tensors(&[tensor(0.25), tensor(-0.5)]).unwrap(),
+        core_env::batch_tensors(&[tensor(0.25), tensor(-0.5)]).unwrap(),
     )
     .unwrap();
     assert_eq!(step.rewards, vec![0.25, -0.5]);

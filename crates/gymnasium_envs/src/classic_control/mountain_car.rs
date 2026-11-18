@@ -1,3 +1,5 @@
+//! Discrete-action MountainCar dynamics and configuration.
+
 use std::any;
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
@@ -7,15 +9,14 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
-use crate::catalog::options;
-
 use super::contract::{self, ClassicState};
 use super::lanes::{self, LaneDynamics, LaneStep};
 use super::mountain_car_params::MountainCarParams;
 use super::{
-    DiscreteAction, Observation, actions, impl_classic_config, impl_classic_parameterized,
-    lifecycle, numeric, render, validation,
+    DiscreteAction, Observation, RenderSize, actions, impl_classic_config,
+    impl_classic_parameterized, lifecycle, numeric, render, validation,
 };
+use crate::catalog::options;
 
 /// Canonical registry ID for the discrete MountainCar environment.
 pub const MOUNTAIN_CAR_ID: &str = "rs/classic_control/mountain_car";
@@ -340,7 +341,7 @@ impl Env for MountainCarEnv {
         render::render_frame(
             &self.cfg.render_mode,
             "MountainCar",
-            super::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 600,
                 height: 400,
             },

@@ -1,9 +1,9 @@
 use core::future;
 use std::any;
 
-use super::lease::upload_action_lease;
 use super::{
     CubeClBuffer, DeviceDType, DeviceStep, GymnasiumError, GymnasiumResult, VectorAutoResetMode,
+    lease,
 };
 runtime_generic! {
 /// A device-resident CONTINUOUS-action environment whose observation is an on-device packed state
@@ -245,7 +245,7 @@ pub trait ResidentContinuousEnv {
             )));
         }
         let lease =
-            upload_action_lease(actions, shape.to_vec(), DeviceDType::F32, self.device())?;
+            lease::upload_action_lease(actions, shape.to_vec(), DeviceDType::F32, self.device())?;
         self.step_device(lease)
     }
 

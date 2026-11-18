@@ -52,21 +52,19 @@
 //! whole-trace digests are unchanged by either option.
 
 use std::borrow::Cow;
-use std::env;
-use std::fmt;
-use std::fs;
-use std::io;
-use std::path;
+use std::fs::File;
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::process;
 use std::str::FromStr;
 use std::time::Instant;
+use std::{env, fmt, fs, io, path, process};
 
 use gymnasium_core::{Env, GymnasiumError, GymnasiumResult, VectorEnv, VectorResetOptions};
 use gymnasium_envs::{
-    NativeActionKind, NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
-    Observation,
+    AnyNativeBatchEnv, NativeActionKind, NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig,
+    NativeVectorEnvConfig, Observation,
 };
+use ndarray::{Array, IxDyn};
 
 /// Exit status when the stepping paths disagree.
 const PARITY_FAILURE_STATUS: i32 = 2;
@@ -378,7 +376,7 @@ impl Digest {
 /// The `--lane-digests` writer: one JSON line per published vector step.
 struct LaneTrace {
     path: PathBuf,
-    out: io::BufWriter<fs::File>,
+    out: BufWriter<File>,
     dump_lane: Option<usize>,
     digests: Vec<String>,
     pending_dump: Option<String>,
@@ -386,10 +384,10 @@ struct LaneTrace {
 
 impl LaneTrace {
     fn create(path: &Path, dump_lane: Option<usize>) -> GymnasiumResult<Self> {
-        let file = fs::File::create(path).map_err(|error| io_error(path, &error))?;
+        let file = File::create(path).map_err(|error| io_error(path, &error))?;
         Ok(Self {
             path: path.to_path_buf(),
-            out: io::BufWriter::new(file),
+            out: BufWriter::new(file),
             dump_lane,
             digests: Vec::new(),
             pending_dump: None,
@@ -504,13 +502,13 @@ fn batched_tensor<T: Clone>(
     values: Vec<T>,
     lanes: usize,
     width: usize,
-) -> GymnasiumResult<ndarray::Array<T, ndarray::IxDyn>> {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[lanes, width]), values)
+) -> GymnasiumResult<Array<T, IxDyn>> {
+    Array::from_shape_vec(IxDyn(&[lanes, width]), values)
         .map_err(|error| GymnasiumError::ValueError(format!("batched action shape: {error}")))
 }
 
-fn lane_tensor<T: Clone>(values: &[T]) -> GymnasiumResult<ndarray::Array<T, ndarray::IxDyn>> {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[values.len()]), values.to_vec())
+fn lane_tensor<T: Clone>(values: &[T]) -> GymnasiumResult<Array<T, IxDyn>> {
+    Array::from_shape_vec(IxDyn(&[values.len()]), values.to_vec())
         .map_err(|error| GymnasiumError::ValueError(format!("lane action shape: {error}")))
 }
 
@@ -627,10 +625,7 @@ where
 }
 
 /// Step the row's host batch (lane `i` claims worker `i`'s trace) and digest its published rows.
-fn run_batch(
-    batch: &mut gymnasium_envs::AnyNativeBatchEnv,
-    plan: &Plan,
-) -> GymnasiumResult<PathReport> {
+fn run_batch(batch: &mut AnyNativeBatchEnv, plan: &Plan) -> GymnasiumResult<PathReport> {
     let started = Instant::now();
     let mut digest = Digest::new();
     let mut episode_ends = 0_u64;

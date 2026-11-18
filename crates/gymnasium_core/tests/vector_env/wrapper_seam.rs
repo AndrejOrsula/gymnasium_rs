@@ -37,7 +37,7 @@ use gymnasium_core::{
 };
 use ndarray::{Array, IxDyn};
 
-use crate::{Act, CounterEnv, CounterVectorEnv, Obs, actions, split_env, sync_env_n};
+use crate::{Act, CounterEnv, CounterVectorEnv, Obs};
 
 /// One line per probe: `label: ok` or `label: <error Debug>`, plus value lines.
 #[derive(Default)]
@@ -337,7 +337,7 @@ fn scalar_observation_probes(t: &mut Transcript) {
 }
 
 fn vector_observation_probes(t: &mut Transcript) {
-    let env = sync_env_n(2, 100, VectorAutoResetMode::Disabled);
+    let env = crate::sync_env_n(2, 100, VectorAutoResetMode::Disabled);
     let mut wrapper = VectorNormalizeObservation::<CounterVectorEnv>::new();
     for batch in [[1.0, -2.0, 3.5, 0.25], [-7.0, 9.0, 0.125, 1.0e6]] {
         let mut observations = row(&batch);
@@ -634,14 +634,14 @@ fn scalar_reward_probes(t: &mut Transcript) {
 fn vector_reward_probes(t: &mut Transcript) {
     for mode in [VectorAutoResetMode::NextStep, VectorAutoResetMode::SameStep] {
         let wrapper = VectorNormalizeReward::new().with_gamma(0.9);
-        let mut vector = WrappedVectorEnv::new(split_env(2, 3, mode), wrapper);
+        let mut vector = WrappedVectorEnv::new(crate::split_env(2, 3, mode), wrapper);
         vector.reset(VectorResetOptions::new()).unwrap();
         for step in 0..6 {
             if step == 4 {
                 // The public field, not `with_wrapper_mut`, which would invalidate the provider.
                 vector.wrapper.set_update_running_mean(false);
             }
-            let result = vector.step(actions(&[0, 0]));
+            let result = vector.step(crate::actions(&[0, 0]));
             let rewards = result
                 .as_ref()
                 .map(|step| f32s(&step.rewards))
@@ -653,7 +653,7 @@ fn vector_reward_probes(t: &mut Transcript) {
         }
     }
 
-    let env = sync_env_n(2, 100, VectorAutoResetMode::Disabled);
+    let env = crate::sync_env_n(2, 100, VectorAutoResetMode::Disabled);
     let mut wrapper = VectorNormalizeReward::<CounterVectorEnv>::new();
     t.record(
         "reward.vector.set_state_checked.zero",
@@ -702,9 +702,9 @@ fn vector_reward_probes(t: &mut Transcript) {
         &vector_reward_state(&wrapper.state()),
     );
 
-    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
-    let step = env.step(actions(&[0, 0])).unwrap();
+    let step = env.step(crate::actions(&[0, 0])).unwrap();
     for (label, rewards, epsilon) in [
         ("reward.vector.nan_lane", [1.0, f32::NAN], 1.0e-8),
         ("reward.vector.overflow_lane", [1.0, 1.0], 1.0e-300),
@@ -822,7 +822,7 @@ fn scalar_episode_probes(t: &mut Transcript) {
 }
 
 fn vector_episode_probes(t: &mut Transcript) {
-    let env = sync_env_n(2, 100, VectorAutoResetMode::Disabled);
+    let env = crate::sync_env_n(2, 100, VectorAutoResetMode::Disabled);
     let mut wrapper = VectorRecordEpisodeStatistics::<CounterVectorEnv>::new();
     for (label, returns, lengths) in [
         (
@@ -853,9 +853,9 @@ fn vector_episode_probes(t: &mut Transcript) {
     t.record("episode.vector.workers.pre_step", wrapper.pre_step(&env));
     t.record("episode.vector.workers.pre_reset", wrapper.pre_reset(&env));
 
-    let mut env = split_env(1, 10, VectorAutoResetMode::Disabled);
+    let mut env = crate::split_env(1, 10, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
-    let step = env.step(actions(&[0, 0])).unwrap();
+    let step = env.step(crate::actions(&[0, 0])).unwrap();
     let mut wrapper = VectorRecordEpisodeStatistics::<CounterVectorEnv>::new();
     wrapper
         .set_state(VectorRecordEpisodeStatisticsState {
@@ -1160,7 +1160,7 @@ fn vector_randomization_probes(t: &mut Transcript) {
         }
         // Episodes end every second step, so automatic resets draw from the same stream.
         for step in 0..5 {
-            let result = vector.step(actions(&[0, 0]));
+            let result = vector.step(crate::actions(&[0, 0]));
             t.record(&format!("{prefix}.step{step}"), result);
             t.line(
                 &format!("{prefix}.step{step}.levels"),

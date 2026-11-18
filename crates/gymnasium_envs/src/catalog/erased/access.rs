@@ -1,6 +1,6 @@
 //! Schema and space access shared by the erased scalar and vector families.
 
-use gymnasium_core::{Env, ParamSchema, ParameterizedEnv, WrappedEnv};
+use gymnasium_core::{Env, Info, ParamSchema, ParameterizedEnv, WrappedEnv};
 
 use super::CatalogVector;
 
@@ -70,7 +70,7 @@ pub(super) fn observation_space_of<E: ScalarHostAccess>(env: &E) -> &E::Observat
 pub(super) fn worker_params_schema_of<E>(_envs: &CatalogVector<WrappedEnv<E>>) -> ParamSchema
 where
     E: Env + ParameterizedEnv,
-    WrappedEnv<E>: Env<InfoType = gymnasium_core::Info>,
+    WrappedEnv<E>: Env<InfoType = Info>,
 {
     E::params_schema()
 }

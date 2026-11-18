@@ -9,10 +9,7 @@ use std::env;
 use std::f64::consts as f64_consts;
 use std::time::Duration;
 
-use gymnasium_core::{
-    CheckOptions, Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions,
-    check_parameterized_env, check_params_reset_stability,
-};
+use gymnasium_core::{CheckOptions, Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions};
 use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 use gymnasium_envs::classic_control::{ContinuousAction, DiscreteAction};
@@ -196,7 +193,8 @@ fn torque(value: f32) -> ContinuousAction {
 fn pendulum_conforms_to_the_parameter_contract() {
     let mut env = env();
     env.reset().unwrap();
-    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    let report =
+        gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
     assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
 }
 
@@ -205,7 +203,7 @@ fn a_parameter_write_leaves_the_reset_stream_untouched() {
     let mut env = env();
     let mut perturbation = PendulumParams::defaults();
     perturbation.gravity = 3.0;
-    let report = check_params_reset_stability(
+    let report = gymnasium_core::check_params_reset_stability(
         &mut env,
         CheckOptions::warning().with_seed(11),
         perturbation,
@@ -427,7 +425,8 @@ mod mountain_car_continuous {
     fn it_conforms_to_the_parameter_contract() {
         let mut env = env();
         env.reset().unwrap();
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
@@ -436,7 +435,7 @@ mod mountain_car_continuous {
         let mut env = env();
         let mut perturbation = MountainCarContinuousParams::defaults();
         perturbation.power = 0.003;
-        let report = check_params_reset_stability(
+        let report = gymnasium_core::check_params_reset_stability(
             &mut env,
             CheckOptions::warning().with_seed(13),
             perturbation,
@@ -523,7 +522,8 @@ mod cart_pole {
     fn it_conforms_to_the_parameter_contract() {
         let mut env = env();
         env.reset().unwrap();
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
@@ -567,7 +567,7 @@ mod cart_pole {
         let mut env = env();
         let mut perturbation = CartPoleParams::defaults();
         perturbation.mass_pole = 0.3;
-        let report = check_params_reset_stability(
+        let report = gymnasium_core::check_params_reset_stability(
             &mut env,
             CheckOptions::warning().with_seed(17),
             perturbation,
@@ -657,7 +657,8 @@ mod mountain_car {
     fn it_conforms_to_the_parameter_contract() {
         let mut env = env();
         env.reset().unwrap();
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
@@ -666,7 +667,7 @@ mod mountain_car {
         let mut env = env();
         let mut perturbation = MountainCarParams::defaults();
         perturbation.force = 0.002;
-        let report = check_params_reset_stability(
+        let report = gymnasium_core::check_params_reset_stability(
             &mut env,
             CheckOptions::warning().with_seed(19),
             perturbation,
@@ -729,7 +730,8 @@ mod point_mass {
     fn it_conforms_to_the_parameter_contract() {
         let mut env = env();
         env.reset().unwrap();
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
@@ -738,7 +740,7 @@ mod point_mass {
         let mut env = env();
         let mut perturbation = PointMassParams::defaults();
         perturbation.drag = 0.2;
-        let report = check_params_reset_stability(
+        let report = gymnasium_core::check_params_reset_stability(
             &mut env,
             CheckOptions::warning().with_seed(31),
             perturbation,
@@ -807,7 +809,8 @@ mod acrobot {
     fn it_conforms_to_the_parameter_contract() {
         let mut env = env();
         env.reset().unwrap();
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
@@ -816,7 +819,7 @@ mod acrobot {
         let mut env = env();
         let mut perturbation = AcrobotParams::defaults();
         perturbation.link_mass_2 = 1.5;
-        let report = check_params_reset_stability(
+        let report = gymnasium_core::check_params_reset_stability(
             &mut env,
             CheckOptions::warning().with_seed(41),
             perturbation,
@@ -1014,7 +1017,8 @@ mod flappy {
     fn it_conforms_to_the_parameter_contract() {
         let mut env = env();
         env.reset().unwrap();
-        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        let report =
+            gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
@@ -1025,7 +1029,7 @@ mod flappy {
         let mut env = env();
         let mut perturbation = FlappyParams::defaults();
         perturbation.gap_draw_span = 6.0;
-        let report = check_params_reset_stability(
+        let report = gymnasium_core::check_params_reset_stability(
             &mut env,
             CheckOptions::warning().with_seed(59),
             perturbation,

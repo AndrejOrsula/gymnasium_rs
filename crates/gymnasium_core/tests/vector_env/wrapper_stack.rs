@@ -6,10 +6,7 @@ use gymnasium_core::wrappers::vector_normalize_reward::VectorNormalizeReward;
 use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatistics;
 use gymnasium_core::{VectorAutoResetMode, VectorEnv, VectorResetOptions};
 
-use crate::{
-    CounterEnv, CounterVectorEnv, actions, split_env, values, vector_record_episode_entry,
-    vector_record_episode_expected,
-};
+use crate::{CounterEnv, CounterVectorEnv};
 
 // ---------------------------------------------------------------------------
 // The whole vector-wrapper layer composed, checkpointed, and pinned.
@@ -62,8 +59,8 @@ fn mirrored_reward_stack(env: CounterVectorEnv) -> MirroredStack {
 /// rewards, different bookkeeping — which is exactly what the stack order chooses.
 #[test]
 fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() {
-    let mut recommended = recommended_stack(split_env(3, 5, VectorAutoResetMode::NextStep));
-    let mut mirrored = mirrored_reward_stack(split_env(3, 5, VectorAutoResetMode::NextStep));
+    let mut recommended = recommended_stack(crate::split_env(3, 5, VectorAutoResetMode::NextStep));
+    let mut mirrored = mirrored_reward_stack(crate::split_env(3, 5, VectorAutoResetMode::NextStep));
     recommended.reset(VectorResetOptions::new()).unwrap();
     mirrored.reset(VectorResetOptions::new()).unwrap();
 
@@ -73,8 +70,8 @@ fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() 
     let mut recommended_final = None;
     let mut mirrored_final = None;
     for step_index in 1..=3 {
-        let recommended_step = recommended.step(actions(&[0, 0])).unwrap();
-        let mirrored_step = mirrored.step(actions(&[0, 0])).unwrap();
+        let recommended_step = recommended.step(crate::actions(&[0, 0])).unwrap();
+        let mirrored_step = mirrored.step(crate::actions(&[0, 0])).unwrap();
 
         // The reward normalizer sits at the same depth relative to the environment in both stacks,
         // so the rewards the caller receives must be bit-identical; only the bookkeeping differs.
@@ -101,8 +98,8 @@ fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() 
         "lane 0 terminates at terminal_at = 3, lane 1 keeps going"
     );
     assert_eq!(
-        vector_record_episode_entry(&recommended_step.infos, 0),
-        Some(vector_record_episode_expected(6.0, 3)),
+        crate::vector_record_episode_entry(&recommended_step.infos, 0),
+        Some(crate::vector_record_episode_expected(6.0, 3)),
         "innermost statistics wrapper reports the RAW environment return 1 + 2 + 3"
     );
     assert_ne!(
@@ -110,8 +107,11 @@ fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() 
         "the reward the caller receives was rescaled by the shared running deviation"
     );
     assert_eq!(
-        vector_record_episode_entry(&mirrored_step.infos, 0),
-        Some(vector_record_episode_expected(normalized_lane_0_return, 3)),
+        crate::vector_record_episode_entry(&mirrored_step.infos, 0),
+        Some(crate::vector_record_episode_expected(
+            normalized_lane_0_return,
+            3
+        )),
         "with the statistics wrapper OUTSIDE the normalizer it reports the normalized return"
     );
     assert_ne!(
@@ -122,7 +122,7 @@ fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() 
     // The outermost observation normalizer also ran: the batched observations are no longer the
     // environment's own counter values (lane 1 is at state 3 with a raw observation of 3.0).
     assert_ne!(
-        values(&recommended_step.observations)[1],
+        crate::values(&recommended_step.observations)[1],
         3.0,
         "the outermost VectorNormalizeObservation rescaled the batched observations"
     );
@@ -146,19 +146,19 @@ fn vector_wrapper_stack_mid_episode_state_round_trip_reproduces_a_bit_identical_
     /// A stack whose inner env is stepped to the snapshot point BEFORE the wrappers attach, so
     /// wrapper state exists only if `set_state` installs it.
     fn aligned_stack() -> RecommendedStack {
-        let mut inner = split_env(5, 7, VectorAutoResetMode::NextStep);
+        let mut inner = crate::split_env(5, 7, VectorAutoResetMode::NextStep);
         inner.reset(VectorResetOptions::new()).unwrap();
         for _ in 0..3 {
-            inner.step(actions(&[0, 0])).unwrap();
+            inner.step(crate::actions(&[0, 0])).unwrap();
         }
         recommended_stack(inner)
     }
 
     // Lane 0 terminates at step 5, lane 1 at step 7; after 3 steps both are strictly mid-episode.
-    let mut original = recommended_stack(split_env(5, 7, VectorAutoResetMode::NextStep));
+    let mut original = recommended_stack(crate::split_env(5, 7, VectorAutoResetMode::NextStep));
     original.reset(VectorResetOptions::new()).unwrap();
     for _ in 0..3 {
-        original.step(actions(&[0, 0])).unwrap();
+        original.step(crate::actions(&[0, 0])).unwrap();
     }
 
     let observation_snapshot = original.wrapper.state();
@@ -203,13 +203,13 @@ fn vector_wrapper_stack_mid_episode_state_round_trip_reproduces_a_bit_identical_
     let mut unrestored_episode_diverged = false;
 
     for step_index in 1..=5 {
-        let original_step = original.step(actions(&[0, 0])).unwrap();
-        let restored_step = restored.step(actions(&[0, 0])).unwrap();
-        let unrestored_step = unrestored.step(actions(&[0, 0])).unwrap();
+        let original_step = original.step(crate::actions(&[0, 0])).unwrap();
+        let restored_step = restored.step(crate::actions(&[0, 0])).unwrap();
+        let unrestored_step = unrestored.step(crate::actions(&[0, 0])).unwrap();
 
-        let original_observations = values(&original_step.observations);
-        let restored_observations = values(&restored_step.observations);
-        let unrestored_observations = values(&unrestored_step.observations);
+        let original_observations = crate::values(&original_step.observations);
+        let restored_observations = crate::values(&restored_step.observations);
+        let unrestored_observations = crate::values(&unrestored_step.observations);
         assert_eq!(original_observations.len(), restored_observations.len());
         for (index, (original, restored)) in original_observations
             .iter()
@@ -230,14 +230,15 @@ fn vector_wrapper_stack_mid_episode_state_round_trip_reproduces_a_bit_identical_
                 "step {step_index} lane {lane}: reward diverged after the restore"
             );
             assert_eq!(
-                vector_record_episode_entry(&original_step.infos, lane),
-                vector_record_episode_entry(&restored_step.infos, lane),
+                crate::vector_record_episode_entry(&original_step.infos, lane),
+                crate::vector_record_episode_entry(&restored_step.infos, lane),
                 "step {step_index} lane {lane}: episode statistics diverged after the restore"
             );
             unrestored_episode_diverged |= {
-                let original_entry = vector_record_episode_entry(&original_step.infos, lane);
+                let original_entry = crate::vector_record_episode_entry(&original_step.infos, lane);
                 original_entry.is_some()
-                    && original_entry != vector_record_episode_entry(&unrestored_step.infos, lane)
+                    && original_entry
+                        != crate::vector_record_episode_entry(&unrestored_step.infos, lane)
             };
         }
 

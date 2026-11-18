@@ -4,13 +4,12 @@
 //! constructors. Every vector implementation proves its reset/step returns
 //! through this one rule set.
 
-use std::mem;
-use std::result;
+use std::{mem, result};
 
 use crate::backend::{DType, TensorLike};
 use crate::env::ResetOptions;
-use crate::space::{SpaceCheck, try_reserve_space};
-use crate::{GymnasiumError, MutationDisposition, Result, Space, VectorOperation};
+use crate::space::SpaceCheck;
+use crate::{GymnasiumError, MutationDisposition, Result, Space, VectorOperation, space};
 
 use super::{
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetPlan, VectorResetReturn,
@@ -365,7 +364,7 @@ where
     /// [`GymnasiumError::ValueError`] when the classification vector cannot be reserved.
     pub fn worker_steps(&self, expected: usize) -> Result<Vec<VectorWorkerStep>> {
         self.validate_structure(expected)?;
-        let mut workers = try_reserve_space(expected, "vector worker step classifications")?;
+        let mut workers = space::try_reserve_space(expected, "vector worker step classifications")?;
         for worker_index in 0..expected {
             workers.push(self.worker_step_unchecked(worker_index)?);
         }

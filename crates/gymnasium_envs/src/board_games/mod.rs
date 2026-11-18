@@ -41,4 +41,4 @@ macro_rules! cell_names {
 pub(crate) use cell_names;
 
 mod choose_move;
-pub(crate) use choose_move::{WIN_SCORE, choose_move, decode_cell};
+pub(crate) use choose_move::WIN_SCORE;

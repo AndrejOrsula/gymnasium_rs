@@ -28,9 +28,7 @@ use gymnasium_core::{
 
 #[cfg(test)]
 use super::ResidentFailureStage;
-use super::{
-    ActionValidationSpec, DeviceStep, ResidentCore, check_resident_params, host, lease, runtime,
-};
+use super::{ActionValidationSpec, DeviceStep, ResidentCore, host, lease, runtime};
 
 /// Units per cube for every resident family launch; bounds the CubeCL thread count. CartPole's
 /// host-state physics backends share the value through their own `CARTPOLE_CUBE_BLOCK`.
@@ -240,7 +238,7 @@ pub(crate) fn try_new_with_params_on<F: ResidentFamily>(
     params: &F::Params,
     device: <F::Runtime as Runtime>::Device,
 ) -> GymnasiumResult<F> {
-    check_resident_params(params)?;
+    super::check_resident_params(params)?;
     for &(width, label) in F::OUTPUT_EXTENTS {
         runtime::validate_f32_buffer(num_envs, width, label)?;
     }
@@ -258,7 +256,7 @@ pub(crate) fn try_new_with_params_on<F: ResidentFamily>(
 
 /// Give every lane the same parameters, taking effect on the next launch.
 pub(crate) fn set_params<F: ResidentFamily>(env: &mut F, params: F::Params) -> GymnasiumResult<()> {
-    check_resident_params(&params)?;
+    super::check_resident_params(&params)?;
     env.core_mut().set_all_params(&params.to_f32_values())
 }
 
@@ -268,7 +266,7 @@ pub(crate) fn set_lane_params<F: ResidentFamily>(
     lane: usize,
     params: F::Params,
 ) -> GymnasiumResult<()> {
-    check_resident_params(&params)?;
+    super::check_resident_params(&params)?;
     env.core_mut()
         .set_lane_params(lane, &params.to_f32_values())
 }
@@ -283,7 +281,7 @@ pub(crate) fn set_lanes_params<F: ResidentFamily>(
     let rows: GymnasiumResult<Vec<_>> = updates
         .iter()
         .map(|(lane, params)| {
-            check_resident_params(params)?;
+            super::check_resident_params(params)?;
             Ok((*lane, params.to_f32_values()))
         })
         .collect();

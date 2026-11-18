@@ -37,9 +37,10 @@ use super::mountain_car_continuous_params as param_layout;
 use super::mountain_car_continuous_params::{
     MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT, MountainCarContinuousParams,
 };
+use super::resident::ResidentSceneEnv;
 
 /// MountainCarContinuous's per-lane scene: the hill, the car, and the lane's own goal position.
-impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentMountainCarContinuous<R> {
+impl<R: CubeClBackend> ResidentSceneEnv for ResidentMountainCarContinuous<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let observations = <Self as ResidentContinuousEnv<R>>::lane_observations(self)?;
         family::lane_scenes(
@@ -53,15 +54,13 @@ impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentMountainCar
     }
 }
 
+use super::resident;
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::family::{
     self, Boundary, Classifier, OutputLaunch, OutputPass, ResidentFamily, StepKernel,
 };
-use super::resident::{
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    hash_draw,
-};
+use super::resident::{ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore};
 
 /// The step cap at which a non-terminating lane autoresets — Gymnasium's
 /// `MountainCarContinuous` `max_episode_steps`. Baked into the kernel, and derived from the host
@@ -108,14 +107,14 @@ fn mcc_autoreset_step(
         // lane. The indices are the ones `mountain_car_continuous_params` publishes; the host
         // test pins them against the schema.
         let p = idx * MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT;
-        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        let flag = resident::autoreset_flag_index(idx, out_reward.len(), 2);
         if counters[flag] == 1u32 {
             // RESET PATH: draw a fresh init state on-device (position in the reset range,
             // velocity 0).
             let ep = counters[idx * 2];
             let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let reset_low = params[p + param_layout::IDX_RESET_LOW];
-            out_state[idx * 2] = hash_draw(
+            out_state[idx * 2] = resident::hash_draw(
                 base ^ 1u32,
                 reset_low,
                 params[p + param_layout::IDX_RESET_HIGH] - reset_low,

@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema, Registry, RenderMode};
+use gymnasium_core::{
+    EnvIdentity, EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema, Registry, RenderMode,
+};
 
 use super::{NativeEnvCatalog, NativeEnvKind, adapters};
 use crate::classic_control;
@@ -384,7 +386,7 @@ impl<'catalog> NativeEnvDescriptor<'catalog> {
 
     /// Row ID and resolved option values of this descriptor.
     #[must_use]
-    pub const fn identity(self) -> &'catalog gymnasium_core::EnvIdentity {
+    pub const fn identity(self) -> &'catalog EnvIdentity {
         self.spec.identity()
     }
 

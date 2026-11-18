@@ -1,5 +1,13 @@
 //! Trajectory batch to Arrow record batch encoding.
 
+use std::str;
+use std::sync::Arc;
+
+use arrow_array::builder::StringBuilder;
+use arrow_array::{ArrayRef, BooleanArray, Float64Array, RecordBatch, UInt64Array};
+use arrow_schema::Schema;
+use serde::Serialize;
+
 use super::schema;
 use super::schema::{
     ACTION_SHAPE, ACTION_VALUES, AUTO_RESET_MODE, EPISODE_INDEX, FINAL_OBSERVATION_SHAPE,
@@ -11,11 +19,6 @@ use crate::backend::DType;
 use crate::dataset::TrajectoryBatch;
 use crate::dataset::finite_json::Finite;
 use crate::{GymnasiumError, GymnasiumResult};
-use arrow_array::builder::StringBuilder;
-use arrow_array::{ArrayRef, BooleanArray, Float64Array, RecordBatch, UInt64Array};
-use arrow_schema::Schema;
-use std::str;
-use std::sync::Arc;
 
 /// Arrow's `Utf8` type addresses one column's bytes with `i32` offsets.
 const ARROW_UTF8_MAX_COLUMN_BYTES: usize = i32::MAX as usize;
@@ -85,11 +88,7 @@ impl JsonColumn {
         }
     }
 
-    fn push_json<T: serde::Serialize>(
-        &mut self,
-        value: T,
-        scratch: &mut Vec<u8>,
-    ) -> GymnasiumResult<()> {
+    fn push_json<T: Serialize>(&mut self, value: T, scratch: &mut Vec<u8>) -> GymnasiumResult<()> {
         scratch.clear();
         serde_json::to_writer(&mut *scratch, &Finite(&value)).map_err(|err| {
             GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}"))
@@ -131,8 +130,8 @@ fn reserve_arrow_column<T>(capacity: usize, name: &str) -> GymnasiumResult<Vec<T
 
 impl<O, A, R> TrajectoryBatch<O, A, R>
 where
-    O: DType + serde::Serialize,
-    A: DType + serde::Serialize,
+    O: DType + Serialize,
+    A: DType + Serialize,
     R: Copy + Into<f64>,
 {
     /// Encodes this batch as one Arrow record batch: one reset row per episode
@@ -296,8 +295,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use arrow_array::StringArray;
+
+    use super::*;
 
     /// A JSON column holds exactly the text and nulls of `StringArray` built from one
     /// `serde_json::to_string` per cell, and keeps `string_column`'s byte accounting.

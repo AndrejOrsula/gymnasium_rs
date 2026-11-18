@@ -25,12 +25,13 @@
 //! agent's paddle. The match terminates when a side reaches `points_to_win`; the registered limit
 //! truncates it after 10,000 steps. The info carries `score`, `opponent_score` and `hit`.
 
-use crate::task_env;
-
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
 use rand::rngs::StdRng;
 
-use super::{Body, count, uniform, uniform_in};
+use super::{Body, body};
+use crate::task_env;
 use crate::task_env::{DiscreteActions, HostTask, HostTaskConfig, HostTaskEnv};
 use crate::task_params::{ResetState, task_params};
 
@@ -124,8 +125,8 @@ pub struct PaddleBall;
 
 /// Hold a fresh ball on the centre line, aimed at `side` (`1` the agent): two draws.
 fn serve(state: &mut PaddleBallState, params: &PaddleBallParams, side: f64, rng: &mut StdRng) {
-    let y = uniform_in(rng, -SERVE_SPREAD, SERVE_SPREAD);
-    let slope = uniform_in(rng, -SERVE_SLOPE, SERVE_SLOPE);
+    let y = body::uniform_in(rng, -SERVE_SPREAD, SERVE_SPREAD);
+    let slope = body::uniform_in(rng, -SERVE_SLOPE, SERVE_SLOPE);
     let speed = params.serve_speed.min(params.max_ball_speed);
     let norm = (1.0 + slope * slope).sqrt();
     state.ball = Body {
@@ -364,9 +365,9 @@ impl ResetState for PaddleBallState {
             paddle_velocity: paddle_vy,
             opponent,
             opponent_velocity: opponent_vy,
-            serve_delay: count(delay),
-            score: count(score),
-            opponent_score: count(other),
+            serve_delay: body::count(delay),
+            score: body::count(score),
+            opponent_score: body::count(other),
             opponent_aim: aim,
             hit: false,
         })
@@ -404,7 +405,7 @@ impl HostTask for PaddleBall {
     const RENDER_SIZE: (usize, usize) = (640, 480);
 
     fn sample(params: &PaddleBallParams, rng: &mut StdRng) -> PaddleBallState {
-        let side = if uniform(rng) < 0.5 { 1.0 } else { -1.0 };
+        let side = if body::uniform(rng) < 0.5 { 1.0 } else { -1.0 };
         let mut state = PaddleBallState {
             ball: Body::at(0.0, 0.0),
             paddle: 0.0,
@@ -427,7 +428,7 @@ impl HostTask for PaddleBall {
         action: &[usize],
         rng: &mut StdRng,
     ) -> (PaddleBallState, f64) {
-        let (noise, pick, aim) = (uniform(rng), uniform(rng), uniform(rng));
+        let (noise, pick, aim) = (body::uniform(rng), body::uniform(rng), body::uniform(rng));
         let mut next = *state;
         let half = params.paddle_half_height;
         let agent_velocity = match action.first().copied().unwrap_or(HOLD) {
@@ -606,14 +607,15 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     task_env::register_task::<PaddleBall>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rand::SeedableRng;
+
+    use super::*;
 
     /// A pinned ball that all but stands still never arrives: the opponent holds its line
     /// instead of chasing a non-finite intercept.

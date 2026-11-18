@@ -19,9 +19,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::software_adapter;
 use cubecl::server::Handle;
-use cubecl::wgpu::{AutoCompiler, RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup, init_device};
+use cubecl::wgpu::{
+    self as cubecl_wgpu, AutoCompiler, RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup,
+};
 use cubecl_runtime::runtime::Runtime;
 use gymnasium::envs::classic_control::flappy_params::FlappyParams;
 use gymnasium::envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
@@ -33,6 +34,13 @@ use gymnasium::envs::{
 };
 use gymnasium::{CubeClWgpuBuffer, DeviceDType, EnvParams, GymnasiumError, GymnasiumResult};
 use wasm_bindgen::prelude::*;
+use wgpu::{
+    Backend, Backends, DeviceDescriptor, ExperimentalFeatures, Features, Instance,
+    InstanceDescriptor, MemoryHints, PowerPreference, RequestAdapterError, RequestAdapterOptions,
+    Trace,
+};
+
+use crate::software_adapter;
 
 // wgpu's browser backend forwards only the power preference to `navigator.gpu.requestAdapter`
 // (`force_fallback_adapter` is dropped). The next request is
@@ -133,16 +141,16 @@ fn record_failure(slot: &Mutex<Option<String>>, message: String) {
 
 /// One steered browser request for `adapter`, with the record of what the browser answered.
 async fn request_adapter(
-    instance: &wgpu::Instance,
+    instance: &Instance,
     adapter: Adapter,
-) -> (Result<wgpu::Adapter, wgpu::RequestAdapterError>, JsValue) {
+) -> (Result<wgpu::Adapter, RequestAdapterError>, JsValue) {
     // The browser request is made inside `request_adapter`, before its future is first polled,
     // so the steering covers that request and no other.
     let seen = steer_next_adapter_request(adapter == Adapter::Cpu);
-    let pending = instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let pending = instance.request_adapter(&RequestAdapterOptions {
         power_preference: match adapter {
-            Adapter::Gpu => wgpu::PowerPreference::HighPerformance,
-            Adapter::Cpu => wgpu::PowerPreference::LowPower,
+            Adapter::Gpu => PowerPreference::HighPerformance,
+            Adapter::Cpu => PowerPreference::LowPower,
         },
         force_fallback_adapter: adapter == Adapter::Cpu,
         compatible_surface: None,
@@ -162,9 +170,9 @@ pub(crate) async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> 
     {
         return Ok(connection);
     }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::BROWSER_WEBGPU,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = Instance::new(InstanceDescriptor {
+        backends: Backends::BROWSER_WEBGPU,
+        ..InstanceDescriptor::new_without_display_handle()
     });
     // Chromium can answer a request made while its GPU process is still starting with no adapter,
     // so a miss is asked again once before it is reported.
@@ -193,15 +201,15 @@ pub(crate) async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> 
     // CubeCL's WGSL backend requests the adapter's features (less mapped primary buffers) and
     // limits; this mirrors it, without the passthrough-shader token WGSL does not need.
     let (device, queue) = found
-        .request_device(&wgpu::DeviceDescriptor {
+        .request_device(&DeviceDescriptor {
             label: Some("gymnasium_rs demo"),
             required_features: found
                 .features()
-                .difference(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS),
+                .difference(Features::MAPPABLE_PRIMARY_BUFFERS),
             required_limits: found.limits(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            trace: wgpu::Trace::Off,
+            experimental_features: ExperimentalFeatures::disabled(),
+            memory_hints: MemoryHints::MemoryUsage,
+            trace: Trace::Off,
         })
         .await
         .map_err(|error| {
@@ -219,13 +227,13 @@ pub(crate) async fn connect(adapter: Adapter) -> Result<Rc<Connection>, String> 
     device.set_device_lost_callback(move |reason, message| {
         record_failure(&lost, format!("WebGPU device lost ({reason:?}): {message}"));
     });
-    let device = init_device(
+    let device = cubecl_wgpu::init_device(
         WgpuSetup {
             instance,
             adapter: found,
             device,
             queue,
-            backend: wgpu::Backend::BrowserWebGpu,
+            backend: Backend::BrowserWebGpu,
         },
         RuntimeOptions::default(),
     );
@@ -293,7 +301,7 @@ macro_rules! each {
 impl ResidentBatch {
     /// Build `lanes` lanes of the row `short_name` (a page short name) on `device` at the schema
     /// defaults, seeded with `seed`, and reset them.
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         short_name: &str,
         lanes: usize,
         seed: u64,

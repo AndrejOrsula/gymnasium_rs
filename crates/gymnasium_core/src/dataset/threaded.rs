@@ -2,13 +2,10 @@
 //! one worker thread behind a byte-budgeted queue.
 
 use std::collections::VecDeque;
-use std::fmt;
-use std::mem;
-use std::panic;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::{fmt, mem, panic};
 
-use super::recorder::batch_logical_bytes;
 use super::{TrajectoryBatch, TrajectoryWriter};
 use crate::{GymnasiumError, GymnasiumResult};
 
@@ -160,7 +157,7 @@ where
         if self.finished {
             return Err(already_finished());
         }
-        let charge = batch_logical_bytes(batch);
+        let charge = super::recorder::batch_logical_bytes(batch);
         let copy = batch.clone();
         let mut queue = self.shared.lock();
         loop {
@@ -370,8 +367,9 @@ mod tests {
     use crate::Info;
     #[cfg(feature = "arrow")]
     use crate::dataset::ArrowIpcTrajectoryWriter;
-    use crate::dataset::JsonlTrajectoryWriter;
-    use crate::dataset::{AutoResetMode, DatasetMetadata, Episode, ResetRecord, TensorRecord};
+    use crate::dataset::{
+        AutoResetMode, DatasetMetadata, Episode, JsonlTrajectoryWriter, ResetRecord, TensorRecord,
+    };
     use std::fs::File;
     use std::panic;
     use std::panic::AssertUnwindSafe;
@@ -508,7 +506,7 @@ mod tests {
     #[test]
     fn empty_batches_are_charged_so_the_budget_bounds_them() {
         let empty = Batch::new(DatasetMetadata::new("threaded", "Test-v0"), Vec::new());
-        let charge = batch_logical_bytes(&empty);
+        let charge = super::super::recorder::batch_logical_bytes(&empty);
         assert!(charge > 0, "an empty batch charges its record header");
         let (permits, blocked) = mpsc::channel();
         let mut threaded =
@@ -544,7 +542,7 @@ mod tests {
     fn slow_writer_overlaps_bounds_queued_bytes_preserves_order_and_finishes_cleanly() {
         let log = Log::default();
         let (writer, permits) = GatedWriter::new(&log);
-        let charge = batch_logical_bytes(&batch(0, 64));
+        let charge = super::super::recorder::batch_logical_bytes(&batch(0, 64));
         let mut threaded = ThreadedTrajectoryWriter::new(writer, 2 * charge).unwrap();
         let (accepted_tx, accepted) = mpsc::channel();
 
@@ -619,7 +617,7 @@ mod tests {
     fn batch_larger_than_the_budget_is_admitted_alone() {
         let log = Log::default();
         let (writer, permits) = GatedWriter::new(&log);
-        let charge = batch_logical_bytes(&batch(0, 64));
+        let charge = super::super::recorder::batch_logical_bytes(&batch(0, 64));
         let mut threaded = ThreadedTrajectoryWriter::new(writer, charge / 2).unwrap();
         let (accepted_tx, accepted) = mpsc::channel();
 
@@ -654,7 +652,7 @@ mod tests {
         let log = Log::default();
         let (mut writer, permits) = GatedWriter::new(&log);
         writer.fail_on = Some(2);
-        let charge = batch_logical_bytes(&batch(0, 64));
+        let charge = super::super::recorder::batch_logical_bytes(&batch(0, 64));
         let mut threaded = ThreadedTrajectoryWriter::new(writer, 2 * charge).unwrap();
         release(&permits, 2);
 

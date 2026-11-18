@@ -9,22 +9,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gymnasium::telemetry;
+use gymnasium::telemetry::RunId;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event};
 #[cfg(feature = "graphics")]
 use ratatui_image::picker::Picker;
 
-use crate::Pacer;
-use crate::event::lock_recover;
-#[cfg(feature = "graphics")]
-use crate::graphics::GraphicsSession;
-
 use super::session::{
     FailureInjection, FailureStage, OutputTarget, RealTerminalOps, SESSION_LOCK, TerminalOps,
-    TerminalSession,
+    TerminalSession, TerminalStatus,
 };
 use super::{RunnerConfig, RunnerError, RunnerState, TerminalApp, input, render, session};
+use crate::Pacer;
+#[cfg(feature = "graphics")]
+use crate::graphics::GraphicsSession;
 
 pub(super) trait Clock {
     fn now(&self) -> Instant;
@@ -340,7 +339,7 @@ where
         output = target.as_str(),
         mode = app.mode().as_str(),
         tile_count = app.tile_count(),
-        run_id = %telemetry::RunId::generate(),
+        run_id = %RunId::generate(),
         telemetry_schema = telemetry::TELEMETRY_SCHEMA_VERSION,
     );
     let _entered = span.enter();
@@ -354,7 +353,7 @@ where
         }
     };
     if let Err(error) = session::validate_terminal_matrix(
-        session::TerminalStatus {
+        TerminalStatus {
             stdin_is_terminal,
             output_is_terminal,
         },
@@ -364,7 +363,7 @@ where
         return finish_before_session(app, error.primary);
     }
 
-    let _session_guard = lock_recover(&SESSION_LOCK);
+    let _session_guard = super::super::event::lock_recover(&SESSION_LOCK);
     session::install_panic_hook();
     if let Err(primary) = session::install_termination_signal_handler() {
         tracing::warn!(error = %primary, "terminal termination signal handling setup failed");
@@ -483,11 +482,11 @@ mod tests {
     use std::fmt;
     use std::sync::Mutex;
 
-    use tracing::{field, span, subscriber};
-
+    use field::Visit;
     use ratatui::backend::TestBackend;
+    use span::{Attributes, Record};
+    use tracing::{Metadata, Subscriber, field, span, subscriber};
 
-    use super::super::session::perform_setup;
     use super::super::test_support;
     use super::super::test_support::{
         FakeApp, FakeTerminalOps, ManualClock, RestoreAwareApp, ScriptedEvents,
@@ -901,7 +900,7 @@ mod tests {
     fn post_draw_error_and_panic_restore_before_closing_application() {
         let ops = Arc::new(FakeTerminalOps::default());
         let session = test_support::restore_session(OutputTarget::Stdout, &ops);
-        perform_setup(&session, FailureInjection::default())
+        session::perform_setup(&session, FailureInjection::default())
             .expect("test terminal session setup succeeds");
         ops.clear_calls();
         let clock = ManualClock::new();
@@ -935,7 +934,7 @@ mod tests {
 
         let ops = Arc::new(FakeTerminalOps::default());
         let session = test_support::restore_session(OutputTarget::Stdout, &ops);
-        perform_setup(&session, FailureInjection::default())
+        session::perform_setup(&session, FailureInjection::default())
             .expect("test terminal setup completes successfully");
         ops.clear_calls();
         let clock = ManualClock::new();
@@ -972,7 +971,7 @@ mod tests {
     fn service_error_restores_before_close_and_preserves_primary_and_cleanup() {
         let ops = Arc::new(FakeTerminalOps::default());
         let session = test_support::restore_session(OutputTarget::Stdout, &ops);
-        perform_setup(&session, FailureInjection::default())
+        session::perform_setup(&session, FailureInjection::default())
             .expect("test terminal setup completes successfully");
         ops.clear_calls();
         let clock = ManualClock::new();
@@ -1182,7 +1181,7 @@ mod tests {
 
     struct SpanFieldMap<'fields>(&'fields mut BTreeMap<String, String>);
 
-    impl field::Visit for SpanFieldMap<'_> {
+    impl Visit for SpanFieldMap<'_> {
         fn record_debug(&mut self, field: &field::Field, value: &dyn fmt::Debug) {
             self.0
                 .insert(field.name().to_string(), format!("{value:?}"));
@@ -1201,20 +1200,20 @@ mod tests {
         }
     }
 
-    impl tracing::Subscriber for SpanRecorder {
-        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+    impl Subscriber for SpanRecorder {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
             true
         }
 
-        fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
-            let mut state = lock_recover(&self.state);
+        fn new_span(&self, span: &Attributes<'_>) -> span::Id {
+            let mut state = super::super::super::event::lock_recover(&self.state);
             let mut fields = BTreeMap::new();
             span.record(&mut SpanFieldMap(&mut fields));
             state.push((span.metadata().name().to_string(), fields));
             span::Id::from_u64(state.len() as u64)
         }
 
-        fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
+        fn record(&self, _span: &span::Id, _values: &Record<'_>) {}
 
         fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
 
@@ -1254,7 +1253,7 @@ mod tests {
         );
         assert_eq!(app.closes, 1);
 
-        let spans = lock_recover(&state);
+        let spans = super::super::super::event::lock_recover(&state);
         let (_, fields) = spans
             .iter()
             .find(|(name, _)| name == "gymnasium.tui.session")

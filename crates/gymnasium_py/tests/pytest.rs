@@ -2,10 +2,9 @@
 #![cfg(feature = "python")]
 
 use std::error::Error;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use std::{env, fs, str};
+use std::{env, fs, io, str};
 
 #[test]
 fn test_pytest() -> Result<(), Box<dyn Error>> {

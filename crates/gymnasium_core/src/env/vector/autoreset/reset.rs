@@ -3,10 +3,10 @@
 
 use super::{
     SyncVectorEnv, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan, VectorResetReturn,
-    WorkerState, batch_tensors, vector_operation_error,
+    WorkerState, batch_tensors,
 };
 use crate::env::Env;
-use crate::utils::error::{catch_provider_call, reports_unchanged};
+use crate::utils::error;
 use crate::{
     EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, VectorOperation,
 };
@@ -61,7 +61,7 @@ where
 
     fn ensure_reset_allowed(&self, reset_mask: &[bool]) -> Result<()> {
         if self.close_started {
-            return Err(vector_operation_error(
+            return Err(super::vector_operation_error(
                 VectorOperation::Reset,
                 None,
                 Vec::new(),
@@ -70,7 +70,7 @@ where
             ));
         }
         if self.poisoned && !reset_mask.iter().all(|reset| *reset) {
-            return Err(vector_operation_error(
+            return Err(super::vector_operation_error(
                 VectorOperation::Reset,
                 None,
                 Vec::new(),
@@ -114,7 +114,7 @@ where
                 continue;
             }
             let options = &plan.worker_options()[worker_index];
-            catch_provider_call(EnvironmentOperation::Reset, || {
+            error::catch_provider_call(EnvironmentOperation::Reset, || {
                 self.envs[worker_index].preflight_reset_with(options)
             })
             .map_err(|source| super::refuse(VectorOperation::Reset, Some(worker_index), source))?;
@@ -141,7 +141,7 @@ where
         let plan = self.admit_reset(options)?;
         let reset_mask = plan.reset_mask();
 
-        let prepared = catch_provider_call(EnvironmentOperation::SetParams, || {
+        let prepared = error::catch_provider_call(EnvironmentOperation::SetParams, || {
             prepare(&self.envs, &plan)
         })
         .map_err(|source| super::refuse(VectorOperation::Reset, None, source))?;
@@ -166,7 +166,7 @@ where
             let Some(candidate) = prepared[worker_index].as_ref() else {
                 continue;
             };
-            match catch_provider_call(EnvironmentOperation::SetParams, || {
+            match error::catch_provider_call(EnvironmentOperation::SetParams, || {
                 commit(worker_index, &mut self.envs[worker_index], candidate)
             }) {
                 Ok(committed) => {
@@ -215,13 +215,15 @@ where
                 } else {
                     worker_options
                 };
-                let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+                let reset = match error::catch_provider_call(EnvironmentOperation::Reset, || {
                     self.envs[worker_index].reset_with(reset_options)
                 }) {
                     Ok(reset) => reset,
                     // Nothing has been committed and the worker says it changed nothing (an
                     // option its preflight did not cover): the vector is as it was.
-                    Err(source) if committed_workers.is_empty() && reports_unchanged(&source) => {
+                    Err(source)
+                        if committed_workers.is_empty() && error::reports_unchanged(&source) =>
+                    {
                         return Err(super::refuse(
                             VectorOperation::Reset,
                             Some(worker_index),
@@ -246,7 +248,7 @@ where
             }
         }
 
-        let observations_result = catch_provider_call(EnvironmentOperation::Reset, || {
+        let observations_result = error::catch_provider_call(EnvironmentOperation::Reset, || {
             batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
                 if reset_mask[worker_index] {
                     reset_observations[worker_index]
@@ -286,7 +288,7 @@ where
             infos,
             reset_mask,
         };
-        if let Err(source) = catch_provider_call(EnvironmentOperation::Reset, || {
+        if let Err(source) = error::catch_provider_call(EnvironmentOperation::Reset, || {
             reset_return.validate_for(self)
         }) {
             return Err(self.poison_unpublished(VectorOperation::Reset, committed_workers, source));

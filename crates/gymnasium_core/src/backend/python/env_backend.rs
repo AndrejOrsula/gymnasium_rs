@@ -18,8 +18,7 @@ use crate::TensorLike;
 use crate::{
     DType, DynSpaceSampleUniform, GymnasiumError, RenderMode, RenderOutput, Result, Space,
 };
-use pyo3::types::PyAnyMethods;
-use pyo3::types::{PyAny, PyTuple};
+use pyo3::types::{PyAny, PyAnyMethods, PyTuple};
 #[cfg(feature = "numpy")]
 use rand::distr::uniform::SampleUniform;
 use std::fmt;

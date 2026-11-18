@@ -3,14 +3,16 @@
 //! observation, terminates at the swing-up goal, truncates at the 500-step cap, and autoresets —
 //! all on-device.
 
-use super::Rt;
+use std::array;
+use std::f32::consts::{PI, TAU};
+
 use cubecl::prelude::*;
 use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{CubeClBuffer, DeviceDType};
 use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::{ResidentAcrobot, ResidentDiscreteEnv};
-use std::array;
-use std::f32::consts::{PI, TAU};
+
+use super::Rt;
 
 type Dev = <Rt as Runtime>::Device;
 type Env = ResidentAcrobot<Rt>;

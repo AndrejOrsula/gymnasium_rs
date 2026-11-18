@@ -1,10 +1,9 @@
 use super::raster;
 use crate::{GymnasiumError, Result};
-use std::any;
 use std::any::Any;
 use std::fmt::{self, Display};
-use std::result;
 use std::str::FromStr;
+use std::{any, result};
 
 /// Enum that represents the possible rendering modes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

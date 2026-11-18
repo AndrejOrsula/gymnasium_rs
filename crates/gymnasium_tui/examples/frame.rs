@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use gymnasium::RenderFrame;
 use gymnasium_tui::FrameWidget;
 use gymnasium_tui::rendering::{Buffer, Rect, Widget};
+use io::BufWriter;
 use ratatui_core::style::Color;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -29,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     (&widget).render(area, &mut buffer);
 
     let stdout = io::stdout();
-    let mut output = io::BufWriter::new(stdout.lock());
+    let mut output = BufWriter::new(stdout.lock());
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &buffer[(x, y)];

@@ -5,13 +5,12 @@ use core::f32::consts::TAU;
 
 use cubecl::prelude::*;
 
-use super::{clampf, hash3, start_row, unit};
 use crate::device_tasks::echo_locate::{
     COOLDOWN, HISTORY, MIC_OFFSET, N, P_A, P_ABSORB, P_B, P_COOLDOWN, P_FIND_RADIUS, P_PING,
     P_PROBE_SPEED, P_STEP_COST, P_WAVE_SPEED, PHASE, PROBE_X, PROBE_Y, READINGS, REFLECTOR_RADIUS,
     REFLECTOR_X, REFLECTOR_Y, SALT_SPAWN, SPONGE, START_DISTANCE, STATE_DIM, SUBSTEPS,
 };
-use crate::device_tasks::{DeviceTask, EchoLocate};
+use crate::device_tasks::{DeviceTask, EchoLocate, resident};
 
 const WIDTH: usize = STATE_DIM;
 const OBS: usize = <EchoLocate as DeviceTask>::OBSERVATION_LEN;
@@ -27,8 +26,8 @@ fn inside(x: f32, y: f32, rx: f32, ry: f32) -> bool {
 /// The host `sample`: bilinear, clamped to the grid, of the pressure copy at `off`.
 #[cube]
 fn sample(row: &mut [f32], off: usize, x: f32, y: f32) -> f32 {
-    let cx = clampf(x, 0.0f32, f32::cast_from(N) - 1.001f32);
-    let cy = clampf(y, 0.0f32, f32::cast_from(N) - 1.001f32);
+    let cx = resident::clampf(x, 0.0f32, f32::cast_from(N) - 1.001f32);
+    let cy = resident::clampf(y, 0.0f32, f32::cast_from(N) - 1.001f32);
     let i0 = u32::cast_from(cx.floor());
     let j0 = u32::cast_from(cy.floor());
     let i = usize::cast_from(i0);
@@ -46,12 +45,12 @@ fn sample(row: &mut [f32], off: usize, x: f32, y: f32) -> f32 {
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
-    let rx = 7.0f32 + 18.0f32 * unit(hash3(key, SALT_SPAWN, 0u32));
-    let ry = 7.0f32 + 18.0f32 * unit(hash3(key, SALT_SPAWN, 1u32));
+    resident::start_row(key, state, base, WIDTH);
+    let rx = 7.0f32 + 18.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 0u32));
+    let ry = 7.0f32 + 18.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 1u32));
     state[base + REFLECTOR_X] = rx;
     state[base + REFLECTOR_Y] = ry;
-    let angle = unit(hash3(key, SALT_SPAWN, 2u32)) * TAU;
+    let angle = resident::unit(resident::hash3(key, SALT_SPAWN, 2u32)) * TAU;
     state[base + PROBE_X] = start_offset(rx, angle.cos());
     state[base + PROBE_Y] = start_offset(ry, angle.sin());
 }
@@ -86,13 +85,13 @@ fn advance(
     let edge = f32::cast_from(N) - 3.0f32;
     let rx = state[base + REFLECTOR_X];
     let ry = state[base + REFLECTOR_Y];
-    let mut x = clampf(
-        state[base + PROBE_X] + clampf(action[a], -1.0f32, 1.0f32) * speed,
+    let mut x = resident::clampf(
+        state[base + PROBE_X] + resident::clampf(action[a], -1.0f32, 1.0f32) * speed,
         2.0f32,
         edge,
     );
-    let mut y = clampf(
-        state[base + PROBE_Y] + clampf(action[a + 1], -1.0f32, 1.0f32) * speed,
+    let mut y = resident::clampf(
+        state[base + PROBE_Y] + resident::clampf(action[a + 1], -1.0f32, 1.0f32) * speed,
         2.0f32,
         edge,
     );
@@ -103,7 +102,7 @@ fn advance(
     next[base + PROBE_X] = x;
     next[base + PROBE_Y] = y;
     let mut phase = state[base + PHASE];
-    let mut cooldown = clampf(state[base + COOLDOWN] - 1.0f32, 0.0f32, 1.0e6f32);
+    let mut cooldown = resident::clampf(state[base + COOLDOWN] - 1.0f32, 0.0f32, 1.0e6f32);
     if action[a + 2] > 0.0f32 && state[base + COOLDOWN] <= 0.0f32 {
         let current = select(phase < 0.5f32, P_A, P_B);
         let amplitude = params[p + P_PING];
@@ -117,7 +116,7 @@ fn advance(
                 }
             }
         }
-        cooldown = f32::cast_from(u32::cast_from(clampf(
+        cooldown = f32::cast_from(u32::cast_from(resident::clampf(
             params[p + P_COOLDOWN],
             0.0f32,
             1.0e6f32,
@@ -164,7 +163,7 @@ fn advance(
                     if N - 1 - j < edge_distance {
                         edge_distance = N - 1 - j;
                     }
-                    let depth = clampf(
+                    let depth = resident::clampf(
                         (SPONGE - f32::cast_from(edge_distance)) / SPONGE,
                         0.0f32,
                         1.0f32,
@@ -217,7 +216,7 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
     out[o + 1] = state[base + PROBE_Y] / span * 2.0f32 - 1.0f32;
     out[o + 2] = select(state[base + COOLDOWN] <= 0.0f32, 1.0f32, 0.0f32);
     for k in 0..4 * HISTORY {
-        out[o + 3 + k] = clampf(4.0f32 * state[base + READINGS + k], -1.0f32, 1.0f32);
+        out[o + 3 + k] = resident::clampf(4.0f32 * state[base + READINGS + k], -1.0f32, 1.0f32);
     }
 }
 

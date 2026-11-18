@@ -1012,12 +1012,12 @@ mod replacement_tests {
     fn unavailable_constructor_wrapper_rejects_hostile_arguments_before_extraction() {
         Python::initialize();
         Python::attach(|py| {
-            use crate::gymnasium_rs;
             use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyModule};
 
             let module =
                 PyModule::new(py, "gymnasium_rs_test").expect("test module should be created");
-            gymnasium_rs(py, &module).expect("test module should register the Python classes");
+            crate::gymnasium_rs(py, &module)
+                .expect("test module should register the Python classes");
             let native_env = module
                 .getattr("NativeEnv")
                 .expect("registered test module should expose NativeEnv");

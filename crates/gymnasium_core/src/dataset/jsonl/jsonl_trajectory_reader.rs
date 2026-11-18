@@ -2,8 +2,7 @@
 
 use super::JsonlRecord;
 use super::preflight::JsonlRecordKind;
-use crate::dataset::metadata;
-use crate::dataset::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch, limits};
+use crate::dataset::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch, limits, metadata};
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
 use serde::de::DeserializeOwned;
 use std::fs::File;

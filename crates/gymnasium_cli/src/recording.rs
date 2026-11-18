@@ -2,39 +2,34 @@
 use std::collections::BTreeMap;
 #[cfg(all(feature = "envs", feature = "dataset"))]
 use std::fmt::Debug;
+#[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
+use std::fs::File;
 use std::path::Path;
+#[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
+use std::path::PathBuf;
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-use crate::{native_env, params};
+use gymnasium::GymnasiumError;
 #[cfg(all(feature = "envs", feature = "dataset"))]
 use gymnasium::InfoValue;
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use gymnasium::TrajectoryWriter;
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use gymnasium::envs::NativeRolloutChunking;
 #[cfg(all(feature = "envs", feature = "dataset"))]
 use gymnasium::envs::{
     NativeActionKind, NativeEnvCatalog, NativeEnvVariant, NativeRecordedStep,
     NativeRecordedVectorStep, NativeRolloutConfig, NativeVectorEnvConfig,
     NativeVectorRolloutConfig,
 };
-
-#[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-use std::path::PathBuf;
-
-#[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-use std::fs::File;
-
 use gymnasium::{RenderMode, VectorAutoResetMode};
-
-#[cfg(all(feature = "envs", feature = "dataset"))]
-use gymnasium::GymnasiumError;
-
-#[cfg(all(feature = "envs", feature = "dataset"))]
-use gymnasium::TrajectoryWriter;
-#[cfg(all(feature = "envs", feature = "dataset"))]
-use gymnasium::envs::NativeRolloutChunking;
 
 use crate::args::ParamArgs;
 #[cfg(all(feature = "envs", feature = "dataset"))]
 use crate::formatting;
 use crate::{CliError, CliResult};
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use crate::{native_env, params};
 
 #[derive(Clone, Debug)]
 #[cfg_attr(
@@ -806,11 +801,12 @@ where
 
 #[cfg(all(test, feature = "envs", feature = "dataset", feature = "arrow"))]
 mod tests {
-    use super::*;
-    use std::env;
-    use std::fs;
-    use std::process;
     use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{env, fs, process};
+
+    use gymnasium::{Episode, JsonlTrajectoryReader};
+
+    use super::*;
 
     fn test_path(label: &str) -> PathBuf {
         let timestamp = SystemTime::now()
@@ -940,7 +936,7 @@ mod tests {
         }
     }
 
-    fn long_episode(transitions: usize) -> gymnasium::Episode<f32, usize, f32> {
+    fn long_episode(transitions: usize) -> Episode<f32, usize, f32> {
         let transitions: Vec<_> = (0..transitions)
             .map(|step| {
                 serde_json::json!({
@@ -1004,7 +1000,7 @@ mod tests {
             .write_batch(&batch)
             .expect("widened-budget test batch must be written");
         writer.finish().expect("widened-budget writer must finish");
-        let mut reader = gymnasium::JsonlTrajectoryReader::open_with_limits(
+        let mut reader = JsonlTrajectoryReader::open_with_limits(
             &widened_path,
             gymnasium::DatasetLimits::default().with_max_transitions_per_episode(transitions),
         )

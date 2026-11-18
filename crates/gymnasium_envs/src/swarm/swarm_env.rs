@@ -18,10 +18,7 @@ use rand::rngs::StdRng;
 use super::SwarmEnv;
 use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
-use crate::classic_control::{
-    self, ClassicConfig, ContinuousAction, Observation, RenderSize, needs_reset_text,
-    scene_before_reset, step_before_reset,
-};
+use crate::classic_control::{self, ClassicConfig, ContinuousAction, Observation, RenderSize};
 use crate::task_params::ResetState;
 
 /// Info key of the per-agent rewards.
@@ -347,7 +344,9 @@ impl<T: SwarmTask> Env for SwarmEnv<T> {
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
         let commands = self.extract_commands(&action)?;
-        let state = self.state().ok_or_else(|| step_before_reset(T::NAME))?;
+        let state = self
+            .state()
+            .ok_or_else(|| classic_control::step_before_reset(T::NAME))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &commands, &mut self.rng)?;
         self.store(step.state);
         Ok(StepReturn {
@@ -381,10 +380,12 @@ impl<T: SwarmTask> Env for SwarmEnv<T> {
             RenderSize::Fixed { width, height },
             || match self.state() {
                 Some(state) => T::text(&self.cfg.params, &state),
-                None => needs_reset_text(T::NAME),
+                None => classic_control::needs_reset_text(T::NAME),
             },
             || {
-                let state = self.state().ok_or_else(|| scene_before_reset(T::NAME))?;
+                let state = self
+                    .state()
+                    .ok_or_else(|| classic_control::scene_before_reset(T::NAME))?;
                 let observation = Self::observation_values(&self.cfg.params, &state);
                 T::scene_from_observation(&self.cfg.params, &observation).ok_or_else(|| {
                     GymnasiumError::ValueError(format!(

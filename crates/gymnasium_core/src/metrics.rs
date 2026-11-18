@@ -30,7 +30,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::env::{MAX_DIAGNOSTIC_NAME_BYTES, validate_diagnostic_name};
+use crate::env;
+use crate::env::MAX_DIAGNOSTIC_NAME_BYTES;
 use num_traits::ToPrimitive;
 
 use crate::{
@@ -128,7 +129,7 @@ impl EpisodeMetric {
         reduction: MetricReduction,
     ) -> Result<Self> {
         let name = name.into();
-        validate_diagnostic_name(&name)?;
+        env::validate_diagnostic_name(&name)?;
         if let MetricSource::Info { path, .. } = &source
             && (path.is_empty()
                 || path.len() > MAX_METRIC_PATH_SEGMENTS

@@ -1,7 +1,6 @@
 //! Private per-row execution choice; public catalog vector types keep their existing shape.
 
 use super::HostInstanceSpec;
-use super::convert::{vector_reset_return, vector_step_return};
 use crate::catalog::VectorizationMode;
 #[cfg(not(target_arch = "wasm32"))]
 use gymnasium_core::AsyncVectorEnv;
@@ -132,7 +131,9 @@ where
     ) -> Result<VectorStepReturn<Self>> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Async { env, .. } => env.step_wait(timeout).map(vector_step_return),
+            Self::Async { env, .. } => env
+                .step_wait(timeout)
+                .map(super::convert::vector_step_return),
             Self::Sync(_) => {
                 let _ = timeout;
                 Err(sync_only())
@@ -155,7 +156,9 @@ where
     ) -> Result<VectorResetReturn<Self>> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Async { env, .. } => env.reset_wait(timeout).map(vector_reset_return),
+            Self::Async { env, .. } => env
+                .reset_wait(timeout)
+                .map(super::convert::vector_reset_return),
             Self::Sync(_) => {
                 let _ = timeout;
                 Err(sync_only())
@@ -267,16 +270,16 @@ where
     }
     fn reset(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>> {
         match self {
-            Self::Sync(env) => env.reset(options).map(vector_reset_return),
+            Self::Sync(env) => env.reset(options).map(super::convert::vector_reset_return),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Async { env, .. } => env.reset(options).map(vector_reset_return),
+            Self::Async { env, .. } => env.reset(options).map(super::convert::vector_reset_return),
         }
     }
     fn step(&mut self, actions: Self::BatchedActionTensorLike) -> Result<VectorStepReturn<Self>> {
         match self {
-            Self::Sync(env) => env.step(actions).map(vector_step_return),
+            Self::Sync(env) => env.step(actions).map(super::convert::vector_step_return),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Async { env, .. } => env.step(actions).map(vector_step_return),
+            Self::Async { env, .. } => env.step(actions).map(super::convert::vector_step_return),
         }
     }
     fn render(&mut self) -> Result<Vec<RenderOutput>> {
@@ -311,9 +314,11 @@ where
         threads: NonZeroUsize,
     ) -> Result<VectorStepReturn<Self>> {
         match self {
-            Self::Sync(env) => env.step_threaded(actions, threads).map(vector_step_return),
+            Self::Sync(env) => env
+                .step_threaded(actions, threads)
+                .map(super::convert::vector_step_return),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Async { env, .. } => env.step(actions).map(vector_step_return),
+            Self::Async { env, .. } => env.step(actions).map(super::convert::vector_step_return),
         }
     }
 }

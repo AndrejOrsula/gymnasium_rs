@@ -1,4 +1,7 @@
+//! Gymnasium-compatible CartPole dynamics and configuration.
+
 use std::any;
+use std::time::Duration;
 
 use gymnasium_core::space::{BoxSpace, DiscreteSpace};
 use gymnasium_core::{
@@ -6,16 +9,13 @@ use gymnasium_core::{
     ResetOptions, ResetReturn, Scene, StepReturn,
 };
 use rand::rngs::StdRng;
-use std::time::Duration;
 
 use super::cart_pole_params::CartPoleParams;
 use super::contract::{self, ClassicState};
 use super::lanes::{self, LaneDynamics, LaneStep};
 use super::{
-    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
-    scene_before_reset, seeded_rng, step_before_reset, validate_observable_config,
-    validate_reset_range, validate_state_field, write_f64_observation,
+    DiscreteAction, Observation, RenderSize, actions, impl_classic_config,
+    impl_classic_parameterized, lifecycle, numeric, render, validation,
 };
 use crate::catalog::options;
 
@@ -62,7 +62,7 @@ impl CartPoleState {
     /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
     /// the shape is always the four values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([self.x, self.x_dot, self.theta, self.theta_dot])
+        numeric::observation([self.x, self.x_dot, self.theta, self.theta_dot])
     }
 }
 
@@ -84,10 +84,14 @@ impl ClassicState for CartPoleState {
         let x_domain = -(params.x_threshold * 2.0)..=(params.x_threshold * 2.0);
         let theta_domain =
             -(params.theta_threshold_radians * 2.0)..=(params.theta_threshold_radians * 2.0);
-        validate_state_field("CartPole", "x", self.x, x_domain)?;
-        validate_observable_config("CartPole", "initial_state x_dot", self.x_dot)?;
-        validate_state_field("CartPole", "theta", self.theta, theta_domain)?;
-        validate_observable_config("CartPole", "initial_state theta_dot", self.theta_dot)
+        validation::validate_state_field("CartPole", "x", self.x, x_domain)?;
+        validation::validate_observable_config("CartPole", "initial_state x_dot", self.x_dot)?;
+        validation::validate_state_field("CartPole", "theta", self.theta, theta_domain)?;
+        validation::validate_observable_config(
+            "CartPole",
+            "initial_state theta_dot",
+            self.theta_dot,
+        )
     }
 }
 
@@ -146,7 +150,7 @@ pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult
     // `[-2 * X_THRESHOLD, 2 * X_THRESHOLD]` domain then holds a fortiori.
     let theta_domain =
         -(cfg.params.theta_threshold_radians * 2.0)..=(cfg.params.theta_threshold_radians * 2.0);
-    validate_reset_range(
+    validation::validate_reset_range(
         "CartPole",
         cfg.params.reset_low,
         cfg.params.reset_high,
@@ -255,7 +259,7 @@ impl CartPoleEnv {
     /// the shape is always `[1]`, so this does not fail in practice. `action` is not checked
     /// against the action space here; [`Env::step`] refuses an out-of-range action.
     pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
-        discrete_action(action)
+        actions::discrete_action(action)
     }
 
     /// The registration spec: canonical ID, alias, episode limit and declared metadata.
@@ -281,7 +285,7 @@ impl CartPoleEnv {
             // default regime emits 0.0/1.0 while `sutton_barto_reward` emits
             // -1.0/0.0, so the metadata covers their union.
             .with_reward_range(Some(-1.0), Some(1.0))
-            .map(finish_spec)
+            .map(render::finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
@@ -333,13 +337,13 @@ impl CartPoleEnv {
                 state.theta_dot,
                 super::visual::cart_pole_strip(state, &self.cfg.params),
             ),
-            None => needs_reset_text("CartPole"),
+            None => lifecycle::needs_reset_text("CartPole"),
         }
     }
 }
 
 /// Gymnasium's CartPole frame size, shared by the scalar and host-vector environments.
-pub(crate) const CART_POLE_RENDER_SIZE: super::RenderSize = super::RenderSize::Fixed {
+pub(crate) const CART_POLE_RENDER_SIZE: RenderSize = RenderSize::Fixed {
     width: 600,
     height: 400,
 };
@@ -373,7 +377,7 @@ impl Env for CartPoleEnv {
             observation_space(cfg.params.x_threshold, cfg.params.theta_threshold_radians)?;
 
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: validation::seeded_rng(cfg.seed),
             cfg,
             action_space: DiscreteSpace::new(2)?,
             observation_space,
@@ -386,8 +390,10 @@ impl Env for CartPoleEnv {
     where
         Self: Sized,
     {
-        let action = extract_discrete_action(&self.action_space, &action, "CartPole")?;
-        let state = self.state.ok_or_else(|| step_before_reset("CartPole"))?;
+        let action = actions::extract_discrete_action(&self.action_space, &action, "CartPole")?;
+        let state = self
+            .state
+            .ok_or_else(|| lifecycle::step_before_reset("CartPole"))?;
 
         let step = Self::step_lane(
             &self.cfg.params,
@@ -428,13 +434,15 @@ impl Env for CartPoleEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        render::render_frame(
             &self.cfg.render_mode,
             "CartPole",
             CART_POLE_RENDER_SIZE,
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset("CartPole"))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| lifecycle::scene_before_reset("CartPole"))?;
                 Ok(super::visual::cart_pole_scene(state, &self.cfg.params))
             },
         )
@@ -529,7 +537,7 @@ impl LaneDynamics for CartPoleEnv {
     }
 
     fn write_observation(_params: &CartPoleParams, state: &CartPoleState, out: &mut [f32]) {
-        write_f64_observation(out, [state.x, state.x_dot, state.theta, state.theta_dot]);
+        numeric::write_f64_observation(out, [state.x, state.x_dot, state.theta, state.theta_dot]);
     }
 
     fn frame_rate(params: &CartPoleParams) -> u32 {

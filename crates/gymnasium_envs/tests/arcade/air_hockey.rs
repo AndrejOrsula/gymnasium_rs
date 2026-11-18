@@ -1,10 +1,10 @@
 //! The air-hockey row through its public step: the closed-form friction glide, end-wall and goal
 //! rules, serves to the conceding side, possession fouls, and the halves' confinement.
 
-use gymnasium_core::Env;
+use gymnasium_core::{Env, StepReturn};
 use gymnasium_envs::{AirHockeyConfig, AirHockeyEnv, AirHockeyParams, AirHockeyState, Body};
 
-use super::{Mix, flag, int, values};
+use super::Mix;
 
 const SUBSTEP: f64 = 1.0 / 120.0;
 
@@ -35,7 +35,7 @@ fn pinned(state: AirHockeyState) -> AirHockeyEnv {
     env
 }
 
-fn idle(env: &mut AirHockeyEnv) -> gymnasium_core::StepReturn<AirHockeyEnv> {
+fn idle(env: &mut AirHockeyEnv) -> StepReturn<AirHockeyEnv> {
     env.step(AirHockeyEnv::action(vec![0.0, 0.0]).expect("action"))
         .expect("step")
 }
@@ -69,7 +69,7 @@ fn a_free_puck_glides_by_the_friction_law() {
         "an idle mallet at rest stays put"
     );
     assert_eq!(step.reward, 0.0);
-    assert!(!flag(&step.info, "touched"));
+    assert!(!super::flag(&step.info, "touched"));
     assert_eq!(after.possession, 1);
 }
 
@@ -119,7 +119,10 @@ fn a_goal_scores_and_serves_the_conceding_side_at_rest() {
         assert_eq!(step.reward, reward);
         assert_eq!((after.score, after.opponent_score), scores);
         assert_eq!(
-            (int(&step.info, "score"), int(&step.info, "opponent_score")),
+            (
+                super::int(&step.info, "score"),
+                super::int(&step.info, "opponent_score")
+            ),
             (i64::from(scores.0), i64::from(scores.1))
         );
         assert_eq!(
@@ -190,7 +193,11 @@ fn random_play_keeps_every_body_in_bounds_and_scores_add_up() {
                 .step(AirHockeyEnv::action(vec![mix.signed(), mix.signed()]).expect("action"))
                 .expect("step");
             let state = env.state().expect("state");
-            assert!(values(&step.observation).iter().all(|v| v.abs() <= 1.0));
+            assert!(
+                super::values(&step.observation)
+                    .iter()
+                    .all(|v| v.abs() <= 1.0)
+            );
             for (body, dir) in [(state.mallet, 1.0), (state.opponent, -1.0)] {
                 assert!((0.05..=0.95).contains(&(body.x * dir)), "{body:?}");
                 assert!(body.y.abs() <= 0.45 + 1e-12, "{body:?}");

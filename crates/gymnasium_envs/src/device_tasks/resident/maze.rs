@@ -5,12 +5,11 @@ use core::f32::consts::{PI, TAU};
 
 use cubecl::prelude::*;
 
-use super::{clampf, hash3, key_at, start_row, unit};
 use crate::device_tasks::maze::{
     CELLS, CUE, CUE_ROWS, CUE_STEPS, FLAG, HEADING, MARCH, P_BONUS, P_FORWARD, P_STEP_COST, P_TURN,
     PLANE, RADIUS, SALT_PLACE, SALT_WALLS, STATE_DIM, TILES, VIEW, X, Y,
 };
-use crate::device_tasks::{DeviceTask, MazeBeacon, MazeKeys, MazeRecall};
+use crate::device_tasks::{DeviceTask, MazeBeacon, MazeKeys, MazeRecall, resident};
 
 const WIDTH: usize = STATE_DIM;
 // The three variants share the observation and the episode limit.
@@ -24,7 +23,8 @@ const RECALL: u32 = 2;
 /// The host [`crate::device_tasks::maze::opening`].
 #[cube]
 fn opening(key: u32, cx: i32, cy: i32) -> u32 {
-    let mut open = 1u32 + (hash3(key, SALT_WALLS, u32::cast_from(cx + CELLS * cy)) & 1u32);
+    let mut open =
+        1u32 + (resident::hash3(key, SALT_WALLS, u32::cast_from(cx + CELLS * cy)) & 1u32);
     if cx == CELLS - 1 {
         open = 2u32;
     }
@@ -60,7 +60,7 @@ fn wall(key: u32, tx: i32, ty: i32) -> u32 {
 /// A start-cell coordinate of the host `layout`: `(hash >> shift) & 3`.
 #[cube]
 fn place(key: u32, index: u32, shift: u32) -> i32 {
-    i32::cast_from((hash3(key, SALT_PLACE, index) >> shift) & 3u32)
+    i32::cast_from((resident::hash3(key, SALT_PLACE, index) >> shift) & 3u32)
 }
 
 /// The host `on_root_path`, as 1 when cell `(cx, cy)` is on the way from `(sx, sy)` to the root.
@@ -86,7 +86,7 @@ fn on_root_path(key: u32, sx: i32, sy: i32, cx: i32, cy: i32) -> u32 {
 /// The host `place` of a special cell, packed as `cx + CELLS * cy`.
 #[cube]
 fn special(key: u32, index: u32, qx: i32, qy: i32, sx: i32, sy: i32) -> i32 {
-    let base = hash3(key, SALT_PLACE, index) & 15u32;
+    let base = resident::hash3(key, SALT_PLACE, index) & 15u32;
     let mut cell = 0i32;
     let mut found = 0u32;
     for offset in 0..16u32 {
@@ -125,15 +125,15 @@ fn at_cell(x: f32, y: f32, cx: i32, cy: i32) -> u32 {
 
 #[cube]
 fn spawn_variant(variant: u32, key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
+    resident::start_row(key, state, base, WIDTH);
     let sx = place(key, 0u32, 0u32);
     let sy = place(key, 0u32, 2u32);
     state[base + X] = f32::cast_from(2 * sx + 1) + 0.5f32;
     state[base + Y] = f32::cast_from(2 * sy + 1) + 0.5f32;
-    state[base + HEADING] = unit(hash3(key, SALT_PLACE, 3u32)) * TAU - PI;
+    state[base + HEADING] = resident::unit(resident::hash3(key, SALT_PLACE, 3u32)) * TAU - PI;
     if variant == RECALL {
         state[base + FLAG] = CUE_STEPS;
-        state[base + CUE] = f32::cast_from(hash3(key, SALT_PLACE, 4u32) & 1u32);
+        state[base + CUE] = f32::cast_from(resident::hash3(key, SALT_PLACE, 4u32) & 1u32);
     }
 }
 
@@ -147,7 +147,7 @@ fn advance_variant(
     next: &mut [f32],
     base: usize,
 ) -> f32 {
-    let key = key_at(state, base);
+    let key = resident::key_at(state, base);
     let mut heading = state[base + HEADING];
     let mut x = state[base + X];
     let mut y = state[base + Y];
@@ -202,7 +202,7 @@ fn advance_variant(
             reward += params[p + P_BONUS];
         }
     } else {
-        next[base + FLAG] = clampf(state[base + FLAG] - 1.0f32, 0.0f32, CUE_STEPS);
+        next[base + FLAG] = resident::clampf(state[base + FLAG] - 1.0f32, 0.0f32, CUE_STEPS);
         let named_is_a = state[base + CUE] < 0.5f32;
         let at_named = select(named_is_a, at_a, at_b);
         let at_other = select(named_is_a, at_b, at_a);
@@ -220,7 +220,7 @@ fn advance_variant(
 /// The host [`crate::device_tasks::maze::observe`]: one DDA ray per column.
 #[cube]
 fn observe_variant(variant: u32, state: &[f32], base: usize, out: &mut [f32], o: usize) {
-    let key = key_at(state, base);
+    let key = resident::key_at(state, base);
     let x = state[base + X];
     let y = state[base + Y];
     let heading = state[base + HEADING];
@@ -335,9 +335,9 @@ fn observe_variant(variant: u32, state: &[f32], base: usize, out: &mut [f32], o:
                 pb = 0.2f32;
             }
             let at = o + row * VIEW + column;
-            out[at] = clampf(pr, 0.0f32, 1.0f32);
-            out[at + plane] = clampf(pg, 0.0f32, 1.0f32);
-            out[at + 2 * plane] = clampf(pb, 0.0f32, 1.0f32);
+            out[at] = resident::clampf(pr, 0.0f32, 1.0f32);
+            out[at + plane] = resident::clampf(pg, 0.0f32, 1.0f32);
+            out[at + 2 * plane] = resident::clampf(pb, 0.0f32, 1.0f32);
         }
     }
 }

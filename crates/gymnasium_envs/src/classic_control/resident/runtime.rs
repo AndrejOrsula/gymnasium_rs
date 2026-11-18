@@ -7,11 +7,12 @@
 //! (`cubecl-wgpu`) and CubeCL CPU (`cubecl-cpu`), and `cart_pole_cubecl`'s host-state physics
 //! uses the same launch helpers.
 
+use std::panic::{self, AssertUnwindSafe};
+
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl_environment::stream::StreamId;
 use gymnasium_core::{CubeClBackend, DeviceDType, GymnasiumError, GymnasiumResult};
-use std::panic::{self, AssertUnwindSafe};
 
 /// Acquire the compute client of runtime `R` for a device selector — the ONE provider
 /// runtime-acquisition point in the resident area. Every resident owner (state core, lease
@@ -253,15 +254,14 @@ pub(crate) fn fresh_u32_flag_buffer(client: &Client, num_envs: usize, value: u32
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        catch_provider_panic, cpu_launch_dims, cube_grid, fold_seed, kernel_array, runtime_client,
-    };
     #[cfg(not(feature = "cubecl-wgpu"))]
     use cubecl::cpu;
     use cubecl::prelude::*;
     #[cfg(feature = "cubecl-wgpu")]
     use cubecl::wgpu;
     use cubecl_runtime::runtime::Runtime;
+
+    use super::{kernel_array, runtime_client};
 
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
@@ -275,7 +275,7 @@ mod tests {
         let client = runtime_client::<Rt>(&<Rt as Runtime>::Device::default());
         let handle = client.create_from_slice(u32::as_bytes(&[1, 2, 3]));
         let refused = |elements: usize, wide: bool| {
-            catch_provider_panic("kernel_array test", || {
+            super::catch_provider_panic("kernel_array test", || {
                 if wide {
                     let _ = kernel_array::<f64>(handle.clone(), elements);
                 } else {
@@ -297,10 +297,10 @@ mod tests {
 
     #[test]
     fn resident_seed_fold_preserves_legacy_range_and_mixes_high_bits() {
-        assert_eq!(fold_seed(0), 0);
-        assert_eq!(fold_seed(u64::from(u32::MAX)), u32::MAX);
-        assert_ne!(fold_seed(7), fold_seed((1u64 << 32) | 7));
-        assert_ne!(fold_seed(7), fold_seed((2u64 << 32) | 7));
+        assert_eq!(super::fold_seed(0), 0);
+        assert_eq!(super::fold_seed(u64::from(u32::MAX)), u32::MAX);
+        assert_ne!(super::fold_seed(7), super::fold_seed((1u64 << 32) | 7));
+        assert_ne!(super::fold_seed(7), super::fold_seed((2u64 << 32) | 7));
     }
 
     #[test]
@@ -313,7 +313,7 @@ mod tests {
             (16_384, 32),
             (u32::MAX, 32),
         ] {
-            let (CubeCount::Static(chunk, 1, 1), dim) = cpu_launch_dims(count, cores) else {
+            let (CubeCount::Static(chunk, 1, 1), dim) = super::cpu_launch_dims(count, cores) else {
                 panic!("CPU launches use a static 1D cube count");
             };
             assert_eq!((dim.x, dim.z), (1, 1));
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn resident_cube_grid_covers_entire_u32_domain_without_panicking() {
-        let CubeCount::Static(x, y, z) = cube_grid(u32::MAX) else {
+        let CubeCount::Static(x, y, z) = super::cube_grid(u32::MAX) else {
             panic!("resident cube grids must be static");
         };
         assert!(x <= 65_535 && y <= 65_535 && z <= 65_535);

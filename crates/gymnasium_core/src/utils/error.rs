@@ -1,9 +1,11 @@
+//! Structured errors shared by utility operations.
+
 use std::any::Any;
-use std::fmt;
-use std::io;
-use std::panic;
+use std::panic::AssertUnwindSafe;
 #[cfg(feature = "dataset")]
 use std::path::PathBuf;
+use std::{fmt, io, panic};
+
 use thiserror::Error;
 
 /// Run one synchronous provider call while converting a recoverable Rust unwind into a typed
@@ -16,7 +18,7 @@ pub(crate) fn catch_provider_call<T, F>(
 where
     F: FnOnce() -> Result<T, GymnasiumError>,
 {
-    match panic::catch_unwind(panic::AssertUnwindSafe(call)) {
+    match panic::catch_unwind(AssertUnwindSafe(call)) {
         Ok(result) => result,
         Err(payload) => Err(GymnasiumError::ValueError(format!(
             "{operation} provider panicked: {}",

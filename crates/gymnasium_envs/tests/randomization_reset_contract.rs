@@ -13,11 +13,12 @@ use gymnasium_core::{
     DomainRandomization, Env, EnvParams, GymnasiumResult, INITIAL_STATE_KEY, Info, InfoValue,
     PARAMS_KEY, ParamDistribution, ParamSampler, ParameterizedEnv, ResetOptions, SyncVectorEnv,
     TimeLimit, VectorAutoResetMode, VectorDomainRandomization, VectorEnv, VectorResetOptions,
-    VectorStepReturn, WrappedEnv, batch_tensors,
+    VectorStepReturn, WrappedEnv,
 };
 use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 use gymnasium_envs::{CartPoleConfig, CartPoleEnv, PendulumConfig, PendulumEnv};
+use ndarray::{Array, IxDyn};
 
 type PendulumWorker = WrappedEnv<PendulumEnv>;
 type PendulumVector = VectorDomainRandomization<PendulumWorker>;
@@ -46,8 +47,8 @@ fn limited_cart_pole(seed: u64, params: CartPoleParams) -> WrappedEnv<CartPoleEn
     .with_wrapper(TimeLimit::new(1))
 }
 
-fn pendulum_actions(count: usize) -> ndarray::Array<f32, ndarray::IxDyn> {
-    batch_tensors(
+fn pendulum_actions(count: usize) -> Array<f32, IxDyn> {
+    gymnasium_core::batch_tensors(
         &(0..count)
             .map(|_| PendulumEnv::action(0.0).expect("valid action construction succeeds"))
             .collect::<Vec<_>>(),
@@ -55,8 +56,8 @@ fn pendulum_actions(count: usize) -> ndarray::Array<f32, ndarray::IxDyn> {
     .expect("action batch construction succeeds")
 }
 
-fn cart_pole_actions(count: usize) -> ndarray::Array<usize, ndarray::IxDyn> {
-    batch_tensors(
+fn cart_pole_actions(count: usize) -> Array<usize, IxDyn> {
+    gymnasium_core::batch_tensors(
         &(0..count)
             .map(|_| CartPoleEnv::action(0).expect("valid action construction succeeds"))
             .collect::<Vec<_>>(),
@@ -738,10 +739,11 @@ fn empty_vector_sampler_preserves_terminal_baseline_trajectory() {
 /// reset is accepted while the worker's provider state is unknown.
 #[test]
 fn vector_randomization_recovers_a_failed_worker_with_a_full_reset() {
+    use std::sync::atomic::AtomicBool;
+
     use gymnasium_core::space::SpaceSampleUniform;
     use gymnasium_core::{GymnasiumError, Wrapper};
     use gymnasium_envs::{PointMassConfig, PointMassEnv};
-    use std::sync::atomic::AtomicBool;
 
     struct FailOnce(Arc<AtomicBool>);
 

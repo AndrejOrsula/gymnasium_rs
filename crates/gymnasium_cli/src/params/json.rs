@@ -41,6 +41,14 @@
 
 use std::collections::BTreeMap;
 
+use envs::{
+    AirHockeyParams, BallBeamParams, BlackjackParams, BlockTowerParams, CartpoleSwingupParams,
+    CellGardenParams, CliffWalkingParams, EchoLocateParams, FlockingParams, FluidHerdingParams,
+    FourInARowParams, FrozenLakeParams, FurutaPendulumParams, GridWorldParams, HiddenLanderParams,
+    KnapsackParams, MazeBeaconParams, MazeKeysParams, MazeRecallParams, PaddleBallParams,
+    PatternSculptingParams, Quadrotor2DParams, ReversiParams, ShepherdParams, TargetTrackingParams,
+    TaxiParams, TspParams, VolleyballParams, WildfireParams,
+};
 use gymnasium::envs::{self, NativeEnvCatalog, NativeEnvDescriptor};
 use gymnasium::{EnvParams, INIT_PREFIX, ParamField, ParamSchema};
 use serde::Serialize;
@@ -308,13 +316,13 @@ fn owner_schemas(
     let value = |name: &str| options.get(name).map(String::as_str);
     match id {
         envs::HIDDEN_LANDER_ID if value("dynamics") == Some("hidden") => {
-            return Some(owner::<envs::HiddenLanderParams>());
+            return Some(owner::<HiddenLanderParams>());
         }
         envs::CART_POLE_ID => {
             return Some(if value("action") == Some("discrete") {
                 owner::<CartPoleParams>()
             } else {
-                owner::<envs::CartpoleSwingupParams>()
+                owner::<CartpoleSwingupParams>()
             });
         }
         envs::ACROBOT_ID => {
@@ -333,45 +341,45 @@ fn owner_schemas(
         }
         envs::GRID_WORLD_ID => {
             return Some(match value("map") {
-                Some("frozen_lake") => owner::<envs::FrozenLakeParams>(),
-                Some("cliff_walking") => owner::<envs::CliffWalkingParams>(),
-                _ => owner::<envs::GridWorldParams>(),
+                Some("frozen_lake") => owner::<FrozenLakeParams>(),
+                Some("cliff_walking") => owner::<CliffWalkingParams>(),
+                _ => owner::<GridWorldParams>(),
             });
         }
         envs::MAZE_ID => {
             return Some(match value("task") {
-                Some("keys") => owner::<envs::MazeKeysParams>(),
-                Some("recall") => owner::<envs::MazeRecallParams>(),
-                _ => owner::<envs::MazeBeaconParams>(),
+                Some("keys") => owner::<MazeKeysParams>(),
+                Some("recall") => owner::<MazeRecallParams>(),
+                _ => owner::<MazeBeaconParams>(),
             });
         }
         _ => {}
     }
     Some(match id {
-        envs::BALL_BEAM_ID => owner::<envs::BallBeamParams>(),
-        envs::FURUTA_PENDULUM_ID => owner::<envs::FurutaPendulumParams>(),
-        envs::QUADROTOR_2D_ID => owner::<envs::Quadrotor2DParams>(),
+        envs::BALL_BEAM_ID => owner::<BallBeamParams>(),
+        envs::FURUTA_PENDULUM_ID => owner::<FurutaPendulumParams>(),
+        envs::QUADROTOR_2D_ID => owner::<Quadrotor2DParams>(),
         envs::FLAPPY_ID => owner::<FlappyParams>(),
         envs::PENDULUM_ID => owner::<PendulumParams>(),
         envs::POINT_MASS_ID => owner::<PointMassParams>(),
-        envs::BLACKJACK_ID => owner::<envs::BlackjackParams>(),
-        envs::TAXI_ID => owner::<envs::TaxiParams>(),
-        envs::FOUR_IN_A_ROW_ID => owner::<envs::FourInARowParams>(),
-        envs::REVERSI_ID => owner::<envs::ReversiParams>(),
-        envs::TSP_ID => owner::<envs::TspParams>(),
-        envs::KNAPSACK_ID => owner::<envs::KnapsackParams>(),
-        envs::BLOCK_TOWER_ID => owner::<envs::BlockTowerParams>(),
-        envs::FLOCKING_ID => owner::<envs::FlockingParams>(),
-        envs::TARGET_TRACKING_ID => owner::<envs::TargetTrackingParams>(),
-        envs::VOLLEYBALL_ID => owner::<envs::VolleyballParams>(),
-        envs::AIR_HOCKEY_ID => owner::<envs::AirHockeyParams>(),
-        envs::PADDLE_BALL_ID => owner::<envs::PaddleBallParams>(),
-        envs::FLUID_HERDING_ID => owner::<envs::FluidHerdingParams>(),
-        envs::WILDFIRE_ID => owner::<envs::WildfireParams>(),
-        envs::PATTERN_SCULPTING_ID => owner::<envs::PatternSculptingParams>(),
-        envs::CELL_GARDEN_ID => owner::<envs::CellGardenParams>(),
-        envs::ECHO_LOCATE_ID => owner::<envs::EchoLocateParams>(),
-        envs::SHEPHERD_ID => owner::<envs::ShepherdParams>(),
+        envs::BLACKJACK_ID => owner::<BlackjackParams>(),
+        envs::TAXI_ID => owner::<TaxiParams>(),
+        envs::FOUR_IN_A_ROW_ID => owner::<FourInARowParams>(),
+        envs::REVERSI_ID => owner::<ReversiParams>(),
+        envs::TSP_ID => owner::<TspParams>(),
+        envs::KNAPSACK_ID => owner::<KnapsackParams>(),
+        envs::BLOCK_TOWER_ID => owner::<BlockTowerParams>(),
+        envs::FLOCKING_ID => owner::<FlockingParams>(),
+        envs::TARGET_TRACKING_ID => owner::<TargetTrackingParams>(),
+        envs::VOLLEYBALL_ID => owner::<VolleyballParams>(),
+        envs::AIR_HOCKEY_ID => owner::<AirHockeyParams>(),
+        envs::PADDLE_BALL_ID => owner::<PaddleBallParams>(),
+        envs::FLUID_HERDING_ID => owner::<FluidHerdingParams>(),
+        envs::WILDFIRE_ID => owner::<WildfireParams>(),
+        envs::PATTERN_SCULPTING_ID => owner::<PatternSculptingParams>(),
+        envs::CELL_GARDEN_ID => owner::<CellGardenParams>(),
+        envs::ECHO_LOCATE_ID => owner::<EchoLocateParams>(),
+        envs::SHEPHERD_ID => owner::<ShepherdParams>(),
         #[cfg(feature = "rapier")]
         envs::LANDER_ID => owner::<envs::LanderParams>(),
         #[cfg(feature = "rapier")]
@@ -399,9 +407,8 @@ fn owner_schemas(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::env;
-    use std::fs;
     use std::path::{Path, PathBuf};
+    use std::{env, fs};
 
     use super::*;
 

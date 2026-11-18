@@ -7,9 +7,8 @@ use gymnasium::Primitive;
 use ratatui_core::layout::Rect;
 use ratatui_widgets::canvas::{Painter, Shape};
 
-use super::SceneOptions;
-use super::color::scene_color;
-use super::raster::{RasterSpace, RasterTransform, raster_polygon, raster_rect};
+use super::raster::{self, RasterSpace, RasterTransform};
+use super::{SceneOptions, color};
 
 /// Orphan-safe adapter between gymnasium primitives and Ratatui's canvas.
 pub(super) struct SceneShape<'scene_inputs> {
@@ -65,7 +64,7 @@ impl Shape for SceneShape<'_> {
             | Primitive::Rect { color, .. }
             | Primitive::Polygon { color, .. } => *color,
         };
-        let color = scene_color(rgba, self.options.background, self.options.color_mode);
+        let color = color::scene_color(rgba, self.options.background, self.options.color_mode);
 
         match self.primitive {
             Primitive::Line {
@@ -124,14 +123,14 @@ impl Shape for SceneShape<'_> {
                 let center = space.map(f64::from(*x), f64::from(*y));
                 let half_width = (f64::from(*width) * space.horizontal_scale() / 2.0).max(0.5);
                 let half_height = (f64::from(*height) * space.vertical_scale() / 2.0).max(0.5);
-                raster_rect(painter, space, center, half_width, half_height, color);
+                raster::raster_rect(painter, space, center, half_width, half_height, color);
             }
             Primitive::Polygon { points, .. } => {
                 let points = points
                     .iter()
                     .map(|&(x, y)| space.map(f64::from(x), f64::from(y)))
                     .collect::<Vec<_>>();
-                raster_polygon(painter, space, &points, color);
+                raster::raster_polygon(painter, space, &points, color);
             }
         }
     }

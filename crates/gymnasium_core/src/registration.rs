@@ -1,3 +1,5 @@
+//! Environment registration and construction APIs.
+
 use crate::env::{BoxDynEnvFor, IntoInfo, RenderMode};
 use crate::wrappers::WrappedEnv;
 use crate::wrappers::time_limit::TimeLimit;
@@ -1138,21 +1140,22 @@ pub fn spec(id_or_alias: &str) -> Result<EnvSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registry, registry_read, registry_write};
+    use super::Registry;
     use crate::GymnasiumError;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::panic;
+    use std::panic::AssertUnwindSafe;
     use std::sync::RwLock;
 
     #[test]
     fn poisoned_registry_locks_are_structured_errors() {
         let registry = RwLock::new(Registry::new());
-        let panic = catch_unwind(AssertUnwindSafe(|| {
+        let panic = panic::catch_unwind(AssertUnwindSafe(|| {
             let _guard = registry.write().expect("fresh lock");
             panic!("poison local test registry");
         }));
         assert!(panic.is_err());
 
-        let Err(read_error) = registry_read(&registry) else {
+        let Err(read_error) = super::registry_read(&registry) else {
             panic!("poisoned registry read should fail")
         };
         assert!(matches!(
@@ -1160,7 +1163,7 @@ mod tests {
             GymnasiumError::RegistryLockPoisoned { operation: "read" }
         ));
 
-        let Err(write_error) = registry_write(&registry) else {
+        let Err(write_error) = super::registry_write(&registry) else {
             panic!("poisoned registry write should fail")
         };
         assert!(matches!(

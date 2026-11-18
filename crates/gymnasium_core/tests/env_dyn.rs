@@ -6,19 +6,18 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use ndarray::Array;
-
 use gymnasium_core::space::BoxSpace;
 use gymnasium_core::{
     BoxDynEnv, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn, Env, EnvConfig, EnvExt,
-    EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, InfoValue, IntoInfo,
-    MutationDisposition, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    EnvLifecycleState, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    IntoInfo, MutationDisposition, RenderOutput, ResetOptions, ResetReturn, Space, StepReturn,
 };
+use ndarray::{Array, IxDyn};
 
-type ArrayF32 = Array<f32, ndarray::IxDyn>;
+type ArrayF32 = Array<f32, IxDyn>;
 
 fn array(data: Vec<f32>) -> ArrayF32 {
-    Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+    Array::from_shape_vec(IxDyn(&[data.len()]), data).expect("valid test array")
 }
 
 #[derive(Clone, Copy)]
@@ -539,11 +538,11 @@ struct ManualDynEnv {
 }
 
 impl DynEnv<f32, ArrayF32, f32, ArrayF32, f32> for ManualDynEnv {
-    fn action_space(&self) -> &dyn gymnasium_core::Space<f32, ArrayF32> {
+    fn action_space(&self) -> &dyn Space<f32, ArrayF32> {
         &self.space
     }
 
-    fn observation_space(&self) -> &dyn gymnasium_core::Space<f32, ArrayF32> {
+    fn observation_space(&self) -> &dyn Space<f32, ArrayF32> {
         &self.space
     }
 
@@ -650,7 +649,7 @@ fn erased_conversion_failure_occurs_after_checked_reset_without_hidden_recovery(
         EnvironmentOperation::Reset,
         "info conversion refused",
     );
-    assert_eq!(checked.state(), gymnasium_core::EnvLifecycleState::Ready);
+    assert_eq!(checked.state(), EnvLifecycleState::Ready);
     assert_eq!(trace.borrow().mutations, 1);
     Env::close(&mut checked).unwrap();
     assert_eq!(trace.borrow().calls, ["reset", "into_info", "close"]);

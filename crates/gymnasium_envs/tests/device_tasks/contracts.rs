@@ -1,10 +1,7 @@
 //! The core checkers' environment and parameter contracts, applied to every device-task row,
 //! plus the `key` reset field and random-play bounds.
 
-use gymnasium_core::{
-    CheckOptions, Env, EnvExt, EnvParams, Space, check_env, check_parameterized_env,
-    check_params_reset_stability,
-};
+use gymnasium_core::{CheckOptions, Env, EnvExt, EnvParams, Space};
 use gymnasium_envs::{
     CellGardenConfig, CellGardenEnv, CellGardenParams, CellGardenState, EchoLocateConfig,
     EchoLocateEnv, EchoLocateParams, EchoLocateState, FluidHerdingConfig, FluidHerdingEnv,
@@ -16,7 +13,7 @@ use gymnasium_envs::{
     ShepherdState, WildfireConfig, WildfireEnv, WildfireParams, WildfireState,
 };
 
-use super::{Mix, values};
+use super::Mix;
 
 /// One random action for the row's action kind, from a discrete count or a box width.
 trait RandomAction: Env {
@@ -66,8 +63,9 @@ macro_rules! contract_tests {
             #[test]
             fn passes_the_strict_environment_checker() {
                 let mut checked = env(1).checked();
-                let report = check_env(&mut checked, CheckOptions::strict().with_seed(1))
-                    .expect("checker runs");
+                let report =
+                    gymnasium_core::check_env(&mut checked, CheckOptions::strict().with_seed(1))
+                        .expect("checker runs");
                 assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
             }
 
@@ -75,8 +73,9 @@ macro_rules! contract_tests {
             fn conforms_to_the_parameter_contract() {
                 let mut env = env(4);
                 env.reset().expect("reset");
-                let report = check_parameterized_env(&mut env, CheckOptions::warning())
-                    .expect("checker runs");
+                let report =
+                    gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning())
+                        .expect("checker runs");
                 assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
             }
 
@@ -85,7 +84,7 @@ macro_rules! contract_tests {
                 let mut perturbation = <$params>::defaults();
                 let apply: fn(&mut $params) = $perturb;
                 apply(&mut perturbation);
-                let report = check_params_reset_stability(
+                let report = gymnasium_core::check_params_reset_stability(
                     &mut env(7),
                     CheckOptions::warning().with_seed(13),
                     perturbation,
@@ -103,14 +102,14 @@ macro_rules! contract_tests {
                             .with_initial_state(<$state>::spawned(0xc0ffee)),
                     )
                     .expect("pinned environment");
-                    let first = values(&env.reset().expect("reset").observation);
+                    let first = crate::values(&env.reset().expect("reset").observation);
                     let mut mix = Mix(3);
                     let mut trace = vec![first];
                     for _ in 0..$steps {
                         let step = env
                             .step(<$env as RandomAction>::random(&mut mix))
                             .expect("step");
-                        let observation = values(&step.observation);
+                        let observation = crate::values(&step.observation);
                         assert!(observation.iter().all(|v| v.is_finite()));
                         assert!(env.observation_space().contains(&step.observation));
                         assert!(step.reward.is_finite());

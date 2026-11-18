@@ -48,7 +48,7 @@ fn exact_index(value: f32, maximum: usize, field: &str) -> GymnasiumResult<usize
 mod tests {
     use gymnasium_core::GymnasiumError;
 
-    use super::{TAXI_STATE_COUNT, TAXI_STATE_INDEX_V1_ID, taxi_state_index};
+    use super::{TAXI_STATE_COUNT, TAXI_STATE_INDEX_V1_ID};
 
     #[test]
     fn every_bounded_observation_has_one_complete_stable_index() {
@@ -63,7 +63,7 @@ mod tests {
                             passenger as f32,
                             destination as f32,
                         ];
-                        let index = taxi_state_index(&observation).unwrap();
+                        let index = super::taxi_state_index(&observation).unwrap();
                         let expected = ((row * 5 + column) * 5 + passenger) * 4 + destination;
                         assert_eq!(index, expected);
                         assert!(index < TAXI_STATE_COUNT);
@@ -74,10 +74,10 @@ mod tests {
             }
         }
         assert!(seen.into_iter().all(|present| present));
-        assert_eq!(taxi_state_index(&[0.0, 0.0, 0.0, 0.0]).unwrap(), 0);
-        assert_eq!(taxi_state_index(&[4.0, 4.0, 4.0, 3.0]).unwrap(), 499);
+        assert_eq!(super::taxi_state_index(&[0.0, 0.0, 0.0, 0.0]).unwrap(), 0);
+        assert_eq!(super::taxi_state_index(&[4.0, 4.0, 4.0, 3.0]).unwrap(), 499);
         // A delivered passenger can be at the destination; terminal tuples remain encoded.
-        assert_eq!(taxi_state_index(&[4.0, 3.0, 3.0, 3.0]).unwrap(), 475);
+        assert_eq!(super::taxi_state_index(&[4.0, 3.0, 3.0, 3.0]).unwrap(), 475);
         assert_eq!(TAXI_STATE_INDEX_V1_ID, "gymnasium.taxi_one_hot_v1");
     }
 
@@ -85,7 +85,7 @@ mod tests {
     fn rejects_wrong_lengths_before_reading_fields() {
         for observation in [&[][..], &[0.0][..], &[0.0, 0.0, 0.0][..], &[0.0; 5][..]] {
             assert!(matches!(
-                taxi_state_index(observation),
+                super::taxi_state_index(observation),
                 Err(GymnasiumError::ValueError(_))
             ));
         }
@@ -98,7 +98,7 @@ mod tests {
                 let mut observation = [0.0; 4];
                 observation[field] = invalid;
                 assert!(matches!(
-                    taxi_state_index(&observation),
+                    super::taxi_state_index(&observation),
                     Err(GymnasiumError::ValueError(_))
                 ));
             }
@@ -117,7 +117,7 @@ mod tests {
             let mut observation = [0.0; 4];
             observation[field] = invalid;
             assert!(matches!(
-                taxi_state_index(&observation),
+                super::taxi_state_index(&observation),
                 Err(GymnasiumError::ValueError(_))
             ));
         }

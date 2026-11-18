@@ -9,10 +9,7 @@ use gymnasium_core::{
 };
 use ndarray::{Array, IxDyn};
 
-use crate::{
-    CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, actions, error_string, scalar_action,
-    single_worker_env, split_env, vector_record_episode_entry, vector_record_episode_expected,
-};
+use crate::{CounterEnv, CounterVectorEnv, NativeCounterVectorEnv};
 
 /// Three-worker [`SyncVectorEnv`] whose lanes end at three *different* steps, so per-lane episode
 /// boundaries can be observed independently of one another.
@@ -38,7 +35,7 @@ fn exhausted_episode_counter_rejects_all_lanes_before_mutating_statistics_or_inf
     ] {
         let mut env = staggered_env([1, 1, 1], mode);
         env.reset(VectorResetOptions::new()).unwrap();
-        let mut step = env.step(actions(&[0, 0, 0])).unwrap();
+        let mut step = env.step(crate::actions(&[0, 0, 0])).unwrap();
         let mut wrapper = VectorRecordEpisodeStatistics::new();
         wrapper
             .set_state(VectorRecordEpisodeStatisticsState {
@@ -55,7 +52,7 @@ fn exhausted_episode_counter_rejects_all_lanes_before_mutating_statistics_or_inf
         assert_eq!(wrapper.state(), before);
         assert_eq!(step.infos, infos);
         if mode == VectorAutoResetMode::NextStep {
-            let mut reset_step = env.step(actions(&[0, 0, 0])).unwrap();
+            let mut reset_step = env.step(crate::actions(&[0, 0, 0])).unwrap();
             wrapper.wrap_step_return(&env, &mut reset_step).unwrap();
         } else {
             let mut reset = env.reset(VectorResetOptions::new()).unwrap();
@@ -72,9 +69,9 @@ fn malformed_statistics_steps_preserve_fresh_and_restored_state() {
 
     for restored in [false, true] {
         for defect in 0..4 {
-            let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+            let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
             env.reset(VectorResetOptions::new()).unwrap();
-            let mut step = env.step(actions(&[0, 0])).unwrap();
+            let mut step = env.step(crate::actions(&[0, 0])).unwrap();
             match defect {
                 0 => {
                     step.terminations.pop();
@@ -84,9 +81,9 @@ fn malformed_statistics_steps_preserve_fresh_and_restored_state() {
                     step.final_observations = Some(step.observations.clone());
                 }
                 2 => {
-                    let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                    let mut other = crate::single_worker_env(10, VectorAutoResetMode::Disabled);
                     other.reset(VectorResetOptions::new()).unwrap();
-                    step = other.step(actions(&[0])).unwrap();
+                    step = other.step(crate::actions(&[0])).unwrap();
                 }
                 3 => {
                     step.auto_reset_mask[1] = true;
@@ -126,7 +123,7 @@ fn malformed_statistics_resets_preserve_fresh_and_restored_state() {
 
     for restored in [false, true] {
         for defect in 0..3 {
-            let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+            let mut env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
             let mut reset = env.reset(VectorResetOptions::new()).unwrap();
             match defect {
                 0 => {
@@ -136,7 +133,7 @@ fn malformed_statistics_resets_preserve_fresh_and_restored_state() {
                     reset.infos = VectorInfo::new(1);
                 }
                 2 => {
-                    let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                    let mut other = crate::single_worker_env(10, VectorAutoResetMode::Disabled);
                     reset = other.reset(VectorResetOptions::new()).unwrap();
                 }
                 _ => unreachable!(),
@@ -168,9 +165,9 @@ fn malformed_statistics_resets_preserve_fresh_and_restored_state() {
 
 #[test]
 fn statistics_rejects_terminal_transitions_without_same_step_autoreset() {
-    let mut env = split_env(1, 1, VectorAutoResetMode::SameStep);
+    let mut env = crate::split_env(1, 1, VectorAutoResetMode::SameStep);
     env.reset(VectorResetOptions::new()).unwrap();
-    let mut step = env.step(actions(&[0, 0])).unwrap();
+    let mut step = env.step(crate::actions(&[0, 0])).unwrap();
     step.auto_reset_mask.fill(false);
     step.final_observation_mask.fill(false);
     step.final_observations = None;
@@ -188,7 +185,7 @@ fn vector_record_episode_statistics_matches_the_scalar_wrapper_for_a_single_work
     // A one-lane vector env is exactly the scalar case, so `VectorRecordEpisodeStatistics` must
     // emit the same `"episode"` payload as `RecordEpisodeStatistics` on the same steps.
     let mut vector = WrappedVectorEnv::new(
-        single_worker_env(3, VectorAutoResetMode::Disabled),
+        crate::single_worker_env(3, VectorAutoResetMode::Disabled),
         VectorRecordEpisodeStatistics::new(),
     );
     let mut scalar = WrappedEnv::new(CounterEnv::with(0, 3).unwrap())
@@ -198,11 +195,11 @@ fn vector_record_episode_statistics_matches_the_scalar_wrapper_for_a_single_work
     scalar.reset().unwrap();
 
     for step_index in 1..=3 {
-        let vector_step = vector.step(actions(&[0])).unwrap();
-        let scalar_step = scalar.step(scalar_action(0)).unwrap();
+        let vector_step = vector.step(crate::actions(&[0])).unwrap();
+        let scalar_step = scalar.step(crate::scalar_action(0)).unwrap();
 
         assert_eq!(
-            vector_record_episode_entry(&vector_step.infos, 0).as_ref(),
+            crate::vector_record_episode_entry(&vector_step.infos, 0).as_ref(),
             scalar_step.info.get("episode"),
             "step {step_index}: the single lane must emit the scalar wrapper's exact payload"
         );
@@ -211,17 +208,17 @@ fn vector_record_episode_statistics_matches_the_scalar_wrapper_for_a_single_work
     // CounterEnv rewards its 1-based step index, so the three-step episode returns 1 + 2 + 3.
     let final_step = {
         let mut vector = WrappedVectorEnv::new(
-            single_worker_env(3, VectorAutoResetMode::Disabled),
+            crate::single_worker_env(3, VectorAutoResetMode::Disabled),
             VectorRecordEpisodeStatistics::new(),
         );
         vector.reset(VectorResetOptions::new()).unwrap();
-        vector.step(actions(&[0])).unwrap();
-        vector.step(actions(&[0])).unwrap();
-        vector.step(actions(&[0])).unwrap()
+        vector.step(crate::actions(&[0])).unwrap();
+        vector.step(crate::actions(&[0])).unwrap();
+        vector.step(crate::actions(&[0])).unwrap()
     };
     assert_eq!(
-        vector_record_episode_entry(&final_step.infos, 0),
-        Some(vector_record_episode_expected(6.0, 3)),
+        crate::vector_record_episode_entry(&final_step.infos, 0),
+        Some(crate::vector_record_episode_expected(6.0, 3)),
         "the terminal step carries the whole episode's return and length"
     );
 }
@@ -237,33 +234,33 @@ fn vector_record_episode_statistics_emits_per_lane_at_each_lanes_own_end_step() 
     vector.reset(VectorResetOptions::new()).unwrap();
 
     // Step 1: every lane takes a plain transition worth reward 1.
-    let step = vector.step(actions(&[0, 0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0, 0])).unwrap();
     assert!(step.infos.get("episode").is_none(), "no lane has ended yet");
     assert_eq!(vector.wrapper.episode_returns(), &[1.0, 1.0, 1.0]);
     assert_eq!(vector.wrapper.episode_lengths(), &[1, 1, 1]);
 
     // Step 2: lane 0 ends (reward 2, so return 3 over 2 steps); the others keep going.
-    let step = vector.step(actions(&[0, 0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0, 0])).unwrap();
     assert_eq!(step.terminations, vec![true, false, false]);
     assert_eq!(
-        vector_record_episode_entry(&step.infos, 0),
-        Some(vector_record_episode_expected(3.0, 2)),
+        crate::vector_record_episode_entry(&step.infos, 0),
+        Some(crate::vector_record_episode_expected(3.0, 2)),
         "only the ending lane reports, with its own return/length"
     );
-    assert_eq!(vector_record_episode_entry(&step.infos, 1), None);
-    assert_eq!(vector_record_episode_entry(&step.infos, 2), None);
+    assert_eq!(crate::vector_record_episode_entry(&step.infos, 1), None);
+    assert_eq!(crate::vector_record_episode_entry(&step.infos, 2), None);
 
     // Step 3: lane 0 is a synthetic `NextStep` reset entry (skipped, counters zeroed); lane 1 ends.
-    let step = vector.step(actions(&[0, 0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0, 0])).unwrap();
     assert_eq!(step.auto_reset_mask, vec![true, false, false]);
     assert_eq!(
-        vector_record_episode_entry(&step.infos, 0),
+        crate::vector_record_episode_entry(&step.infos, 0),
         None,
         "the synthetic reset entry is not an episode end"
     );
     assert_eq!(
-        vector_record_episode_entry(&step.infos, 1),
-        Some(vector_record_episode_expected(6.0, 3)),
+        crate::vector_record_episode_entry(&step.infos, 1),
+        Some(crate::vector_record_episode_expected(6.0, 3)),
         "lane 1 ended on its own step with return 1 + 2 + 3 over three steps"
     );
     assert_eq!(
@@ -274,7 +271,7 @@ fn vector_record_episode_statistics_emits_per_lane_at_each_lanes_own_end_step() 
     assert_eq!(vector.wrapper.episode_lengths(), &[0, 3, 3]);
 
     // Step 4: lane 0 is mid-way through its *second* episode; lane 2 ends.
-    let step = vector.step(actions(&[0, 0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0, 0])).unwrap();
     assert_eq!(
         vector.wrapper.episode_returns()[0],
         1.0,
@@ -282,16 +279,16 @@ fn vector_record_episode_statistics_emits_per_lane_at_each_lanes_own_end_step() 
     );
     assert_eq!(vector.wrapper.episode_lengths()[0], 1);
     assert_eq!(
-        vector_record_episode_entry(&step.infos, 2),
-        Some(vector_record_episode_expected(10.0, 4)),
+        crate::vector_record_episode_entry(&step.infos, 2),
+        Some(crate::vector_record_episode_expected(10.0, 4)),
         "lane 2 ended with 1 + 2 + 3 + 4 over four steps"
     );
 
     // Step 5: lane 0's second episode ends and reports the same statistics as its first.
-    let step = vector.step(actions(&[0, 0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0, 0])).unwrap();
     assert_eq!(
-        vector_record_episode_entry(&step.infos, 0),
-        Some(vector_record_episode_expected(3.0, 2)),
+        crate::vector_record_episode_entry(&step.infos, 0),
+        Some(crate::vector_record_episode_expected(3.0, 2)),
         "counters restart correctly across an autoreset, so the second episode matches the first"
     );
 }
@@ -299,18 +296,18 @@ fn vector_record_episode_statistics_emits_per_lane_at_each_lanes_own_end_step() 
 #[test]
 fn vector_record_episode_statistics_zeroes_a_same_step_lane_within_the_same_call() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(2, 10, VectorAutoResetMode::SameStep),
+        crate::split_env(2, 10, VectorAutoResetMode::SameStep),
         VectorRecordEpisodeStatistics::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
 
-    vector.step(actions(&[0, 0])).unwrap();
-    let step = vector.step(actions(&[0, 0])).unwrap();
+    vector.step(crate::actions(&[0, 0])).unwrap();
+    let step = vector.step(crate::actions(&[0, 0])).unwrap();
 
     assert_eq!(step.auto_reset_mask, vec![true, false]);
     assert_eq!(
-        vector_record_episode_entry(&step.infos, 0),
-        Some(vector_record_episode_expected(3.0, 2)),
+        crate::vector_record_episode_entry(&step.infos, 0),
+        Some(crate::vector_record_episode_expected(3.0, 2)),
         "a same-step autoreset lane carries a real terminal step and must still report it"
     );
     assert_eq!(
@@ -324,12 +321,12 @@ fn vector_record_episode_statistics_zeroes_a_same_step_lane_within_the_same_call
 #[test]
 fn vector_record_episode_statistics_zeroes_only_the_lanes_a_partial_reset_touched() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorRecordEpisodeStatistics::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
-    vector.step(actions(&[0, 0])).unwrap();
-    vector.step(actions(&[0, 0])).unwrap();
+    vector.step(crate::actions(&[0, 0])).unwrap();
+    vector.step(crate::actions(&[0, 0])).unwrap();
     assert_eq!(vector.wrapper.episode_returns(), &[3.0, 3.0]);
     assert_eq!(vector.wrapper.episode_lengths(), &[2, 2]);
 
@@ -351,7 +348,7 @@ fn vector_record_episode_statistics_zeroes_only_the_lanes_a_partial_reset_touche
 #[test]
 fn vector_record_episode_statistics_rejects_a_vector_width_change() {
     let mut vector = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorRecordEpisodeStatistics::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
@@ -359,12 +356,12 @@ fn vector_record_episode_statistics_rejects_a_vector_width_change() {
 
     // Establish a second wrapper at one lane, then feed it a two-lane step return.
     let mut single = WrappedVectorEnv::new(
-        single_worker_env(10, VectorAutoResetMode::Disabled),
+        crate::single_worker_env(10, VectorAutoResetMode::Disabled),
         VectorRecordEpisodeStatistics::new(),
     );
     single.reset(VectorResetOptions::new()).unwrap();
-    let mut step = vector.env.step(actions(&[0, 0])).unwrap();
-    let message = error_string(single.wrapper.wrap_step_return(&vector.env, &mut step));
+    let mut step = vector.env.step(crate::actions(&[0, 0])).unwrap();
+    let message = crate::error_string(single.wrapper.wrap_step_return(&vector.env, &mut step));
     assert!(
         message.contains("established for 1 vector worker(s)") && message.contains("got 2"),
         "unexpected error message: {message}"
@@ -383,7 +380,7 @@ fn vector_record_episode_statistics_rejects_width_drift_before_provider_step() {
     vector.env.done.pop();
     let provider_before = vector.env.states.clone();
 
-    let message = error_string(vector.step(actions(&[0])));
+    let message = crate::error_string(vector.step(crate::actions(&[0])));
     assert!(
         message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
         "unexpected error message: {message}"
@@ -401,13 +398,13 @@ fn vector_record_episode_statistics_rejects_width_drift_before_provider_reset() 
         VectorRecordEpisodeStatistics::new(),
     );
     vector.reset(VectorResetOptions::new()).unwrap();
-    vector.step(actions(&[0, 0])).unwrap();
+    vector.step(crate::actions(&[0, 0])).unwrap();
 
     vector.env.states.pop();
     vector.env.done.pop();
     let provider_before = vector.env.states.clone();
 
-    let message = error_string(vector.reset(VectorResetOptions::new()));
+    let message = crate::error_string(vector.reset(VectorResetOptions::new()));
     assert!(
         message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
         "unexpected error message: {message}"
@@ -423,7 +420,7 @@ fn vector_record_episode_statistics_rejects_width_drift_before_provider_reset() 
 /// `CounterEnv` only ever terminates.
 #[test]
 fn vector_record_episode_statistics_emits_on_a_truncation_only_step() {
-    let env = single_worker_env(10, VectorAutoResetMode::Disabled);
+    let env = crate::single_worker_env(10, VectorAutoResetMode::Disabled);
     let mut wrapper: VectorRecordEpisodeStatistics<CounterVectorEnv> =
         VectorRecordEpisodeStatistics::new();
 
@@ -442,7 +439,7 @@ fn vector_record_episode_statistics_emits_on_a_truncation_only_step() {
     let mut ongoing = step_return(2.0, false);
     wrapper.wrap_step_return(&env, &mut ongoing).unwrap();
     assert_eq!(
-        vector_record_episode_entry(&ongoing.infos, 0),
+        crate::vector_record_episode_entry(&ongoing.infos, 0),
         None,
         "an ongoing step must not report an episode"
     );
@@ -450,8 +447,8 @@ fn vector_record_episode_statistics_emits_on_a_truncation_only_step() {
     let mut truncating = step_return(5.0, true);
     wrapper.wrap_step_return(&env, &mut truncating).unwrap();
     assert_eq!(
-        vector_record_episode_entry(&truncating.infos, 0),
-        Some(vector_record_episode_expected(7.0, 2)),
+        crate::vector_record_episode_entry(&truncating.infos, 0),
+        Some(crate::vector_record_episode_expected(7.0, 2)),
         "a truncation-only end must report the episode return and length"
     );
     assert_eq!(
@@ -467,12 +464,12 @@ fn vector_record_episode_statistics_emits_on_a_truncation_only_step() {
 #[test]
 fn vector_record_episode_statistics_state_round_trip_restores_mid_episode_lane_counters() {
     let mut original = WrappedVectorEnv::new(
-        split_env(4, 6, VectorAutoResetMode::Disabled),
+        crate::split_env(4, 6, VectorAutoResetMode::Disabled),
         VectorRecordEpisodeStatistics::new(),
     );
     original.reset(VectorResetOptions::new()).unwrap();
     for _ in 0..2 {
-        original.step(actions(&[0, 0])).unwrap();
+        original.step(crate::actions(&[0, 0])).unwrap();
     }
 
     let snapshot = original.wrapper.state();
@@ -485,10 +482,10 @@ fn vector_record_episode_statistics_state_round_trip_restores_mid_episode_lane_c
 
     // Position the restore target's env at the same point BEFORE the wrapper attaches, so the
     // wrapper's counters exist only because `set_state` installs them.
-    let mut inner = split_env(4, 6, VectorAutoResetMode::Disabled);
+    let mut inner = crate::split_env(4, 6, VectorAutoResetMode::Disabled);
     inner.reset(VectorResetOptions::new()).unwrap();
     for _ in 0..2 {
-        inner.step(actions(&[0, 0])).unwrap();
+        inner.step(crate::actions(&[0, 0])).unwrap();
     }
     let mut restored = WrappedVectorEnv::new(inner, VectorRecordEpisodeStatistics::new());
     restored
@@ -503,19 +500,19 @@ fn vector_record_episode_statistics_state_round_trip_restores_mid_episode_lane_c
 
     // Lane 0 ends at step 4 (r = 1+2+3+4 = 10, l = 4); both streams must agree on every step.
     for step_index in 3..=4 {
-        let original_step = original.step(actions(&[0, 0])).unwrap();
-        let restored_step = restored.step(actions(&[0, 0])).unwrap();
+        let original_step = original.step(crate::actions(&[0, 0])).unwrap();
+        let restored_step = restored.step(crate::actions(&[0, 0])).unwrap();
         for lane in 0..2 {
             assert_eq!(
-                vector_record_episode_entry(&original_step.infos, lane),
-                vector_record_episode_entry(&restored_step.infos, lane),
+                crate::vector_record_episode_entry(&original_step.infos, lane),
+                crate::vector_record_episode_entry(&restored_step.infos, lane),
                 "step {step_index} lane {lane}: episode payload diverged after the restore"
             );
         }
         if step_index == 4 {
             assert_eq!(
-                vector_record_episode_entry(&original_step.infos, 0),
-                Some(vector_record_episode_expected(10.0, 4)),
+                crate::vector_record_episode_entry(&original_step.infos, 0),
+                Some(crate::vector_record_episode_expected(10.0, 4)),
                 "the terminal payload must include the pre-snapshot return and length"
             );
         }
@@ -530,7 +527,7 @@ fn vector_record_episode_statistics_state_round_trip_restores_mid_episode_lane_c
 fn vector_record_episode_statistics_state_round_trip_after_non_finite_rewards() {
     use gymnasium_core::InfoValue;
 
-    let env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let env = crate::split_env(10, 10, VectorAutoResetMode::Disabled);
     let step_return = |rewards: [f32; 2], truncated: bool| VectorStepReturn::<CounterVectorEnv> {
         observations: Array::from_shape_vec(IxDyn(&[2, 1]), vec![0.0_f32; 2]).unwrap(),
         rewards: rewards.to_vec(),
@@ -586,7 +583,7 @@ fn vector_record_episode_statistics_state_round_trip_after_non_finite_rewards() 
         let lanes = (0..2)
             .map(|lane| {
                 let Some(InfoValue::Map(episode)) =
-                    vector_record_episode_entry(&ending.infos, lane)
+                    crate::vector_record_episode_entry(&ending.infos, lane)
                 else {
                     panic!("lane {lane}: expected a nested episode map");
                 };
@@ -626,11 +623,11 @@ fn vector_record_episode_statistics_set_state_rejects_invalid_states_without_mut
     use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatisticsState;
 
     let mut established = WrappedVectorEnv::new(
-        split_env(10, 10, VectorAutoResetMode::Disabled),
+        crate::split_env(10, 10, VectorAutoResetMode::Disabled),
         VectorRecordEpisodeStatistics::new(),
     );
     established.reset(VectorResetOptions::new()).unwrap();
-    established.step(actions(&[0, 0])).unwrap();
+    established.step(crate::actions(&[0, 0])).unwrap();
     let before = established.wrapper.state();
 
     for (case, state) in [
@@ -663,7 +660,7 @@ fn vector_record_episode_statistics_set_state_rejects_invalid_states_without_mut
             },
         ),
     ] {
-        let message = error_string(established.wrapper.set_state(state));
+        let message = crate::error_string(established.wrapper.set_state(state));
         assert!(
             !message.is_empty(),
             "{case}: rejection must carry a message"
@@ -694,7 +691,7 @@ fn vector_record_episode_statistics_set_state_rejects_invalid_states_without_mut
 fn an_existing_episode_info_entry_is_refused_before_any_mutation() {
     let mut env = staggered_env([1, 3, 3], VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
-    let mut step = env.step(actions(&[0, 0, 0])).unwrap();
+    let mut step = env.step(crate::actions(&[0, 0, 0])).unwrap();
     let mut provider_info = Info::new();
     provider_info.insert("episode", "provider");
     step.infos.insert_worker_info(2, provider_info).unwrap();

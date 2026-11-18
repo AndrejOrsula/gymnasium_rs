@@ -5,7 +5,8 @@ use std::marker::PhantomData;
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult};
 
-use super::{DeviceTask, HEADER, STEP, TERMINAL, key_of};
+use super::{DeviceTask, HEADER, STEP, TERMINAL};
+use crate::device_tasks;
 use crate::task_params::ResetState;
 
 /// The episode state of a device-task row: its flat `f32` row, `S` = [`DeviceTask::STATE_DIM`]
@@ -36,7 +37,7 @@ impl<T, const S: usize> DeviceState<T, S> {
     /// The episode key.
     #[must_use]
     pub fn key(&self) -> u32 {
-        key_of(&self.values)
+        device_tasks::key_of(&self.values)
     }
 
     /// The steps taken in the episode.
@@ -63,7 +64,7 @@ impl<T, const S: usize> PartialEq for DeviceState<T, S> {
 impl<T, const S: usize> Debug for DeviceState<T, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeviceState")
-            .field("key", &key_of(&self.values))
+            .field("key", &device_tasks::key_of(&self.values))
             .field("terminal", &(self.values[TERMINAL] > 0.5))
             .field("steps", &self.values[STEP])
             .field("values", &&self.values[HEADER..])

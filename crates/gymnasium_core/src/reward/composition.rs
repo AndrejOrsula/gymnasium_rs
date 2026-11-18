@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{RewardTerm, primitives};
-use crate::env::{MAX_DIAGNOSTIC_NAME_BYTES, validate_diagnostic_name};
-use crate::{GymnasiumError, Info, InfoValue, Result, RewardRange};
+use crate::env::MAX_DIAGNOSTIC_NAME_BYTES;
+use crate::{GymnasiumError, Info, InfoValue, Result, RewardRange, env};
 
 /// Maximum components in one immutable reward catalog.
 pub const MAX_REWARD_COMPONENTS: usize = 256;
@@ -132,7 +132,7 @@ impl RewardComponent {
     /// [`MAX_REWARD_NAME_BYTES`] bytes.
     pub fn new(name: impl Into<String>, term: RewardTerm, timing: RewardTiming) -> Result<Self> {
         let name = name.into();
-        validate_diagnostic_name(&name)?;
+        env::validate_diagnostic_name(&name)?;
         Ok(Self { name, term, timing })
     }
 

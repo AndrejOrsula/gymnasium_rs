@@ -457,7 +457,7 @@ mod sparkline_tests {
     use ratatui_core::style::Modifier;
 
     use super::*;
-    use crate::buffer_to_string;
+    use crate::headless;
 
     fn render(strip: &SparklineStrip, area: Rect) -> Buffer {
         let mut buffer = Buffer::empty(area);
@@ -492,7 +492,7 @@ mod sparkline_tests {
         assert_eq!(collected(&strip, 4), [2.0, 3.0]);
         assert_eq!(collected(&strip, 9), [] as [f64; 0]);
 
-        let text = buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 6)));
+        let text = headless::buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 6)));
         assert!(text.contains("w9 no data warnings=0"));
         assert!(text.contains("no data"));
     }
@@ -542,7 +542,7 @@ mod sparkline_tests {
         }
         assert_eq!(collected(&strip, 5), [] as [f64; 0]);
         assert_eq!(strip.warning_count(5), Some(3));
-        let text = buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 3)));
+        let text = headless::buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 3)));
         assert!(text.contains("w5 no data warnings=3"));
     }
 
@@ -581,7 +581,7 @@ mod sparkline_tests {
         strip.ensure_worker(5);
         assert_eq!(strip.workers().collect::<Vec<_>>(), [2, 5, 8]);
 
-        let text = buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 9)));
+        let text = headless::buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 9)));
         let worker_2 = text.find("w2 ").unwrap();
         let worker_5 = text.find("w5 ").unwrap();
         let worker_8 = text.find("w8 ").unwrap();
@@ -601,7 +601,7 @@ mod sparkline_tests {
         assert_eq!(strip.warning_count(3), Some(u64::MAX));
         assert_eq!(strip.total_warning_count(), u64::MAX);
 
-        let text = buffer_to_string(&render(&strip, Rect::new(0, 0, 64, 3)));
+        let text = headless::buffer_to_string(&render(&strip, Rect::new(0, 0, 64, 3)));
         assert!(text.contains(&format!("warnings={}", u64::MAX)));
     }
 
@@ -663,7 +663,7 @@ mod episode_log_tests {
     use ratatui_core::style::Modifier;
 
     use super::*;
-    use crate::buffer_to_string;
+    use crate::headless;
 
     fn summary(episode: u64, outcome: EpisodeOutcome) -> EpisodeSummary {
         EpisodeSummary {
@@ -717,7 +717,7 @@ mod episode_log_tests {
         log.append(summary(303, EpisodeOutcome::TerminatedAndTruncated));
 
         assert_eq!(visible_episode_ids(&log), [303, 202, 101]);
-        let text = buffer_to_string(&render(&log, Rect::new(0, 0, 96, 8)));
+        let text = headless::buffer_to_string(&render(&log, Rect::new(0, 0, 96, 8)));
         assert!(text.contains("terminated"));
         assert!(text.contains("truncated"));
         assert!(text.contains("terminated+truncated"));

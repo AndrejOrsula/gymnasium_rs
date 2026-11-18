@@ -2,12 +2,14 @@
 //! are refused at every command door, driven as subprocesses.
 #![cfg(feature = "envs")]
 
-use crate::{gymnasium, stderr, stdout};
-
 fn listed_ids() -> Vec<String> {
-    let output = gymnasium(&["list"]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    stdout(&output)
+    let output = crate::gymnasium(&["list"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    crate::stdout(&output)
         .lines()
         .filter(|line| !line.ends_with("[resident-only]"))
         .map(|line| line.split_whitespace().next().unwrap().to_owned())
@@ -19,26 +21,31 @@ fn list_names_public_rows_and_ordinary_aliases() {
     let ids = listed_ids();
     assert!(ids.iter().any(|id| id == "rs/maze/maze"));
     assert!(ids.iter().any(|id| id == "rs/classic_control/cart_pole"));
-    let output = gymnasium(&["list", "--aliases"]);
-    assert!(output.status.success(), "{}", stderr(&output));
+    let output = crate::gymnasium(&["list", "--aliases"]);
+    assert!(output.status.success(), "{}", crate::stderr(&output));
     assert!(
-        stdout(&output).contains("rs/classic_control/cartpole -> rs/classic_control/cart_pole")
+        crate::stdout(&output)
+            .contains("rs/classic_control/cartpole -> rs/classic_control/cart_pole")
     );
-    assert!(!stdout(&output).contains("[deprecated]"));
+    assert!(!crate::stdout(&output).contains("[deprecated]"));
 }
 
 #[test]
 fn an_option_selects_the_combination_a_command_builds() {
-    let default = gymnasium(&["check", "rs/classic_control/cart_pole", "--seed", "1"]);
-    assert!(default.status.success(), "stderr: {}", stderr(&default));
+    let default = crate::gymnasium(&["check", "rs/classic_control/cart_pole", "--seed", "1"]);
     assert!(
-        stdout(&default).contains("env_id: rs/classic_control/cart_pole"),
+        default.status.success(),
+        "stderr: {}",
+        crate::stderr(&default)
+    );
+    assert!(
+        crate::stdout(&default).contains("env_id: rs/classic_control/cart_pole"),
         "{}",
-        stdout(&default)
+        crate::stdout(&default)
     );
 
-    assert!(stdout(&default).contains("options: action=continuous,task=balance\n"));
-    let discrete = gymnasium(&[
+    assert!(crate::stdout(&default).contains("options: action=continuous,task=balance\n"));
+    let discrete = crate::gymnasium(&[
         "check",
         "rs/classic_control/cart_pole",
         "--option",
@@ -46,14 +53,18 @@ fn an_option_selects_the_combination_a_command_builds() {
         "--seed",
         "1",
     ]);
-    assert!(discrete.status.success(), "stderr: {}", stderr(&discrete));
     assert!(
-        stdout(&discrete).contains("env_id: rs/classic_control/cart_pole"),
+        discrete.status.success(),
+        "stderr: {}",
+        crate::stderr(&discrete)
+    );
+    assert!(
+        crate::stdout(&discrete).contains("env_id: rs/classic_control/cart_pole"),
         "{}",
-        stdout(&discrete)
+        crate::stdout(&discrete)
     );
 
-    let keys = gymnasium(&[
+    let keys = crate::gymnasium(&[
         "rollout",
         "rs/maze/maze",
         "--option",
@@ -63,13 +74,17 @@ fn an_option_selects_the_combination_a_command_builds() {
         "--render-mode",
         "text",
     ]);
-    assert!(keys.status.success(), "stderr: {}", stderr(&keys));
-    assert!(stdout(&keys).contains("MazeKeys"), "{}", stdout(&keys));
+    assert!(keys.status.success(), "stderr: {}", crate::stderr(&keys));
+    assert!(
+        crate::stdout(&keys).contains("MazeKeys"),
+        "{}",
+        crate::stdout(&keys)
+    );
 }
 
 #[test]
 fn an_unlisted_combination_unknown_option_or_repeated_option_is_refused() {
-    let unlisted = gymnasium(&[
+    let unlisted = crate::gymnasium(&[
         "check",
         "rs/classic_control/cart_pole",
         "--option",
@@ -78,14 +93,14 @@ fn an_unlisted_combination_unknown_option_or_repeated_option_is_refused() {
         "task=swingup",
     ]);
     assert!(!unlisted.status.success());
-    let message = stderr(&unlisted);
+    let message = crate::stderr(&unlisted);
     assert!(message.contains("legal combinations"), "{message}");
     assert!(
         message.contains("action=discrete,task=balance"),
         "{message}"
     );
 
-    let hidden_discrete = gymnasium(&[
+    let hidden_discrete = crate::gymnasium(&[
         "check",
         "rs/physics/lander",
         "--option",
@@ -95,12 +110,12 @@ fn an_unlisted_combination_unknown_option_or_repeated_option_is_refused() {
     ]);
     assert!(!hidden_discrete.status.success());
     assert!(
-        stderr(&hidden_discrete).contains("legal combinations"),
+        crate::stderr(&hidden_discrete).contains("legal combinations"),
         "{}",
-        stderr(&hidden_discrete)
+        crate::stderr(&hidden_discrete)
     );
 
-    let unknown = gymnasium(&[
+    let unknown = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/pendulum",
         "--option",
@@ -108,12 +123,12 @@ fn an_unlisted_combination_unknown_option_or_repeated_option_is_refused() {
     ]);
     assert!(!unknown.status.success());
     assert!(
-        stderr(&unknown).contains("declares no options"),
+        crate::stderr(&unknown).contains("declares no options"),
         "{}",
-        stderr(&unknown)
+        crate::stderr(&unknown)
     );
 
-    let repeated = gymnasium(&[
+    let repeated = crate::gymnasium(&[
         "check",
         "rs/toy_text/grid_world",
         "--option",
@@ -123,17 +138,17 @@ fn an_unlisted_combination_unknown_option_or_repeated_option_is_refused() {
     ]);
     assert!(!repeated.status.success());
     assert!(
-        stderr(&repeated).contains("option 'map' is given more than once"),
+        crate::stderr(&repeated).contains("option 'map' is given more than once"),
         "{}",
-        stderr(&repeated)
+        crate::stderr(&repeated)
     );
 
-    let malformed = gymnasium(&["check", "rs/toy_text/grid_world", "--option", "map"]);
+    let malformed = crate::gymnasium(&["check", "rs/toy_text/grid_world", "--option", "map"]);
     assert!(!malformed.status.success());
     assert!(
-        stderr(&malformed).contains("expected NAME=VALUE"),
+        crate::stderr(&malformed).contains("expected NAME=VALUE"),
         "{}",
-        stderr(&malformed)
+        crate::stderr(&malformed)
     );
 }
 
@@ -153,33 +168,33 @@ fn retired_ids_are_unknown_for_every_command() {
         "rs/toy_text/cliff_walking",
     ] {
         for command in ["params", "check", "rollout"] {
-            let output = gymnasium(&[command, id]);
+            let output = crate::gymnasium(&[command, id]);
             assert!(!output.status.success(), "{command} {id}");
             assert!(
-                stderr(&output).contains("not found in registry"),
+                crate::stderr(&output).contains("not found in registry"),
                 "{}",
-                stderr(&output)
+                crate::stderr(&output)
             );
         }
         #[cfg(feature = "ratatui")]
         {
-            let output = gymnasium(&["view", id, "--count", "1"]);
+            let output = crate::gymnasium(&["view", id, "--count", "1"]);
             assert!(!output.status.success(), "view {id}");
             assert!(
-                stderr(&output).contains("not found in registry"),
+                crate::stderr(&output).contains("not found in registry"),
                 "{}",
-                stderr(&output)
+                crate::stderr(&output)
             );
         }
         #[cfg(feature = "dataset")]
         {
             let path = crate::temp_path("retired-id", "jsonl");
-            let output = gymnasium(&["record", id, path.to_str().unwrap()]);
+            let output = crate::gymnasium(&["record", id, path.to_str().unwrap()]);
             assert!(!output.status.success(), "record {id}");
             assert!(
-                stderr(&output).contains("not found in registry"),
+                crate::stderr(&output).contains("not found in registry"),
                 "{}",
-                stderr(&output)
+                crate::stderr(&output)
             );
             assert!(!path.exists(), "a refused ID must not publish a recording");
         }
@@ -188,9 +203,13 @@ fn retired_ids_are_unknown_for_every_command() {
 
 #[test]
 fn params_lists_the_row_options_and_prints_the_selected_combination() {
-    let output = gymnasium(&["params", "rs/classic_control/cart_pole", "--all"]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let default = stdout(&output);
+    let output = crate::gymnasium(&["params", "rs/classic_control/cart_pole", "--all"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let default = crate::stdout(&output);
     assert!(
         default.starts_with(
             "# option action=continuous|discrete default=continuous\n\
@@ -201,15 +220,19 @@ fn params_lists_the_row_options_and_prints_the_selected_combination() {
     );
     assert!(!default.contains("sutton_barto_reward"), "{default}");
 
-    let output = gymnasium(&[
+    let output = crate::gymnasium(&[
         "params",
         "rs/classic_control/cart_pole",
         "--all",
         "--option",
         "action=discrete",
     ]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let discrete = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let discrete = crate::stdout(&output);
     assert!(
         discrete.contains("# variant action=discrete,task=balance\n"),
         "{discrete}"
@@ -217,7 +240,15 @@ fn params_lists_the_row_options_and_prints_the_selected_combination() {
     assert!(discrete.contains("sutton_barto_reward="), "{discrete}");
 
     // A row without options prints no option lines, exactly as before.
-    let output = gymnasium(&["params", "rs/classic_control/pendulum"]);
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    assert!(!stdout(&output).contains('#'), "{}", stdout(&output));
+    let output = crate::gymnasium(&["params", "rs/classic_control/pendulum"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    assert!(
+        !crate::stdout(&output).contains('#'),
+        "{}",
+        crate::stdout(&output)
+    );
 }

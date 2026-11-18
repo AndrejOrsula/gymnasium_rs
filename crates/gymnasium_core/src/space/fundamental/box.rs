@@ -1,16 +1,14 @@
-use super::num_elements;
-use crate::backend::{DType, TensorLike};
-use crate::space::{
-    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
-    with_checked_tensor_values,
-};
-use crate::{GymnasiumError, Result};
+use std::any::{self, Any};
+use std::fmt::{self, Debug, Formatter};
+
 use num_traits::ConstZero;
 use rand::distr::uniform::SampleUniform;
 use rand::distr::{Distribution, Uniform};
 use rand::rngs::StdRng;
-use std::any::{self, Any};
-use std::fmt::{self, Debug, Formatter};
+
+use crate::backend::{DType, TensorLike};
+use crate::space::{Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics};
+use crate::{GymnasiumError, Result, space};
 
 /// A Gymnasium `Box` space with a fixed tensor shape and validated value bounds.
 #[derive(Clone)]
@@ -96,7 +94,7 @@ where
             });
         }
 
-        with_checked_tensor_values(value, |values| self.check_values(values))
+        space::with_checked_tensor_values(value, |values| self.check_values(values))
     }
 
     /// Batched validation hands this space one contiguous worker run at a time, so the
@@ -181,12 +179,14 @@ where
             BoxDistribution::Identical(sampler) => {
                 let data = match sampler {
                     BoundSampler::Singleton(value) => {
-                        let mut data = try_reserve_space(num_elements, "a Box space sample")?;
+                        let mut data =
+                            space::try_reserve_space(num_elements, "a Box space sample")?;
                         data.resize(num_elements, value.clone());
                         data
                     }
                     BoundSampler::Uniform(dist) => {
-                        let mut data = try_reserve_space(num_elements, "a Box space sample")?;
+                        let mut data =
+                            space::try_reserve_space(num_elements, "a Box space sample")?;
                         data.extend((0..num_elements).map(|_| Distribution::sample(dist, rng)));
                         data
                     }
@@ -199,7 +199,7 @@ where
                 T::from_shape_vec(self.shape.as_slice(), data)
             }
             BoxDistribution::Independent(samplers) => {
-                let mut data = try_reserve_space(samplers.len(), "a Box space sample")?;
+                let mut data = space::try_reserve_space(samplers.len(), "a Box space sample")?;
                 for sampler in samplers {
                     let value = match sampler {
                         BoundSampler::Singleton(value) => value.clone(),
@@ -254,7 +254,7 @@ where
     /// allocated.
     pub fn new(shape: Vec<usize>, bounds: BoxBounds<V>) -> Result<Self> {
         bounds.validate()?;
-        let num_elements = num_elements("Box", &shape)?;
+        let num_elements = super::num_elements("Box", &shape)?;
 
         let dist = match &bounds {
             BoxBounds::Identical((low, high)) => {
@@ -269,7 +269,8 @@ where
                         num_elements,
                     )));
                 }
-                let mut samplers = try_reserve_space(bounds.len(), "Box space bound samplers")?;
+                let mut samplers =
+                    space::try_reserve_space(bounds.len(), "Box space bound samplers")?;
                 samplers.extend(
                     bounds
                         .iter()
@@ -519,11 +520,13 @@ where
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::space::SpaceCompatibility;
 
-    type F32Tensor = ndarray::Array<f32, ndarray::IxDyn>;
-    type UsizeTensor = ndarray::Array<usize, ndarray::IxDyn>;
+    type F32Tensor = Array<f32, IxDyn>;
+    type UsizeTensor = Array<usize, IxDyn>;
 
     #[test]
     fn compatibility_compares_bound_values_not_their_representation() {
@@ -570,8 +573,7 @@ mod tests {
             &BoxBounds::Identical((f32::NEG_INFINITY, f32::INFINITY))
         );
         let out_of_original_bounds =
-            F32Tensor::from_shape_vec(ndarray::IxDyn(&[2]), vec![-1_000.0, 1_000.0])
-                .expect("valid tensor");
+            F32Tensor::from_shape_vec(IxDyn(&[2]), vec![-1_000.0, 1_000.0]).expect("valid tensor");
         assert!(
             !bounded.contains(&out_of_original_bounds),
             "fixture value must violate the original bounds"
@@ -593,8 +595,8 @@ mod tests {
     fn a_finite_span_beyond_the_dtype_range_is_a_typed_sampling_error() {
         let wide = BoxSpace::<f32>::new_identical_bounds(vec![2], -f32::MAX, f32::MAX)
             .expect("finite bounds are valid for construction");
-        let value = F32Tensor::from_shape_vec(ndarray::IxDyn(&[2]), vec![-1e38, 1e38])
-            .expect("valid tensor");
+        let value =
+            F32Tensor::from_shape_vec(IxDyn(&[2]), vec![-1e38, 1e38]).expect("valid tensor");
         assert!(wide.contains(&value), "membership still holds");
         drop(
             SpaceSampleUniform::<f32, F32Tensor>::sample_seeded(&wide, 0)

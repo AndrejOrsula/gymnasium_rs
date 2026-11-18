@@ -17,14 +17,14 @@
 //! Without that, every seeded comparison across a randomization boundary would differ for a
 //! reason unrelated to the parameters.
 
-use super::domain_randomization_shared::{Guard, reset_candidate, staged_stream};
-use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
+use super::domain_randomization_shared::Guard;
+use super::param_sampler::{ParamSampler, SamplerRng};
+use super::{domain_randomization_shared, param_sampler};
 use crate::env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
-use crate::utils::error::{
-    catch_provider_call, environment_operation_error, provider_unknown, reports_unchanged,
-};
+use crate::utils::error;
 use crate::{
-    EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
+    EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParamSchema,
+    ParameterizedEnv, Result,
 };
 
 /// An environment that draws a fresh parameter set at every reset.
@@ -59,7 +59,7 @@ where
             env,
             sampler,
             base,
-            rng: sampler_rng(None),
+            rng: param_sampler::sampler_rng(None),
             disposition: MutationDisposition::Unchanged,
             close_started: false,
             close_succeeded: false,
@@ -116,7 +116,7 @@ where
         if recovers || matches!(self.disposition, MutationDisposition::Unchanged) {
             Ok(())
         } else {
-            Err(environment_operation_error(
+            Err(error::environment_operation_error(
                 operation,
                 self.disposition,
                 GymnasiumError::EnvLifecycleError(
@@ -137,7 +137,7 @@ where
         } else {
             MutationDisposition::ProviderUnknown
         };
-        Err(provider_unknown(operation, source))
+        Err(error::provider_unknown(operation, source))
     }
 
     /// Stage one level and prove its reset request before crossing into the
@@ -149,11 +149,11 @@ where
         options: &ResetOptions,
         rng: &mut SamplerRng,
     ) -> Result<Option<E::Params>> {
-        catch_provider_call(EnvironmentOperation::Reset, || {
+        error::catch_provider_call(EnvironmentOperation::Reset, || {
             self.env.preflight_reset_with(options)
         })?;
         let request = options.native_scalar_reset_reserved()?;
-        reset_candidate(
+        domain_randomization_shared::reset_candidate(
             &self.env,
             &self.sampler,
             &self.base,
@@ -198,9 +198,11 @@ where
         Self: Sized,
     {
         self.ensure_operable(EnvironmentOperation::Step)?;
-        let step = match catch_provider_call(EnvironmentOperation::Step, || self.env.step(action)) {
+        let step = match error::catch_provider_call(EnvironmentOperation::Step, || {
+            self.env.step(action)
+        }) {
             Ok(step) => step,
-            Err(source) if reports_unchanged(&source) => return Err(source),
+            Err(source) if error::reports_unchanged(&source) => return Err(source),
             Err(source) => return self.fail_operation(EnvironmentOperation::Step, source),
         };
         Ok(StepReturn {
@@ -228,12 +230,12 @@ where
         // reset options only after the candidate has passed parameter and
         // initial-state preflight. Explicit params are consumed after the
         // successful install, so replay wins without a second setter call.
-        let mut staged_rng = staged_stream(&self.rng, options.seed());
+        let mut staged_rng = domain_randomization_shared::staged_stream(&self.rng, options.seed());
         let params = self.prepare_reset(&options, &mut staged_rng)?;
         self.rng = staged_rng;
         let install = params.is_some();
         if let Some(params) = params
-            && let Err(source) = catch_provider_call(EnvironmentOperation::SetParams, || {
+            && let Err(source) = error::catch_provider_call(EnvironmentOperation::SetParams, || {
                 self.env.set_params(params)
             })
         {
@@ -244,14 +246,14 @@ where
         } else {
             options
         };
-        let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+        let reset = match error::catch_provider_call(EnvironmentOperation::Reset, || {
             self.env.reset_with(reset_options)
         }) {
             Ok(reset) => reset,
             // Nothing was installed, so an inner refusal that changed nothing leaves this
             // wrapper as it was, as for `step`. After an install the level did change, so the
             // refusal no longer describes this wrapper and it poisons.
-            Err(source) if !install && reports_unchanged(&source) => return Err(source),
+            Err(source) if !install && error::reports_unchanged(&source) => return Err(source),
             Err(source) => return self.fail_operation(EnvironmentOperation::Reset, source),
         };
         self.disposition = MutationDisposition::Unchanged;
@@ -268,7 +270,7 @@ where
 
     fn render(&mut self) -> Result<RenderOutput> {
         self.ensure_operable(EnvironmentOperation::Render)?;
-        match catch_provider_call(EnvironmentOperation::Render, || self.env.render()) {
+        match error::catch_provider_call(EnvironmentOperation::Render, || self.env.render()) {
             Ok(output) => Ok(output),
             Err(source) => self.fail_operation(EnvironmentOperation::Render, source),
         }
@@ -282,7 +284,7 @@ where
             if self.close_succeeded {
                 return Ok(());
             }
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::Close,
                 MutationDisposition::Closed,
                 GymnasiumError::EnvLifecycleError(
@@ -291,7 +293,7 @@ where
             ));
         }
         self.close_started = true;
-        match catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
+        match error::catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
             Ok(()) => {
                 self.disposition = MutationDisposition::Closed;
                 self.close_succeeded = true;
@@ -332,16 +334,16 @@ where
 
     fn set_params(&mut self, params: Self::Params) -> Result<()> {
         self.ensure_operable(EnvironmentOperation::SetParams)?;
-        match catch_provider_call(EnvironmentOperation::SetParams, || {
+        match error::catch_provider_call(EnvironmentOperation::SetParams, || {
             self.env.set_params(params)
         }) {
             Ok(()) => Ok(()),
-            Err(source) if reports_unchanged(&source) => Err(source),
+            Err(source) if error::reports_unchanged(&source) => Err(source),
             Err(source) => self.fail_operation(EnvironmentOperation::SetParams, source),
         }
     }
 
-    fn params_schema() -> crate::ParamSchema
+    fn params_schema() -> ParamSchema
     where
         Self: Sized,
     {

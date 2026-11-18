@@ -3,9 +3,8 @@
 //! `PythonGymnasium*` types), including parser regression checks.
 
 use ndarray::{Array, IxDyn};
-use std::env;
-use std::io;
 use std::process::Command;
+use std::{env, io};
 
 use gymnasium_core::{
     EnvironmentOperation, GymnasiumError, InfoValue, MutationDisposition, ResetOptions,
@@ -416,13 +415,13 @@ finally:
 
 #[cfg(test)]
 mod tests {
-    use super::{TraceKwarg, encode_trace_kwargs, parse_python_gymnasium_trace};
+    use super::TraceKwarg;
 
     #[test]
     fn python_trace_kwargs_encode_as_a_json_object() {
-        assert_eq!(encode_trace_kwargs(&[]).unwrap(), "{}");
+        assert_eq!(super::encode_trace_kwargs(&[]).unwrap(), "{}");
         assert_eq!(
-            encode_trace_kwargs(&[
+            super::encode_trace_kwargs(&[
                 ("sutton_barto_reward", TraceKwarg::Bool(true)),
                 ("g", TraceKwarg::Float(5.0)),
                 ("goal_velocity", TraceKwarg::Float(0.055)),
@@ -430,12 +429,15 @@ mod tests {
             .unwrap(),
             r#"{"sutton_barto_reward": true, "g": 5.0, "goal_velocity": 0.055}"#,
         );
-        assert!(encode_trace_kwargs(&[("g", TraceKwarg::Float(f64::NAN))]).is_err());
-        assert!(encode_trace_kwargs(&[("bad\"key", TraceKwarg::Bool(true))]).is_err());
-        assert!(encode_trace_kwargs(&[("1g", TraceKwarg::Bool(true))]).is_err());
+        assert!(super::encode_trace_kwargs(&[("g", TraceKwarg::Float(f64::NAN))]).is_err());
+        assert!(super::encode_trace_kwargs(&[("bad\"key", TraceKwarg::Bool(true))]).is_err());
+        assert!(super::encode_trace_kwargs(&[("1g", TraceKwarg::Bool(true))]).is_err());
         assert!(
-            encode_trace_kwargs(&[("g", TraceKwarg::Float(1.0)), ("g", TraceKwarg::Float(2.0))])
-                .is_err()
+            super::encode_trace_kwargs(&[
+                ("g", TraceKwarg::Float(1.0)),
+                ("g", TraceKwarg::Float(2.0))
+            ])
+            .is_err()
         );
     }
 
@@ -443,7 +445,7 @@ mod tests {
     fn python_trace_parser_requires_exact_requested_step_count() {
         let output = "reset 0\nstep 0 0 0 1\n";
 
-        assert!(parse_python_gymnasium_trace(output, 0).is_err());
-        assert!(parse_python_gymnasium_trace(output, 1).is_ok());
+        assert!(super::parse_python_gymnasium_trace(output, 0).is_err());
+        assert!(super::parse_python_gymnasium_trace(output, 1).is_ok());
     }
 }

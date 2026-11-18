@@ -3,18 +3,17 @@
 //! recorded device selector, and exact values) BEFORE any environment kernel launch — so an
 //! action-validation `Err` always leaves resident state unmutated.
 
+#[cfg(test)]
+use core::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl_environment::stream::StreamId;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use super::{host, runtime};
-
-#[cfg(test)]
-use core::cell::Cell;
 
 #[cfg(test)]
 thread_local! {
@@ -857,11 +856,8 @@ pub(crate) async fn validate_device_continuous_action_buffer_async<R: CubeClBack
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ActionValidationCache, ActionValidationSpec, validate_device_continuous_action_buffer,
-        validate_device_discrete_action_buffer, validate_host_continuous_action_row,
-        validate_host_discrete_action_row, validation_provider_allocations,
-    };
+    use std::thread;
+
     #[cfg(not(feature = "cubecl-wgpu"))]
     use cubecl::cpu;
     use cubecl::prelude::*;
@@ -870,7 +866,8 @@ mod tests {
     use cubecl_environment::stream::StreamId;
     use cubecl_runtime::runtime::Runtime;
     use gymnasium_core::DeviceDType;
-    use std::thread;
+
+    use super::{ActionValidationCache, ActionValidationSpec};
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
@@ -925,8 +922,9 @@ mod tests {
             .expect("typed discrete test action")
         };
 
-        let first = validate_device_discrete_action_buffer(&lease([1, 1]), &[2], &device, &cache)
-            .expect("an in-domain action validates");
+        let first =
+            super::validate_device_discrete_action_buffer(&lease([1, 1]), &[2], &device, &cache)
+                .expect("an in-domain action validates");
         // The environment's client, as a door driven from another thread uses it.
         let owner = cache.client::<Rt>(&device).expect("the owner's client");
         let stepped = thread::scope(|scope| {
@@ -951,7 +949,7 @@ mod tests {
                 .expect("the stepping thread")
         });
         for _ in 0..4 {
-            validate_device_discrete_action_buffer(&lease([0, 0]), &[2], &device, &cache)
+            super::validate_device_discrete_action_buffer(&lease([0, 0]), &[2], &device, &cache)
                 .expect("an in-domain action validates");
         }
         assert_eq!(
@@ -980,7 +978,7 @@ mod tests {
         }
         .expect("typed discrete test action");
         let validated =
-            validate_device_discrete_action_buffer(&action, &[2], &Dev::default(), &cache)
+            super::validate_device_discrete_action_buffer(&action, &[2], &Dev::default(), &cache)
                 .expect("an in-domain action validates");
 
         // SAFETY: `caller` holds the two `u32` values the launch overwrites.
@@ -1007,7 +1005,7 @@ mod tests {
         }
         .expect("typed discrete test action");
         let next_validated =
-            validate_device_discrete_action_buffer(&next, &[2], &Dev::default(), &cache)
+            super::validate_device_discrete_action_buffer(&next, &[2], &Dev::default(), &cache)
                 .expect("an in-domain action validates");
 
         let read = |handle| u32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
@@ -1035,7 +1033,7 @@ mod tests {
     #[test]
     fn action_validation_cache_reuses_provider_storage_on_hot_calls() {
         let client = Rt::client(&Dev::default());
-        let before = validation_provider_allocations();
+        let before = super::validation_provider_allocations();
         let cache = ActionValidationCache::try_new(
             &client,
             StreamId::current(),
@@ -1048,7 +1046,7 @@ mod tests {
         )
         .expect("valid validation cache");
         assert_eq!(
-            validation_provider_allocations() - before,
+            super::validation_provider_allocations() - before,
             3,
             "one scratch plus immutable lower/upper buffers allocated at construction"
         );
@@ -1064,13 +1062,18 @@ mod tests {
             )
         }
         .expect("typed test action");
-        let hot_before = validation_provider_allocations();
+        let hot_before = super::validation_provider_allocations();
         assert!(
-            validate_device_continuous_action_buffer(&action, &[2, 2], &Dev::default(), &cache,)
-                .is_err()
+            super::validate_device_continuous_action_buffer(
+                &action,
+                &[2, 2],
+                &Dev::default(),
+                &cache,
+            )
+            .is_err()
         );
         assert_eq!(
-            validation_provider_allocations(),
+            super::validation_provider_allocations(),
             hot_before + 1,
             "invalid hot validation reuses its scratch and allocates only its snapshot"
         );
@@ -1087,16 +1090,21 @@ mod tests {
         }
         .expect("typed valid test action");
         assert!(
-            validate_device_continuous_action_buffer(&action, &[2, 2], &Dev::default(), &cache,)
-                .is_ok()
+            super::validate_device_continuous_action_buffer(
+                &action,
+                &[2, 2],
+                &Dev::default(),
+                &cache,
+            )
+            .is_ok()
         );
         assert_eq!(
-            validation_provider_allocations(),
+            super::validation_provider_allocations(),
             hot_before + 2,
             "valid hot validation reuses its scratch and allocates only its snapshot"
         );
 
-        let discrete_before = validation_provider_allocations();
+        let discrete_before = super::validation_provider_allocations();
         let discrete = ActionValidationCache::try_new(
             &client,
             StreamId::current(),
@@ -1106,7 +1114,7 @@ mod tests {
         )
         .expect("valid discrete validation cache");
         assert_eq!(
-            validation_provider_allocations() - discrete_before,
+            super::validation_provider_allocations() - discrete_before,
             1,
             "discrete construction allocates one reusable scratch buffer"
         );
@@ -1121,9 +1129,9 @@ mod tests {
             )
         }
         .expect("typed discrete test action");
-        let discrete_hot_before = validation_provider_allocations();
+        let discrete_hot_before = super::validation_provider_allocations();
         assert!(
-            validate_device_discrete_action_buffer(
+            super::validate_device_discrete_action_buffer(
                 &discrete_action,
                 &[2],
                 &Dev::default(),
@@ -1132,7 +1140,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            validation_provider_allocations(),
+            super::validation_provider_allocations(),
             discrete_hot_before + 1,
             "discrete hot validation reuses its scratch and allocates only its snapshot"
         );
@@ -1152,20 +1160,26 @@ mod tests {
 
     #[test]
     fn resident_host_action_validation_rejects_bad_shapes_domains_and_values() {
-        let error = validate_host_discrete_action_row(&[0, 2], 2, 2, "CartPole")
+        let error = super::validate_host_discrete_action_row(&[0, 2], 2, 2, "CartPole")
             .expect_err("out-of-domain discrete action must be rejected");
         assert!(error.to_string().contains("must be in [0, 2)"));
 
-        let error = validate_host_discrete_action_row(&[0], 2, 2, "CartPole")
+        let error = super::validate_host_discrete_action_row(&[0], 2, 2, "CartPole")
             .expect_err("short discrete action row must be rejected");
         assert!(error.to_string().contains("shape must be [2], got [1]"));
 
-        let error =
-            validate_host_continuous_action_row(&[f32::NAN], 1, 1, &[-1.0], &[1.0], "Pendulum")
-                .expect_err("non-finite continuous action must be rejected");
+        let error = super::validate_host_continuous_action_row(
+            &[f32::NAN],
+            1,
+            1,
+            &[-1.0],
+            &[1.0],
+            "Pendulum",
+        )
+        .expect_err("non-finite continuous action must be rejected");
         assert!(error.to_string().contains("must be finite"));
 
-        let error = validate_host_continuous_action_row(
+        let error = super::validate_host_continuous_action_row(
             &[1.5],
             1,
             1,

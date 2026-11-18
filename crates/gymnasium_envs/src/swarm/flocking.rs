@@ -20,12 +20,13 @@
 //! norm of the mean heading, `1` for a perfectly aligned flock), `collisions` (sensed pairs closer
 //! than `collision_distance`) and `mean_neighbours`.
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
 use rand::rngs::StdRng;
 
 use super::{
     CellList, Motion, Nearest, SwarmConfig, SwarmEnv, SwarmTask, agent_fields, decode_entities,
-    unit, unit_direction,
 };
 use crate::task_params::{ResetState, task_params};
 
@@ -277,7 +278,7 @@ impl SwarmTask for Flocking {
         for agent in 0..AGENTS {
             state.x[agent] = wrap(rng.random_range(0.0..extent) as f32, extent as f32);
             state.y[agent] = wrap(rng.random_range(0.0..extent) as f32, extent as f32);
-            let (hx, hy) = unit_direction(rng);
+            let (hx, hy) = super::unit_direction(rng);
             let speed = rng.random_range(0.0..params.max_speed) as f32;
             state.vx[agent] = hx * speed;
             state.vy[agent] = hy * speed;
@@ -334,22 +335,22 @@ impl SwarmTask for Flocking {
         let grid = state.grid(params);
         for (agent, row) in out.as_chunks_mut::<FEATURES>().0.iter_mut().enumerate() {
             row.fill(0.0);
-            row[0] = unit(2.0 * state.x[agent] / extent - 1.0);
-            row[1] = unit(2.0 * state.y[agent] / extent - 1.0);
-            row[2] = unit(state.vx[agent] / speed);
-            row[3] = unit(state.vy[agent] / speed);
+            row[0] = super::unit(2.0 * state.x[agent] / extent - 1.0);
+            row[1] = super::unit(2.0 * state.y[agent] / extent - 1.0);
+            row[2] = super::unit(state.vx[agent] / speed);
+            row[3] = super::unit(state.vy[agent] / speed);
             let view = state.neighbourhood(params, &grid, agent);
             for (index, slot) in view.nearest.indices().enumerate() {
                 let cell = &mut row[4 + 5 * index..4 + 5 * (index + 1)];
                 cell[0] = 1.0;
-                cell[1] = unit(
+                cell[1] = super::unit(
                     FlockingState::displacement(extent, state.x[agent], grid.x[slot]) / radius,
                 );
-                cell[2] = unit(
+                cell[2] = super::unit(
                     FlockingState::displacement(extent, state.y[agent], grid.y[slot]) / radius,
                 );
-                cell[3] = unit((grid.vx[slot] - state.vx[agent]) / (2.0 * speed));
-                cell[4] = unit((grid.vy[slot] - state.vy[agent]) / (2.0 * speed));
+                cell[3] = super::unit((grid.vx[slot] - state.vx[agent]) / (2.0 * speed));
+                cell[4] = super::unit((grid.vy[slot] - state.vy[agent]) / (2.0 * speed));
             }
         }
     }
@@ -469,15 +470,17 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     super::register_task::<Flocking>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use rand::SeedableRng;
     use std::array;
+
+    use rand::SeedableRng;
+
+    use super::*;
 
     #[test]
     fn wrap_folds_into_the_square() {

@@ -2,6 +2,8 @@ use super::config::{Config, Parameter};
 use super::flappy::{
     FLAPPY_FRAME, FLAPPY_MARGIN, FLAPPY_SEARCH_BUDGET, FailedStates, FlappyMemory, FlappyTurn,
 };
+use super::pixels::MazeMemory;
+use super::toy::Prepared;
 use super::{catalog, flappy, physics, pixels, toy};
 
 /// A lane's controller state, carried across its steps and cleared when its episode resets. Steps
@@ -15,7 +17,7 @@ pub enum Memory {
     /// State retained by the Flappy controller across frames.
     Flappy(FlappyMemory),
     /// Exploration state derived from maze images and the actions already taken.
-    Maze(pixels::MazeMemory),
+    Maze(MazeMemory),
 }
 
 impl Memory {
@@ -223,7 +225,7 @@ fn act_with_values(
     env: &str,
     obs: &[f32],
     values: &[f32],
-    toy_plan: Option<&toy::Prepared>,
+    toy_plan: Option<&Prepared>,
     memory: &mut Memory,
     scratch: &mut Scratch,
     action: &mut Vec<f32>,

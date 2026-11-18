@@ -21,11 +21,13 @@
 
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 mod sweep {
+    use std::hint;
+    use std::time::Instant;
+
     use cubecl::server;
     use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType};
     use gymnasium_envs::{ResidentCartPole, ResidentPixelEnv};
-    use std::hint::black_box;
-    use std::time::Instant;
+    use server::Handle;
 
     /// The CartPole render extent; `run` checks it against the environment's published one.
     const C: usize = 2;
@@ -64,7 +66,7 @@ mod sweep {
     }
 
     /// The `[N, C, H, W]` render as a raw handle to read back, via the typed lease.
-    fn render_handle<R: CubeClBackend>(env: &ResidentCartPole<R>) -> server::Handle {
+    fn render_handle<R: CubeClBackend>(env: &ResidentCartPole<R>) -> Handle {
         env.render_packed_buffer()
             .expect("resident render lease")
             .into_handle()
@@ -74,7 +76,7 @@ mod sweep {
     /// lease-validation work `render_packed_buffer` performs per call (byte-extent check +
     /// metadata attach), with NO kernel launch — separating lease validation from the render
     /// timing. Returns seconds for all `reps` mints.
-    fn mint_probe<R: CubeClBackend>(handle: &server::Handle, n: usize, reps: usize) -> f64 {
+    fn mint_probe<R: CubeClBackend>(handle: &Handle, n: usize, reps: usize) -> f64 {
         let t = Instant::now();
         for _ in 0..reps {
             // SAFETY: `handle` was allocated by the env's own default-device client (the same
@@ -88,7 +90,7 @@ mod sweep {
                 )
             }
             .expect("typed render lease over a live render handle");
-            black_box(&lease);
+            hint::black_box(&lease);
         }
         t.elapsed().as_secs_f64()
     }
@@ -131,7 +133,7 @@ mod sweep {
                 last = render_handle(&env);
             }
             let done = client.read_one_unchecked(last.clone());
-            black_box(&done);
+            hint::black_box(&done);
             let dev = t.elapsed().as_secs_f64() / reps as f64;
 
             // Lease-validation share, separated: `reps` mint-only passes over the live handle.
@@ -143,7 +145,7 @@ mod sweep {
             for _ in 0..reps {
                 img = cpu_render_n(&init);
             }
-            black_box(&img);
+            hint::black_box(&img);
             let cpu = t.elapsed().as_secs_f64() / reps as f64;
 
             println!(
@@ -169,11 +171,12 @@ mod sweep {
 
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 fn main() {
+    use std::env;
+
     #[cfg(feature = "cubecl-cpu")]
     use cubecl::cpu;
     #[cfg(feature = "cubecl-wgpu")]
     use cubecl::wgpu;
-    use std::env;
 
     let args: Vec<String> = env::args().skip(1).collect();
     let selected = match args.as_slice() {

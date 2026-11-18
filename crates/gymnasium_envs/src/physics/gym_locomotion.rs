@@ -16,8 +16,7 @@ use rand::rngs::StdRng;
 use std::f64::consts as f64_consts;
 
 use super::locomotion::{
-    Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, standard_normal,
-    task_params, task_state, uniform_noise,
+    Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, task_params, task_state,
 };
 use super::models;
 use super::planar::{Model, PlanarSim};
@@ -148,9 +147,11 @@ fn uniform_state(model: &Model, scale: f64, rng: &mut StdRng) -> (Vec<f64>, Vec<
     qpos[0] = model.root_reference[0];
     qpos[1] = model.root_reference[1];
     for value in &mut qpos {
-        *value += uniform_noise(rng, scale);
+        *value += super::locomotion::uniform_noise(rng, scale);
     }
-    let qvel = (0..model.nq()).map(|_| uniform_noise(rng, scale)).collect();
+    let qvel = (0..model.nq())
+        .map(|_| super::locomotion::uniform_noise(rng, scale))
+        .collect();
     (qpos, qvel)
 }
 
@@ -218,9 +219,11 @@ impl LocomotionTask for HalfCheetah {
 
     fn sample(params: &Self::Params, model: &Model, rng: &mut StdRng) -> Self::State {
         let scale = params.reset_noise_scale;
-        let qpos: Vec<f64> = (0..model.nq()).map(|_| uniform_noise(rng, scale)).collect();
+        let qpos: Vec<f64> = (0..model.nq())
+            .map(|_| super::locomotion::uniform_noise(rng, scale))
+            .collect();
         let qvel: Vec<f64> = (0..model.nq())
-            .map(|_| scale * standard_normal(rng))
+            .map(|_| scale * super::locomotion::standard_normal(rng))
             .collect();
         HalfCheetahState::new(
             qpos.try_into().expect("nine coordinates"),

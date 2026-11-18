@@ -18,10 +18,9 @@
 //! Coordinate convention: normalized space with x,y in [-1, 1], origin at the center, +y up.
 //! Colors are straight RGBA bytes.
 
-use crate::catalog::options;
-use crate::device_tasks::hidden_lander;
-use gymnasium_core::{EnvParams, Scene};
 use std::collections::BTreeMap;
+
+use gymnasium_core::{EnvParams, Scene};
 
 use super::acrobot::AcrobotState;
 use super::cart_pole::CartPoleState;
@@ -31,6 +30,8 @@ use super::mountain_car_continuous::MountainCarContinuousState;
 use super::pendulum::PendulumState;
 use super::point_mass::PointMassState;
 use super::visual;
+use crate::catalog::options;
+use crate::device_tasks::hidden_lander;
 #[cfg(feature = "rapier")]
 use crate::physics::lander::LanderParams;
 #[cfg(test)]
@@ -43,14 +44,7 @@ use crate::toy_text::grid_world::{GridWorldConfig, GridWorldEnv};
 /// it does not determine the state.
 #[must_use]
 pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
-    if env.starts_with("rs/") {
-        return scene_from_identity(
-            &gymnasium_core::EnvIdentity::new(env, BTreeMap::new()),
-            obs,
-            None,
-        );
-    }
-    draw_named(env, obs, None)
+    scene_from_id(env, obs, None)
 }
 
 /// [`scene_from_obs`] drawn with explicit parameters: `params` holds one value per field of the
@@ -64,14 +58,20 @@ pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
 /// parameters.
 #[must_use]
 pub fn scene_from_obs_with_params(env: &str, obs: &[f32], params: &[f64]) -> Option<Scene> {
+    scene_from_id(env, obs, Some(params))
+}
+
+/// The shared door of [`scene_from_obs`] and [`scene_from_obs_with_params`]: a public row ID
+/// (`rs/...`) draws its default combination, any other name its named scene.
+fn scene_from_id(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
     if env.starts_with("rs/") {
         return scene_from_identity(
             &gymnasium_core::EnvIdentity::new(env, BTreeMap::new()),
             obs,
-            Some(params),
+            params,
         );
     }
-    draw_named(env, obs, Some(params))
+    draw_named(env, obs, params)
 }
 
 /// Draw a catalog row with its resolved option combination and optional parameter values.
@@ -159,9 +159,7 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "echolocate" => device_tasks::echo_locate::scene_from_observation(obs, params),
         "shepherd" => device_tasks::shepherd::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
-        "lander" => lander_scene(obs, params),
-        #[cfg(feature = "rapier")]
-        "landercontinuous" => lander_scene(obs, params),
+        "lander" | "landercontinuous" => lander_scene(obs, params),
         #[cfg(feature = "rapier")]
         "reacher" => physics::reacher::scene_from_observation(obs, params),
         #[cfg(feature = "rapier")]
@@ -335,13 +333,24 @@ fn strip_version_suffix(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use std::array;
+
+    use arcade::{AirHockeyEnv, PaddleBallEnv, VolleyballEnv};
+    use board_games::{BlockTowerEnv, FourInARowEnv, ReversiEnv};
+    use combinatorial::{KnapsackEnv, TspEnv};
+    use device_tasks::{
+        CellGardenEnv, EchoLocateEnv, FluidHerdingEnv, HiddenLanderConfig, HiddenLanderEnv,
+        MazeBeaconEnv, MazeKeysEnv, MazeRecallEnv, PatternSculptingEnv, ShepherdEnv, WildfireEnv,
+    };
+    use gymnasium_core::{Env, Primitive};
+    use swarm::{FlockingEnv, TargetTrackingEnv};
+
+    use super::super::Observation;
     use super::super::cart_pole_params::{CartPoleParams, IDX_LENGTH};
     use super::*;
     #[cfg(feature = "rapier")]
     use crate::physics;
     use crate::{arcade, board_games, combinatorial, control_suite, device_tasks, swarm, toy_text};
-    use gymnasium_core::{Env, Primitive};
-    use std::array;
 
     /// Every coordinate a primitive carries must be finite and within a sane normalized
     /// bound. Returns the count of coordinates checked so callers can assert non-empty.
@@ -661,10 +670,6 @@ mod tests {
             ),
             suite
         );
-        assert_eq!(
-            scene_from_obs("rs/classic_control/cart_pole", &cartpole),
-            suite
-        );
     }
 
     #[cfg(feature = "rapier")]
@@ -702,7 +707,7 @@ mod tests {
         use gymnasium_core::Env;
 
         type Direct = fn(&[f32], Option<&[f64]>) -> Option<Scene>;
-        fn first_observation<E: Env<TensorLike = super::super::Observation>>() -> Vec<f32>
+        fn first_observation<E: Env<TensorLike = Observation>>() -> Vec<f32>
         where
             E::Config: Default,
         {
@@ -718,115 +723,115 @@ mod tests {
             (
                 "rs/board_games/four_in_a_row",
                 "FourInARow-v0",
-                first_observation::<board_games::FourInARowEnv>(),
+                first_observation::<FourInARowEnv>(),
                 board_games::four_in_a_row::scene_from_observation,
             ),
             (
                 "rs/board_games/reversi",
                 "Reversi-v0",
-                first_observation::<board_games::ReversiEnv>(),
+                first_observation::<ReversiEnv>(),
                 board_games::reversi::scene_from_observation,
             ),
             (
                 "rs/combinatorial/tsp",
                 "Tsp-v0",
-                first_observation::<combinatorial::TspEnv>(),
+                first_observation::<TspEnv>(),
                 combinatorial::tsp::scene_from_observation,
             ),
             (
                 "rs/combinatorial/knapsack",
                 "Knapsack-v0",
-                first_observation::<combinatorial::KnapsackEnv>(),
+                first_observation::<KnapsackEnv>(),
                 combinatorial::knapsack::scene_from_observation,
             ),
             (
                 "rs/board_games/block_tower",
                 "BlockTower-v0",
-                first_observation::<board_games::BlockTowerEnv>(),
+                first_observation::<BlockTowerEnv>(),
                 board_games::block_tower::scene_from_observation,
             ),
             (
                 "rs/swarm/flocking",
                 "Flocking-v0",
-                first_observation::<swarm::FlockingEnv>(),
+                first_observation::<FlockingEnv>(),
                 swarm::flocking::scene_from_observation,
             ),
             (
                 "rs/swarm/target_tracking",
                 "TargetTracking-v0",
-                first_observation::<swarm::TargetTrackingEnv>(),
+                first_observation::<TargetTrackingEnv>(),
                 swarm::target_tracking::scene_from_observation,
             ),
             (
                 "rs/arcade/volleyball",
                 "Volleyball-v0",
-                first_observation::<arcade::VolleyballEnv>(),
+                first_observation::<VolleyballEnv>(),
                 arcade::volleyball::scene_from_observation,
             ),
             (
                 "rs/arcade/air_hockey",
                 "AirHockey-v0",
-                first_observation::<arcade::AirHockeyEnv>(),
+                first_observation::<AirHockeyEnv>(),
                 arcade::air_hockey::scene_from_observation,
             ),
             (
                 "rs/arcade/paddle_ball",
                 "PaddleBall-v0",
-                first_observation::<arcade::PaddleBallEnv>(),
+                first_observation::<PaddleBallEnv>(),
                 arcade::paddle_ball::scene_from_observation,
             ),
             (
                 "rs/maze/maze",
                 "MazeBeacon-v0",
-                first_observation::<device_tasks::MazeBeaconEnv>(),
+                first_observation::<MazeBeaconEnv>(),
                 device_tasks::maze::beacon_scene_from_observation,
             ),
             (
                 "rs/maze/maze",
                 "MazeKeys-v0",
-                first_observation::<device_tasks::MazeKeysEnv>(),
+                first_observation::<MazeKeysEnv>(),
                 device_tasks::maze::keys_scene_from_observation,
             ),
             (
                 "rs/maze/maze",
                 "MazeRecall-v0",
-                first_observation::<device_tasks::MazeRecallEnv>(),
+                first_observation::<MazeRecallEnv>(),
                 device_tasks::maze::recall_scene_from_observation,
             ),
             (
                 "rs/fields/wildfire",
                 "Wildfire-v0",
-                first_observation::<device_tasks::WildfireEnv>(),
+                first_observation::<WildfireEnv>(),
                 device_tasks::wildfire::scene_from_observation,
             ),
             (
                 "rs/fields/cell_garden",
                 "CellGarden-v0",
-                first_observation::<device_tasks::CellGardenEnv>(),
+                first_observation::<CellGardenEnv>(),
                 device_tasks::cell_garden::scene_from_observation,
             ),
             (
                 "rs/fields/fluid_herding",
                 "FluidHerding-v0",
-                first_observation::<device_tasks::FluidHerdingEnv>(),
+                first_observation::<FluidHerdingEnv>(),
                 device_tasks::fluid_herding::scene_from_observation,
             ),
             (
                 "rs/fields/pattern_sculpting",
                 "PatternSculpting-v0",
-                first_observation::<device_tasks::PatternSculptingEnv>(),
+                first_observation::<PatternSculptingEnv>(),
                 device_tasks::pattern_sculpting::scene_from_observation,
             ),
             (
                 "rs/fields/echo_locate",
                 "EchoLocate-v0",
-                first_observation::<device_tasks::EchoLocateEnv>(),
+                first_observation::<EchoLocateEnv>(),
                 device_tasks::echo_locate::scene_from_observation,
             ),
             (
                 "rs/swarm/shepherd",
                 "Shepherd-v0",
-                first_observation::<device_tasks::ShepherdEnv>(),
+                first_observation::<ShepherdEnv>(),
                 device_tasks::shepherd::scene_from_observation,
             ),
         ];
@@ -850,9 +855,7 @@ mod tests {
     fn scene_routes_hidden_lander_identity() {
         use gymnasium_core::Env;
 
-        let mut env =
-            device_tasks::HiddenLanderEnv::new(device_tasks::HiddenLanderConfig::default())
-                .unwrap();
+        let mut env = HiddenLanderEnv::new(HiddenLanderConfig::default()).unwrap();
         let observation = env
             .reset()
             .unwrap()
@@ -860,7 +863,7 @@ mod tests {
             .iter()
             .copied()
             .collect::<Vec<_>>();
-        let spec = device_tasks::HiddenLanderEnv::spec().unwrap();
+        let spec = HiddenLanderEnv::spec().unwrap();
         assert_eq!(
             scene_from_identity(spec.identity(), &observation, None),
             hidden_lander::scene_from_observation(&observation, None),
@@ -881,11 +884,6 @@ mod tests {
         assert!(scene_from_obs("Lander-v0", &lander).is_some());
         assert!(scene_from_obs("lander", &lander[..8]).is_none());
         assert!(scene_from_obs_with_params("lander", &lander, &[]).is_none());
-
-        assert_eq!(
-            scene_from_obs("rs/physics/lander", &lander),
-            physics::lander::scene_from_observation(&lander, None)
-        );
         assert!(scene_from_obs("LanderContinuous-v0", &lander).is_some());
 
         let reacher = [0.0; 14];

@@ -28,6 +28,7 @@
 
 use std::f64::consts;
 
+use gymnasium_core::Scene;
 use rapier2d_f64::geometry::ContactPair;
 use rapier2d_f64::math::Vector;
 use rapier2d_f64::prelude::{
@@ -36,6 +37,7 @@ use rapier2d_f64::prelude::{
     RigidBodyHandle,
 };
 
+use super::locomotion::Mechanism;
 use super::world::PhysicsWorld;
 
 /// A capsule between two reference-world points (a sphere when they coincide).
@@ -725,7 +727,7 @@ pub(crate) fn wrap(angle: f64) -> f64 {
     (angle + PI).rem_euclid(2.0 * PI) - PI
 }
 
-impl super::locomotion::Mechanism for Model {
+impl Mechanism for Model {
     type Sim = PlanarSim;
 
     fn nq(&self) -> usize {
@@ -790,9 +792,10 @@ impl super::locomotion::Mechanism for Model {
     /// Draw the ground and every capsule at `qpos`, with a camera that follows the root (or the
     /// world origin for a fixed-base model). The view uses only `qpos[1..]`, which observations
     /// carry, so the stateless replay and `render()` draw the same scene.
-    fn scene(&self, qpos: &[f64], view: (f64, f64), aspect: f32) -> gymnasium_core::Scene {
-        use crate::classic_control::visual;
+    fn scene(&self, qpos: &[f64], view: (f64, f64), aspect: f32) -> Scene {
         use gymnasium_core::Primitive;
+
+        use crate::classic_control::visual;
 
         let mut qpos = qpos.to_vec();
         let camera_x = if self.fixed_root {
@@ -859,7 +862,7 @@ impl super::locomotion::Mechanism for Model {
                 });
             }
         }
-        gymnasium_core::Scene {
+        Scene {
             primitives,
             aspect_ratio: aspect,
         }

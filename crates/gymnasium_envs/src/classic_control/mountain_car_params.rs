@@ -7,7 +7,7 @@
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
-use super::params_spec::{ensure_below, params_spec};
+use super::params_spec::{self, params_spec};
 
 pub(crate) const DEFAULT_MIN_POSITION: f64 = -1.2;
 pub(crate) const DEFAULT_MAX_POSITION: f64 = 0.6;
@@ -130,12 +130,12 @@ impl TrackRules {
     /// Check the track rules in reporting order, naming `env` in every message.
     pub(crate) fn check(&self, env: &str) -> GymnasiumResult<()> {
         // The draw is `[low, high)`, so equal bounds are an empty range, not a point mass.
-        ensure_below(
+        params_spec::ensure_below(
             env,
             ("reset_low", self.reset_low),
             ("reset_high", self.reset_high),
         )?;
-        ensure_below(
+        params_spec::ensure_below(
             env,
             ("min_position", self.min_position),
             ("max_position", self.max_position),
@@ -168,6 +168,7 @@ impl TrackRules {
 mod tests {
     use gymnasium_core::EnvParams;
 
+    use super::super::mountain_car_continuous_params::MountainCarContinuousParams;
     use super::*;
 
     #[test]
@@ -189,11 +190,7 @@ mod tests {
     #[test]
     fn the_goal_differs_from_the_continuous_variant() {
         assert_eq!(MountainCarParams::defaults().goal_position, 0.5);
-        assert_eq!(
-            super::super::mountain_car_continuous_params::MountainCarContinuousParams::defaults()
-                .goal_position,
-            0.45
-        );
+        assert_eq!(MountainCarContinuousParams::defaults().goal_position, 0.45);
     }
 
     #[test]

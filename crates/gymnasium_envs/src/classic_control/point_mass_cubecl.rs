@@ -36,9 +36,10 @@ use gymnasium_core::{
 
 use super::point_mass_params as param_layout;
 use super::point_mass_params::{POINT_MASS_PARAM_COUNT, PointMassParams};
+use super::resident::ResidentSceneEnv;
 
 /// PointMass's per-lane scene: the arena and the mass, sized by the lane's own arena bound.
-impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentPointMass<R> {
+impl<R: CubeClBackend> ResidentSceneEnv for ResidentPointMass<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let observations = <Self as ResidentContinuousEnv<R>>::lane_observations(self)?;
         family::lane_scenes(
@@ -52,15 +53,13 @@ impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentPointMass<R
     }
 }
 
+use super::resident;
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::family::{
     self, Boundary, OutputLaunch, OutputPass, ResidentFamily, StepKernel,
 };
-use super::resident::{
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    hash_draw,
-};
+use super::resident::{ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore};
 
 /// The step cap at which the never-terminating PointMass autoresets — the CPU env's
 /// `POINT_MASS_MAX_EPISODE_STEPS`. Baked into the kernel AND re-exported as
@@ -116,19 +115,19 @@ fn point_mass_autoreset_step(
         // indices are the ones `point_mass_params` publishes; the host test pins them against
         // the schema.
         let p = idx * POINT_MASS_PARAM_COUNT;
-        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        let flag = resident::autoreset_flag_index(idx, out_reward.len(), 2);
         if counters[flag] == 1u32 {
             // RESET PATH: draw a fresh init state on-device — radius in the outer ring, angle in
             // [-π, π), zero velocity.
             let ep = counters[idx * 2];
             let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let radius_low = params[p + param_layout::IDX_RESET_RADIUS_LOW];
-            let radius = hash_draw(
+            let radius = resident::hash_draw(
                 base ^ 1u32,
                 radius_low,
                 params[p + param_layout::IDX_RESET_RADIUS_HIGH] - radius_low,
             );
-            let angle = hash_draw(base ^ 2u32, -3.14159265f32, 6.2831853f32);
+            let angle = resident::hash_draw(base ^ 2u32, -3.14159265f32, 6.2831853f32);
             out_state[idx * 4] = radius * angle.cos();
             out_state[idx * 4 + 1] = radius * angle.sin();
             out_state[idx * 4 + 2] = 0.0f32;

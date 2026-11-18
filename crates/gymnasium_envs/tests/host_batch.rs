@@ -18,6 +18,7 @@ use gymnasium_envs::{
     AnyNativeBatchEnv, NativeActionKind, NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig,
     NativeVectorEnvConfig, Observation,
 };
+use ndarray::{Array, IxDyn};
 
 const MODES: [VectorAutoResetMode; 3] = [
     VectorAutoResetMode::NextStep,
@@ -265,11 +266,8 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
                     for step_index in 0..STEPS {
                         let context = format!("{id} {mode:?} step {step_index}");
                         let actions = discrete_actions(*n, &mut mix, LANES);
-                        let tensor = ndarray::Array::from_shape_vec(
-                            ndarray::IxDyn(&action_shape),
-                            actions.clone(),
-                        )
-                        .expect("action tensor");
+                        let tensor = Array::from_shape_vec(IxDyn(&action_shape), actions.clone())
+                            .expect("action tensor");
                         let step = vector.step(tensor).expect("vector step");
                         batch.step_discrete(&actions).expect("batch step");
                         assert_step_matches(&context, &step, &batch, mode);
@@ -307,11 +305,8 @@ fn every_lane_follows_its_catalog_vector_worker_in_every_autoreset_mode() {
                     for step_index in 0..STEPS {
                         let context = format!("{id} {mode:?} step {step_index}");
                         let actions = continuous_actions(bounds, &mut mix, LANES, 1.0);
-                        let tensor = ndarray::Array::from_shape_vec(
-                            ndarray::IxDyn(&action_shape),
-                            actions.clone(),
-                        )
-                        .expect("action tensor");
+                        let tensor = Array::from_shape_vec(IxDyn(&action_shape), actions.clone())
+                            .expect("action tensor");
                         let step = vector.step(tensor).expect("vector step");
                         batch.step_continuous(&actions).expect("batch step");
                         assert_step_matches(&context, &step, &batch, mode);

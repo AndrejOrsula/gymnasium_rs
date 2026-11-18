@@ -17,7 +17,8 @@
 
 use gymnasium_core::{Info, InfoValue, Scene};
 
-use super::{DeviceTask, HEADER, STEP, clamp, device_row, hash3, key_of, rgb_scene, start_row};
+use super::{DeviceTask, HEADER, STEP, device_row};
+use crate::device_tasks;
 use crate::task_env::ContinuousActions;
 use crate::task_params::task_params;
 
@@ -88,7 +89,7 @@ fn score(state: &[f32], offset: usize) -> f32 {
         (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
     for j in 0..N {
         for i in 0..N {
-            let level = clamp(4.0 * state[offset + at(i, j)], 0.0, 1.0);
+            let level = device_tasks::clamp(4.0 * state[offset + at(i, j)], 0.0, 1.0);
             if in_target(shape, i, j) {
                 inside += level;
                 inside_n += 1.0;
@@ -102,8 +103,8 @@ fn score(state: &[f32], offset: usize) -> f32 {
 }
 
 fn spawn(key: u32, state: &mut [f32]) {
-    start_row(key, state);
-    let h = hash3(key, SALT_SPAWN, 0);
+    device_tasks::start_row(key, state);
+    let h = device_tasks::hash3(key, SALT_SPAWN, 0);
     state[SHAPE] = (h & 3) as f32;
     state[BRUSH_X] = 4.0 + ((h >> 2) & 15) as f32;
     state[BRUSH_Y] = 4.0 + ((h >> 6) & 15) as f32;
@@ -138,25 +139,27 @@ fn react(
                 + row[sv + at(i, up)]
                 - 4.0 * v;
             let uvv = u * v * v;
-            row[du + c] = clamp(u + DIFFUSE_U * lap_u - uvv + feed * (1.0 - u), 0.0, 1.0);
-            row[dv + c] = clamp(v + DIFFUSE_V * lap_v + uvv - (feed + kill) * v, 0.0, 1.0);
+            row[du + c] =
+                device_tasks::clamp(u + DIFFUSE_U * lap_u - uvv + feed * (1.0 - u), 0.0, 1.0);
+            row[dv + c] =
+                device_tasks::clamp(v + DIFFUSE_V * lap_v + uvv - (feed + kill) * v, 0.0, 1.0);
         }
     }
 }
 
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
     let speed = params[P_BRUSH_SPEED];
-    let brush_x = clamp(
-        state[BRUSH_X] + clamp(action[0], -1.0, 1.0) * speed,
+    let brush_x = device_tasks::clamp(
+        state[BRUSH_X] + device_tasks::clamp(action[0], -1.0, 1.0) * speed,
         0.0,
         N as f32 - 1.0,
     );
-    let brush_y = clamp(
-        state[BRUSH_Y] + clamp(action[1], -1.0, 1.0) * speed,
+    let brush_y = device_tasks::clamp(
+        state[BRUSH_Y] + device_tasks::clamp(action[1], -1.0, 1.0) * speed,
         0.0,
         N as f32 - 1.0,
     );
-    let amount = clamp(action[2], -1.0, 1.0) * params[P_DEPOSIT];
+    let amount = device_tasks::clamp(action[2], -1.0, 1.0) * params[P_DEPOSIT];
     next[BRUSH_X] = brush_x;
     next[BRUSH_Y] = brush_y;
     // `next` holds a copy of `state`, so the deposit edits the A copy in place.
@@ -166,11 +169,11 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
             let dy = j as f32 - brush_y;
             if dx * dx + dy * dy <= BRUSH_RADIUS * BRUSH_RADIUS {
                 let c = at(i, j);
-                let v = clamp(next[V_A + c] + amount, 0.0, 1.0);
+                let v = device_tasks::clamp(next[V_A + c] + amount, 0.0, 1.0);
                 let added = v - next[V_A + c];
                 next[V_A + c] = v;
                 if added > 0.0 {
-                    next[U_A + c] = clamp(next[U_A + c] - added, 0.0, 1.0);
+                    next[U_A + c] = device_tasks::clamp(next[U_A + c] - added, 0.0, 1.0);
                 }
             }
         }
@@ -197,7 +200,7 @@ fn observe(state: &[f32], out: &mut [f32]) {
             let p = row * N + i;
             let dx = i as f32 - state[BRUSH_X];
             let dy = j as f32 - state[BRUSH_Y];
-            out[p] = clamp(4.0 * state[V_A + at(i, j)], 0.0, 1.0);
+            out[p] = device_tasks::clamp(4.0 * state[V_A + at(i, j)], 0.0, 1.0);
             out[CELLS + p] = if in_target(shape, i, j) { 0.4 } else { 0.0 };
             out[2 * CELLS + p] = if dx * dx + dy * dy <= BRUSH_RADIUS * BRUSH_RADIUS {
                 0.8
@@ -275,7 +278,7 @@ impl DeviceTask for PatternSculpting {
             state[SCORE],
             state[BRUSH_X],
             state[BRUSH_Y],
-            key_of(state)
+            device_tasks::key_of(state)
         )
     }
 
@@ -283,7 +286,7 @@ impl DeviceTask for PatternSculpting {
         _params: &PatternSculptingParams,
         observation: &[f32],
     ) -> Option<Scene> {
-        rgb_scene(observation, N, N)
+        device_tasks::rgb_scene(observation, N, N)
     }
 }
 

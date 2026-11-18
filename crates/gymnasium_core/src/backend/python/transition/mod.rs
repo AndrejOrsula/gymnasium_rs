@@ -36,28 +36,40 @@ pub(crate) use step::{expect_step_output, extract_step_metadata};
 
 #[cfg(test)]
 mod tests {
-    use super::construction::gymnasium_major_version_mismatch;
-
     #[test]
     fn identical_versions_do_not_mismatch() {
-        assert!(!gymnasium_major_version_mismatch("1.3.0", "1.3.0"));
+        assert!(!super::construction::gymnasium_major_version_mismatch(
+            "1.3.0", "1.3.0"
+        ));
     }
 
     #[test]
     fn minor_and_patch_drift_are_not_a_major_mismatch() {
-        assert!(!gymnasium_major_version_mismatch("1.4.2", "1.3.0"));
-        assert!(!gymnasium_major_version_mismatch("1.3.0", "1.4.2"));
+        assert!(!super::construction::gymnasium_major_version_mismatch(
+            "1.4.2", "1.3.0"
+        ));
+        assert!(!super::construction::gymnasium_major_version_mismatch(
+            "1.3.0", "1.4.2"
+        ));
     }
 
     #[test]
     fn major_drift_is_a_mismatch_in_either_direction() {
-        assert!(gymnasium_major_version_mismatch("2.0.0", "1.3.0"));
-        assert!(gymnasium_major_version_mismatch("0.29.1", "1.3.0"));
+        assert!(super::construction::gymnasium_major_version_mismatch(
+            "2.0.0", "1.3.0"
+        ));
+        assert!(super::construction::gymnasium_major_version_mismatch(
+            "0.29.1", "1.3.0"
+        ));
     }
 
     #[test]
     fn malformed_versions_compare_as_whole_strings() {
-        assert!(!gymnasium_major_version_mismatch("dev", "dev"));
-        assert!(gymnasium_major_version_mismatch("dev", "1.3.0"));
+        assert!(!super::construction::gymnasium_major_version_mismatch(
+            "dev", "dev"
+        ));
+        assert!(super::construction::gymnasium_major_version_mismatch(
+            "dev", "1.3.0"
+        ));
     }
 }

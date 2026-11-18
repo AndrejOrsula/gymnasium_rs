@@ -124,8 +124,11 @@ pub(crate) fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
 
 #[cfg(all(test, feature = "envs"))]
 mod tests {
-    use super::*;
     use std::io;
+
+    use gymnasium::{EnvironmentOperation, MutationDisposition, PythonSpaceKind, VectorOperation};
+
+    use super::*;
 
     #[test]
     fn version_mismatch_maps_to_python_runtime_error() {
@@ -173,7 +176,7 @@ mod tests {
         Python::attach(|py| {
             let error = gymnasium_error_to_py(GymnasiumError::UnsupportedPythonSpace {
                 space_label: "action_space".to_owned(),
-                space_kind: gymnasium::PythonSpaceKind::Discrete,
+                space_kind: PythonSpaceKind::Discrete,
                 adapter: "PythonEnv<T>",
             });
             assert!(error.is_instance_of::<PyValueError>(py));
@@ -210,18 +213,18 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let scalar = gymnasium_error_to_py(GymnasiumError::EnvironmentOperationError {
-                operation: gymnasium::EnvironmentOperation::Step,
-                disposition: gymnasium::MutationDisposition::ProviderUnknown,
+                operation: EnvironmentOperation::Step,
+                disposition: MutationDisposition::ProviderUnknown,
                 source: Box::new(GymnasiumError::ValueError("invalid action".to_owned())),
             });
             assert!(scalar.is_instance_of::<PyValueError>(py));
             assert!(scalar.to_string().contains("provider state unknown"));
 
             let vector = gymnasium_error_to_py(GymnasiumError::VectorOperationError {
-                operation: gymnasium::VectorOperation::Reset,
+                operation: VectorOperation::Reset,
                 failed_worker: None,
                 committed_workers: Vec::new(),
-                disposition: gymnasium::MutationDisposition::Unchanged,
+                disposition: MutationDisposition::Unchanged,
                 source: Box::new(GymnasiumError::VectorWorkerError {
                     operation: "reset option validation",
                     worker_index: 1,

@@ -1,11 +1,6 @@
 //! Dataset inspect command: Arrow IPC summaries, foreign-file rejection, and the arrow-feature gate.
 
 #[cfg(feature = "arrow")]
-use crate::gymnasium_command;
-#[cfg(feature = "arrow")]
-use crate::temp_path;
-use crate::{gymnasium, stderr, stdout};
-#[cfg(feature = "arrow")]
 use gymnasium::{DatasetMetadata, TrajectoryBatch};
 #[cfg(feature = "arrow")]
 use std::fs;
@@ -13,8 +8,8 @@ use std::fs;
 #[test]
 #[cfg(feature = "arrow")]
 fn dataset_inspect_reports_arrow_ipc_summary() {
-    let path = temp_path("gymnasium-rollout-inspect", "arrow");
-    let rollout = gymnasium(&[
+    let path = crate::temp_path("gymnasium-rollout-inspect", "arrow");
+    let rollout = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -25,17 +20,25 @@ fn dataset_inspect_reports_arrow_ipc_summary() {
         path.to_str()
             .expect("generated temporary path must be UTF-8"),
     ]);
-    assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
+    assert!(
+        rollout.status.success(),
+        "stderr: {}",
+        crate::stderr(&rollout)
+    );
 
-    let inspect = gymnasium(&[
+    let inspect = crate::gymnasium(&[
         "dataset",
         "inspect",
         path.to_str()
             .expect("generated temporary path must be UTF-8"),
     ]);
 
-    assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
-    let stdout = stdout(&inspect);
+    assert!(
+        inspect.status.success(),
+        "stderr: {}",
+        crate::stderr(&inspect)
+    );
+    let stdout = crate::stdout(&inspect);
     assert!(stdout.contains("format: arrow_ipc"), "stdout: {stdout}");
     assert!(stdout.contains("schema: experimental"), "stdout: {stdout}");
     assert!(
@@ -54,7 +57,7 @@ fn dataset_inspect_reports_arrow_ipc_summary() {
 #[test]
 #[cfg(feature = "arrow")]
 fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original() {
-    let path = temp_path("gymnasium-inspect-controls", "arrow");
+    let path = crate::temp_path("gymnasium-inspect-controls", "arrow");
     let metadata =
         DatasetMetadata::new("dataset\nname", "rs/test\u{85}").with_tag("info\u{7f}", "value\r\t");
     let batch = TrajectoryBatch::<f32, usize, f32>::new(metadata.clone(), Vec::new());
@@ -70,15 +73,19 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
         "structured metadata must retain controls"
     );
 
-    let inspect = gymnasium(&[
+    let inspect = crate::gymnasium(&[
         "dataset",
         "inspect",
         path.to_str()
             .expect("generated temporary path must be UTF-8"),
     ]);
 
-    assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
-    let inspect_stdout = stdout(&inspect);
+    assert!(
+        inspect.status.success(),
+        "stderr: {}",
+        crate::stderr(&inspect)
+    );
+    let inspect_stdout = crate::stdout(&inspect);
     assert!(
         inspect_stdout.contains(r"dataset_name: dataset\nname"),
         "metadata newline must be visible: {inspect_stdout}"
@@ -95,7 +102,7 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
         "human metadata output must contain no terminal controls: {inspect_stdout:?}"
     );
 
-    let traced = gymnasium_command()
+    let traced = crate::gymnasium_command()
         .args([
             "dataset",
             "inspect",
@@ -105,9 +112,13 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
         .env("RUST_LOG", "gymnasium=debug")
         .output()
         .expect("failed to inspect hostile metadata with tracing enabled");
-    assert!(traced.status.success(), "stderr: {}", stderr(&traced));
+    assert!(
+        traced.status.success(),
+        "stderr: {}",
+        crate::stderr(&traced)
+    );
     assert_eq!(traced.stdout, inspect.stdout);
-    let telemetry = stderr(&traced);
+    let telemetry = crate::stderr(&traced);
     assert!(
         !telemetry.contains("env_id="),
         "arbitrary dataset IDs must stay out of telemetry fields: {telemetry:?}"
@@ -120,16 +131,20 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
         "human telemetry must contain no terminal controls: {telemetry:?}"
     );
 
-    let hostile_path = temp_path("gymnasium-inspect-\u{1b}", "arrow");
-    let missing = gymnasium(&[
+    let hostile_path = crate::temp_path("gymnasium-inspect-\u{1b}", "arrow");
+    let missing = crate::gymnasium(&[
         "dataset",
         "inspect",
         hostile_path
             .to_str()
             .expect("generated temporary path must be UTF-8"),
     ]);
-    assert!(!missing.status.success(), "stdout: {}", stdout(&missing));
-    let stderr = stderr(&missing);
+    assert!(
+        !missing.status.success(),
+        "stdout: {}",
+        crate::stdout(&missing)
+    );
+    let stderr = crate::stderr(&missing);
     assert!(
         stderr.contains(r"\u{1b}"),
         "path ESC must be visible: {stderr}"
@@ -148,21 +163,25 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
 #[test]
 #[cfg(feature = "arrow")]
 fn dataset_inspect_rejects_non_gymnasium_arrow_ipc_files() {
-    let path = temp_path("gymnasium-invalid-arrow-inspect", "arrow");
+    let path = crate::temp_path("gymnasium-invalid-arrow-inspect", "arrow");
     fs::write(&path, b"not an arrow file").expect("failed to write dataset fixture");
 
-    let inspect = gymnasium(&[
+    let inspect = crate::gymnasium(&[
         "dataset",
         "inspect",
         path.to_str()
             .expect("generated temporary path must be UTF-8"),
     ]);
 
-    assert!(!inspect.status.success(), "stdout: {}", stdout(&inspect));
     assert!(
-        stderr(&inspect).contains("gymnasium_rs.arrow_schema"),
+        !inspect.status.success(),
+        "stdout: {}",
+        crate::stdout(&inspect)
+    );
+    assert!(
+        crate::stderr(&inspect).contains("gymnasium_rs.arrow_schema"),
         "stderr: {}",
-        stderr(&inspect)
+        crate::stderr(&inspect)
     );
 
     fs::remove_file(path).expect("failed to remove temporary dataset");
@@ -171,12 +190,16 @@ fn dataset_inspect_rejects_non_gymnasium_arrow_ipc_files() {
 #[test]
 #[cfg(not(feature = "arrow"))]
 fn dataset_inspect_requires_arrow_feature() {
-    let inspect = gymnasium(&["dataset", "inspect", "rollout.arrow"]);
+    let inspect = crate::gymnasium(&["dataset", "inspect", "rollout.arrow"]);
 
-    assert!(!inspect.status.success(), "stdout: {}", stdout(&inspect));
     assert!(
-        stderr(&inspect).contains("requires rebuilding the CLI with the arrow feature"),
+        !inspect.status.success(),
+        "stdout: {}",
+        crate::stdout(&inspect)
+    );
+    assert!(
+        crate::stderr(&inspect).contains("requires rebuilding the CLI with the arrow feature"),
         "stderr: {}",
-        stderr(&inspect)
+        crate::stderr(&inspect)
     );
 }

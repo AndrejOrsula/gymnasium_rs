@@ -4,11 +4,11 @@
 //! deterministic tiny network when no actor ships for the environment. Inference reuses caller
 //! storage and never allocates.
 
-use gymnasium::envs;
-use gymnasium::{GymnasiumError, GymnasiumResult};
+use gymnasium::{GymnasiumError, GymnasiumResult, envs};
 
 use crate::legal::LegalActions;
 use crate::pretrained::{self, ActionRule, Activation, ObsNorm, Preprocessing};
+use crate::rng::SplitMix64;
 use crate::wire;
 
 const MIN_VALUE: f32 = -100.0;
@@ -37,6 +37,15 @@ struct PolicyParts {
     model: String,
 }
 
+/// How an actor's outputs become an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionKind {
+    /// One logit per discrete action, chosen by legal argmax.
+    Discrete,
+    /// One tanh-squashed mean per box dimension.
+    Continuous,
+}
+
 /// An editable actor whose parameters have stable row-major `[input, output]` ordering.
 pub(crate) struct EditablePolicy {
     env: String,
@@ -56,16 +65,18 @@ pub(crate) struct EditablePolicy {
 
 impl EditablePolicy {
     /// Copy a shipped actor when its action shape agrees, else build the documented fallback.
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         env: &str,
         input: usize,
         outputs: usize,
-        continuous: bool,
+        action_kind: ActionKind,
     ) -> GymnasiumResult<Self> {
+        let continuous = action_kind == ActionKind::Continuous;
         if input == 0 || outputs == 0 || input > MAX_INPUTS || outputs > MAX_OUTPUTS {
-            return Err(value_error(
-                "editable policy dimensions must be within input 1..=4096 and output 1..=64",
-            ));
+            return Err(GymnasiumError::ValueError(format!(
+                "editable policy dimensions must be within input 1..={MAX_INPUTS} and output \
+                 1..={MAX_OUTPUTS}"
+            )));
         }
         let parts = pretrained::for_env(env)
             .filter(|policy| compatible(policy, input, outputs, continuous))
@@ -153,6 +164,8 @@ impl EditablePolicy {
         self.preprocessing
     }
 
+    /// The Taxi state index a one-hot policy reads instead of `obs` (`Ok(None)` for every other
+    /// preprocessing); `Err` when a one-hot policy gets an observation that is not a valid state.
     fn checked_taxi_state(&self, obs: &[f32]) -> Result<Option<usize>, ()> {
         if self.preprocessing != Preprocessing::TaxiOneHotV1 {
             return Ok(None);
@@ -417,21 +430,21 @@ fn fallback(
     let rgb = matches!(env, "maze" | "wildfire");
     let hidden = if rgb { 1 } else { FALLBACK_HIDDEN };
     let mut parameters = Vec::with_capacity(input * hidden + hidden + hidden * outputs + outputs);
-    let mut state = env_seed(env);
+    let mut rng = SplitMix64(env_seed(env));
     let first = parameters.len();
     let first_weights = input
         .checked_mul(hidden)
         .ok_or_else(|| value_error("policy is too large"))?;
-    parameters.extend((0..first_weights).map(|_| small_weight(&mut state)));
+    parameters.extend((0..first_weights).map(|_| small_weight(&mut rng)));
     let first_bias = parameters.len();
-    parameters.extend((0..hidden).map(|_| small_weight(&mut state)));
+    parameters.extend((0..hidden).map(|_| small_weight(&mut rng)));
     let second = parameters.len();
     let second_weights = hidden
         .checked_mul(outputs)
         .ok_or_else(|| value_error("policy is too large"))?;
-    parameters.extend((0..second_weights).map(|_| small_weight(&mut state)));
+    parameters.extend((0..second_weights).map(|_| small_weight(&mut rng)));
     let second_bias = parameters.len();
-    parameters.extend((0..outputs).map(|_| small_weight(&mut state)));
+    parameters.extend((0..outputs).map(|_| small_weight(&mut rng)));
     if rgb {
         for value in &mut parameters {
             *value = (*value * 128.0).round() / 128.0;
@@ -507,12 +520,8 @@ fn env_seed(env: &str) -> u64 {
     })
 }
 
-fn small_weight(state: &mut u64) -> f32 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut value = *state;
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^= value >> 31;
+fn small_weight(rng: &mut SplitMix64) -> f32 {
+    let value = rng.next();
     let signed = (value >> 40) as u32 as f32 / ((1_u32 << 24) as f32) * 2.0 - 1.0;
     signed * 0.25
 }
@@ -532,7 +541,10 @@ fn json_f32s(json: &mut String, values: &[f32]) {
 mod tests {
     use std::array;
 
+    use pretrained::DenseLayer;
+
     use super::*;
+    use crate::Swarm;
 
     fn infer(policy: &EditablePolicy, obs: &[f32]) -> Vec<f32> {
         let mut scratch = vec![0.0; policy.scratch_len()];
@@ -551,14 +563,14 @@ mod tests {
         let zero6: &'static [f32] = Box::leak(vec![0.0_f32; 6].into_boxed_slice());
         let layers = Box::leak(
             vec![
-                pretrained::DenseLayer {
+                DenseLayer {
                     input: 500,
                     output: 6,
                     weights: first_weights,
                     bias: zero6,
                     activation: Activation::None,
                 },
-                pretrained::DenseLayer {
+                DenseLayer {
                     input: 6,
                     output: 6,
                     weights: second_weights,
@@ -643,9 +655,13 @@ mod tests {
     fn trained_defaults_match_shipped_action_outputs() {
         for env in ["pendulum", "pointmass"] {
             let shipped = pretrained::for_env(env).expect("catalog actor is shipped");
-            let editable =
-                EditablePolicy::new(env, shipped.layers[0].input, shipped.action_dim(), true)
-                    .expect("editable copy of the shipped actor builds");
+            let editable = EditablePolicy::try_new(
+                env,
+                shipped.layers[0].input,
+                shipped.action_dim(),
+                ActionKind::Continuous,
+            )
+            .expect("editable copy of the shipped actor builds");
             assert_eq!(editable.source, "trained", "{env}");
             assert_eq!(
                 editable.model,
@@ -675,9 +691,9 @@ mod tests {
 
     #[test]
     fn fallback_is_stable_and_declares_its_normalization() {
-        let first = EditablePolicy::new("mountaincar", 2, 3, false)
+        let first = EditablePolicy::try_new("mountaincar", 2, 3, ActionKind::Discrete)
             .expect("MountainCar fallback policy builds");
-        let second = EditablePolicy::new("mountaincar", 2, 3, false)
+        let second = EditablePolicy::try_new("mountaincar", 2, 3, ActionKind::Discrete)
             .expect("second MountainCar fallback policy builds");
         assert_eq!(first.values(), second.values());
         assert!(first.info_json().contains("\"source\":\"untrained\""));
@@ -779,7 +795,7 @@ mod tests {
     #[test]
     fn installed_taxi_actor_matches_dense_oracle_for_all_states() {
         let shipped = pretrained::for_env("taxi").expect("qualified Taxi actor is installed");
-        let editable = EditablePolicy::new("taxi", 4, 6, false)
+        let editable = EditablePolicy::try_new("taxi", 4, 6, ActionKind::Discrete)
             .expect("Taxi editable policy builds from its shipped actor");
         assert_eq!(editable.source, "trained");
         assert_eq!(editable.preprocessing(), Preprocessing::TaxiOneHotV1);
@@ -842,8 +858,8 @@ mod tests {
 
     #[test]
     fn flappy_fallback_stays_raw_and_trained_clone_keeps_feature_contract() {
-        let raw_fallback =
-            EditablePolicy::new("flappy", 256, 2, false).expect("Flappy fallback policy builds");
+        let raw_fallback = EditablePolicy::try_new("flappy", 256, 2, ActionKind::Discrete)
+            .expect("Flappy fallback policy builds");
         assert_eq!(raw_fallback.source, "untrained");
         assert_eq!(raw_fallback.layers[0].input, 256);
         assert_eq!(raw_fallback.raw_input_dim(), 256);
@@ -860,7 +876,7 @@ mod tests {
         if shipped.preprocessing != Preprocessing::FlappyPixelsV1 {
             return;
         }
-        let editable = EditablePolicy::new("flappy", 256, 2, false)
+        let editable = EditablePolicy::try_new("flappy", 256, 2, ActionKind::Discrete)
             .expect("Flappy editable policy builds from its shipped actor");
         assert_eq!(editable.source, "trained");
         assert_eq!(editable.raw_input_dim(), 256);
@@ -891,15 +907,15 @@ mod tests {
 
     #[test]
     fn constructor_rejects_extreme_dimensions_before_allocating() {
-        assert!(EditablePolicy::new("taxi", usize::MAX, 6, false).is_err());
-        assert!(EditablePolicy::new("taxi", 4, usize::MAX, false).is_err());
-        assert!(EditablePolicy::new("taxi", MAX_INPUTS + 1, 6, false).is_err());
-        assert!(EditablePolicy::new("taxi", 4, MAX_OUTPUTS + 1, false).is_err());
+        assert!(EditablePolicy::try_new("taxi", usize::MAX, 6, ActionKind::Discrete).is_err());
+        assert!(EditablePolicy::try_new("taxi", 4, usize::MAX, ActionKind::Discrete).is_err());
+        assert!(EditablePolicy::try_new("taxi", MAX_INPUTS + 1, 6, ActionKind::Discrete).is_err());
+        assert!(EditablePolicy::try_new("taxi", 4, MAX_OUTPUTS + 1, ActionKind::Discrete).is_err());
     }
 
     #[test]
     fn replace_is_atomic_and_reset_restores_defaults() {
-        let mut policy = EditablePolicy::new("taxi", 4, 6, false)
+        let mut policy = EditablePolicy::try_new("taxi", 4, 6, ActionKind::Discrete)
             .expect("Taxi editable policy builds from its shipped actor");
         let defaults = policy.values().to_vec();
         let mut candidate = defaults.clone();
@@ -932,7 +948,7 @@ mod tests {
 
     #[test]
     fn matrix_forward_matches_independent_oracle_and_edits_change_action() {
-        let mut policy = EditablePolicy::new("mountaincar", 2, 3, false)
+        let mut policy = EditablePolicy::try_new("mountaincar", 2, 3, ActionKind::Discrete)
             .expect("MountainCar fallback policy builds");
         let obs = [2.0, -1.0];
         let original = infer(&policy, &obs);
@@ -979,8 +995,8 @@ mod tests {
 
     #[test]
     fn every_native_environment_accepts_its_catalog_dimensions_and_actions() {
-        for (env, _) in crate::ENVIRONMENTS {
-            let swarm = crate::Swarm::try_new(env, 1, 41)
+        for &crate::DemoEnvironment { short: env, .. } in crate::ENVIRONMENTS {
+            let swarm = Swarm::try_new(env, 1, 41)
                 .expect("catalog environment accepts a single-lane swarm");
             let observation = swarm
                 .observation(0)
@@ -992,7 +1008,12 @@ mod tests {
             } else {
                 swarm.discrete_actions()
             };
-            let policy = EditablePolicy::new(env, observation.len(), outputs, continuous)
+            let action_kind = if continuous {
+                ActionKind::Continuous
+            } else {
+                ActionKind::Discrete
+            };
+            let policy = EditablePolicy::try_new(env, observation.len(), outputs, action_kind)
                 .expect("editable policy accepts catalog observation and action dimensions");
             let action = infer(&policy, observation);
             if continuous {

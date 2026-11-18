@@ -1,6 +1,9 @@
-use crate::{GymnasiumError, GymnasiumResult, Info, InfoValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{EnvIdentity, GymnasiumError, GymnasiumResult, Info, InfoValue};
 
 /// Current version of the serialized dataset metadata schema.
 pub const DATASET_SCHEMA_VERSION: u32 = 1;
@@ -24,11 +27,11 @@ pub(crate) fn validate_dataset_metadata_version(
 ///
 /// Deserialization ignores unknown keys, so files from a newer writer stay readable; a
 /// misspelled key is therefore dropped, not rejected.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DatasetMetadata {
     name: String,
     #[serde(flatten)]
-    identity: crate::EnvIdentity,
+    identity: EnvIdentity,
     gymnasium_rs_version: String,
     package_version: Option<String>,
     created_unix_seconds: u64,
@@ -45,7 +48,7 @@ impl DatasetMetadata {
     pub fn new(name: impl Into<String>, env_id: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            identity: crate::EnvIdentity::new(env_id, BTreeMap::new()),
+            identity: EnvIdentity::new(env_id, BTreeMap::new()),
             gymnasium_rs_version: env!("CARGO_PKG_VERSION").to_string(),
             package_version: None,
             created_unix_seconds: current_unix_seconds(),
@@ -100,14 +103,14 @@ impl DatasetMetadata {
     /// Records a public environment identity, including resolved options.
     /// The catalog supplies the validated combination and fills its defaults.
     #[must_use]
-    pub fn with_identity(mut self, identity: crate::EnvIdentity) -> Self {
+    pub fn with_identity(mut self, identity: EnvIdentity) -> Self {
         self.identity = identity;
         self
     }
 
     /// Returns the resolved environment identity, including its options.
     #[must_use]
-    pub const fn identity(&self) -> &crate::EnvIdentity {
+    pub const fn identity(&self) -> &EnvIdentity {
         &self.identity
     }
 
@@ -155,7 +158,7 @@ fn current_unix_seconds() -> u64 {
 }
 
 /// Describes the environment auto-reset behavior recorded for an episode.
-#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoResetMode {
     /// Episodes are recorded without automatic environment resets.
@@ -191,7 +194,7 @@ impl AutoResetMode {
 }
 
 /// Controls info retention, reset metadata, final observations, and active-episode limits.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RecorderOptions {
     pub(super) info_filter: InfoFilter,
@@ -328,7 +331,7 @@ impl RecorderOptions {
 }
 
 /// Selects retained info values by dotted key path and value kind.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct InfoFilter {
     key_paths: Option<BTreeSet<String>>,
     value_kinds: Option<BTreeSet<InfoValueKind>>,
@@ -499,9 +502,7 @@ impl InfoFilter {
 }
 
 /// Categories of [`InfoValue`] values that an [`InfoFilter`] can retain.
-#[derive(
-    Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq, PartialOrd, Ord,
-)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InfoValueKind {
     /// Null value.
     Null,

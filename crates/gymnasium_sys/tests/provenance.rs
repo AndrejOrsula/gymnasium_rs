@@ -13,10 +13,9 @@
 mod provenance;
 
 use provenance::{GeneratorLocation, ProvenanceInputs};
-use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
+use std::{env, fs};
 
 struct TestDir {
     path: PathBuf,

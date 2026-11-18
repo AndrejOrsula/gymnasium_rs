@@ -1,15 +1,15 @@
 //! Native compatibility and admission tests for asynchronous resident stepping.
 
-use super::{Rt, foreign_device};
-use cubecl_runtime::runtime::Runtime;
 use std::fmt::Debug;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::{
     CubeClBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
     MutationDisposition, Scene,
@@ -19,6 +19,8 @@ use gymnasium_envs::{
     ResidentFlappy, ResidentMountainCar, ResidentMountainCarContinuous, ResidentPendulum,
     ResidentPixelEnv, ResidentPointMass, ResidentSceneEnv,
 };
+
+use super::Rt;
 
 type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
@@ -66,13 +68,13 @@ fn new_discrete_async_parity<E: ResidentDiscreteEnv<Rt>>(label: &str) {
 /// MountainCar and Acrobot keep async parity and refusal on every enabled runtime.
 #[test]
 fn new_discrete_families_have_async_parity_and_refusal() {
-    let _ = foreign_device();
+    let _ = super::foreign_device();
     new_discrete_async_parity::<ResidentMountainCar<Rt>>("MountainCar");
     new_discrete_async_parity::<ResidentAcrobot<Rt>>("Acrobot");
 }
 
 struct ThreadWaker {
-    thread: thread::Thread,
+    thread: Thread,
 }
 
 impl Wake for ThreadWaker {
@@ -705,7 +707,7 @@ fn pixel_invalid_actions<E: ResidentPixelEnv<Rt>>(lanes: usize) -> Vec<(&'static
             u32_lease(&vec![E::N_ACTIONS as u32; lanes], vec![lanes]),
         ),
     ];
-    if let Some(foreign) = foreign_device() {
+    if let Some(foreign) = super::foreign_device() {
         cases.push((
             "device",
             raw_lease(
@@ -806,7 +808,7 @@ fn continuous_invalid_actions<E: ResidentContinuousEnv<Rt>>(
         ("below lower bound", f32_lease(&below, shape.clone())),
         ("above upper bound", f32_lease(&above, shape.clone())),
     ];
-    if let Some(foreign) = foreign_device() {
+    if let Some(foreign) = super::foreign_device() {
         cases.push((
             "device",
             raw_lease(f32::as_bytes(&valid), shape, DeviceDType::F32, foreign),
@@ -917,7 +919,7 @@ fn drop_before_poll_continuous<E: ResidentContinuousEnv<Rt>>(label: &str, seed: 
 
 #[test]
 fn native_sync_async_parity_covers_all_resident_families_and_shapes() {
-    let _ = foreign_device();
+    let _ = super::foreign_device();
     for &seed in &[7_u64, 71_u64] {
         for &lanes in &[1_usize, 3_usize] {
             pixel_parity::<CartPole, _>("CartPole", seed, lanes, cartpole_state);
@@ -931,7 +933,7 @@ fn native_sync_async_parity_covers_all_resident_families_and_shapes() {
 
 #[test]
 fn native_sync_async_validation_preserves_state_and_rng_for_all_families() {
-    let _ = foreign_device();
+    let _ = super::foreign_device();
     pixel_validation::<CartPole, _>("CartPole", 101, 3, cartpole_state);
     pixel_validation::<Flappy, _>("Flappy", 103, 3, flappy_state);
     continuous_validation::<Pendulum>("Pendulum", 107, 3);
@@ -941,7 +943,7 @@ fn native_sync_async_validation_preserves_state_and_rng_for_all_families() {
 
 #[test]
 fn native_async_terminal_and_horizon_reset_parity() {
-    let _ = foreign_device();
+    let _ = super::foreign_device();
     pixel_terminal_parity::<CartPole, _>(
         "CartPole",
         121,
@@ -957,7 +959,7 @@ fn native_async_terminal_and_horizon_reset_parity() {
 
 #[test]
 fn native_async_cancellation_and_default_capability_are_safe() {
-    let _ = foreign_device();
+    let _ = super::foreign_device();
     drop_before_poll_pixel::<CartPole, _>("CartPole", 127, 2, cartpole_state);
     drop_before_poll_pixel::<Flappy, _>("Flappy", 127, 2, flappy_state);
     drop_before_poll_continuous::<Pendulum>("Pendulum", 127, 2);

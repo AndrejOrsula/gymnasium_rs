@@ -4,12 +4,11 @@
 
 use cubecl::prelude::*;
 
-use super::{clampf, hash3, start_row};
 use crate::device_tasks::pattern_sculpting::{
     BRUSH_RADIUS, BRUSH_X, BRUSH_Y, CELLS, DIFFUSE_U, DIFFUSE_V, N, P_BRUSH_SPEED, P_DEPOSIT,
     P_FEED, P_KILL, SALT_SPAWN, SCORE, SHAPE, STATE_DIM, SUBSTEPS, U_A, U_B, V_A, V_B,
 };
-use crate::device_tasks::{DeviceTask, PatternSculpting};
+use crate::device_tasks::{DeviceTask, PatternSculpting, resident};
 
 const WIDTH: usize = STATE_DIM;
 const OBS: usize = <PatternSculpting as DeviceTask>::OBSERVATION_LEN;
@@ -53,7 +52,7 @@ fn score(row: &mut [f32], base: usize) -> f32 {
     let mut outside_n = 0.0f32;
     for j in 0..N {
         for i in 0..N {
-            let level = clampf(4.0f32 * row[base + V_A + j * N + i], 0.0f32, 1.0f32);
+            let level = resident::clampf(4.0f32 * row[base + V_A + j * N + i], 0.0f32, 1.0f32);
             if in_target(shape, i, j) == 1u32 {
                 inside += level;
                 inside_n += 1.0f32;
@@ -68,8 +67,8 @@ fn score(row: &mut [f32], base: usize) -> f32 {
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
-    let h = hash3(key, SALT_SPAWN, 0u32);
+    resident::start_row(key, state, base, WIDTH);
+    let h = resident::hash3(key, SALT_SPAWN, 0u32);
     state[base + SHAPE] = f32::cast_from(h & 3u32);
     state[base + BRUSH_X] = 4.0f32 + f32::cast_from((h >> 2u32) & 15u32);
     state[base + BRUSH_Y] = 4.0f32 + f32::cast_from((h >> 6u32) & 15u32);
@@ -112,12 +111,12 @@ fn react(
                 + row[base + sv + up * N + i]
                 - 4.0f32 * v;
             let uvv = u * v * v;
-            row[base + du + c] = clampf(
+            row[base + du + c] = resident::clampf(
                 u + DIFFUSE_U * lap_u - uvv + feed * (1.0f32 - u),
                 0.0f32,
                 1.0f32,
             );
-            row[base + dv + c] = clampf(
+            row[base + dv + c] = resident::clampf(
                 v + DIFFUSE_V * lap_v + uvv - (feed + kill) * v,
                 0.0f32,
                 1.0f32,
@@ -138,17 +137,17 @@ fn advance(
 ) -> f32 {
     let speed = params[p + P_BRUSH_SPEED];
     let far = f32::cast_from(N) - 1.0f32;
-    let brush_x = clampf(
-        state[base + BRUSH_X] + clampf(action[a], -1.0f32, 1.0f32) * speed,
+    let brush_x = resident::clampf(
+        state[base + BRUSH_X] + resident::clampf(action[a], -1.0f32, 1.0f32) * speed,
         0.0f32,
         far,
     );
-    let brush_y = clampf(
-        state[base + BRUSH_Y] + clampf(action[a + 1], -1.0f32, 1.0f32) * speed,
+    let brush_y = resident::clampf(
+        state[base + BRUSH_Y] + resident::clampf(action[a + 1], -1.0f32, 1.0f32) * speed,
         0.0f32,
         far,
     );
-    let amount = clampf(action[a + 2], -1.0f32, 1.0f32) * params[p + P_DEPOSIT];
+    let amount = resident::clampf(action[a + 2], -1.0f32, 1.0f32) * params[p + P_DEPOSIT];
     next[base + BRUSH_X] = brush_x;
     next[base + BRUSH_Y] = brush_y;
     for j in 0..N {
@@ -158,11 +157,12 @@ fn advance(
             if dx * dx + dy * dy <= BRUSH_RADIUS * BRUSH_RADIUS {
                 let c = j * N + i;
                 let old = next[base + V_A + c];
-                let v = clampf(old + amount, 0.0f32, 1.0f32);
+                let v = resident::clampf(old + amount, 0.0f32, 1.0f32);
                 let added = v - old;
                 next[base + V_A + c] = v;
                 if added > 0.0f32 {
-                    next[base + U_A + c] = clampf(next[base + U_A + c] - added, 0.0f32, 1.0f32);
+                    next[base + U_A + c] =
+                        resident::clampf(next[base + U_A + c] - added, 0.0f32, 1.0f32);
                 }
             }
         }
@@ -191,7 +191,7 @@ fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
             let pixel = o + row * N + i;
             let dx = f32::cast_from(i) - state[base + BRUSH_X];
             let dy = f32::cast_from(j) - state[base + BRUSH_Y];
-            out[pixel] = clampf(4.0f32 * state[base + V_A + j * N + i], 0.0f32, 1.0f32);
+            out[pixel] = resident::clampf(4.0f32 * state[base + V_A + j * N + i], 0.0f32, 1.0f32);
             out[pixel + CELLS] = select(in_target(shape, i, j) == 1u32, 0.4f32, 0.0f32);
             out[pixel + 2 * CELLS] = select(
                 dx * dx + dy * dy <= BRUSH_RADIUS * BRUSH_RADIUS,

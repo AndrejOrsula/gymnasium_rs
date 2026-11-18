@@ -12,6 +12,7 @@ use gymnasium_core::{
     ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, ResetReturn, Space,
     StepReturn,
 };
+use ndarray::{Array, IxDyn};
 
 #[derive(Clone, Debug)]
 struct ProbeParams<const WIDE: bool>(Vec<f64>);
@@ -74,7 +75,7 @@ enum Fault {
 #[derive(Clone, Copy)]
 struct Config;
 impl EnvConfig for Config {}
-type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+type Tensor = Array<f32, IxDyn>;
 
 #[derive(Clone)]
 struct SharedSpace(Rc<Cell<f32>>);
@@ -139,13 +140,13 @@ impl<const WIDE: bool> Env for ProbeEnv<WIDE> {
     }
     fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
         Ok(ResetReturn {
-            observation: Tensor::zeros(ndarray::IxDyn(&[1])),
+            observation: Tensor::zeros(IxDyn(&[1])),
             info: Info::new(),
         })
     }
     fn step(&mut self, _: Tensor) -> GymnasiumResult<StepReturn<Self>> {
         Ok(StepReturn {
-            observation: Tensor::zeros(ndarray::IxDyn(&[1])),
+            observation: Tensor::zeros(IxDyn(&[1])),
             reward: 0.0,
             terminated: false,
             truncated: false,

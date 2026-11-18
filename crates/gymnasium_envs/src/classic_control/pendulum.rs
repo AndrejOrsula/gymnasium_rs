@@ -1,3 +1,5 @@
+//! Gymnasium-compatible Pendulum dynamics and configuration.
+
 use std::any;
 use std::f64::consts::PI;
 use std::time::Duration;
@@ -9,14 +11,12 @@ use gymnasium_core::{
 };
 use rand::rngs::StdRng;
 
-use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
-use super::lanes::{LaneDynamics, LaneStep, admit_finite};
+use super::contract::{self, ClassicState};
+use super::lanes::{self, LaneDynamics, LaneStep};
 use super::pendulum_params::PendulumParams;
 use super::{
-    ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
-    impl_classic_config, impl_classic_parameterized, needs_reset_text, observation, render_frame,
-    scene_before_reset, seeded_rng, step_before_reset, validate_finite_config,
-    validate_state_field, write_f64_observation,
+    ContinuousAction, Observation, RenderSize, actions, impl_classic_config,
+    impl_classic_parameterized, lifecycle, numeric, render, validation,
 };
 
 /// Canonical registry ID for the Pendulum environment.
@@ -61,7 +61,7 @@ impl PendulumState {
     /// the shape is always the three values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
         let (sin_theta, cos_theta) = super::separate_sin_cos(self.theta);
-        observation([cos_theta, sin_theta, self.thetadot])
+        numeric::observation([cos_theta, sin_theta, self.thetadot])
     }
 }
 
@@ -79,8 +79,8 @@ impl ClassicState for PendulumState {
 
     fn validate(&self, params: &PendulumParams) -> GymnasiumResult<()> {
         let max_speed = params.max_speed;
-        validate_finite_config("Pendulum", "initial_state theta", self.theta)?;
-        validate_state_field(
+        validation::validate_finite_config("Pendulum", "initial_state theta", self.theta)?;
+        validation::validate_state_field(
             "Pendulum",
             "thetadot",
             self.thetadot,
@@ -147,7 +147,7 @@ impl PendulumEnv {
     /// the shape is always `[1]`, so this does not fail in practice. `torque` is not checked here;
     /// [`Env::step`] refuses a non-finite value and clips one outside the bounds.
     pub fn action(torque: f32) -> GymnasiumResult<ContinuousAction> {
-        continuous_action(torque)
+        actions::continuous_action(torque)
     }
 
     /// The registration spec: canonical ID, episode limit and declared metadata.
@@ -165,7 +165,7 @@ impl PendulumEnv {
                 Some(Self::reward_lower_bound(&PendulumParams::default())),
                 Some(0.0),
             )
-            .map(finish_spec)
+            .map(render::finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
@@ -215,7 +215,7 @@ impl PendulumEnv {
 
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: reset_info(&self.cfg.params, tag),
+            info: contract::reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -227,7 +227,7 @@ impl PendulumEnv {
                 state.thetadot,
                 super::visual::pendulum_strip(state),
             ),
-            None => needs_reset_text("Pendulum"),
+            None => lifecycle::needs_reset_text("Pendulum"),
         }
     }
 }
@@ -255,12 +255,12 @@ impl Env for PendulumEnv {
     where
         Self: Sized,
     {
-        validate_finite_config("Pendulum", "gravity", cfg.params.gravity)?;
-        validate_params_and_state(&cfg.params, cfg.initial_state)?;
+        validation::validate_finite_config("Pendulum", "gravity", cfg.params.gravity)?;
+        contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let params = cfg.params;
 
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: validation::seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(
                 vec![1],
@@ -283,8 +283,10 @@ impl Env for PendulumEnv {
     where
         Self: Sized,
     {
-        let torque = extract_continuous_action(&action, "Pendulum")?;
-        let state = self.state.ok_or_else(|| step_before_reset("Pendulum"))?;
+        let torque = actions::extract_continuous_action(&action, "Pendulum")?;
+        let state = self
+            .state
+            .ok_or_else(|| lifecycle::step_before_reset("Pendulum"))?;
 
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &[torque], &mut self.rng)?;
         self.state = Some(step.state);
@@ -308,7 +310,7 @@ impl Env for PendulumEnv {
     }
 
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_reset_request::<Self, PendulumState>(self, options).map(|_| ())
+        contract::decode_reset_request::<Self, PendulumState>(self, options).map(|_| ())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
@@ -316,22 +318,24 @@ impl Env for PendulumEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let (pinned, tag) = decode_reset_request::<Self, PendulumState>(self, &options)?
+        let (pinned, tag) = contract::decode_reset_request::<Self, PendulumState>(self, &options)?
             .commit(&mut self.rng, &mut self.cfg.params);
         self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        render::render_frame(
             &self.cfg.render_mode,
             "Pendulum",
-            super::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 500,
                 height: 500,
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset("Pendulum"))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| lifecycle::scene_before_reset("Pendulum"))?;
                 Ok(super::visual::pendulum_scene(state, &self.cfg.params))
             },
         )
@@ -386,12 +390,12 @@ impl LaneDynamics for PendulumEnv {
     const LANE_STEP_NS: u64 = 56;
 
     fn validate_construction(params: &PendulumParams) -> GymnasiumResult<()> {
-        validate_finite_config("Pendulum", "gravity", params.gravity)?;
-        validate_params_and_state::<PendulumState>(params, None)
+        validation::validate_finite_config("Pendulum", "gravity", params.gravity)?;
+        contract::validate_params_and_state::<PendulumState>(params, None)
     }
 
     fn admit_action(_params: &PendulumParams, action: &[f32]) -> GymnasiumResult<()> {
-        admit_finite("Pendulum", 1, action)
+        lanes::admit_finite("Pendulum", 1, action)
     }
 
     fn sample_state(params: &PendulumParams, rng: &mut StdRng) -> PendulumState {
@@ -444,7 +448,7 @@ impl LaneDynamics for PendulumEnv {
 
     fn write_observation(_params: &PendulumParams, state: &PendulumState, out: &mut [f32]) {
         let (sin_theta, cos_theta) = super::separate_sin_cos(state.theta);
-        write_f64_observation(out, [cos_theta, sin_theta, state.thetadot]);
+        numeric::write_f64_observation(out, [cos_theta, sin_theta, state.thetadot]);
     }
 
     fn frame_rate(params: &PendulumParams) -> u32 {

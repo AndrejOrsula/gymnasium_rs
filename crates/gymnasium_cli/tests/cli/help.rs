@@ -1,6 +1,5 @@
 //! Top-level CLI help surface: the smoke-command listing.
 
-use crate::{gymnasium, stderr, stdout};
 #[cfg(target_os = "linux")]
 use std::fs::OpenOptions;
 #[cfg(target_os = "linux")]
@@ -8,10 +7,14 @@ use std::process::Stdio;
 
 #[test]
 fn help_lists_smoke_commands() {
-    let output = gymnasium(&["--help"]);
+    let output = crate::gymnasium(&["--help"]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let stdout = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let stdout = crate::stdout(&output);
     assert!(stdout.contains("check"), "stdout: {stdout}");
     assert!(stdout.contains("rollout"), "stdout: {stdout}");
     assert!(stdout.contains("watch"), "stdout: {stdout}");
@@ -36,51 +39,59 @@ fn help_that_cannot_be_written_is_a_failure() {
 
 #[test]
 fn help_documents_native_action_family_boundaries() {
-    let rollout = gymnasium(&["rollout", "--help"]);
-    assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
-    let rollout_help = stdout(&rollout);
+    let rollout = crate::gymnasium(&["rollout", "--help"]);
+    assert!(
+        rollout.status.success(),
+        "stderr: {}",
+        crate::stderr(&rollout)
+    );
+    let rollout_help = crate::stdout(&rollout);
     assert!(
         rollout_help.contains("Recorded and unrecorded rollouts support both action families"),
         "stdout: {rollout_help}"
     );
 
-    let record = gymnasium(&["record", "--help"]);
-    assert!(record.status.success(), "stderr: {}", stderr(&record));
+    let record = crate::gymnasium(&["record", "--help"]);
     assert!(
-        stdout(&record).contains("both action families"),
+        record.status.success(),
+        "stderr: {}",
+        crate::stderr(&record)
+    );
+    assert!(
+        crate::stdout(&record).contains("both action families"),
         "record help should state its native capability boundary: {}",
-        stdout(&record)
+        crate::stdout(&record)
     );
 
-    let view = gymnasium(&["view", "--help"]);
-    assert!(view.status.success(), "stderr: {}", stderr(&view));
+    let view = crate::gymnasium(&["view", "--help"]);
+    assert!(view.status.success(), "stderr: {}", crate::stderr(&view));
     assert!(
-        stdout(&view).contains("both native action families"),
+        crate::stdout(&view).contains("both native action families"),
         "view help should state that both action families are viewable: {}",
-        stdout(&view)
+        crate::stdout(&view)
     );
 }
 
 #[test]
 fn help_documents_active_recording_limits() {
-    let rollout = gymnasium(&["rollout", "--help"]);
-    let record = gymnasium(&["record", "--help"]);
+    let rollout = crate::gymnasium(&["rollout", "--help"]);
+    let record = crate::gymnasium(&["record", "--help"]);
     for output in [&rollout, &record] {
-        assert!(output.status.success(), "stderr: {}", stderr(output));
-        let help = stdout(output);
+        assert!(output.status.success(), "stderr: {}", crate::stderr(output));
+        let help = crate::stdout(output);
         assert!(help.contains("--chunk-episodes"), "stdout: {help}");
         assert!(help.contains("[default: 64]"), "stdout: {help}");
         assert!(help.contains("[default: 4096]"), "stdout: {help}");
         assert!(help.contains("[default: 67108864]"), "stdout: {help}");
     }
     assert!(
-        stdout(&rollout).contains("--max-active-episode-transitions"),
+        crate::stdout(&rollout).contains("--max-active-episode-transitions"),
         "rollout stdout: {}",
-        stdout(&rollout)
+        crate::stdout(&rollout)
     );
     assert!(
-        stdout(&record).contains("--max-episode-transitions"),
+        crate::stdout(&record).contains("--max-episode-transitions"),
         "record stdout: {}",
-        stdout(&record)
+        crate::stdout(&record)
     );
 }

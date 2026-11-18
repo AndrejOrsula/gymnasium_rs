@@ -1,3 +1,5 @@
+//! Shared tensor element and access traits.
+
 use super::{BackendKind, DeviceKind, TensorMetadata};
 use crate::Result;
 use std::borrow::Cow;

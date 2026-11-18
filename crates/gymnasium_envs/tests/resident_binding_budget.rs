@@ -10,12 +10,8 @@
 #![cfg(feature = "cubecl-wgpu")]
 
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
 use std::path::Path;
-use std::process;
-use std::thread;
-use std::time;
+use std::{env, fs, process, thread, time};
 
 use cubecl::config::compilation::CompilationLogLevel;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};

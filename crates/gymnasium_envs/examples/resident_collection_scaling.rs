@@ -52,7 +52,7 @@ mod sweep {
         CartPoleConfig, CartPoleEnv, PendulumConfig, PendulumEnv, ResidentCartPole,
         ResidentContinuousEnv, ResidentPendulum, ResidentPixelEnv,
     };
-    use std::hint::black_box;
+    use std::hint;
     use std::time::Instant;
 
     const K: usize = 50;
@@ -82,7 +82,7 @@ mod sweep {
                 }
             }
         }
-        black_box(&envs);
+        hint::black_box(&envs);
         t.elapsed().as_secs_f64()
     }
 
@@ -110,7 +110,7 @@ mod sweep {
             .expect("resident obs lease")
             .into_handle();
         let done = client.read_one_unchecked(obs);
-        black_box(f32::from_bytes(&done));
+        hint::black_box(f32::from_bytes(&done));
     }
 
     /// N resident lanes, K validated `step_device` steps (reusing one action lease, no per-step
@@ -168,7 +168,7 @@ mod sweep {
                 result.is_err(),
                 "the out-of-domain probe action must fail validation"
             );
-            black_box(&result);
+            hint::black_box(&result);
         }
         t.elapsed().as_secs_f64()
     }
@@ -311,10 +311,10 @@ mod sweep {
         let t = Instant::now();
         for _ in 0..k {
             for e in &mut envs {
-                black_box(e.step(torque.clone()).expect("step Pendulum env"));
+                hint::black_box(e.step(torque.clone()).expect("step Pendulum env"));
             }
         }
-        black_box(&envs);
+        hint::black_box(&envs);
         t.elapsed().as_secs_f64()
     }
 
@@ -355,7 +355,7 @@ mod sweep {
             };
         }
         let obs = env.obs_packed_buffer().expect("resident obs lease");
-        black_box(client.read_one_unchecked(obs.into_handle()));
+        hint::black_box(client.read_one_unchecked(obs.into_handle()));
         t.elapsed().as_secs_f64()
     }
 

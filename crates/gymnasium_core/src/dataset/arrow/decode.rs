@@ -1,5 +1,11 @@
 //! Row-by-row validation of decoded Arrow record batches.
 
+use std::fmt;
+
+use arrow_array::{Array, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array};
+use serde::de::{DeserializeOwned, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+
 use super::json_scan::{self, JsonBudget};
 use super::schema::{
     ACTION_SHAPE, ACTION_VALUES, AUTO_RESET_MODE, COLUMNS, ColumnRole, ColumnType, EPISODE_INDEX,
@@ -10,9 +16,6 @@ use super::schema::{
 use super::{ArrowIpcSummary, schema};
 use crate::dataset::{AutoResetMode, DatasetLimits, EpisodeContinuity, limits};
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult, Info, dataset};
-use arrow_array::{Array, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array};
-use serde::de::{DeserializeOwned, SeqAccess, Visitor};
-use std::fmt;
 
 /// Typed access to the canonical column at `index` of a schema-validated batch.
 fn arrow_column<T: 'static>(batch: &RecordBatch, index: usize) -> GymnasiumResult<&T> {
@@ -170,10 +173,10 @@ fn parse_tensor_columns(
 /// `Vec<serde_json::Value>` does without holding the elements.
 struct JsonArrayLen(usize);
 
-impl<'de> serde::Deserialize<'de> for JsonArrayLen {
+impl<'de> Deserialize<'de> for JsonArrayLen {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
-        D: serde::Deserializer<'de>,
+        D: Deserializer<'de>,
     {
         struct LenVisitor;
 

@@ -2,13 +2,13 @@
 #![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
+use std::{env, fs};
 
 use gymnasium_core::{
     Env, InfoValue, ParameterizedEnv, RenderMode, RenderOutput, ResetOptions, StepReturn,
 };
 use gymnasium_envs::{BlackjackConfig, BlackjackEnv, BlackjackParams, BlackjackState};
+use ndarray::{ArrayD, IxDyn};
 use rand::rngs::StdRng;
 
 fn state(
@@ -418,7 +418,7 @@ fn invalid_action_preserves_state_and_random_stream() {
         .expect("reset the control invalid-action env");
     let before = actual.state();
 
-    let invalid = ndarray::ArrayD::from_elem(ndarray::IxDyn(&[1]), 2_usize);
+    let invalid = ArrayD::from_elem(IxDyn(&[1]), 2_usize);
     assert!(actual.step(invalid).is_err());
     assert_eq!(actual.state(), before);
     let actual_step = step(&mut actual, 1);

@@ -25,7 +25,6 @@ pub mod device_tasks;
 pub mod masked;
 #[cfg(feature = "rapier")]
 pub mod physics;
-/// Deterministic text previews of native environments for terminals and logs.
 #[cfg(feature = "ndarray")]
 pub mod preview;
 #[cfg(all(feature = "ndarray", feature = "dataset"))]

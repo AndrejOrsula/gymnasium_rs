@@ -12,7 +12,7 @@ use gymnasium::{GymnasiumError, GymnasiumResult, InfoValue, ParamSchema};
 use super::action::{self, ActionDomain};
 use super::stats::{self, Signals};
 use super::swarm::{Simulator, Swarm};
-use super::{Policy, lanes};
+use super::{DemoEnvironment, Policy, lanes};
 use crate::device::{self, Adapter, Connection, Readback, ResidentBatch};
 
 /// A resident batch and the host copy the page reads between steps. Browser builds only.
@@ -165,13 +165,16 @@ impl Swarm {
         seed: u64,
         adapter: Adapter,
     ) -> GymnasiumResult<Self> {
-        let (short_name, id) = lanes::admit(env, lanes)?;
+        let DemoEnvironment {
+            short: short_name,
+            id,
+        } = lanes::admit(env, lanes)?;
         let catalog = NativeEnvCatalog::new()?;
         let descriptor = catalog.descriptor(id)?;
         let connection = device::connect(adapter)
             .await
             .map_err(GymnasiumError::EnvLifecycleError)?;
-        let batch = ResidentBatch::new(short_name, lanes, seed, &connection.device)?;
+        let batch = ResidentBatch::try_new(short_name, lanes, seed, &connection.device)?;
         let observations = batch.observe().await?;
         if let Some(failure) = connection.failure() {
             return Err(GymnasiumError::EnvLifecycleError(failure));

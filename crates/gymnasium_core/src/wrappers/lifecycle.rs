@@ -5,9 +5,7 @@
 //! until a reset succeeds, and a close attempt is terminal. Keeping that state machine (and the
 //! exact refusal messages it reports) in one place stops the two stacks from drifting apart.
 
-use crate::utils::error::{
-    catch_provider_call, environment_operation_error, provider_unknown, reports_unchanged,
-};
+use crate::utils::error;
 use crate::{EnvironmentOperation, GymnasiumError, MutationDisposition, Result};
 
 /// Tracks a wrapper close operation.
@@ -40,7 +38,7 @@ fn finish_close(failures: Vec<(String, GymnasiumError)>) -> Result<()> {
     let Some((first_stage, first_source)) = failures.next() else {
         return Ok(());
     };
-    let primary = provider_unknown(
+    let primary = error::provider_unknown(
         EnvironmentOperation::Close,
         GymnasiumError::DependencyError(format!("{first_stage}: {first_source}")),
     );
@@ -50,7 +48,7 @@ fn finish_close(failures: Vec<(String, GymnasiumError)>) -> Result<()> {
     if additional.is_empty() {
         Err(primary)
     } else {
-        let cleanup = provider_unknown(
+        let cleanup = error::provider_unknown(
             EnvironmentOperation::Close,
             GymnasiumError::DependencyError(additional.join("; ")),
         );
@@ -74,7 +72,7 @@ pub(super) fn action_hook_error(source: GymnasiumError) -> GymnasiumError {
         | GymnasiumError::VectorOperationError { .. }
         | GymnasiumError::PrimaryAndCleanupError { .. }
         | GymnasiumError::UnsupportedResetOptions { .. } => source,
-        source => environment_operation_error(
+        source => error::environment_operation_error(
             EnvironmentOperation::Step,
             MutationDisposition::Unchanged,
             source,
@@ -83,7 +81,7 @@ pub(super) fn action_hook_error(source: GymnasiumError) -> GymnasiumError {
 }
 
 fn close_already_attempted() -> GymnasiumError {
-    environment_operation_error(
+    error::environment_operation_error(
         EnvironmentOperation::Close,
         MutationDisposition::Closed,
         GymnasiumError::EnvLifecycleError(
@@ -130,7 +128,7 @@ impl StackLifecycle {
     /// Refuse `operation` once close has started.
     pub(super) fn ensure_not_closed(&self, operation: EnvironmentOperation) -> Result<()> {
         if self.close_state.started {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 operation,
                 MutationDisposition::Closed,
                 GymnasiumError::EnvLifecycleError(format!("{operation} called after close")),
@@ -146,7 +144,7 @@ impl StackLifecycle {
         if !matches!(self.disposition, MutationDisposition::Unchanged)
             && !matches!(operation, EnvironmentOperation::Reset)
         {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 operation,
                 self.disposition,
                 GymnasiumError::EnvLifecycleError(format!(
@@ -169,7 +167,7 @@ impl StackLifecycle {
         source: GymnasiumError,
     ) -> Result<T> {
         self.invalidate();
-        Err(provider_unknown(operation, source))
+        Err(error::provider_unknown(operation, source))
     }
 
     /// Record a failed reset. A typed unchanged refusal passes through untouched only when the
@@ -181,7 +179,7 @@ impl StackLifecycle {
         source: GymnasiumError,
         inner_reset_completed: bool,
     ) -> Result<T> {
-        if !inner_reset_completed && reports_unchanged(&source) {
+        if !inner_reset_completed && error::reports_unchanged(&source) {
             return Err(source);
         }
         self.fail(EnvironmentOperation::Reset, source)
@@ -220,20 +218,21 @@ impl StackLifecycle {
         let wrapper_count = self.close_state.wrapper_count;
         let mut failures = Vec::new();
         for wrapper_index in 0..wrapper_count {
-            if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || {
+            if let Err(source) = error::catch_provider_call(EnvironmentOperation::Close, || {
                 pre_close(stack, wrapper_index)
             }) {
                 failures.push((format!("pre_close[{wrapper_index}]"), source));
             }
         }
 
-        if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || inner_close(stack))
+        if let Err(source) =
+            error::catch_provider_call(EnvironmentOperation::Close, || inner_close(stack))
         {
             failures.push(("inner_close".to_string(), source));
         }
 
         for wrapper_index in 0..wrapper_count {
-            if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || {
+            if let Err(source) = error::catch_provider_call(EnvironmentOperation::Close, || {
                 post_close(stack, wrapper_index)
             }) {
                 failures.push((format!("post_close[{wrapper_index}]"), source));

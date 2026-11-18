@@ -9,7 +9,7 @@ use gymnasium_core::{
     DynEnv, Env, EnvConfig, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, IntoInfo,
     MutationDisposition, RenderOutput, ResetReturn, StepReturn, WrappedEnv, Wrapper,
 };
-use ndarray::{Array, IxDyn, arr0};
+use ndarray::{Array, IxDyn};
 
 type Observation = Array<f32, IxDyn>;
 type Action = Array<usize, IxDyn>;
@@ -125,7 +125,7 @@ fn dyn_step_conversion_failure_reports_provider_unknown_after_mutation() {
 
     let error = <MutationEnv as DynEnv<f32, Observation, usize, Action, f32>>::step(
         &mut env,
-        arr0(0_usize).into_dyn(),
+        ndarray::arr0(0_usize).into_dyn(),
     )
     .expect_err("conversion must fail");
 
@@ -166,7 +166,7 @@ fn wrapper_hook_failure_reports_provider_unknown_after_inner_step() {
     let mut wrapped = WrappedEnv::new(env).with_wrapper(FailAfterStep);
 
     let error = wrapped
-        .step(arr0(0_usize).into_dyn())
+        .step(ndarray::arr0(0_usize).into_dyn())
         .err()
         .expect("wrapper hook must fail");
 
@@ -183,7 +183,7 @@ fn invalid_legacy_time_limit_fails_before_inner_step_or_reset() {
     let mut wrapped = WrappedEnv::new(env).with_wrapper(TimeLimit::new(0));
 
     let step_error = wrapped
-        .step(arr0(0_usize).into_dyn())
+        .step(ndarray::arr0(0_usize).into_dyn())
         .err()
         .expect("invalid time limit must reject step before the provider runs");
     assert_eq!(wrapped.inner().steps, 0);
@@ -210,7 +210,7 @@ fn invalid_legacy_reward_normalization_fails_before_inner_step_or_reset() {
         let mut wrapped = WrappedEnv::new(env).with_wrapper(wrapper);
 
         let step_error = wrapped
-            .step(arr0(0_usize).into_dyn())
+            .step(ndarray::arr0(0_usize).into_dyn())
             .err()
             .expect("invalid normalizer must reject step before the provider runs");
         assert_eq!(wrapped.inner().steps, 0);
@@ -235,7 +235,7 @@ fn invalid_legacy_observation_normalization_fails_before_inner_step_or_reset() {
     let mut wrapped = WrappedEnv::new(env).with_wrapper(wrapper);
 
     let step_error = wrapped
-        .step(arr0(0_usize).into_dyn())
+        .step(ndarray::arr0(0_usize).into_dyn())
         .err()
         .expect("invalid normalizer must reject step before the provider runs");
     assert_eq!(wrapped.inner().steps, 0);

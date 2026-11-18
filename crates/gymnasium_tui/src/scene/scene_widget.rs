@@ -1,7 +1,6 @@
 use super::primitives::{self, SceneShape};
 use super::raster::RasterTransform;
-use crate::rendering;
-use crate::{ImageView, ImageWidget, PixelMode};
+use crate::{ImageView, ImageWidget, PixelMode, rendering};
 use gymnasium::Scene;
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;

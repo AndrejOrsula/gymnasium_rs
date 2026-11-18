@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gymnasium_core::{
-    Env, EnvironmentOperation, Episode, GymnasiumError, GymnasiumResult, MutationDisposition,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, ThreadedTrajectoryWriter,
-    TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode,
+    ActiveEpisodeLimit, Env, EnvironmentOperation, Episode, GymnasiumError, GymnasiumResult, Info,
+    MutationDisposition, RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    ThreadedTrajectoryWriter, TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode,
 };
 use gymnasium_envs::rollout::RecordableScalarEnv;
 use gymnasium_envs::{
@@ -31,7 +31,7 @@ impl Env for DownstreamRecordableScalar {
     type ActionSpace = <AnyNativeEnv as Env>::ActionSpace;
     type ObservationSpace = <AnyNativeEnv as Env>::ObservationSpace;
     type RewardType = f32;
-    type InfoType = gymnasium_core::Info;
+    type InfoType = Info;
 
     fn action_space(&self) -> &Self::ActionSpace {
         Env::action_space(&self.0)
@@ -277,7 +277,7 @@ fn streamed_scalar_rollout_rejects_an_active_episode_before_truncating() {
             ref source,
         } if matches!(source.as_ref(), GymnasiumError::ActiveEpisodeLimitExceeded {
             worker_index: None,
-            resource: gymnasium_core::ActiveEpisodeLimit::Transitions,
+            resource: ActiveEpisodeLimit::Transitions,
             limit: 1,
             observed: 2,
         })

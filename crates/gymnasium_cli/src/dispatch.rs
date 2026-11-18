@@ -9,24 +9,20 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use clap::error::ErrorKind;
-
 use gymnasium::telemetry::{RunId, TELEMETRY_SCHEMA_VERSION};
 use gymnasium::{GymnasiumError, RenderMode, VectorAutoResetMode};
 #[cfg(feature = "ratatui")]
 use gymnasium_tui::runner;
+use recording::RecordRolloutRequest;
 
-use crate::availability::{
-    check_native_env, check_python_env, list_envs, print_params, rollout_native, rollout_python,
-    view, watch,
-};
 #[cfg(feature = "envs")]
 use crate::native_env;
 use crate::{
     Args, Command, DEFAULT_RECORD_CHUNK_EPISODES, DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES,
     DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS, DatasetCommand, ParamArgs, PictureArgs,
-    ViewColor, ViewPixels, ViewRender, ViewRuntime, WatchFormat, WatchLimitArgs,
+    ViewColor, ViewPixels, ViewRender, ViewRuntime, WatchFormat, WatchLimitArgs, availability,
+    dataset, formatting, recording, telemetry,
 };
-use crate::{dataset, formatting, recording, telemetry};
 
 pub(crate) fn main() -> ExitCode {
     if let Err(error) = telemetry::init() {
@@ -242,7 +238,7 @@ pub(crate) struct WatchRequest<'request> {
 
 fn run(args: Args) -> CliResult<()> {
     match args.command {
-        Command::List { aliases, params } => list_envs(aliases, params),
+        Command::List { aliases, params } => availability::list_envs(aliases, params),
         Command::Check {
             env_id,
             seed,
@@ -253,7 +249,7 @@ fn run(args: Args) -> CliResult<()> {
             env_id,
             all,
             option,
-        } => print_params(&env_id, all, &option),
+        } => availability::print_params(&env_id, all, &option),
         Command::Rollout {
             env_id,
             steps,
@@ -279,7 +275,7 @@ fn run(args: Args) -> CliResult<()> {
                 return rollout(&env_id, steps, seed, render_mode, &param);
             }
 
-            recording::record_rollout(recording::RecordRolloutRequest {
+            recording::record_rollout(RecordRolloutRequest {
                 env_id: &env_id,
                 steps,
                 seed,
@@ -309,7 +305,7 @@ fn run(args: Args) -> CliResult<()> {
             max_active_episode_transitions,
             max_active_episode_bytes,
             param,
-        } => recording::record_rollout(recording::RecordRolloutRequest {
+        } => recording::record_rollout(RecordRolloutRequest {
             env_id: &env_id,
             steps,
             seed,
@@ -332,7 +328,7 @@ fn run(args: Args) -> CliResult<()> {
             render,
             picture,
             limits,
-        } => watch(WatchRequest {
+        } => availability::watch(WatchRequest {
             path: &path,
             format,
             render,
@@ -354,7 +350,7 @@ fn run(args: Args) -> CliResult<()> {
             runtime,
             param,
             resident,
-        } => view(ViewRequest {
+        } => availability::view(ViewRequest {
             env_id: &env_id,
             interactive,
             vector,
@@ -376,11 +372,11 @@ fn run(args: Args) -> CliResult<()> {
 
 fn check_env(env_id: &str, seed: u64, strict: bool, args: &ParamArgs) -> CliResult<()> {
     if routes_to_native(env_id)? {
-        return check_native_env(env_id, seed, strict, args);
+        return availability::check_native_env(env_id, seed, strict, args);
     }
 
     reject_python_params(env_id, args)?;
-    check_python_env(env_id, seed, strict)
+    availability::check_python_env(env_id, seed, strict)
 }
 
 /// Refuse `--param` and `--option` for a Python-hosted environment.
@@ -409,11 +405,11 @@ fn rollout(
     args: &ParamArgs,
 ) -> CliResult<()> {
     if routes_to_native(env_id)? {
-        return rollout_native(env_id, steps, seed, render_mode, args);
+        return availability::rollout_native(env_id, steps, seed, render_mode, args);
     }
 
     reject_python_params(env_id, args)?;
-    rollout_python(env_id, steps, seed, render_mode)
+    availability::rollout_python(env_id, steps, seed, render_mode)
 }
 
 /// Route an environment ID between the native catalog and the Python provider.

@@ -9,10 +9,10 @@
 //! returns.  Callers must not treat this budget as a peak-memory guarantee for
 //! such implementations.
 
-use crate::{GymnasiumError, Result};
-use pyo3::ffi;
 use pyo3::types::{PyAnyMethods, PyList, PyListMethods, PyString, PyTuple, PyTupleMethods};
-use pyo3::{Bound, PyAny};
+use pyo3::{Bound, PyAny, PyErr, PyResult, ffi};
+
+use crate::{GymnasiumError, Result};
 
 /// Finite defaults for one Python conversion operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,7 +161,7 @@ impl PythonConversionBudget {
         // strings on older CPython; direct layout access requires readiness.
         let code_points = unsafe { ffi::PyUnicode_GetLength(value.as_ptr()) };
         if code_points < 0 {
-            return Err(pyo3::PyErr::fetch(value.py()).into());
+            return Err(PyErr::fetch(value.py()).into());
         }
         let code_points = code_points as usize;
         let observed = self.string_bytes.saturating_add(code_points);
@@ -341,7 +341,7 @@ pub(crate) fn extract_shape(
 
 fn extract_shape_sequence<'py>(
     len: usize,
-    mut get_item: impl FnMut(usize) -> pyo3::PyResult<Bound<'py, PyAny>>,
+    mut get_item: impl FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
     context: &str,
     budget: &PythonConversionBudget,
 ) -> Result<Vec<usize>> {

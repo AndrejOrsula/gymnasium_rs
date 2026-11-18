@@ -259,8 +259,7 @@ fn grid_policy(slip: f32, hazard_cost: f32) -> [u8; 25] {
             }
             value[state] = (0..4)
                 .map(|intended| {
-                    let left = perpendicular(intended, false);
-                    let right = perpendicular(intended, true);
+                    let [left, right] = perpendiculars(intended);
                     let cost = |direction| {
                         let next = grid_move(state, direction);
                         1.0 + if GRID_CELLS[next] == b'H' {
@@ -301,10 +300,10 @@ fn best_stochastic_action(
     if position == goal || cells[position] == b'H' {
         return 0;
     }
-    let mut best = (f32::INFINITY, 0);
+    let mut best_expected = f32::INFINITY;
+    let mut best_action = 0;
     for intended in 0..4 {
-        let left = perpendicular(intended, false);
-        let right = perpendicular(intended, true);
+        let [left, right] = perpendiculars(intended);
         let cost = |direction| {
             let next = movement(position, direction);
             1.0 + if cells[next] == b'H' {
@@ -316,11 +315,12 @@ fn best_stochastic_action(
             }
         };
         let expected = (1.0 - slip) * cost(intended) + 0.5 * slip * (cost(left) + cost(right));
-        if expected < best.0 {
-            best = (expected, intended);
+        if expected < best_expected {
+            best_expected = expected;
+            best_action = intended;
         }
     }
-    best.1
+    best_action
 }
 
 fn grid_move(position: usize, action: usize) -> usize {
@@ -341,13 +341,13 @@ fn grid_move(position: usize, action: usize) -> usize {
     }
 }
 
-fn perpendicular(action: usize, clockwise: bool) -> usize {
-    match (action, clockwise) {
-        (0, false) | (2, true) => 1,
-        (0, true) | (2, false) => 3,
-        (1, false) | (3, true) => 0,
-        (1, true) | (3, false) => 2,
-        _ => action,
+/// Both moves at right angles to `action`. The planner weighs them equally, so their order does
+/// not matter; the pairs hold for every map's action encoding.
+fn perpendiculars(action: usize) -> [usize; 2] {
+    match action {
+        0 | 2 => [1, 3],
+        1 | 3 => [0, 2],
+        _ => [action, action],
     }
 }
 

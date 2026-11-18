@@ -175,9 +175,9 @@ pub(super) fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::slice;
 
+    use super::*;
     use crate::Policy;
 
     #[test]

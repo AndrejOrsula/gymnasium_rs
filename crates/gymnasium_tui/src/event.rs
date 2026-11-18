@@ -245,9 +245,8 @@ pub fn viewer_channel(capacity: usize) -> Result<(ViewerSink, ViewerReceiver), V
 }
 
 fn record_drop(counter: &AtomicU64, reason: &'static str) {
-    #[allow(deprecated, reason = "try_update is unstable on the Rust 1.92 MSRV")]
     let previous = counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             Some(value.saturating_add(1))
         })
         .unwrap_or_else(|value| value);

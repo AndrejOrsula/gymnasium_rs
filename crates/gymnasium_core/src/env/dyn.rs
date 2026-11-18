@@ -1,3 +1,5 @@
+use num_traits::Float;
+
 use super::{Env, Info, IntoInfo, RenderOutput, ResetOptions};
 use crate::backend::{DType, TensorLike};
 use crate::utils::error;
@@ -51,7 +53,7 @@ where
     OT: TensorLike<OD>,
     AD: DType,
     AT: TensorLike<AD>,
-    R: num_traits::Float,
+    R: Float,
 {
     /// Returns the action space accepted by this environment.
     #[must_use]

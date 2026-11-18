@@ -1,9 +1,6 @@
 //! The core checkers' environment and parameter contracts, applied to every row of this suite.
 
-use gymnasium_core::{
-    CheckOptions, Env, EnvExt, EnvParams, check_env, check_parameterized_env,
-    check_params_reset_stability,
-};
+use gymnasium_core::{CheckOptions, Env, EnvExt, EnvParams};
 use gymnasium_envs::{
     BlockTowerConfig, BlockTowerEnv, BlockTowerParams, FlockingConfig, FlockingEnv, FlockingParams,
     FourInARowConfig, FourInARowEnv, FourInARowParams, KnapsackConfig, KnapsackEnv, KnapsackParams,
@@ -23,8 +20,9 @@ macro_rules! contract_tests {
             #[test]
             fn passes_the_strict_environment_checker() {
                 let mut checked = env(1).checked();
-                let report = check_env(&mut checked, CheckOptions::strict().with_seed(1))
-                    .expect("checker runs");
+                let report =
+                    gymnasium_core::check_env(&mut checked, CheckOptions::strict().with_seed(1))
+                        .expect("checker runs");
                 assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
             }
 
@@ -32,8 +30,9 @@ macro_rules! contract_tests {
             fn conforms_to_the_parameter_contract() {
                 let mut env = env(4);
                 env.reset().expect("reset");
-                let report = check_parameterized_env(&mut env, CheckOptions::warning())
-                    .expect("checker runs");
+                let report =
+                    gymnasium_core::check_parameterized_env(&mut env, CheckOptions::warning())
+                        .expect("checker runs");
                 assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
             }
 
@@ -42,7 +41,7 @@ macro_rules! contract_tests {
                 let mut perturbation = <$params>::defaults();
                 let apply: fn(&mut $params) = $perturb;
                 apply(&mut perturbation);
-                let report = check_params_reset_stability(
+                let report = gymnasium_core::check_params_reset_stability(
                     &mut env(7),
                     CheckOptions::warning().with_seed(13),
                     perturbation,

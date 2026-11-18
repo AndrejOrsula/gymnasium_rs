@@ -17,25 +17,23 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::args::ViewRender;
+use gymnasium::EnvIdentity;
 use gymnasium::backend::CubeClBackend;
-use gymnasium::envs::NativeEnvCatalog;
 use gymnasium::envs::classic_control::{
     ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, ResidentSceneEnv,
 };
 use gymnasium::envs::{
-    ResidentAcrobot, ResidentCartPole, ResidentFlappy, ResidentMountainCar,
+    NativeEnvCatalog, ResidentAcrobot, ResidentCartPole, ResidentFlappy, ResidentMountainCar,
     ResidentMountainCarContinuous, ResidentPendulum, ResidentPointMass,
 };
-use gymnasium_tui::headless;
 use gymnasium_tui::rendering::{Buffer, Rect, Widget};
 use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
-use gymnasium_tui::{EnvGrid, EnvTile, TileVisual};
+use gymnasium_tui::{ColorMode, EnvGrid, EnvTile, PixelMode, TileVisual, headless};
 use rand::rngs::StdRng;
 
-use crate::{CliError, CliResult, picture};
-
 use super::{ViewOptions, support};
+use crate::args::ViewRender;
+use crate::{CliError, CliResult, picture};
 
 /// Frames per second a resident view falls back to.
 ///
@@ -239,8 +237,8 @@ pub(super) struct ResidentLiveApp<R: CubeClBackend> {
     rngs: Vec<StdRng>,
     views: Vec<TileVisual>,
     step_interval: Duration,
-    pixels: gymnasium_tui::PixelMode,
-    color: gymnasium_tui::ColorMode,
+    pixels: PixelMode,
+    color: ColorMode,
     render: Option<ViewRender>,
 }
 
@@ -269,10 +267,7 @@ impl<R: CubeClBackend> ResidentLiveApp<R> {
         Ok(Self {
             titles: (0..lanes)
                 .map(|index| {
-                    support::tile_title(
-                        &gymnasium::EnvIdentity::new(env_id, env_options.clone()),
-                        index,
-                    )
+                    support::tile_title(&EnvIdentity::new(env_id, env_options.clone()), index)
                 })
                 .collect(),
             env,
@@ -353,7 +348,7 @@ impl<R: CubeClBackend> TerminalApp for ResidentLiveApp<R> {
 
 /// Render one deterministic headless grid of resident lanes.
 pub(super) fn render_headless_resident_view<R: CubeClBackend>(
-    identity: &gymnasium::EnvIdentity,
+    identity: &EnvIdentity,
     lanes: usize,
     focus: usize,
     seed: u64,

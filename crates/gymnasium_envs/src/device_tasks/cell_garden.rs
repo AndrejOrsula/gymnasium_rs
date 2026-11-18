@@ -14,10 +14,8 @@
 
 use gymnasium_core::{Info, InfoValue, Scene};
 
-use super::{
-    DeviceTask, HEADER, STEP, device_row, hash3, key_of, rgb_scene, row_count, start_row, unit,
-    whole_in,
-};
+use super::{DeviceTask, HEADER, STEP, device_row};
+use crate::device_tasks;
 use crate::task_env::DiscreteActions;
 use crate::task_params::task_params;
 
@@ -86,11 +84,11 @@ pub const fn in_ring(i: usize, j: usize) -> bool {
 }
 
 fn spawn(key: u32, state: &mut [f32]) {
-    start_row(key, state);
+    device_tasks::start_row(key, state);
     for j in GARDEN_LOW..GARDEN_HIGH {
         for i in GARDEN_LOW..GARDEN_HIGH {
             let c = at(i, j);
-            if unit(hash3(key, SALT_SPAWN, c as u32)) < SOUP {
+            if device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, c as u32)) < SOUP {
                 state[GRID + c] = 1.0;
             }
         }
@@ -126,7 +124,7 @@ pub(crate) const GARDEN_CELLS: f32 =
     ((GARDEN_HIGH - GARDEN_LOW) * (GARDEN_HIGH - GARDEN_LOW)) as f32;
 
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
-    let key = key_of(state);
+    let key = device_tasks::key_of(state);
     let mut reward = 0.0;
     let ticking = state[COUNTDOWN] <= 1.0;
     if ticking {
@@ -152,14 +150,15 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
                 // Weeds sprout on cells that were dead; they never rescue a dying cell.
                 let weed = !alive
                     && !in_garden(i, j)
-                    && unit(hash3(key ^ SALT_WEED, tick, c as u32)) < weed_rate;
+                    && device_tasks::unit(device_tasks::hash3(key ^ SALT_WEED, tick, c as u32))
+                        < weed_rate;
                 next[GRID + c] = if born || weed { 1.0 } else { 0.0 };
             }
         }
         let (garden, ring) = census(next);
         reward = garden / GARDEN_CELLS - params[P_WEED_PENALTY] * ring / RING_CELLS;
         next[TICKS] = state[TICKS] + 1.0;
-        next[COUNTDOWN] = row_count(params[P_TICK_EVERY]).max(1) as f32;
+        next[COUNTDOWN] = device_tasks::row_count(params[P_TICK_EVERY]).max(1) as f32;
     } else {
         next[COUNTDOWN] = state[COUNTDOWN] - 1.0;
     }
@@ -270,12 +269,13 @@ impl DeviceTask for CellGarden {
     }
 
     fn scene_from_observation(_params: &CellGardenParams, observation: &[f32]) -> Option<Scene> {
-        rgb_scene(observation, N, N)
+        device_tasks::rgb_scene(observation, N, N)
     }
 
     fn invalid(state: &[f32]) -> Option<&'static str> {
-        (!whole_in(state, CURSOR_X, N - 1) || !whole_in(state, CURSOR_Y, N - 1))
-            .then_some("the cursor must be on a grid cell")
+        (!device_tasks::whole_in(state, CURSOR_X, N - 1)
+            || !device_tasks::whole_in(state, CURSOR_Y, N - 1))
+        .then_some("the cursor must be on a grid cell")
     }
 }
 
@@ -300,7 +300,7 @@ mod tests {
         }
         .to_f32_values();
         let mut state = vec![0.0; STATE_DIM];
-        start_row(1, &mut state);
+        device_tasks::start_row(1, &mut state);
         state[COUNTDOWN] = 1.0;
         state[CURSOR_X] = 0.0;
         state[CURSOR_Y] = 0.0;

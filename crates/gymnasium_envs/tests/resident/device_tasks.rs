@@ -8,16 +8,17 @@
 use cubecl::prelude::*;
 use cubecl_runtime::runtime::Runtime as _;
 use gymnasium_core::{CubeClBuffer, EnvParams};
-use gymnasium_envs::classic_control::resident::DeviceStep;
-use gymnasium_envs::classic_control::resident::{ResidentContinuousEnv, ResidentPixelEnv};
+use gymnasium_envs::classic_control::resident::{
+    DeviceStep, ResidentContinuousEnv, ResidentPixelEnv,
+};
 use gymnasium_envs::device_tasks::{
     CellGarden, DeviceTask, EchoLocate, FluidHerding, HiddenLander, MazeBeacon, MazeKeys,
-    MazeRecall, PatternSculpting, Shepherd, TERMINAL, Wildfire, resident_key,
+    MazeRecall, PatternSculpting, Shepherd, TERMINAL, Wildfire,
 };
 use gymnasium_envs::{
     HiddenLanderParams, ResidentCellGarden, ResidentEchoLocate, ResidentFluidHerding,
     ResidentHiddenLander, ResidentMazeBeacon, ResidentMazeKeys, ResidentMazeRecall,
-    ResidentPatternSculpting, ResidentShepherd, ResidentWildfire,
+    ResidentPatternSculpting, ResidentShepherd, ResidentWildfire, device_tasks,
 };
 use std::marker::PhantomData;
 
@@ -70,7 +71,7 @@ impl<T: DeviceTask> Host<T> {
     }
 
     fn respawn(&mut self, lane: usize) {
-        let key = resident_key(SEED, lane as u32, self.episodes[lane]);
+        let key = device_tasks::resident_key(SEED, lane as u32, self.episodes[lane]);
         T::spawn(key, &mut self.rows[lane]);
         self.episodes[lane] += 1;
     }

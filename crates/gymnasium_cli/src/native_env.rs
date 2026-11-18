@@ -7,13 +7,9 @@ use gymnasium::envs::{
 use gymnasium::space::SpaceSampleUniform;
 use gymnasium::{CheckOptions, CheckReport, Env, EnvExt, GymnasiumResult, InfoValue, RenderMode};
 
-use crate::CliResult;
 use crate::args::{OptionArgs, ParamArgs};
-use crate::availability::python_envs_unavailable;
-use crate::cleanup::run_with_cleanup;
-use crate::formatting::{escape_terminal_text, option_text};
 use crate::params::{self, ParamAssignment};
-use crate::rollout::{print_check_report, print_random_rollout};
+use crate::{CliResult, availability, cleanup, formatting, rollout};
 
 pub(super) fn catalog() -> CliResult<NativeEnvCatalog> {
     Ok(NativeEnvCatalog::new()?)
@@ -23,20 +19,26 @@ pub(super) fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
     let catalog = catalog()?;
 
     for id in catalog.ids() {
-        outln!("{}", escape_terminal_text(id));
+        outln!("{}", formatting::escape_terminal_text(id));
         print_listed_schema(&catalog, id, schemas)?;
     }
 
     // Rows with no host implementation are listed too, marked, so `list` answers "what does this
     // crate ship" without ever implying that an unmarked row might fail to construct.
     for id in catalog.resident_only_ids() {
-        outln!("{}", escape_terminal_text(&format!("{id} [resident-only]")));
+        outln!(
+            "{}",
+            formatting::escape_terminal_text(&format!("{id} [resident-only]"))
+        );
         print_listed_schema(&catalog, id, schemas)?;
     }
 
     if aliases {
         for (alias, id) in catalog.aliases() {
-            outln!("{}", escape_terminal_text(&format!("{alias} -> {id}")));
+            outln!(
+                "{}",
+                formatting::escape_terminal_text(&format!("{alias} -> {id}"))
+            );
         }
     }
 
@@ -56,7 +58,7 @@ fn print_listed_schema(catalog: &NativeEnvCatalog, id: &str, schemas: bool) -> C
     for field in schema.fields() {
         outln!(
             "{}",
-            escape_terminal_text(&format!("  {}", params::dsl_line(field)))
+            formatting::escape_terminal_text(&format!("  {}", params::dsl_line(field)))
         );
     }
     Ok(())
@@ -80,7 +82,7 @@ pub(super) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> Cli
         for option in declared {
             outln!(
                 "{}",
-                escape_terminal_text(&format!(
+                formatting::escape_terminal_text(&format!(
                     "# option {}={} default={}",
                     option.name(),
                     option.values().join("|"),
@@ -91,7 +93,10 @@ pub(super) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> Cli
         let variant = catalog.resolve(env_id, &params::option_map(&options.option)?)?;
         outln!(
             "{}",
-            escape_terminal_text(&format!("# variant {}", option_text(variant.options())))
+            formatting::escape_terminal_text(&format!(
+                "# variant {}",
+                formatting::option_text(variant.options())
+            ))
         );
     }
     params::print_schema_dsl(&descriptor.params_schema(), !all);
@@ -138,9 +143,9 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool, args: &ParamArgs)
 
     outln!(
         "options: {}",
-        escape_terminal_text(&option_text(descriptor.options()))
+        formatting::escape_terminal_text(&formatting::option_text(descriptor.options()))
     );
-    print_check_report(descriptor.id(), param_line.as_deref(), &report);
+    rollout::print_check_report(descriptor.id(), param_line.as_deref(), &report);
     Ok(())
 }
 
@@ -172,7 +177,7 @@ pub(super) fn rollout(
     let env = catalog.make_family(cfg)?;
     outln!(
         "options: {}",
-        escape_terminal_text(&option_text(descriptor.options()))
+        formatting::escape_terminal_text(&formatting::option_text(descriptor.options()))
     );
     match env {
         AnyNativeFamilyEnv::Discrete(env) => {
@@ -205,9 +210,9 @@ where
     E: Env<DType = f32, TensorLike = Observation, RewardType = f32>,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
-    run_with_cleanup(
+    cleanup::run_with_cleanup(
         env,
-        |env| print_random_rollout(env, env_id, steps, seed, &render_mode, param_line),
+        |env| rollout::print_random_rollout(env, env_id, steps, seed, &render_mode, param_line),
         Env::close,
     )
 }
@@ -224,7 +229,7 @@ pub(super) fn discovered_descriptor<'catalog>(
     options: &OptionArgs,
 ) -> CliResult<NativeEnvDescriptor<'catalog>> {
     if !catalog.owns_env_id(env_id) {
-        return Err(python_envs_unavailable(env_id));
+        return Err(availability::python_envs_unavailable(env_id));
     }
     Ok(catalog.descriptor_with_options(env_id, &params::option_map(&options.option)?)?)
 }
@@ -241,7 +246,9 @@ pub(super) fn resolve_env(
     let options = params::option_map(&options.option)?;
     match catalog.resolve(env_id, &options) {
         Ok(variant) => Ok(variant),
-        Err(_) if !catalog.owns_env_id(env_id) => Err(python_envs_unavailable(env_id)),
+        Err(_) if !catalog.owns_env_id(env_id) => {
+            Err(availability::python_envs_unavailable(env_id))
+        }
         Err(err) => Err(err.into()),
     }
 }

@@ -1,14 +1,14 @@
 //! Owned TensorLike / device-buffer contract of the native backends (ndarray, Burn, CubeCL-wgpu) plus cross-backend `from_tensor` conversion: fallible construction, metadata truthfulness, contiguity repair, and batch/split round-trips.
 
-#[cfg(feature = "cubecl-wgpu")]
-use cubecl_runtime::runtime::Runtime;
 use std::borrow::Cow;
 use std::cell::Cell;
 
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl_runtime::runtime::Runtime;
 use gymnasium_core::space::BoxSpace;
 #[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::{BackendKind, DeviceKind};
-use gymnasium_core::{Space, TensorLike, batch_tensors, split_batched_tensor};
+use gymnasium_core::{BatchSpace, GymnasiumResult, Space, TensorLike, env as core_env};
 
 #[derive(Clone, Copy, Debug)]
 enum HugeTensorAccess {
@@ -45,7 +45,7 @@ impl TensorLike<f32> for HugeShapeTensor {
         Cow::Borrowed(&self.shape)
     }
 
-    fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> gymnasium_core::GymnasiumResult<Self> {
+    fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
         let mut tensor = Self::new(shape.to_vec(), HugeTensorAccess::Owned);
         tensor.values = data;
         Ok(tensor)
@@ -55,19 +55,16 @@ impl TensorLike<f32> for HugeShapeTensor {
         true
     }
 
-    fn ensure_contiguous(&mut self) -> gymnasium_core::GymnasiumResult<()> {
+    fn ensure_contiguous(&mut self) -> GymnasiumResult<()> {
         Ok(())
     }
 
-    fn to_vec(&self) -> gymnasium_core::GymnasiumResult<Vec<f32>> {
+    fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
         self.reads.set(self.reads.get() + 1);
         Ok(self.values.clone())
     }
 
-    fn with_host_read<R>(
-        &self,
-        f: impl FnOnce(&[f32]) -> R,
-    ) -> gymnasium_core::GymnasiumResult<Option<R>> {
+    fn with_host_read<R>(&self, f: impl FnOnce(&[f32]) -> R) -> GymnasiumResult<Option<R>> {
         self.reads.set(self.reads.get() + 1);
         match self.access {
             HugeTensorAccess::Borrowed => Ok(Some(f(&self.values))),
@@ -87,8 +84,9 @@ fn empty_split_rejects_excess_storage_on_borrowed_and_owned_paths() {
         for workers in [0, 2] {
             let mut source = HugeShapeTensor::new(vec![workers, 0, 3], access);
             source.values.push(7.0);
-            let error = split_batched_tensor::<f32, HugeShapeTensor>(&source, workers, &[0, 3])
-                .expect_err("empty split must validate backing values");
+            let error =
+                core_env::split_batched_tensor::<f32, HugeShapeTensor>(&source, workers, &[0, 3])
+                    .expect_err("empty split must validate backing values");
             assert!(
                 error
                     .to_string()
@@ -98,7 +96,7 @@ fn empty_split_rejects_excess_storage_on_borrowed_and_owned_paths() {
             if workers != 0 {
                 let space = BoxSpace::new_identical_bounds(vec![0, 3], -1.0_f32, 1.0)
                     .expect("valid empty test space");
-                let batch = gymnasium_core::BatchSpace::new::<f32, HugeShapeTensor>(space, workers)
+                let batch = BatchSpace::new::<f32, HugeShapeTensor>(space, workers)
                     .expect("valid test batch space");
                 assert!(batch.check(&source).is_invalid());
             }
@@ -109,7 +107,7 @@ fn empty_split_rejects_excess_storage_on_borrowed_and_owned_paths() {
 #[test]
 fn empty_split_propagates_backend_read_errors() {
     let source = HugeShapeTensor::new(vec![2, 0, 3], HugeTensorAccess::Refuse);
-    let error = split_batched_tensor::<f32, HugeShapeTensor>(&source, 2, &[0, 3])
+    let error = core_env::split_batched_tensor::<f32, HugeShapeTensor>(&source, 2, &[0, 3])
         .expect_err("empty split must not bypass backend errors");
     assert!(
         error
@@ -130,7 +128,8 @@ fn empty_split_keeps_zero_and_positive_worker_batches_valid() {
         for workers in [0, 1, 3] {
             let source = HugeShapeTensor::new(vec![workers, 0, 2], access);
             let split =
-                split_batched_tensor::<f32, HugeShapeTensor>(&source, workers, &[0, 2]).unwrap();
+                core_env::split_batched_tensor::<f32, HugeShapeTensor>(&source, workers, &[0, 2])
+                    .unwrap();
             assert_eq!(split.len(), workers);
             for tensor in split {
                 assert_eq!(tensor.shape().as_ref(), &[0, 2]);
@@ -154,7 +153,7 @@ fn batch_tensors_rejects_overflowing_total_for_borrowed_and_owned_sources() {
         let first = HugeShapeTensor::new(vec![HUGE_DIMENSION], access);
         let second = HugeShapeTensor::new(vec![HUGE_DIMENSION], access);
 
-        let error = batch_tensors::<f32, HugeShapeTensor>([&first, &second])
+        let error = core_env::batch_tensors::<f32, HugeShapeTensor>([&first, &second])
             .expect_err("a huge batch total must return a typed error");
         assert!(matches!(
             error,
@@ -170,8 +169,9 @@ fn split_batched_tensor_rejects_overflowing_total_for_borrowed_and_owned_sources
     for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
         let tensor = HugeShapeTensor::new(vec![2, HUGE_DIMENSION], access);
 
-        let error = split_batched_tensor::<f32, HugeShapeTensor>(&tensor, 2, &[HUGE_DIMENSION])
-            .expect_err("a huge split total must return a typed error");
+        let error =
+            core_env::split_batched_tensor::<f32, HugeShapeTensor>(&tensor, 2, &[HUGE_DIMENSION])
+                .expect_err("a huge split total must return a typed error");
         assert!(matches!(
             error,
             gymnasium_core::GymnasiumError::SpaceError(_)
@@ -184,8 +184,9 @@ fn split_batched_tensor_rejects_overflowing_total_for_borrowed_and_owned_sources
 fn split_batched_tensor_reserves_outer_outputs_before_zero_and_nonzero_chunks() {
     for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
         let zero = HugeShapeTensor::new(vec![usize::MAX, 0], access);
-        let zero_error = split_batched_tensor::<f32, HugeShapeTensor>(&zero, usize::MAX, &[0])
-            .expect_err("an impossible zero-element output width must return a typed error");
+        let zero_error =
+            core_env::split_batched_tensor::<f32, HugeShapeTensor>(&zero, usize::MAX, &[0])
+                .expect_err("an impossible zero-element output width must return a typed error");
         assert!(matches!(
             zero_error,
             gymnasium_core::GymnasiumError::ValueError(_)
@@ -198,7 +199,7 @@ fn split_batched_tensor_reserves_outer_outputs_before_zero_and_nonzero_chunks() 
 
         let nonzero = HugeShapeTensor::new(vec![usize::MAX, 1], access);
         let nonzero_error =
-            split_batched_tensor::<f32, HugeShapeTensor>(&nonzero, usize::MAX, &[1])
+            core_env::split_batched_tensor::<f32, HugeShapeTensor>(&nonzero, usize::MAX, &[1])
                 .expect_err("an impossible nonzero output width must return a typed error");
         assert!(matches!(
             nonzero_error,
@@ -217,7 +218,7 @@ fn batch_tensors_returns_error_when_capacity_cannot_be_reserved() {
     for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
         let tensor = HugeShapeTensor::new(vec![usize::MAX], access);
 
-        let error = batch_tensors::<f32, HugeShapeTensor>([&tensor])
+        let error = core_env::batch_tensors::<f32, HugeShapeTensor>([&tensor])
             .expect_err("an impossible batch capacity must return a typed error");
         assert!(matches!(
             error,
@@ -290,11 +291,11 @@ fn ndarray_metadata_scalar_space_and_batch_roundtrip() {
     assert!(space.contains(&first));
     assert!(space.contains(&second));
 
-    let batch = batch_tensors::<f32, ArrayF32>([&first, &second]).unwrap();
+    let batch = core_env::batch_tensors::<f32, ArrayF32>([&first, &second]).unwrap();
     assert_eq!(batch.shape(), &[2, 2]);
     assert_eq!(batch.to_vec().unwrap(), vec![-0.5, 0.25, 0.75, 1.25]);
 
-    let split = split_batched_tensor::<f32, ArrayF32>(&batch, 2, &[2]).unwrap();
+    let split = core_env::split_batched_tensor::<f32, ArrayF32>(&batch, 2, &[2]).unwrap();
     assert_eq!(split[0].to_vec().unwrap(), first.to_vec().unwrap());
     assert_eq!(split[1].to_vec().unwrap(), second.to_vec().unwrap());
 }
@@ -335,7 +336,6 @@ fn ndarray_to_vec_exports_noncontiguous_views_without_mutating() {
 )]
 fn ranked_burn_conversions_preserve_float_dtype_and_f64_precision() {
     use burn::tensor::{DType, Device, Tensor};
-
     use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
     type Ranked = Tensor<1>;
     let device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
@@ -410,7 +410,6 @@ fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
 )]
 fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
     use burn::tensor::{DType, Device, Tensor};
-
     use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
     let device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
     assert!(burn_tensor_from_shape_vec_on::<f32, 0>(&[], vec![1.0], &device).is_err());
@@ -441,7 +440,6 @@ fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
 )]
 fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
     use burn::tensor::{DType, Device, Tensor, TensorData};
-
     use gymnasium_core::{BurnTensor, GymnasiumError};
     type Ranked = Tensor<2>;
     let device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
@@ -484,7 +482,6 @@ fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
 )]
 fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     use burn::tensor::{Device, Tensor};
-
     use gymnasium_core::burn_tensor_from_shape_vec_on;
 
     type BurnTensor = gymnasium_core::BurnTensor<f32>;
@@ -571,14 +568,14 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     assert!(space.contains(&first));
     assert!(space.contains(&second));
 
-    let batch = batch_tensors::<f32, BurnTensor>([&first, &second]).unwrap();
+    let batch = core_env::batch_tensors::<f32, BurnTensor>([&first, &second]).unwrap();
     assert_eq!(
         <BurnTensor as TensorLike<f32>>::shape(&batch).as_ref(),
         &[2, 2]
     );
     assert_eq!(batch.to_vec().unwrap(), vec![-0.5, 0.25, 0.75, 1.25]);
 
-    let split = split_batched_tensor::<f32, BurnTensor>(&batch, 2, &[2]).unwrap();
+    let split = core_env::split_batched_tensor::<f32, BurnTensor>(&batch, 2, &[2]).unwrap();
     assert_eq!(split[0].to_vec().unwrap(), first.to_vec().unwrap());
     assert_eq!(split[1].to_vec().unwrap(), second.to_vec().unwrap());
 }

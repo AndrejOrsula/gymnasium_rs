@@ -186,6 +186,18 @@ fn shepherd(obs: &[f32], stand_off: f32, action: &mut Vec<f32>) {
     ]);
 }
 
+/// Volleyball's default court gravity (`29.4` court units per s²) in observation units
+/// (court units / 10).
+const VOLLEYBALL_GRAVITY: f32 = 2.94;
+/// Ball height at which the player meets it: one player-plus-ball radius above the floor.
+const VOLLEYBALL_MEET_HEIGHT: f32 = 0.35;
+/// The ball-centre side-wall bound: the ball stays within `-2.35..=2.35`.
+const VOLLEYBALL_SIDE_WALL: f32 = 2.35;
+/// `3 * VOLLEYBALL_SIDE_WALL`, kept as a literal: the f32 product is one ulp away.
+const VOLLEYBALL_REFLECTED_OFFSET: f32 = 7.05;
+/// Distance from the target under which the player stops moving.
+const VOLLEYBALL_DEADBAND: f32 = 0.04;
+
 /// Ballistic interception with side-wall reflection, in the row's agent-frame / 10 units.
 /// Default court gravity is fixed; no state, opponent actions or hidden serve timer are read.
 fn volleyball(obs: &[f32], values: &[f32]) -> f32 {
@@ -194,14 +206,18 @@ fn volleyball(obs: &[f32], values: &[f32]) -> f32 {
     };
     // Meet the descending ball one player-plus-ball radius above the floor. Predicting from
     // floor height avoids chasing an interception that changes as the player jumps.
-    let time = (bvy + (bvy * bvy + 2.0 * 2.94 * (by - 0.35)).max(0.0).sqrt()) / 2.94;
+    let time = (bvy
+        + (bvy * bvy + 2.0 * VOLLEYBALL_GRAVITY * (by - VOLLEYBALL_MEET_HEIGHT))
+            .max(0.0)
+            .sqrt())
+        / VOLLEYBALL_GRAVITY;
     let raw = bx + bvx * time;
-    // Reflect into the court between the ball-centre side-wall bounds (-2.35, 2.35).
-    let folded = (raw + 2.35).rem_euclid(9.4);
-    let landing = if folded <= 4.7 {
-        folded - 2.35
+    // Reflect into the court between the ball-centre side-wall bounds.
+    let folded = (raw + VOLLEYBALL_SIDE_WALL).rem_euclid(4.0 * VOLLEYBALL_SIDE_WALL);
+    let landing = if folded <= 2.0 * VOLLEYBALL_SIDE_WALL {
+        folded - VOLLEYBALL_SIDE_WALL
     } else {
-        7.05 - folded
+        VOLLEYBALL_REFLECTED_OFFSET - folded
     };
     let target = if landing > 0.0 {
         (landing + values[0]).clamp(0.2, 2.25)
@@ -210,10 +226,10 @@ fn volleyball(obs: &[f32], values: &[f32]) -> f32 {
     };
     let jump = bx > 0.0 && (bx - x).abs() < 0.25 && by > y && by - y < values[1] && bvy < 0.0;
     match (target - x, jump) {
-        (offset, false) if offset < -0.04 => 1.0,
-        (offset, true) if offset < -0.04 => 2.0,
-        (offset, false) if offset > 0.04 => 5.0,
-        (offset, true) if offset > 0.04 => 4.0,
+        (offset, false) if offset < -VOLLEYBALL_DEADBAND => 1.0,
+        (offset, true) if offset < -VOLLEYBALL_DEADBAND => 2.0,
+        (offset, false) if offset > VOLLEYBALL_DEADBAND => 5.0,
+        (offset, true) if offset > VOLLEYBALL_DEADBAND => 4.0,
         (_, true) => 3.0,
         _ => 0.0,
     }

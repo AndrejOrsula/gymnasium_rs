@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 
-use gymnasium::envs;
 use gymnasium::{
-    Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, Scene, TensorRecord,
+    EnvIdentity, Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, Scene,
+    TensorRecord, envs,
 };
 use gymnasium_tui::rendering::{Buffer, Rect, Widget};
 use gymnasium_tui::runner::{RunnerAction, RunnerState};
@@ -675,7 +675,7 @@ fn scene_from_record(
         })
         .collect::<CliResult<Vec<_>>>()?;
 
-    envs::scene_from_identity(&gymnasium::EnvIdentity::new(env_id, options.clone()), &values, None).ok_or_else(|| {
+    envs::scene_from_identity(&EnvIdentity::new(env_id, options.clone()), &values, None).ok_or_else(|| {
         CliError::unsupported(format!(
             "trajectory {} cannot reconstruct a supported scene for env ID '{env_id}' from observation shape {:?}",
             context(),
@@ -686,10 +686,13 @@ fn scene_from_record(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::watch::test_support::TRAJECTORY_FIXTURE;
-    use gymnasium_tui::rendering::Cell;
     use std::io::Cursor;
+
+    use gymnasium_tui::rendering::Cell;
+
+    use super::*;
+    use crate::WatchLimitArgs;
+    use crate::watch::test_support::TRAJECTORY_FIXTURE;
 
     const UNKNOWN_ENV_FIXTURE: &str = include_str!("../../tests/fixtures/watch_unknown_env.jsonl");
     const WRONG_OBSERVATION_SHAPE_FIXTURE: &str =
@@ -970,7 +973,7 @@ mod tests {
             .expect("trajectory fixture must contain metadata")
             .len()
             + 1;
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_total_bytes: first_line_bytes as u64,
             ..Default::default()
         };
@@ -988,7 +991,7 @@ mod tests {
             .expect("trajectory fixture must contain an episode")
             .len()
             + 1;
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_cache_bytes: episode_line_bytes.saturating_sub(1),
             ..Default::default()
         };
@@ -1004,7 +1007,7 @@ mod tests {
         );
         assert!(error.to_string().contains("line 2"), "{error}");
 
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_indexed_frames: 3,
             ..Default::default()
         };
@@ -1033,7 +1036,7 @@ mod tests {
             "x".repeat(1024)
         );
         let input = format!("{metadata}\n{malformed_episode}\n");
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_record_bytes: input.len(),
             max_cache_bytes: metadata.len() + 1,
             ..Default::default()
@@ -1060,7 +1063,7 @@ mod tests {
 
     #[test]
     fn watch_trajectory_forwards_record_episode_transition_limits() {
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_records: 1,
             ..Default::default()
         };
@@ -1072,7 +1075,7 @@ mod tests {
         };
         assert!(error.to_string().contains("record count"), "{error}");
 
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_episodes: 1,
             ..Default::default()
         };
@@ -1084,7 +1087,7 @@ mod tests {
         };
         assert!(error.to_string().contains("episode count"), "{error}");
 
-        let args = crate::WatchLimitArgs {
+        let args = WatchLimitArgs {
             max_transitions_per_episode: 0,
             ..Default::default()
         };

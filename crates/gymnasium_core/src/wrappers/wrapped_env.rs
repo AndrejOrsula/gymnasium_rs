@@ -581,9 +581,7 @@ impl<E: Env + ParameterizedEnv> ParameterizedEnv for WrappedEnv<E> {
     }
 
     fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> Result<()> {
-        use crate::ParamWritePolicy;
-
-        use crate::EnvParams as _;
+        use crate::{EnvParams as _, ParamWritePolicy};
 
         self.set_params_checked(|env| {
             let mut params = env.params().clone();
@@ -605,11 +603,13 @@ impl<E: Env + ParameterizedEnv> ParameterizedEnv for WrappedEnv<E> {
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::space::{BoxBounds, BoxSpace};
     use crate::{EnvConfig, Space};
 
-    type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+    type Tensor = Array<f32, IxDyn>;
 
     #[derive(Clone)]
     struct Config;
@@ -654,7 +654,7 @@ mod tests {
         }
         fn reset(&mut self) -> Result<ResetReturn<Self>> {
             Ok(ResetReturn {
-                observation: Tensor::zeros(ndarray::IxDyn(&[1])),
+                observation: Tensor::zeros(IxDyn(&[1])),
                 info: (),
             })
         }
@@ -746,7 +746,7 @@ mod tests {
             .expect("reset succeeds after wrapper installation")
             .observation;
         assert!(env.observation_space().contains(&reset));
-        env.step(Tensor::zeros(ndarray::IxDyn(&[1])))
+        env.step(Tensor::zeros(IxDyn(&[1])))
             .expect("step succeeds after reset");
         env.close().expect("close succeeds");
     }

@@ -6,13 +6,12 @@ use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use gymnasium_core::Env;
-use gymnasium_envs::device_tasks::maze::{self, TILES, wall};
+use gymnasium_envs::device_tasks::maze::{self, TILES};
 use gymnasium_envs::{
     MazeBeaconConfig, MazeBeaconEnv, MazeBeaconParams, MazeBeaconState, MazeKeysConfig,
     MazeKeysEnv, MazeKeysParams, MazeKeysState, MazeRecallConfig, MazeRecallEnv, MazeRecallState,
+    Observation,
 };
-
-use super::values;
 
 #[test]
 fn pinned_positions_off_the_map_are_refused() {
@@ -41,7 +40,7 @@ fn path(key: u32, from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
         }
         let (x, y) = tile;
         for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
-            if !wall(key, next.0, next.1) && parent[index(next)].is_none() {
+            if !maze::wall(key, next.0, next.1) && parent[index(next)].is_none() {
                 parent[index(next)] = Some(tile);
                 queue.push_back(next);
             }
@@ -93,7 +92,7 @@ fn solve<E>(
     action: impl Fn(usize) -> E::ActionTensorLike,
 ) -> (Vec<f32>, bool, Vec<Vec<f32>>)
 where
-    E: Env<RewardType = f32, TensorLike = gymnasium_envs::Observation>,
+    E: Env<RewardType = f32, TensorLike = Observation>,
 {
     let mut rewards = Vec::new();
     let mut frames = Vec::new();
@@ -115,7 +114,7 @@ where
                 .step(action(steer(pose, route[waypoint], turn)))
                 .expect("step");
             rewards.push(step.reward);
-            frames.push(values(&step.observation));
+            frames.push(super::values(&step.observation));
             if step.terminated {
                 return (rewards, true, frames);
             }
@@ -235,7 +234,7 @@ fn the_cue_names_the_paying_goal() {
             || MazeRecallConfig::default().with_initial_state(MazeRecallState::spawned(key));
         let [_, a, b] = maze::layout(key);
         let mut env = MazeRecallEnv::new(config()).expect("maze");
-        let first = values(&env.reset().expect("reset").observation);
+        let first = super::values(&env.reset().expect("reset").observation);
         let cue = env.state().expect("state").values[maze::CUE];
         // The bar across the view's top shows the cue's colour at the start.
         let plane = maze::VIEW * maze::VIEW;

@@ -1,20 +1,18 @@
 //! Watch command policy: deterministic format detection/overrides, pre-terminal validation, and feature gates.
 
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
-use crate::fixture_path;
-#[cfg(all(feature = "dataset", feature = "ratatui"))]
-use crate::temp_path;
-#[cfg(all(feature = "dataset", feature = "ratatui"))]
 use std::fs;
-
-use crate::{gymnasium, stderr, stdout};
 
 #[test]
 fn watch_help_lists_deterministic_format_overrides() {
-    let output = gymnasium(&["watch", "--help"]);
+    let output = crate::gymnasium(&["watch", "--help"]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let help = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let help = crate::stdout(&output);
     assert!(help.contains("--format"), "stdout: {help}");
     for format in ["trajectory", "metrics", "arrow"] {
         assert!(help.contains(format), "missing {format} in stdout: {help}");
@@ -24,10 +22,14 @@ fn watch_help_lists_deterministic_format_overrides() {
 
 #[test]
 fn watch_help_lists_the_view_picture_switches() {
-    let output = gymnasium(&["watch", "--help"]);
+    let output = crate::gymnasium(&["watch", "--help"]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let help = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let help = crate::stdout(&output);
     for option in ["--render <RENDER>", "--pixels <PIXELS>", "--color <COLOR>"] {
         assert!(help.contains(option), "missing {option} in stdout: {help}");
     }
@@ -40,10 +42,14 @@ fn watch_help_lists_the_view_picture_switches() {
 
 #[test]
 fn watch_help_lists_finite_admission_limits_and_defaults() {
-    let output = gymnasium(&["watch", "--help"]);
+    let output = crate::gymnasium(&["watch", "--help"]);
 
-    assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let help = stdout(&output);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        crate::stderr(&output)
+    );
+    let help = crate::stdout(&output);
     for (option, default) in [
         ("--max-record-bytes", "[default: 1048576]"),
         ("--max-total-bytes", "[default: 268435456]"),
@@ -94,10 +100,14 @@ fn watch_help_lists_finite_admission_limits_and_defaults() {
 #[test]
 #[cfg(not(all(feature = "dataset", feature = "ratatui")))]
 fn watch_requires_precise_dataset_and_ratatui_features() {
-    let output = gymnasium(&["watch", "artifact.jsonl"]);
+    let output = crate::gymnasium(&["watch", "artifact.jsonl"]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    let error = stderr(&output);
+    assert!(
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    let error = crate::stderr(&output);
     assert!(error.contains("offline watch"), "stderr: {error}");
     #[cfg(not(feature = "dataset"))]
     assert!(error.contains("dataset"), "stderr: {error}");
@@ -112,14 +122,18 @@ fn watch_rejects_ambiguous_and_unknown_fixtures_before_terminal_setup() {
         ("watch_ambiguous.jsonl", "ambiguous watch format at line 1"),
         ("watch_unknown.jsonl", "unknown watch format at line 1"),
     ] {
-        let output = gymnasium(&[
+        let output = crate::gymnasium(&[
             "watch",
-            fixture_path(fixture)
+            crate::fixture_path(fixture)
                 .to_str()
                 .expect("temporary watch path must be UTF-8"),
         ]);
-        assert!(!output.status.success(), "stdout: {}", stdout(&output));
-        let error = stderr(&output);
+        assert!(
+            !output.status.success(),
+            "stdout: {}",
+            crate::stdout(&output)
+        );
+        let error = crate::stderr(&output);
         assert!(error.contains(expected), "stderr: {error}");
         assert!(
             error.contains("--format trajectory|metrics|arrow"),
@@ -156,16 +170,20 @@ fn watch_rejects_invalid_trajectory_scenes_before_terminal_setup() {
             &["line 2", "observation shape"][..],
         ),
     ] {
-        let output = gymnasium(&[
+        let output = crate::gymnasium(&[
             "watch",
-            fixture_path(fixture)
+            crate::fixture_path(fixture)
                 .to_str()
                 .expect("temporary watch path must be UTF-8"),
             "--format",
             "trajectory",
         ]);
-        assert!(!output.status.success(), "stdout: {}", stdout(&output));
-        let error = stderr(&output);
+        assert!(
+            !output.status.success(),
+            "stdout: {}",
+            crate::stdout(&output)
+        );
+        let error = crate::stderr(&output);
         for expected in expected_fragments {
             assert!(error.contains(expected), "stderr: {error}");
         }
@@ -182,8 +200,8 @@ fn watch_rejects_invalid_trajectory_scenes_before_terminal_setup() {
 #[test]
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
-    let path = temp_path("gymnasium-watch-flappy", "jsonl");
-    let record = gymnasium(&[
+    let path = crate::temp_path("gymnasium-watch-flappy", "jsonl");
+    let record = crate::gymnasium(&[
         "record",
         "rs/classic_control/flappy",
         path.to_str().expect("temporary watch path must be UTF-8"),
@@ -192,8 +210,12 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
         "--seed",
         "5",
     ]);
-    assert!(record.status.success(), "stderr: {}", stderr(&record));
-    let recorded = stdout(&record);
+    assert!(
+        record.status.success(),
+        "stderr: {}",
+        crate::stderr(&record)
+    );
+    let recorded = crate::stdout(&record);
     assert!(
         recorded.contains("reset: shape=[1, 16, 16]"),
         "stdout: {recorded}"
@@ -204,7 +226,7 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
         "recording lacks the env ID: {contents}"
     );
 
-    let watch = gymnasium(&[
+    let watch = crate::gymnasium(&[
         "watch",
         path.to_str().expect("temporary watch path must be UTF-8"),
         "--format",
@@ -212,8 +234,8 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
     ]);
     fs::remove_file(&path).expect("failed to remove temporary watch dataset");
 
-    assert!(!watch.status.success(), "stdout: {}", stdout(&watch));
-    let error = stderr(&watch);
+    assert!(!watch.status.success(), "stdout: {}", crate::stdout(&watch));
+    let error = crate::stderr(&watch);
     assert!(
         !error.contains("cannot reconstruct a supported scene"),
         "stderr: {error}"
@@ -227,8 +249,8 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
 #[test]
 #[cfg(all(feature = "dataset", feature = "ratatui", feature = "arrow"))]
 fn watch_arrow_is_summary_only_without_replay_affordances() {
-    let path = temp_path("gymnasium-watch-arrow", "jsonl");
-    let rollout = gymnasium(&[
+    let path = crate::temp_path("gymnasium-watch-arrow", "jsonl");
+    let rollout = crate::gymnasium(&[
         "rollout",
         "rs/classic_control/cart_pole",
         "--steps",
@@ -238,22 +260,30 @@ fn watch_arrow_is_summary_only_without_replay_affordances() {
         "--arrow",
         path.to_str().expect("temporary watch path must be UTF-8"),
     ]);
-    assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
+    assert!(
+        rollout.status.success(),
+        "stderr: {}",
+        crate::stderr(&rollout)
+    );
 
-    let watch = gymnasium(&[
+    let watch = crate::gymnasium(&[
         "watch",
         path.to_str().expect("temporary watch path must be UTF-8"),
     ]);
-    let inspect = gymnasium(&[
+    let inspect = crate::gymnasium(&[
         "dataset",
         "inspect",
         path.to_str().expect("temporary watch path must be UTF-8"),
     ]);
 
-    assert!(watch.status.success(), "stderr: {}", stderr(&watch));
-    assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
-    let output = stdout(&watch);
-    let inspect_output = stdout(&inspect);
+    assert!(watch.status.success(), "stderr: {}", crate::stderr(&watch));
+    assert!(
+        inspect.status.success(),
+        "stderr: {}",
+        crate::stderr(&inspect)
+    );
+    let output = crate::stdout(&watch);
+    let inspect_output = crate::stdout(&inspect);
     assert!(
         output.contains("watch mode: Arrow summary-only"),
         "stdout: {output}"
@@ -274,12 +304,16 @@ fn watch_arrow_is_summary_only_without_replay_affordances() {
 #[test]
 #[cfg(all(feature = "dataset", feature = "ratatui", not(feature = "arrow")))]
 fn watch_arrow_override_requires_arrow_feature_before_opening_the_path() {
-    let output = gymnasium(&["watch", "missing.arrow", "--format", "arrow"]);
+    let output = crate::gymnasium(&["watch", "missing.arrow", "--format", "arrow"]);
 
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
     assert!(
-        stderr(&output).contains("requires rebuilding the CLI with the arrow feature"),
+        !output.status.success(),
+        "stdout: {}",
+        crate::stdout(&output)
+    );
+    assert!(
+        crate::stderr(&output).contains("requires rebuilding the CLI with the arrow feature"),
         "stderr: {}",
-        stderr(&output)
+        crate::stderr(&output)
     );
 }

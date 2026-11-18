@@ -1,3 +1,5 @@
+//! Implementation of the ordered tuple composite space.
+
 use crate::backend::{DType, TensorLike};
 use crate::space::{
     DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
@@ -7,8 +9,7 @@ use crate::space::{
 use crate::{GymnasiumError, Result, Space};
 use rand::rngs::StdRng;
 use std::borrow::Cow;
-use std::result;
-use std::slice;
+use std::{result, slice};
 
 /// Ordered tuple-style composite space backed by flattened homogeneous tensors.
 ///

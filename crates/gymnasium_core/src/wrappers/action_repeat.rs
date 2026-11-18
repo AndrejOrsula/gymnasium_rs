@@ -1,6 +1,8 @@
+//! Repeats actions and accumulates their rewards.
+
 use std::num::NonZeroU64;
 
-use crate::utils::error::{catch_provider_call, environment_operation_error, reports_unchanged};
+use crate::utils::error;
 use crate::{
     ELAPSED_STEPS_KEY, Env, EnvironmentOperation, GymnasiumError, Info, InfoValue,
     MutationDisposition, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
@@ -119,14 +121,14 @@ impl<E: Env> ActionRepeat<E> {
 
     fn ensure_step_allowed(&self) -> Result<()> {
         if self.close_attempted {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::Step,
                 MutationDisposition::Closed,
                 GymnasiumError::EnvLifecycleError("step called after close".to_string()),
             ));
         }
         if !matches!(self.disposition, MutationDisposition::Unchanged) {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::Step,
                 self.disposition,
                 GymnasiumError::EnvLifecycleError(
@@ -139,7 +141,7 @@ impl<E: Env> ActionRepeat<E> {
 
     fn ensure_not_closed(&self, operation: EnvironmentOperation) -> Result<()> {
         if self.close_attempted {
-            Err(environment_operation_error(
+            Err(error::environment_operation_error(
                 operation,
                 MutationDisposition::Closed,
                 GymnasiumError::EnvLifecycleError(format!("{operation} called after close")),
@@ -155,7 +157,7 @@ impl<E: Env> ActionRepeat<E> {
         source: GymnasiumError,
     ) -> Result<T> {
         self.disposition = disposition;
-        Err(environment_operation_error(
+        Err(error::environment_operation_error(
             EnvironmentOperation::Step,
             disposition,
             source,
@@ -224,7 +226,7 @@ where
         let action_now = if repeat == 1 {
             pending.take().expect("the action is taken exactly once")
         } else {
-            match catch_provider_call(EnvironmentOperation::Step, || {
+            match error::catch_provider_call(EnvironmentOperation::Step, || {
                 Ok(pending.as_ref().expect("the action is still owned").clone())
             }) {
                 Ok(action) => action,
@@ -232,16 +234,17 @@ where
             }
         };
 
-        let mut step =
-            match catch_provider_call(EnvironmentOperation::Step, || self.inner.step(action_now)) {
-                Ok(step) => step,
-                // A first sub-step the environment refused without change leaves this wrapper
-                // unchanged too.
-                Err(source) if reports_unchanged(&source) => return Err(source),
-                Err(source) => {
-                    return self.fail_step(MutationDisposition::ProviderUnknown, source);
-                }
-            };
+        let mut step = match error::catch_provider_call(EnvironmentOperation::Step, || {
+            self.inner.step(action_now)
+        }) {
+            Ok(step) => step,
+            // A first sub-step the environment refused without change leaves this wrapper
+            // unchanged too.
+            Err(source) if error::reports_unchanged(&source) => return Err(source),
+            Err(source) => {
+                return self.fail_step(MutationDisposition::ProviderUnknown, source);
+            }
+        };
         let mut total_elapsed = match sub_step_elapsed(&step.info) {
             Ok(elapsed) => elapsed,
             Err(source) => return self.fail_step(MutationDisposition::Poisoned, source),
@@ -250,7 +253,7 @@ where
         let mut executed = 1;
 
         while executed < repeat && !step.terminated && !step.truncated {
-            let next_step = match catch_provider_call(EnvironmentOperation::Step, || {
+            let next_step = match error::catch_provider_call(EnvironmentOperation::Step, || {
                 let action_now = if executed + 1 == repeat {
                     pending.take().expect("the action is taken exactly once")
                 } else {
@@ -302,18 +305,19 @@ where
         Self: Sized,
     {
         self.ensure_not_closed(EnvironmentOperation::Reset)?;
-        let reset = match catch_provider_call(EnvironmentOperation::Reset, || self.inner.reset()) {
-            Ok(reset) => reset,
-            Err(source) if reports_unchanged(&source) => return Err(source),
-            Err(source) => {
-                self.disposition = MutationDisposition::ProviderUnknown;
-                return Err(environment_operation_error(
-                    EnvironmentOperation::Reset,
-                    MutationDisposition::ProviderUnknown,
-                    source,
-                ));
-            }
-        };
+        let reset =
+            match error::catch_provider_call(EnvironmentOperation::Reset, || self.inner.reset()) {
+                Ok(reset) => reset,
+                Err(source) if error::reports_unchanged(&source) => return Err(source),
+                Err(source) => {
+                    self.disposition = MutationDisposition::ProviderUnknown;
+                    return Err(error::environment_operation_error(
+                        EnvironmentOperation::Reset,
+                        MutationDisposition::ProviderUnknown,
+                        source,
+                    ));
+                }
+            };
         self.disposition = MutationDisposition::Unchanged;
         Ok(ResetReturn {
             observation: reset.observation,
@@ -326,14 +330,14 @@ where
         Self: Sized,
     {
         self.ensure_not_closed(EnvironmentOperation::Reset)?;
-        let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+        let reset = match error::catch_provider_call(EnvironmentOperation::Reset, || {
             self.inner.reset_with(options)
         }) {
             Ok(reset) => reset,
-            Err(source) if reports_unchanged(&source) => return Err(source),
+            Err(source) if error::reports_unchanged(&source) => return Err(source),
             Err(source) => {
                 self.disposition = MutationDisposition::ProviderUnknown;
-                return Err(environment_operation_error(
+                return Err(error::environment_operation_error(
                     EnvironmentOperation::Reset,
                     MutationDisposition::ProviderUnknown,
                     source,
@@ -350,7 +354,7 @@ where
     fn render(&mut self) -> Result<RenderOutput> {
         self.ensure_not_closed(EnvironmentOperation::Render)?;
         if !matches!(self.disposition, MutationDisposition::Unchanged) {
-            return Err(environment_operation_error(
+            return Err(error::environment_operation_error(
                 EnvironmentOperation::Render,
                 self.disposition,
                 GymnasiumError::EnvLifecycleError(
@@ -358,11 +362,11 @@ where
                 ),
             ));
         }
-        match catch_provider_call(EnvironmentOperation::Render, || self.inner.render()) {
+        match error::catch_provider_call(EnvironmentOperation::Render, || self.inner.render()) {
             Ok(render) => Ok(render),
             Err(source) => {
                 self.disposition = MutationDisposition::ProviderUnknown;
-                Err(environment_operation_error(
+                Err(error::environment_operation_error(
                     EnvironmentOperation::Render,
                     MutationDisposition::ProviderUnknown,
                     source,
@@ -378,7 +382,7 @@ where
     fn close(&mut self) -> Result<()> {
         if self.close_attempted {
             if self.close_failed {
-                return Err(environment_operation_error(
+                return Err(error::environment_operation_error(
                     EnvironmentOperation::Close,
                     MutationDisposition::Closed,
                     GymnasiumError::EnvLifecycleError(
@@ -391,11 +395,11 @@ where
 
         self.close_attempted = true;
         self.disposition = MutationDisposition::Closed;
-        match catch_provider_call(EnvironmentOperation::Close, || self.inner.close()) {
+        match error::catch_provider_call(EnvironmentOperation::Close, || self.inner.close()) {
             Ok(()) => Ok(()),
             Err(source) => {
                 self.close_failed = true;
-                Err(environment_operation_error(
+                Err(error::environment_operation_error(
                     EnvironmentOperation::Close,
                     MutationDisposition::ProviderUnknown,
                     source,
@@ -407,11 +411,13 @@ where
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::env::EnvConfig;
     use crate::space::BoxSpace;
 
-    type Obs = ndarray::Array<f32, ndarray::IxDyn>;
+    type Obs = Array<f32, IxDyn>;
 
     /// Deterministic counter env: each step increments `state`, rewards `state as f32`, observes
     /// `[state as f32]`, and reports its state under `"state"`. It optionally ends at a configured
@@ -501,12 +507,11 @@ mod tests {
     }
 
     fn obs(state: u64) -> Obs {
-        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[1]), vec![state as f32])
-            .expect("valid test array")
+        Array::from_shape_vec(IxDyn(&[1]), vec![state as f32]).expect("valid test array")
     }
 
     fn action() -> Obs {
-        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[1]), vec![0.0]).expect("valid test array")
+        Array::from_shape_vec(IxDyn(&[1]), vec![0.0]).expect("valid test array")
     }
 
     fn repeat_over(cfg: StepCounterConfig, repeat: u64) -> ActionRepeat<StepCounterEnv> {

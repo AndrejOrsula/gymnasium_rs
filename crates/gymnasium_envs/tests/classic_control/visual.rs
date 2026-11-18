@@ -14,7 +14,7 @@ use gymnasium_core::{
 };
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig, MountainCarEnv,
-    PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv, scene_from_identity,
+    PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
 };
 
 fn scene_of(output: RenderOutput) -> Scene {
@@ -46,9 +46,12 @@ fn a_default_environments_own_scene_equals_the_stateless_door() {
     let observation = reset.observation.as_slice().unwrap().to_vec();
 
     let own = scene_of(env.render().unwrap());
-    let stateless =
-        scene_from_identity(CartPoleEnv::spec().unwrap().identity(), &observation, None)
-            .expect("the stateless door knows CartPole");
+    let stateless = gymnasium_envs::scene_from_identity(
+        CartPoleEnv::spec().unwrap().identity(),
+        &observation,
+        None,
+    )
+    .expect("the stateless door knows CartPole");
     assert_eq!(own, stateless);
 }
 
@@ -72,8 +75,12 @@ fn a_dynamic_field_moves_the_environments_own_picture_and_not_the_published_one(
         let observation = reset.observation.as_slice().unwrap().to_vec();
         (
             scene_of(env.render().unwrap()),
-            scene_from_identity(CartPoleEnv::spec().unwrap().identity(), &observation, None)
-                .expect("the stateless door knows CartPole"),
+            gymnasium_envs::scene_from_identity(
+                CartPoleEnv::spec().unwrap().identity(),
+                &observation,
+                None,
+            )
+            .expect("the stateless door knows CartPole"),
         )
     };
 

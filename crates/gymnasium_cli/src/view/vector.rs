@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use gymnasium::InfoValue;
 use gymnasium::envs::{
     AnyNativeFamilyVectorEnv, NativeEnvCatalog, NativeVectorEnvConfig, Observation,
 };
-use gymnasium::{VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind};
+use gymnasium::{
+    InfoValue, VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind,
+};
 use gymnasium_tui::rendering::{Buffer, Rect};
 use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
 use gymnasium_tui::{EpisodeProgress, TileStatus, TileVisual};
@@ -321,8 +322,8 @@ fn close_after_vector_initialization_error(
 
 #[cfg(test)]
 mod tests {
-    use gymnasium::TensorLike;
     use gymnasium::envs::{AnyNativeVectorEnv, DiscreteAction};
+    use gymnasium::{GymnasiumError, TensorLike, VectorInfo, VectorStepReturn};
 
     use super::*;
     use crate::cleanup;
@@ -584,16 +585,16 @@ mod tests {
         auto_reset: bool,
         has_final_observation: bool,
     ) -> VectorWorkerStep {
-        gymnasium::VectorStepReturn::<AnyNativeVectorEnv> {
+        VectorStepReturn::<AnyNativeVectorEnv> {
             observations: observation.clone(),
             rewards: vec![0.0],
             terminations: vec![terminated],
             truncations: vec![truncated],
-            infos: gymnasium::VectorInfo::new(1),
+            infos: VectorInfo::new(1),
             auto_reset_mask: vec![auto_reset],
             final_observation_mask: vec![has_final_observation],
             final_observations: has_final_observation.then(|| observation.clone()),
-            final_infos: gymnasium::VectorInfo::new(1),
+            final_infos: VectorInfo::new(1),
         }
         .worker_step(0)
         .unwrap()
@@ -625,7 +626,7 @@ mod tests {
             |()| Err::<(), _>(CliError::unsupported("vector construction failed")),
             |()| {
                 attempts += 1;
-                Err(gymnasium::GymnasiumError::ValueError(
+                Err(GymnasiumError::ValueError(
                     "injected close failure".to_string(),
                 ))
             },

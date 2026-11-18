@@ -4,9 +4,8 @@
 //! walks to the reflector finds it.
 
 use gymnasium_core::Env;
-use gymnasium_envs::device_tasks::TERMINAL;
 use gymnasium_envs::device_tasks::{
-    cell_garden, echo_locate, fluid_herding, pattern_sculpting, wildfire,
+    TERMINAL, cell_garden, echo_locate, fluid_herding, pattern_sculpting, wildfire,
 };
 use gymnasium_envs::{
     CellGardenConfig, CellGardenEnv, CellGardenState, EchoLocateConfig, EchoLocateEnv,
@@ -14,8 +13,6 @@ use gymnasium_envs::{
     PatternSculptingConfig, PatternSculptingEnv, PatternSculptingState, WildfireConfig,
     WildfireEnv, WildfireParams, WildfireState,
 };
-
-use super::values;
 
 fn cloud_centroid(row: &[f32]) -> (f32, f32) {
     use fluid_herding::{CLOUD, TRACERS};
@@ -154,7 +151,7 @@ fn the_crew_clears_fuel_and_walking_into_the_fire_ends_the_episode() {
 
 #[test]
 fn deposits_inside_the_target_raise_the_score_and_outside_lower_it() {
-    use pattern_sculpting::{BRUSH_X, BRUSH_Y, N, SHAPE, in_target};
+    use pattern_sculpting::{BRUSH_X, BRUSH_Y, N, SHAPE};
     for key in [1_u32, 2, 3, 4, 5, 6, 7, 8] {
         let state = PatternSculptingState::spawned(key);
         let shape = state.values[SHAPE] as u32;
@@ -163,7 +160,9 @@ fn deposits_inside_the_target_raise_the_score_and_outside_lower_it() {
             .collect();
         // A spot whose whole brush footprint is inside (or outside) the target.
         let covered = |i: usize, j: usize, inside: bool| {
-            (i - 2..=i + 2).all(|a| (j - 2..=j + 2).all(|b| in_target(shape, a, b) == inside))
+            (i - 2..=i + 2).all(|a| {
+                (j - 2..=j + 2).all(|b| pattern_sculpting::in_target(shape, a, b) == inside)
+            })
         };
         for inside in [true, false] {
             let Some(&(i, j)) = cells.iter().find(|&&(i, j)| covered(i, j, inside)) else {
@@ -231,7 +230,7 @@ fn a_probe_walking_to_the_reflector_finds_it_and_pings_are_heard() {
         let first = env
             .step(EchoLocateEnv::action(vec![0.0, 0.0, 1.0]).expect("action"))
             .expect("step");
-        let heard = values(&first.observation)[3..]
+        let heard = super::values(&first.observation)[3..]
             .iter()
             .any(|v| v.abs() > 1e-3);
         assert!(heard, "key {key}: the ping was not heard");

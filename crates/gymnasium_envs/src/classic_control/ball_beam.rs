@@ -23,12 +23,10 @@ use gymnasium_core::{
 use rand::rngs::StdRng;
 
 use super::contract::{self, ClassicState};
-use super::integration::{draw_symmetric, ensure_observable_state, rk4_step};
 use super::lanes::{LaneDynamics, LaneStep};
 use super::{
-    ContinuousAction, Observation, extract_continuous_action, finish_spec, impl_classic_config,
-    needs_reset_text, observation, render_frame, scene_before_reset, seeded_rng, step_before_reset,
-    write_f64_observation,
+    ContinuousAction, Observation, RenderSize, actions, impl_classic_config, integration,
+    lifecycle, numeric, render, validation,
 };
 
 /// Canonical registry ID for the ball-and-beam environment.
@@ -298,7 +296,7 @@ impl BallBeamState {
     /// [`TensorLike::from_shape_vec`](gymnasium_core::backend::TensorLike::from_shape_vec) errors;
     /// the shape is always the five values passed, so this does not fail in practice.
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation(self.observation_values())
+        numeric::observation(self.observation_values())
     }
 }
 
@@ -407,7 +405,7 @@ impl BallBeamEnv {
             .with_max_episode_steps(BALL_BEAM_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(20))?
             .with_reward_range(Some(-0.01), Some(1.0))
-            .map(finish_spec)
+            .map(render::finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
@@ -454,7 +452,7 @@ impl BallBeamEnv {
                     super::visual::target_strip(state.r, state.target, -half, half, 'o'),
                 )
             }
-            None => needs_reset_text(ENV_NAME),
+            None => lifecycle::needs_reset_text(ENV_NAME),
         }
     }
 }
@@ -486,7 +484,7 @@ impl Env for BallBeamEnv {
         let angle = params.max_beam_angle as f32;
         let beam_speed = params.max_beam_speed as f32;
         Ok(Self {
-            rng: seeded_rng(cfg.seed),
+            rng: validation::seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -505,8 +503,10 @@ impl Env for BallBeamEnv {
     }
 
     fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
-        let action = extract_continuous_action(&action, ENV_NAME)?;
-        let state = self.state.ok_or_else(|| step_before_reset(ENV_NAME))?;
+        let action = actions::extract_continuous_action(&action, ENV_NAME)?;
+        let state = self
+            .state
+            .ok_or_else(|| lifecycle::step_before_reset(ENV_NAME))?;
         // A finished episode absorbs: the terminal state is held and pays nothing.
         if self.ended {
             return Ok(StepReturn {
@@ -544,16 +544,18 @@ impl Env for BallBeamEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
-        render_frame(
+        render::render_frame(
             &self.cfg.render_mode,
             ENV_NAME,
-            super::RenderSize::Fixed {
+            RenderSize::Fixed {
                 width: 600,
                 height: 400,
             },
             || self.render_text(),
             || {
-                let state = self.state.ok_or_else(|| scene_before_reset(ENV_NAME))?;
+                let state = self
+                    .state
+                    .ok_or_else(|| lifecycle::scene_before_reset(ENV_NAME))?;
                 Ok(ball_beam_scene(state, &self.cfg.params))
             },
         )
@@ -617,8 +619,8 @@ impl LaneDynamics for BallBeamEnv {
 
     fn sample_state(params: &BallBeamParams, rng: &mut StdRng) -> BallBeamState {
         let half = params.half_length();
-        let r = draw_symmetric(rng, params.reset_fraction * half);
-        let target = draw_symmetric(rng, params.target_fraction * half);
+        let r = integration::draw_symmetric(rng, params.reset_fraction * half);
+        let target = integration::draw_symmetric(rng, params.target_fraction * half);
         BallBeamState::new(r, 0.0, 0.0, 0.0, target)
     }
 
@@ -634,7 +636,7 @@ impl LaneDynamics for BallBeamEnv {
         let h = params.dt / INTEGRATION_SUBSTEPS as f64;
         let mut values = [state.r, state.alpha, state.r_dot, state.alpha_dot];
         for _ in 0..INTEGRATION_SUBSTEPS {
-            values = rk4_step(values, h, |y| derivative(params, y, torque));
+            values = integration::rk4_step(values, h, |y| derivative(params, y, torque));
             apply_beam_stops(params, &mut values);
         }
         let [r, alpha, r_dot, alpha_dot] = values;
@@ -647,7 +649,7 @@ impl LaneDynamics for BallBeamEnv {
             alpha_dot.clamp(-params.max_beam_speed, params.max_beam_speed),
             state.target,
         );
-        ensure_observable_state(
+        integration::ensure_observable_state(
             ENV_NAME,
             &[
                 ("r", next.r),
@@ -664,7 +666,7 @@ impl LaneDynamics for BallBeamEnv {
     }
 
     fn write_observation(_params: &BallBeamParams, state: &BallBeamState, out: &mut [f32]) {
-        write_f64_observation(out, state.observation_values());
+        numeric::write_f64_observation(out, state.observation_values());
     }
 
     fn frame_rate(_params: &BallBeamParams) -> u32 {
@@ -818,8 +820,9 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use gymnasium_core::Space;
+
+    use super::*;
 
     fn env(state: BallBeamState) -> BallBeamEnv {
         let mut env = BallBeamEnv::new(BallBeamConfig::default().with_initial_state(state))
@@ -893,7 +896,7 @@ mod tests {
         let mut env = env(BallBeamState::new(0.1, 0.0, 0.0, 0.0, 0.0));
         let before_state = env.state();
         let before_params = *env.params();
-        let bad_action = super::super::actions::continuous_action(f32::INFINITY)
+        let bad_action = actions::continuous_action(f32::INFINITY)
             .expect("construct the intentionally non-finite action fixture");
         assert!(env.step(bad_action).is_err());
         let reset = ResetOptions::default().with_initial_state(vec![0.0, 0.0, 0.5, 0.0, 0.0]);

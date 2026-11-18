@@ -10,8 +10,8 @@ use gymnasium_core::{
     ResetOptions, Scene,
 };
 use gymnasium_envs::physics::lander::{
-    LANDER_MAX_EPISODE_STEPS, LanderConfig, LanderContinuousConfig, LanderContinuousEnv, LanderEnv,
-    LanderParams, LanderState, scene_from_observation,
+    self, LANDER_MAX_EPISODE_STEPS, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,
+    LanderEnv, LanderParams, LanderState,
 };
 
 fn close(a: f32, b: f32, tolerance: f32) {
@@ -133,7 +133,7 @@ fn scene_from_render(output: RenderOutput) -> Scene {
 fn lander_scene_matches_rapier_hull_and_foot_geometry_at_zero_angle() {
     let mut observation = observation_values(LanderState::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
     observation[7..9].copy_from_slice(&[1.0, 1.0]);
-    let scene = scene_from_observation(&observation, None).expect("valid lander scene");
+    let scene = lander::scene_from_observation(&observation, None).expect("valid lander scene");
 
     assert_eq!(scene.aspect_ratio, 1.5);
     let hull = polygon(&scene, 2);
@@ -180,7 +180,7 @@ fn tilted_contact_scene_rotates_foot_center_before_projection_and_rasterizes_con
         0.0,
     ));
     observation[7] = 1.0;
-    let scene = scene_from_observation(&observation, None).expect("valid tilted scene");
+    let scene = lander::scene_from_observation(&observation, None).expect("valid tilted scene");
 
     let left_foot = polygon(&scene, 3);
     let left_center = (
@@ -228,18 +228,18 @@ fn lander_scene_rejects_nonbinary_contacts_and_invalid_angle_encodings() {
     for contact in [0.25, 0.5, 0.75, 1.5] {
         let mut malformed = valid;
         malformed[7] = contact;
-        assert!(scene_from_observation(&malformed, None).is_none());
+        assert!(lander::scene_from_observation(&malformed, None).is_none());
     }
     for (sin, cos) in [(0.0, 0.0), (0.0, 0.99), (0.8, 0.8)] {
         let mut malformed = valid;
         malformed[4] = sin;
         malformed[5] = cos;
-        assert!(scene_from_observation(&malformed, None).is_none());
+        assert!(lander::scene_from_observation(&malformed, None).is_none());
     }
 
     let mut valid_terminal = valid;
     valid_terminal[7..9].copy_from_slice(&[1.0, 1.0]);
-    assert!(scene_from_observation(&valid_terminal, None).is_some());
+    assert!(lander::scene_from_observation(&valid_terminal, None).is_some());
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn lander_scene_rejects_finite_observations_that_overflow_camera_geometry() {
         let observation = observation_values(LanderState::new(x, height, 0.0, 0.0, 0.0, 0.0));
         assert!(observation.iter().all(|value| value.is_finite()));
         assert!(
-            scene_from_observation(&observation, None).is_none(),
+            lander::scene_from_observation(&observation, None).is_none(),
             "finite observation ({x}, {height}) must not produce nonfinite scene geometry"
         );
     }
@@ -268,14 +268,14 @@ fn lander_scene_rejects_finite_observations_that_overflow_camera_geometry() {
 fn lander_scene_keeps_rotated_reset_and_ascent_geometry_visible_at_one_scale() {
     for angle in [-PI, -FRAC_PI_2, 0.0, FRAC_PI_2, PI] {
         let state = LanderState::new(0.0, 15.0, 0.0, 0.0, angle, 0.0);
-        let scene = scene_from_observation(&observation_values(state), None)
+        let scene = lander::scene_from_observation(&observation_values(state), None)
             .expect("finite Lander state has a scene");
         assert_lander_scene_visible_and_scaled(&scene, state.x as f32, state.height as f32);
     }
     for x in [-5.0, 5.0] {
         for angle in [-FRAC_PI_2, FRAC_PI_2] {
             let state = LanderState::new(x, 0.0, 0.0, 0.0, angle, 0.0);
-            let scene = scene_from_observation(&observation_values(state), None)
+            let scene = lander::scene_from_observation(&observation_values(state), None)
                 .expect("finite Lander state has a scene");
             assert_lander_scene_visible_and_scaled(&scene, state.x as f32, state.height as f32);
         }
@@ -285,7 +285,7 @@ fn lander_scene_keeps_rotated_reset_and_ascent_geometry_visible_at_one_scale() {
         LanderState::new(5.9, 2.0, 0.0, 0.0, 0.0, 0.0),
         LanderState::new(0.0, -1.0, 0.0, 0.0, 0.0, 0.0),
     ] {
-        let scene = scene_from_observation(&observation_values(state), None)
+        let scene = lander::scene_from_observation(&observation_values(state), None)
             .expect("finite Lander state has a scene");
         assert_lander_scene_visible_and_scaled(&scene, state.x as f32, state.height as f32);
     }
@@ -293,7 +293,7 @@ fn lander_scene_keeps_rotated_reset_and_ascent_geometry_visible_at_one_scale() {
         LanderState::new(0.0, 12.1324, 0.0, 0.0, 0.0, 0.0),
         LanderState::new(0.0, 20.25, 0.0, 0.0, 0.0, 0.0),
     ] {
-        let scene = scene_from_observation(&observation_values(state), None)
+        let scene = lander::scene_from_observation(&observation_values(state), None)
             .expect("finite Lander state has a scene");
         assert_lander_scene_visible_and_scaled(&scene, state.x as f32, state.height as f32);
     }

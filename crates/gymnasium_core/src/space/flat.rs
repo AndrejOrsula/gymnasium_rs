@@ -21,10 +21,9 @@
 use crate::backend::{DType, TensorLike};
 use crate::space::{
     AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, MultiBinarySpace,
-    MultiDiscreteSpace, Space, SpaceSemantics, TextAlphabet, TupleSpace, checked_element_count,
-    try_reserve_space,
+    MultiDiscreteSpace, Space, SpaceSemantics, TextAlphabet, TupleSpace,
 };
-use crate::{GymnasiumError, Result};
+use crate::{GymnasiumError, Result, space};
 use num_traits::{ConstZero, FromPrimitive, One, PrimInt, ToPrimitive, Zero};
 use rand::distr::uniform::SampleUniform;
 #[cfg(all(test, feature = "ndarray"))]
@@ -195,7 +194,7 @@ pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
     if let SpaceSemantics::Box { shape, .. } | SpaceSemantics::MultiBinary { shape, .. } =
         &semantics
     {
-        let n = checked_element_count(shape).ok_or_else(dimension_overflow)?;
+        let n = space::checked_element_count(shape).ok_or_else(dimension_overflow)?;
         if values.len() != n {
             return Err(invalid_value(format!(
                 "expected {n} source values, got {}",
@@ -204,7 +203,7 @@ pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
         }
         return T::from_vec(values);
     }
-    let mut output = try_reserve_space(dim, "flattened values")?;
+    let mut output = space::try_reserve_space(dim, "flattened values")?;
     flatten_into(&semantics, &values, &mut output)?;
     T::from_vec(output)
 }
@@ -248,7 +247,7 @@ pub fn unflatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
     ) {
         return T::from_shape_vec(space.shape(), values);
     }
-    let mut output = try_reserve_space(native_dim(&semantics)?, "unflattened values")?;
+    let mut output = space::try_reserve_space(native_dim(&semantics)?, "unflattened values")?;
     unflatten_into(&semantics, &values, &mut output)?;
     T::from_shape_vec(space.shape(), output)
 }
@@ -277,12 +276,12 @@ where
     if let SpaceSemantics::Text { max_len, .. } = semantics {
         let padding = S::Element::from_usize(TEXT_CHARSET_SIZE)
             .ok_or_else(|| unsupported("text charset size does not fit the element type"))?;
-        let mut bounds = try_reserve_space(max_len, "flattened space bounds")?;
+        let mut bounds = space::try_reserve_space(max_len, "flattened space bounds")?;
         bounds.extend(iter::repeat_n((S::Element::zero(), padding), max_len));
         return BoxSpace::new_independent_bounds(vec![max_len], bounds);
     }
     let dim = flatdim_semantics(&semantics)?;
-    let mut bounds = try_reserve_space(dim, "flattened space bounds")?;
+    let mut bounds = space::try_reserve_space(dim, "flattened space bounds")?;
     push_flat_bounds(&semantics, &mut bounds)?;
     BoxSpace::new_independent_bounds(vec![dim], bounds)
 }
@@ -328,7 +327,7 @@ fn flatten_text<A: FlatElement, T: TensorLike<A>>(max_len: usize, value: &T) -> 
     }
     let padding = A::from_usize(TEXT_CHARSET_SIZE)
         .ok_or_else(|| unsupported("text charset size does not fit the element type"))?;
-    let mut output = try_reserve_space(max_len, "flattened values")?;
+    let mut output = space::try_reserve_space(max_len, "flattened values")?;
     for (position, code) in values.iter().enumerate() {
         let index = code
             .to_u8()
@@ -352,7 +351,7 @@ fn unflatten_text<A: FlatElement>(max_len: usize, values: &[A]) -> Result<Vec<A>
             values.len()
         )));
     }
-    let mut output = try_reserve_space(max_len, "unflattened values")?;
+    let mut output = space::try_reserve_space(max_len, "unflattened values")?;
     for (position, value) in values.iter().enumerate() {
         let index = value.to_usize().filter(|index| *index <= TEXT_CHARSET_SIZE);
         let Some(index) = index else {
@@ -391,7 +390,7 @@ fn count_to_usize<A: ToPrimitive>(count: &A) -> Result<usize> {
 fn flatdim_semantics<A: DType + ToPrimitive>(semantics: &SpaceSemantics<A>) -> Result<usize> {
     match semantics {
         SpaceSemantics::Box { shape, .. } | SpaceSemantics::MultiBinary { shape, .. } => {
-            checked_element_count(shape).ok_or_else(dimension_overflow)
+            space::checked_element_count(shape).ok_or_else(dimension_overflow)
         }
         SpaceSemantics::Discrete { n, .. } => Ok(*n),
         SpaceSemantics::MultiDiscrete { nvec, .. } => nvec.iter().try_fold(0usize, |sum, n| {
@@ -422,7 +421,7 @@ fn flatten_into<A: FlatElement>(
 ) -> Result<()> {
     match sem {
         SpaceSemantics::Box { shape, .. } | SpaceSemantics::MultiBinary { shape, .. } => {
-            let n = checked_element_count(shape).ok_or_else(dimension_overflow)?;
+            let n = space::checked_element_count(shape).ok_or_else(dimension_overflow)?;
             if values.len() != n {
                 return Err(invalid_value(format!(
                     "expected {n} source values, got {}",
@@ -603,7 +602,7 @@ fn native_dim<A: DType>(sem: &SpaceSemantics<A>) -> Result<usize> {
         SpaceSemantics::Box { shape, .. }
         | SpaceSemantics::MultiBinary { shape, .. }
         | SpaceSemantics::MultiDiscrete { shape, .. } => {
-            checked_element_count(shape).ok_or_else(dimension_overflow)
+            space::checked_element_count(shape).ok_or_else(dimension_overflow)
         }
         SpaceSemantics::Discrete { .. } => Ok(1),
         SpaceSemantics::Text { max_len, .. } => Ok(*max_len),
@@ -632,13 +631,13 @@ fn push_flat_bounds<A: FlatElement>(
             bounds: box_bounds,
         } => match box_bounds {
             BoxBounds::Identical(pair) => {
-                let n = checked_element_count(shape).ok_or_else(dimension_overflow)?;
+                let n = space::checked_element_count(shape).ok_or_else(dimension_overflow)?;
                 bounds.extend(iter::repeat_n(*pair, n));
             }
             BoxBounds::Independent(pairs) => bounds.extend_from_slice(pairs),
         },
         SpaceSemantics::MultiBinary { shape, .. } => {
-            let n = checked_element_count(shape).ok_or_else(dimension_overflow)?;
+            let n = space::checked_element_count(shape).ok_or_else(dimension_overflow)?;
             bounds.extend(iter::repeat_n(unit, n));
         }
         SpaceSemantics::Discrete { n, .. } => bounds.extend(iter::repeat_n(unit, *n)),

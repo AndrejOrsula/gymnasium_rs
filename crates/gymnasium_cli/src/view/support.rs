@@ -4,12 +4,13 @@
 //! cleanup composition, and the render-cadence rule that turns a native or
 //! fallback FPS into a step interval.
 
+use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::num::NonZeroU32;
 use std::time::Duration;
-use std::{collections::BTreeMap, fmt::Display};
 
 use gymnasium::envs::AnyNativeFamilyEnv;
-use gymnasium::{GymnasiumResult, RenderOutput};
+use gymnasium::{EnvIdentity, GymnasiumResult, RenderMode, RenderOutput};
 use gymnasium_tui::rendering::{Buffer, Rect};
 use gymnasium_tui::runner::RunnerState;
 use gymnasium_tui::{
@@ -41,7 +42,7 @@ impl ViewEnv {
 
 #[derive(Clone)]
 pub(super) struct Presentation {
-    pub(super) render: gymnasium::RenderMode,
+    pub(super) render: RenderMode,
     pub(super) pixels: PixelMode,
     pub(super) color: ColorMode,
 }
@@ -49,7 +50,7 @@ pub(super) struct Presentation {
 impl Default for Presentation {
     fn default() -> Self {
         Self {
-            render: gymnasium::RenderMode::Scene,
+            render: RenderMode::Scene,
             pixels: PixelMode::Auto,
             color: ColorMode::TrueColor,
         }
@@ -67,7 +68,7 @@ pub(super) fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
 }
 
 /// The escaped title of tile or lane `index` of `env_id`, shared by every view family.
-pub(super) fn tile_title(identity: &gymnasium::EnvIdentity, index: usize) -> String {
+pub(super) fn tile_title(identity: &EnvIdentity, index: usize) -> String {
     let options = if identity.options().is_empty() {
         String::new()
     } else {

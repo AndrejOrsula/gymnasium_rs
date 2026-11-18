@@ -8,7 +8,7 @@ use gymnasium_envs::{
 };
 use std::f64::consts::TAU;
 
-use super::{Mix, float_of, mask_of, values};
+use super::Mix;
 
 const CITIES: usize = TSP_CITIES;
 const ITEMS: usize = KNAPSACK_ITEMS;
@@ -54,7 +54,7 @@ fn a_convex_tour_returns_minus_its_perimeter() {
         .sum();
     let mut env = TspEnv::new(TspConfig::default().with_seed(0)).expect("environment");
     let reset = env.reset_with(tsp_instance(&cities)).expect("pinned reset");
-    let observation = values(&reset.observation);
+    let observation = super::values(&reset.observation);
     for city in 0..CITIES {
         assert_eq!(
             (observation[city], observation[CITIES + city]),
@@ -64,7 +64,7 @@ fn a_convex_tour_returns_minus_its_perimeter() {
     let mut total = 0.0_f64;
     let mut info = reset.info;
     for city in order.iter().skip(1) {
-        assert!(mask_of(&info)[*city]);
+        assert!(super::mask_of(&info)[*city]);
         let step = env
             .step(TspEnv::action(*city).expect("action"))
             .expect("step");
@@ -73,16 +73,16 @@ fn a_convex_tour_returns_minus_its_perimeter() {
         assert_eq!(step.terminated, *city == order[CITIES - 1]);
     }
     assert!((total + perimeter).abs() < 1.0e-5, "{total} vs {perimeter}");
-    assert!((float_of(&info, "tour_length") - perimeter).abs() < 1.0e-9);
+    assert!((super::float_of(&info, "tour_length") - perimeter).abs() < 1.0e-9);
     // Nearest neighbour from city 0 follows the circle, so the baseline is optimal too.
-    assert!((float_of(&info, "nearest_neighbour_length") - perimeter).abs() < 1.0e-9);
+    assert!((super::float_of(&info, "nearest_neighbour_length") - perimeter).abs() < 1.0e-9);
 }
 
 #[test]
 fn a_nearest_neighbour_agent_reading_the_observation_matches_the_published_baseline() {
     for seed in 0..20 {
         let mut env = TspEnv::new(TspConfig::default().with_seed(seed)).expect("environment");
-        let mut observation = values(&env.reset().expect("reset").observation);
+        let mut observation = super::values(&env.reset().expect("reset").observation);
         let city_at =
             |observation: &[f32], city: usize| (observation[city], observation[CITIES + city]);
         let mut total = 0.0_f64;
@@ -102,9 +102,9 @@ fn a_nearest_neighbour_agent_reading_the_observation_matches_the_published_basel
                 .step(TspEnv::action(next).expect("action"))
                 .expect("step");
             total += f64::from(step.reward);
-            observation = values(&step.observation);
+            observation = super::values(&step.observation);
             if step.terminated {
-                let baseline = float_of(&step.info, "nearest_neighbour_length");
+                let baseline = super::float_of(&step.info, "nearest_neighbour_length");
                 assert!((total + baseline).abs() < 1.0e-5, "seed {seed}");
                 // Visit ranks run 1..=20 and publish as rank / 20.
                 let mut ranks: Vec<u32> = observation[2 * CITIES..3 * CITIES]
@@ -184,8 +184,8 @@ fn packing_the_dynamic_programming_optimum_returns_its_value_and_ends_the_episod
             // An optimum leaves no room for another item, so its last pick ends the episode.
             assert_eq!(step.terminated, index + 1 == chosen.len(), "seed {seed}");
             if step.terminated {
-                assert!((float_of(&step.info, "packed_value") - optimum).abs() < 1.0e-9);
-                let greedy = float_of(&step.info, "greedy_value");
+                assert!((super::float_of(&step.info, "packed_value") - optimum).abs() < 1.0e-9);
+                let greedy = super::float_of(&step.info, "greedy_value");
                 assert!(
                     greedy <= optimum + 1.0e-9,
                     "seed {seed}: greedy beat the optimum"
@@ -205,8 +205,8 @@ fn the_knapsack_mask_is_exactly_the_items_that_still_fit() {
         let mut env =
             KnapsackEnv::new(KnapsackConfig::default().with_seed(seed)).expect("environment");
         let reset = env.reset().expect("reset");
-        let mut observation = values(&reset.observation);
-        let mut mask = mask_of(&reset.info);
+        let mut observation = super::values(&reset.observation);
+        let mut mask = super::mask_of(&reset.info);
         let mut mix = Mix(seed);
         let capacity = f64::from(observation[3 * ITEMS + 1]) * ITEMS as f64;
         let mut used = 0.0_f64;
@@ -225,8 +225,8 @@ fn the_knapsack_mask_is_exactly_the_items_that_still_fit() {
                 .step(KnapsackEnv::action(item).expect("action"))
                 .expect("step");
             assert_eq!(f64::from(step.reward), f64::from(observation[ITEMS + item]));
-            observation = values(&step.observation);
-            mask = mask_of(&step.info);
+            observation = super::values(&step.observation);
+            mask = super::mask_of(&step.info);
             if step.terminated {
                 break;
             }

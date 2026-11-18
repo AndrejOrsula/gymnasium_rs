@@ -1,14 +1,17 @@
 //! Multi-format publication of one trajectory batch.
 
-use super::{TrajectoryBatch, writer};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::{JsonlTrajectoryWriter, TrajectoryBatch, writer};
 use crate::backend::DType;
 use crate::{GymnasiumError, GymnasiumResult};
-use std::path::{Path, PathBuf};
 
 impl<O, A, R> TrajectoryBatch<O, A, R>
 where
-    O: DType + serde::Serialize,
-    A: DType + serde::Serialize,
+    O: DType + Serialize,
+    A: DType + Serialize,
     R: Copy + Into<f64>,
 {
     /// Publish requested JSONL and Arrow outputs independently and report exactly which earlier
@@ -36,7 +39,7 @@ where
         arrow_path: Option<&Path>,
     ) -> GymnasiumResult<Vec<PathBuf>>
     where
-        R: serde::Serialize,
+        R: Serialize,
     {
         use super::writer::TrajectoryWriter;
 
@@ -75,7 +78,7 @@ where
         let mut published_paths = Vec::with_capacity(requested_paths.len());
         if let Some(path) = pinned_jsonl_path.as_deref() {
             let result = (|| {
-                let mut writer = super::JsonlTrajectoryWriter::create(path)?;
+                let mut writer = JsonlTrajectoryWriter::create(path)?;
                 TrajectoryWriter::write_batch(&mut writer, self)?;
                 writer.finish()
             })();
@@ -129,8 +132,9 @@ fn aggregate_dataset_publication_error(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io;
+
+    use super::*;
 
     fn durability_unknown(path: &Path) -> GymnasiumError {
         GymnasiumError::DatasetPublicationDurabilityUnknown {

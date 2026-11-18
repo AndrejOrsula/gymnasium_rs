@@ -85,7 +85,7 @@ mod tests {
     use super::super::RunnerAction;
     use super::super::test_support::{FakeApp, ManualClock};
     use super::*;
-    use crate::buffer_to_string;
+    use crate::headless;
 
     #[test]
     fn footer_always_reports_state_and_clears_reused_buffers() {
@@ -96,19 +96,21 @@ mod tests {
         let mut state = RunnerState::new(app.tile_count(), 0);
         state.set_status("a deliberately long diagnostic");
         render_app(&app, &state, area, &mut buffer);
-        let running = buffer_to_string(&buffer);
+        let running = headless::buffer_to_string(&buffer);
         assert!(running.contains("running mode=scalar tiles=2 speed=1.00x"));
         assert!(running.contains("diagnostic=a deliberately long diagnostic"));
 
         state = RunnerState::new(app.tile_count(), 0);
         let _ = state.apply(RunnerAction::TogglePause, app.mode(), app.tile_count());
         render_app(&app, &state, area, &mut buffer);
-        let paused = buffer_to_string(&buffer);
+        let paused = headless::buffer_to_string(&buffer);
         assert!(paused.contains("paused mode=scalar tiles=2 speed=1.00x"));
         assert!(!paused.contains("deliberately long diagnostic"));
 
         let _ = state.apply(RunnerAction::ToggleHelp, app.mode(), app.tile_count());
         render_app(&app, &state, area, &mut buffer);
-        assert!(buffer_to_string(&buffer).contains("paused mode=scalar tiles=2 speed=1.00x"));
+        assert!(
+            headless::buffer_to_string(&buffer).contains("paused mode=scalar tiles=2 speed=1.00x")
+        );
     }
 }

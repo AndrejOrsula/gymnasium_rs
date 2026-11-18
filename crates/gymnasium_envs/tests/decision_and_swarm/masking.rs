@@ -5,7 +5,7 @@
 use gymnasium_core::{Env, InfoValue};
 use gymnasium_envs::{NativeEnvCatalog, NativeEnvConfig};
 
-use super::{Mix, mask_of, values};
+use super::Mix;
 
 /// `(id, actions, observation length, declared reward range)`.
 const ROWS: [(&str, usize, usize, (f32, f32)); 5] = [
@@ -36,10 +36,10 @@ fn the_observation_tail_and_info_publish_the_same_mask_until_it_empties() {
                 .make(NativeEnvConfig::new(id).with_seed(seed))
                 .expect("environment");
             let reset = env.reset().expect("reset");
-            let observation = values(&reset.observation);
+            let observation = super::values(&reset.observation);
             assert_eq!(observation.len(), length, "{id}");
             let mut mask = tail(&observation, actions);
-            assert_eq!(mask, mask_of(&reset.info), "{id} seed {seed} reset");
+            assert_eq!(mask, super::mask_of(&reset.info), "{id} seed {seed} reset");
             assert!(
                 mask.iter().any(|legal| *legal),
                 "{id} starts with a legal action"
@@ -56,9 +56,9 @@ fn the_observation_tail_and_info_publish_the_same_mask_until_it_empties() {
                     step.reward
                 );
                 assert!(step.info.get("illegal_action").is_none(), "{id}");
-                let observation = values(&step.observation);
+                let observation = super::values(&step.observation);
                 mask = tail(&observation, actions);
-                assert_eq!(mask, mask_of(&step.info), "{id} seed {seed} step");
+                assert_eq!(mask, super::mask_of(&step.info), "{id} seed {seed} step");
                 assert_eq!(
                     step.terminated,
                     !mask.iter().any(|legal| *legal),
@@ -80,7 +80,7 @@ fn a_masked_action_forfeits_without_moving_and_the_episode_then_absorbs() {
         let mut env = catalog
             .make(NativeEnvConfig::new(id).with_seed(3))
             .expect("environment");
-        let mut observation = values(&env.reset().expect("reset").observation);
+        let mut observation = super::values(&env.reset().expect("reset").observation);
         let mut mix = Mix(17);
         // Play legal moves until the mask forbids something, starting over if a game ends first.
         let illegal = loop {
@@ -91,9 +91,9 @@ fn a_masked_action_forfeits_without_moving_and_the_episode_then_absorbs() {
             let step = env
                 .step(env.discrete_action(mix.legal(&mask)).expect("action"))
                 .expect("step");
-            observation = values(&step.observation);
+            observation = super::values(&step.observation);
             if step.terminated || step.truncated {
-                observation = values(&env.reset().expect("reset").observation);
+                observation = super::values(&env.reset().expect("reset").observation);
             }
         };
         let forfeit = env
@@ -106,7 +106,11 @@ fn a_masked_action_forfeits_without_moving_and_the_episode_then_absorbs() {
             Some(&InfoValue::Bool(true)),
             "{id}"
         );
-        assert_eq!(values(&forfeit.observation), observation, "{id} unmoved");
+        assert_eq!(
+            super::values(&forfeit.observation),
+            observation,
+            "{id} unmoved"
+        );
         for action in [0, actions - 1] {
             let after = env
                 .step(env.discrete_action(action).expect("action"))
@@ -114,7 +118,7 @@ fn a_masked_action_forfeits_without_moving_and_the_episode_then_absorbs() {
             assert!(after.terminated, "{id}");
             assert_eq!(after.reward, 0.0, "{id}");
             assert!(after.info.get("illegal_action").is_none(), "{id}");
-            assert_eq!(values(&after.observation), observation, "{id}");
+            assert_eq!(super::values(&after.observation), observation, "{id}");
         }
         // Out-of-range actions stay errors and change nothing.
         assert!(
@@ -125,7 +129,7 @@ fn a_masked_action_forfeits_without_moving_and_the_episode_then_absorbs() {
             .step(env.discrete_action(0).expect("action"))
             .expect("absorbing step");
         assert_eq!(
-            values(&after.observation),
+            super::values(&after.observation),
             observation,
             "{id} after a refusal"
         );

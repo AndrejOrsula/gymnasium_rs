@@ -6,9 +6,9 @@ use super::action::{self, ActionDomain};
 #[cfg(target_arch = "wasm32")]
 use super::swarm::Simulator;
 use super::swarm::Swarm;
-use crate::controller;
 use crate::legal::LegalActions;
-use crate::pretrained;
+use crate::pretrained::{ActionRule, Preprocessing};
+use crate::{controller, pretrained};
 
 /// How a swarm chooses its actions.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,9 +179,8 @@ impl Swarm {
                     .expect("pretrained policy availability checked before choosing");
                 action.resize(policy.action_dim(), 0.0);
                 let model_obs: &[f32] = match policy.preprocessing {
-                    pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
-                    pretrained::Preprocessing::Identity
-                    | pretrained::Preprocessing::TaxiOneHotV1 => obs,
+                    Preprocessing::FlappyPixelsV1 => &flappy_features,
+                    Preprocessing::Identity | Preprocessing::TaxiOneHotV1 => obs,
                 };
                 let chose = policy.act(model_obs, pretrained_scratch, action);
                 if !chose {
@@ -194,9 +193,8 @@ impl Swarm {
             Policy::Editable => {
                 action.resize(editable.action_dim(), 0.0);
                 let model_obs: &[f32] = match editable.preprocessing() {
-                    pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
-                    pretrained::Preprocessing::Identity
-                    | pretrained::Preprocessing::TaxiOneHotV1 => obs,
+                    Preprocessing::FlappyPixelsV1 => &flappy_features,
+                    Preprocessing::Identity | Preprocessing::TaxiOneHotV1 => obs,
                 };
                 if !editable.act(model_obs, editable_scratch, action) {
                     return Err(GymnasiumError::ValueError(format!(
@@ -233,10 +231,10 @@ impl Swarm {
                     .first()
                     .is_some_and(|layer| layer.input == feature_input_dim)
                 && match (&self.domain, policy.action_rule) {
-                    (ActionDomain::Discrete { n, .. }, pretrained::ActionRule::Argmax) => {
+                    (ActionDomain::Discrete { n, .. }, ActionRule::Argmax) => {
                         output_dim == Some(*n)
                     }
-                    (ActionDomain::Box { low, .. }, pretrained::ActionRule::TanhMean) => {
+                    (ActionDomain::Box { low, .. }, ActionRule::TanhMean) => {
                         output_dim == Some(2 * low.len())
                     }
                     _ => false,
@@ -267,20 +265,22 @@ impl Swarm {
     reason = "mapped actions and packed values are exact by construction"
 )]
 mod tests {
-    use super::*;
-    use crate::ENVIRONMENTS;
+    use controller::{Memory, Scratch};
     use gymnasium::TensorLike;
+
+    use super::*;
+    use crate::{DemoEnvironment, ENVIRONMENTS};
 
     #[test]
     fn the_controller_acts_exactly_where_it_claims_to() {
-        for (short, _) in ENVIRONMENTS {
+        for &DemoEnvironment { short, .. } in ENVIRONMENTS {
             let swarm = Swarm::try_new(short, 1, 7).unwrap();
             let mut action = Vec::new();
             let acted = controller::act(
                 short,
                 swarm.observation(0).unwrap(),
-                &mut controller::Memory::default(),
-                &mut controller::Scratch::default(),
+                &mut Memory::default(),
+                &mut Scratch::default(),
                 &mut action,
             );
             assert_eq!(acted, controller::covers(short), "{short}");
@@ -422,8 +422,8 @@ mod tests {
         let mut env = FlappyEnv::new(FlappyConfig::default().with_seed(seed)).unwrap();
         let mut observation = env.reset().unwrap().observation.to_vec().unwrap();
         let config = controller::Config::new("flappy").unwrap();
-        let mut memory = controller::Memory::default();
-        let mut scratch = controller::Scratch::default();
+        let mut memory = Memory::default();
+        let mut scratch = Scratch::default();
 
         for step in 0..40 {
             assert_eq!(
@@ -460,9 +460,9 @@ mod tests {
 
     #[test]
     fn pretrained_policy_steps_its_shipped_environment_and_refuses_others() {
-        if let Some((short, _)) = ENVIRONMENTS
+        if let Some(&DemoEnvironment { short, .. }) = ENVIRONMENTS
             .iter()
-            .find(|(short, _)| pretrained::for_env(short).is_some())
+            .find(|environment| pretrained::for_env(environment.short).is_some())
         {
             let mut supported = Swarm::try_new(short, 3, 7).unwrap();
             for _ in 0..10 {
@@ -471,9 +471,9 @@ mod tests {
             assert_eq!(supported.total_steps(), 30);
         }
 
-        if let Some((short, _)) = ENVIRONMENTS
+        if let Some(&DemoEnvironment { short, .. }) = ENVIRONMENTS
             .iter()
-            .find(|(short, _)| pretrained::for_env(short).is_none())
+            .find(|environment| pretrained::for_env(environment.short).is_none())
         {
             let mut unsupported = Swarm::try_new(short, 2, 7).unwrap();
             let before = unsupported.observation(0).unwrap().to_vec();
@@ -514,7 +514,7 @@ mod tests {
                     let lane = &handed.lanes[0];
                     let mut memory = lane.memory.clone();
                     let mut flap = Vec::new();
-                    let scratch = &mut controller::Scratch::default();
+                    let scratch = &mut Scratch::default();
                     assert!(controller::act(
                         "flappy",
                         handed.observation(0).unwrap(),

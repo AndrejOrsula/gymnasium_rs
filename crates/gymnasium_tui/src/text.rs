@@ -77,9 +77,6 @@ const fn is_format_character(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        escape_terminal_text, escape_terminal_text_preserving_newlines, is_format_character,
-    };
     use std::iter;
 
     #[test]
@@ -94,7 +91,7 @@ mod tests {
             .flat_map(char::escape_default)
             .collect::<String>();
 
-        let escaped = escape_terminal_text(&format!("prefix{controls}suffix-é中😀"));
+        let escaped = super::escape_terminal_text(&format!("prefix{controls}suffix-é中😀"));
 
         assert_eq!(escaped, format!("prefix{expected_controls}suffix-é中😀"));
         assert!(!escaped.chars().any(char::is_control));
@@ -106,8 +103,8 @@ mod tests {
     fn terminal_escape_preserves_printable_unicode_and_punctuation() {
         let text = "plain / unicode-é中😀 / slash\\\\ / quote\\\"";
 
-        assert_eq!(escape_terminal_text(text), text);
-        assert_eq!(escape_terminal_text_preserving_newlines(text), text);
+        assert_eq!(super::escape_terminal_text(text), text);
+        assert_eq!(super::escape_terminal_text_preserving_newlines(text), text);
     }
 
     #[test]
@@ -124,9 +121,9 @@ mod tests {
         ];
 
         for (input, expected) in cases {
-            assert_eq!(escape_terminal_text(input), expected, "{input:?}");
+            assert_eq!(super::escape_terminal_text(input), expected, "{input:?}");
             assert_eq!(
-                escape_terminal_text_preserving_newlines(input),
+                super::escape_terminal_text_preserving_newlines(input),
                 expected,
                 "{input:?}"
             );
@@ -137,7 +134,7 @@ mod tests {
     fn format_character_table_matches_unicode_cf_boundaries() {
         let format_count = (0..=0x10_ffff_u32)
             .filter_map(char::from_u32)
-            .filter(|&character| is_format_character(character))
+            .filter(|&character| super::is_format_character(character))
             .count();
         assert_eq!(format_count, 170, "Unicode 16.0 lists 170 Cf code points");
 
@@ -154,26 +151,28 @@ mod tests {
             '\u{e0001}',
             '\u{e007f}',
         ] {
-            assert!(is_format_character(character), "{character:?}");
+            assert!(super::is_format_character(character), "{character:?}");
         }
         // Neighbours in other categories: Zs, unassigned, Zs, So, Mn.
         for character in ['\u{200a}', '\u{2065}', '\u{202f}', '\u{fffc}', '\u{e0100}'] {
-            assert!(!is_format_character(character), "{character:?}");
+            assert!(!super::is_format_character(character), "{character:?}");
         }
     }
 
     #[test]
     fn terminal_escape_leaves_ordinary_non_ascii_text_unchanged() {
         for text in ["é", "日本", "naïve café", "Ελληνικά", "עברית", "😀"] {
-            assert_eq!(escape_terminal_text(text), text);
-            assert_eq!(escape_terminal_text_preserving_newlines(text), text);
+            assert_eq!(super::escape_terminal_text(text), text);
+            assert_eq!(super::escape_terminal_text_preserving_newlines(text), text);
         }
     }
 
     #[test]
     fn newline_preserving_escape_keeps_only_lf() {
         assert_eq!(
-            escape_terminal_text_preserving_newlines("first\nsecond\r\u{1b}[31m\u{85}\u{7f}"),
+            super::escape_terminal_text_preserving_newlines(
+                "first\nsecond\r\u{1b}[31m\u{85}\u{7f}"
+            ),
             "first\nsecond\\r\\u{1b}[31m\\u{85}\\u{7f}"
         );
     }

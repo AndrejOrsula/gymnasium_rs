@@ -7,23 +7,21 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use gymnasium::RenderMode;
 #[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
 use gymnasium::backend::CubeClBackend;
-use gymnasium::envs::NativeEnvCatalog;
-use gymnasium::envs::{AnyNativeFamilyEnv, NativeEnvConfig, NativeTextPreview};
-use gymnasium_tui::headless;
+use gymnasium::envs::{AnyNativeFamilyEnv, NativeEnvCatalog, NativeEnvConfig, NativeTextPreview};
+use gymnasium::{EnvIdentity, RenderMode};
 use gymnasium_tui::rendering::{Buffer, Rect};
 use gymnasium_tui::runner::{RunnerConfig, RunnerMode, RunnerState, TerminalApp};
-use gymnasium_tui::{EnvTile, HeadlessTextTile};
+use gymnasium_tui::{EnvGrid, EnvTile, HeadlessTextTile, TileVisual, headless};
+use support::ViewEnv;
 
 use super::ViewState;
 use super::scalar::ScalarLiveApp;
 use super::support::{self, Presentation};
 use super::vector::VectorLiveApp;
 use crate::args::ViewRender;
-use crate::formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines};
-use crate::{CliError, CliResult, cleanup, picture};
+use crate::{CliError, CliResult, cleanup, formatting, picture};
 
 /// Both variants are boxed: each live model owns per-tile or per-lane state whose size is
 /// unrelated to the other's, so keeping the dispatch enum one pointer wide means neither model
@@ -44,7 +42,7 @@ impl LiveViewApp {
         if vector {
             VectorLiveApp::new_with_presentation(
                 catalog,
-                support::ViewEnv::new(state.env_id.clone(), state.options.clone()),
+                ViewEnv::new(state.env_id.clone(), state.options.clone()),
                 state.count,
                 state.seed,
                 state.params.clone(),
@@ -56,7 +54,7 @@ impl LiveViewApp {
         } else {
             ScalarLiveApp::new_with_presentation(
                 catalog.clone(),
-                support::ViewEnv::new(state.env_id.clone(), state.options.clone()),
+                ViewEnv::new(state.env_id.clone(), state.options.clone()),
                 state.count,
                 state.seed,
                 state.params.clone(),
@@ -163,8 +161,8 @@ pub(super) fn render_headless_view(
         .iter()
         .map(|frame| {
             (
-                escape_terminal_text(frame.title()),
-                escape_terminal_text_preserving_newlines(frame.text()),
+                formatting::escape_terminal_text(frame.title()),
+                formatting::escape_terminal_text_preserving_newlines(frame.text()),
             )
         })
         .collect::<Vec<_>>();
@@ -200,14 +198,14 @@ fn render_configured_headless_view(
             env,
             |env| {
                 env.reset()?;
-                gymnasium_tui::TileVisual::from_render_output(env.render()?).map_err(|error| {
+                TileVisual::from_render_output(env.render()?).map_err(|error| {
                     CliError::context(format!("headless view render failed: {error}"), error)
                 })
             },
             AnyNativeFamilyEnv::close,
         )?;
         titles.push(support::tile_title(
-            &gymnasium::EnvIdentity::new(&state.env_id, state.options.clone()),
+            &EnvIdentity::new(&state.env_id, state.options.clone()),
             index,
         ));
         visuals.push(visual);
@@ -222,7 +220,7 @@ fn render_configured_headless_view(
                 .color_mode(presentation.color)
         })
         .collect::<Vec<_>>();
-    let grid = gymnasium_tui::EnvGrid::new(&tiles).focused_index(Some(state.focus));
+    let grid = EnvGrid::new(&tiles).focused_index(Some(state.focus));
     Ok(headless::render_env_grid(&grid, width, height))
 }
 

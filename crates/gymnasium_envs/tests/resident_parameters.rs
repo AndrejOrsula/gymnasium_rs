@@ -8,9 +8,10 @@
 #[path = "resident"]
 mod cpu {
     use cubecl::cpu::CpuRuntime;
+    use gymnasium_envs::CpuHostCartPoleVectorEnv;
 
     type Rt = CpuRuntime;
-    type HostCartPole = gymnasium_envs::CpuHostCartPoleVectorEnv;
+    type HostCartPole = CpuHostCartPoleVectorEnv;
     #[path = "parameters.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
     mod suite;
@@ -20,9 +21,10 @@ mod cpu {
 #[path = "resident"]
 mod wgpu {
     use cubecl::wgpu::WgpuRuntime;
+    use gymnasium_envs::WgpuHostCartPoleVectorEnv;
 
     type Rt = WgpuRuntime;
-    type HostCartPole = gymnasium_envs::WgpuHostCartPoleVectorEnv;
+    type HostCartPole = WgpuHostCartPoleVectorEnv;
     #[path = "parameters.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
     mod suite;

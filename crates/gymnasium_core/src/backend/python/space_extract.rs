@@ -1,15 +1,16 @@
-use crate::backend::common;
-use crate::space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace};
-use crate::{DType, GymnasiumError, PythonSpaceKind, Result};
+use std::fmt::Debug;
+
 use pyo3::exceptions::PyAttributeError;
 use pyo3::types::{
     PyAnyMethods, PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
 };
-use pyo3::{Bound, PyAny};
+use pyo3::{Bound, PyAny, PyResult};
+use rand::distr::uniform::SampleUniform;
 
 use super::limits::{self, PythonConversionBudget};
-use rand::distr::uniform::SampleUniform;
-use std::fmt::Debug;
+use crate::backend::common;
+use crate::space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace};
+use crate::{DType, GymnasiumError, PythonSpaceKind, Result};
 
 pub(crate) struct PythonSpaceClass {
     pub(crate) name: String,
@@ -493,7 +494,7 @@ fn infer_usize_sequence_shape<'py, F>(
     budget: &mut PythonConversionBudget,
 ) -> Result<Vec<usize>>
 where
-    F: FnMut(usize) -> pyo3::PyResult<Bound<'py, PyAny>>,
+    F: FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
 {
     budget.charge_elements(len, label)?;
     if len == 0 {

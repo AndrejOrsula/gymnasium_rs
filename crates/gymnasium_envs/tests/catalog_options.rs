@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use gymnasium_core::GymnasiumError;
+use gymnasium_core::{Env, GymnasiumError};
 use gymnasium_envs::{NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig};
 
 /// One legal combination of a row with options and the implementation it must resolve to,
@@ -330,7 +330,7 @@ fn discrete_forms_construct_through_the_action_option() {
             )
             .unwrap_or_else(|error| panic!("{row}: {error}"));
         assert_eq!(env.env_id(), implementation);
-        gymnasium_core::Env::reset(&mut env).unwrap();
+        Env::reset(&mut env).unwrap();
 
         let vector = catalog
             .make_discrete_vector(

@@ -1,9 +1,8 @@
+//! Tensor products of integer discrete spaces.
+
 use crate::backend::{DType, TensorLike};
-use crate::space::{
-    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, draw_probability,
-    sample_mask, try_reserve_space, validate_probability, with_checked_tensor_values,
-};
-use crate::{GymnasiumError, Result};
+use crate::space::{Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics};
+use crate::{GymnasiumError, Result, space};
 use num_traits::PrimInt;
 use rand::distr::uniform::SampleUniform;
 use rand::distr::{Distribution, Uniform};
@@ -50,7 +49,7 @@ where
             });
         }
 
-        with_checked_tensor_values(value, |values| self.check_values(values))
+        space::with_checked_tensor_values(value, |values| self.check_values(values))
     }
 
     /// Batched validation hands this space one contiguous worker run at a time, so the
@@ -91,7 +90,7 @@ where
     <V as SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut StdRng) -> Result<T> {
-        let mut data = try_reserve_space(self.dist.len(), "a MultiDiscrete space sample")?;
+        let mut data = space::try_reserve_space(self.dist.len(), "a MultiDiscrete space sample")?;
         data.extend(self.dist.iter().map(|dist| Distribution::sample(dist, rng)));
         T::from_shape_vec(self.shape.as_slice(), data)
     }
@@ -166,7 +165,7 @@ where
             let mut cursor = 0;
             for (index, &count) in self.nvec.iter().enumerate() {
                 let count = count_at(index, count)?;
-                validate_probability(&probability[cursor..cursor + count], count).map_err(
+                space::validate_probability(&probability[cursor..cursor + count], count).map_err(
                     |error| {
                         GymnasiumError::ValueError(format!(
                             "MultiDiscrete probability component {index}: {error}"
@@ -176,15 +175,16 @@ where
                 cursor += count;
             }
         }
-        let mut data = try_reserve_space(self.nvec.len(), "a MultiDiscrete space sample")?;
+        let mut data = space::try_reserve_space(self.nvec.len(), "a MultiDiscrete space sample")?;
         let mut cursor = 0;
         for (index, (&count, &start)) in self.nvec.iter().zip(&self.start).enumerate() {
             let count = count_at(index, count)?;
             let offset = if let Some(mask) = mask {
-                Some(sample_mask(&mask[cursor..cursor + count], rng))
+                Some(space::sample_mask(&mask[cursor..cursor + count], rng))
             } else {
-                probability
-                    .map(|probability| draw_probability(&probability[cursor..cursor + count], rng))
+                probability.map(|probability| {
+                    space::draw_probability(&probability[cursor..cursor + count], rng)
+                })
             };
             let sampled = match offset {
                 Some(offset) => {
@@ -227,7 +227,7 @@ where
     ///
     /// Same as [`Self::new_at_with_shape`] with zero starts.
     pub fn new(nvec: Vec<V>) -> Result<Self> {
-        let mut start = try_reserve_space(nvec.len(), "MultiDiscrete start values")?;
+        let mut start = space::try_reserve_space(nvec.len(), "MultiDiscrete start values")?;
         start.resize(nvec.len(), V::zero());
         Self::new_at(nvec, start)
     }
@@ -239,7 +239,7 @@ where
     ///
     /// Same as [`Self::new_at_with_shape`] with zero starts.
     pub fn new_with_shape(shape: Vec<usize>, nvec: Vec<V>) -> Result<Self> {
-        let mut start = try_reserve_space(nvec.len(), "MultiDiscrete start values")?;
+        let mut start = space::try_reserve_space(nvec.len(), "MultiDiscrete start values")?;
         start.resize(nvec.len(), V::zero());
         Self::new_at_with_shape(shape, nvec, start)
     }
@@ -273,7 +273,7 @@ where
     pub fn new_at_with_shape(shape: Vec<usize>, nvec: Vec<V>, start: Vec<V>) -> Result<Self> {
         validate_space(&shape, &nvec, &start)?;
 
-        let mut end = try_reserve_space(start.len(), "MultiDiscrete end bounds")?;
+        let mut end = space::try_reserve_space(start.len(), "MultiDiscrete end bounds")?;
         for (start, n) in start.iter().zip(&nvec) {
             end.push(
                 start
@@ -281,7 +281,8 @@ where
                     .expect("validated MultiDiscrete bounds"),
             );
         }
-        let mut dist = try_reserve_space(start.len(), "MultiDiscrete sampling distributions")?;
+        let mut dist =
+            space::try_reserve_space(start.len(), "MultiDiscrete sampling distributions")?;
         for (&start, &end) in start.iter().zip(&end) {
             dist.push(Uniform::new(start, end).map_err(|err| {
                 GymnasiumError::SpaceError(format!(

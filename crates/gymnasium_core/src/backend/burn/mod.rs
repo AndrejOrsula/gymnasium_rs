@@ -1,3 +1,5 @@
+//! Burn tensor interoperability.
+
 use super::{BackendKind, DType, DeviceKind, TensorLike, common};
 use crate::{GymnasiumError, Result};
 use burn::tensor::{DType as BurnDType, Device, Element, Tensor, TensorData};

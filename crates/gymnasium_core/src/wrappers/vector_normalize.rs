@@ -290,14 +290,16 @@ where
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::env::{
         Env, EnvConfig, Info, ResetReturn, StepReturn, SyncVectorEnv, VectorAutoResetMode,
     };
     use crate::space::{BoxSpace, DiscreteSpace};
 
-    type Obs = ndarray::Array<f32, ndarray::IxDyn>;
-    type Act = ndarray::Array<usize, ndarray::IxDyn>;
+    type Obs = Array<f32, IxDyn>;
+    type Act = Array<usize, IxDyn>;
 
     #[derive(Clone, Copy)]
     struct ProbeConfig;
@@ -406,7 +408,7 @@ mod tests {
 
     fn batch(num_envs: usize, values: Vec<f32>) -> Obs {
         let row_len = values.len() / num_envs;
-        Obs::from_shape_vec(ndarray::IxDyn(&[num_envs, row_len]), values).expect("valid batch")
+        Obs::from_shape_vec(IxDyn(&[num_envs, row_len]), values).expect("valid batch")
     }
 
     fn flat(observations: &Obs) -> Vec<f32> {
@@ -504,7 +506,7 @@ mod tests {
         let env = probe_env(2);
         let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
         let mut ragged =
-            Obs::from_shape_vec(ndarray::IxDyn(&[3]), vec![1.0, 2.0, 3.0]).expect("valid tensor");
+            Obs::from_shape_vec(IxDyn(&[3]), vec![1.0, 2.0, 3.0]).expect("valid tensor");
 
         let err = wrapper
             .wrap_batched_observation(&env, &mut ragged)
@@ -970,7 +972,7 @@ mod tests {
         let mut scalar_outputs = Vec::new();
         for input in inputs {
             let mut observation =
-                Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![input]).expect("valid tensor");
+                Obs::from_shape_vec(IxDyn(&[1]), vec![input]).expect("valid tensor");
             Wrapper::wrap_observation(&mut scalar, &scalar_probe, &mut observation)
                 .expect("scalar frozen transform must succeed");
             scalar_outputs.push(observation[0]);
@@ -1136,7 +1138,7 @@ mod tests {
                 self.state += 1;
                 let value = if self.state % 2 == 1 { 8.0 } else { 2.0 };
                 Ok(StepReturn {
-                    observation: Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![value])?,
+                    observation: Obs::from_shape_vec(IxDyn(&[1]), vec![value])?,
                     reward: 0.0,
                     terminated: false,
                     truncated: false,
@@ -1146,7 +1148,7 @@ mod tests {
             fn reset(&mut self) -> Result<ResetReturn<Self>> {
                 self.state = 0;
                 Ok(ResetReturn {
-                    observation: Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![0.0])?,
+                    observation: Obs::from_shape_vec(IxDyn(&[1]), vec![0.0])?,
                     info: Info::new(),
                 })
             }
@@ -1168,8 +1170,7 @@ mod tests {
         wrapped
             .reset(VectorResetOptions::new())
             .expect("reset must pass the declared-space validation");
-        let action =
-            Act::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![0, 0]).expect("valid actions");
+        let action = Act::from_shape_vec(IxDyn(&[2, 1]), vec![0, 0]).expect("valid actions");
         wrapped
             .step(action.clone())
             .expect("a first step must pass the declared-space validation");

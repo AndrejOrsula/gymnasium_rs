@@ -8,19 +8,18 @@ use gymnasium_core::{
 };
 use tracing::field;
 
-use super::driver::{RolloutSink, drive_scalar, drive_vector};
+use super::driver::RolloutSink;
 use super::family::RecordableInstanceMetadata;
-use super::metadata::{dataset_auto_reset_mode, recorded_params_tag, step_capacity_hint};
 use super::progress::StreamObserverMode;
 use super::{
     NativeRecordedRollout, NativeRecordedVectorRollout, NativeRecordedVectorStep,
     NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig, RecordableScalarEnv,
-    RecordableVectorEnv,
+    RecordableVectorEnv, metadata,
 };
 use crate::catalog::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
 };
-use crate::cleanup::run_with_cleanup;
+use crate::cleanup;
 
 /// Collects the staged reset and every step summary.
 struct MaterializedSink<Frames, Step> {
@@ -32,7 +31,7 @@ impl<Frames, Step> MaterializedSink<Frames, Step> {
     fn new(requested_steps: u64) -> Self {
         Self {
             reset: None,
-            steps: Vec::with_capacity(step_capacity_hint(requested_steps)),
+            steps: Vec::with_capacity(metadata::step_capacity_hint(requested_steps)),
         }
     }
 
@@ -165,15 +164,15 @@ impl NativeRolloutRecorder<'_> {
             .descriptor_with_options(cfg.env_id(), cfg.options())?;
         span.record("environment_id", descriptor.spec().id());
         span.record("environment_options", field::debug(descriptor.options()));
-        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
+        let params_tag = metadata::recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(self.catalog, cfg.env_config())?;
         let spec = env.instance_spec().clone();
-        let (reset_observation, reset_render_text, steps, batch) = run_with_cleanup(
+        let (reset_observation, reset_render_text, steps, batch) = cleanup::run_with_cleanup(
             env,
             |env| {
                 let mut recorder = ScalarTrajectoryRecorder::<E>::new(RecorderOptions::default());
                 let mut sink = MaterializedSink::new(cfg.steps());
-                drive_scalar(env, &cfg, &mut recorder, &mut sink)?;
+                super::driver::drive_scalar(env, &cfg, &mut recorder, &mut sink)?;
                 let (reset_observation, reset_render_text, steps) = sink.into_parts();
                 let batch = recorder.into_trajectory_batch(cfg.metadata(&spec, &params_tag));
                 Ok((reset_observation, reset_render_text, steps, batch))
@@ -299,20 +298,21 @@ impl NativeRolloutRecorder<'_> {
             .descriptor_with_options(cfg.env_id(), cfg.options())?;
         span.record("environment_id", descriptor.spec().id());
         span.record("environment_options", field::debug(descriptor.options()));
-        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
+        let params_tag = metadata::recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(self.catalog, cfg.vector_env_config())?;
         let spec = env.instance_spec().clone();
-        let (reset_observations, reset_render_texts, steps, batch) = run_with_cleanup(
+        let (reset_observations, reset_render_texts, steps, batch) = cleanup::run_with_cleanup(
             env,
             |env| {
                 let mut recorder = VectorTrajectoryRecorder::<f32, E::ActionDType, f32>::new(
                     cfg.num_envs(),
-                    RecorderOptions::default()
-                        .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode())),
+                    RecorderOptions::default().with_auto_reset_mode(
+                        metadata::dataset_auto_reset_mode(cfg.auto_reset_mode()),
+                    ),
                 );
                 let mut sink =
                     MaterializedSink::<Vec<String>, NativeRecordedVectorStep<_>>::new(cfg.steps());
-                drive_vector(env, &cfg, &mut recorder, &mut sink)?;
+                super::driver::drive_vector(env, &cfg, &mut recorder, &mut sink)?;
                 let (reset_observations, reset_render_texts, steps) = sink.into_parts();
                 let batch = recorder.into_trajectory_batch(cfg.metadata(&spec, &params_tag));
                 Ok((reset_observations, reset_render_texts, steps, batch))

@@ -3,6 +3,7 @@
 
 use gymnasium_core::{Env, ResetOptions};
 use gymnasium_envs::{GridWorldConfig, GridWorldEnv, GridWorldParams, GridWorldState, Observation};
+use ndarray::{Array, IxDyn};
 
 // The published row-major map: S...# / .#..H / ...#. / #..H. / ....G.
 const BOARD: [u8; 25] = *b"S...#.#..H...#.#..H.....G";
@@ -314,8 +315,8 @@ fn wrong_rank_singleton_actions_preserve_state_and_random_stream() {
     control.reset().expect("control GridWorld reset succeeds");
 
     let invalid_actions = [
-        ndarray::Array::from_elem(ndarray::IxDyn(&[]), 1),
-        ndarray::Array::from_elem(ndarray::IxDyn(&[1, 1]), 1),
+        Array::from_elem(IxDyn(&[]), 1),
+        Array::from_elem(IxDyn(&[1, 1]), 1),
     ];
     for invalid in invalid_actions {
         let before = env.state();

@@ -4,10 +4,18 @@ use std::f32::consts as f32_consts;
 use std::f64::consts as f64_consts;
 
 use gymnasium_core::{
-    Env, EnvIdentity, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv,
-    WrappedEnv,
+    Env, EnvIdentity, EnvParams, GymnasiumResult, Info, InfoValue, ParamSchema, Registry,
+    RenderMode, SyncVectorEnv, WrappedEnv,
 };
 
+use super::erased::{
+    AnyNativeBatchEnvInner, AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner,
+    AnyNativeEnvInner, AnyNativeVectorEnvInner, BatchRow, CatalogVector, HostInstanceSpec, HostRow,
+};
+use super::{
+    NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCapabilities, NativeEnvConfig,
+    NativeSpaceSchema, NativeVectorEnvConfig,
+};
 use crate::arcade::{
     AirHockey, AirHockeyEnv, PADDLE_BALL_ID, PaddleBall, PaddleBallEnv, VOLLEYBALL_ID, Volleyball,
     VolleyballEnv,
@@ -26,42 +34,15 @@ use crate::classic_control::mountain_car_params::MountainCarParams;
 use crate::classic_control::pendulum_params::PendulumParams;
 use crate::classic_control::point_mass_params::PointMassParams;
 use crate::classic_control::{
-    ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CLASSIC_CONTROL_RENDER_MODES, CartPoleEnv, ClassicConfig,
-    FLAPPY_ID, FlappyEnv, MOUNTAIN_CAR_ID, MountainCarContinuousEnv, MountainCarEnv, PENDULUM_ID,
-    POINT_MASS_ID, PendulumEnv, PointMassEnv, register_acrobot, register_cart_pole,
-    register_flappy, register_mountain_car, register_mountain_car_continuous, register_pendulum,
-    register_point_mass,
+    ACROBOT_ID, AcrobotEnv, BALL_BEAM_ID, BallBeamEnv, BallBeamParams, CART_POLE_ID,
+    CLASSIC_CONTROL_RENDER_MODES, CartPoleEnv, ClassicConfig, FLAPPY_ID, FURUTA_PENDULUM_ID,
+    FlappyEnv, FurutaPendulumEnv, FurutaPendulumParams, MOUNTAIN_CAR_ID, MountainCarContinuousEnv,
+    MountainCarEnv, PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv, QUADROTOR_2D_ID,
+    Quadrotor2DEnv, Quadrotor2DParams, ball_beam, furuta_pendulum, quadrotor_2d, register_acrobot,
+    register_cart_pole, register_flappy, register_mountain_car, register_mountain_car_continuous,
+    register_pendulum, register_point_mass,
 };
-use crate::classic_control::{ball_beam, furuta_pendulum, quadrotor_2d};
 use crate::combinatorial::{KNAPSACK_ID, Knapsack, KnapsackEnv, TSP_ID, Tsp, TspEnv};
-use crate::device_tasks::{
-    CELL_GARDEN_ID, CellGarden, CellGardenEnv, Device, EchoLocate, EchoLocateEnv, FluidHerding,
-    FluidHerdingEnv, HiddenLander, HiddenLanderEnv, MAZE_ID, MazeBeacon, MazeBeaconEnv, MazeKeys,
-    MazeKeysEnv, MazeRecall, MazeRecallEnv, PatternSculpting, PatternSculptingEnv, Shepherd,
-    ShepherdEnv, WILDFIRE_ID, Wildfire, WildfireEnv,
-};
-use crate::masked::MaskedTask;
-use crate::swarm::{Flocking, FlockingEnv, SwarmTask, TargetTracking, TargetTrackingEnv};
-use crate::task_env::HostTask;
-use crate::toy_text::{
-    BLACKJACK_ID, BlackjackEnv, BlackjackParams, CliffWalkingEnv, CliffWalkingParams,
-    FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID, GridWorldEnv, GridWorldParams, TAXI_ID,
-    TaxiEnv, TaxiParams,
-};
-use crate::toy_text::{blackjack, cliff_walking, frozen_lake, grid_world, taxi};
-
-use super::erased::{
-    AnyNativeBatchEnvInner, AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner,
-    AnyNativeEnvInner, AnyNativeVectorEnvInner, BatchRow, HostRow,
-};
-use super::{
-    NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCapabilities, NativeEnvConfig,
-    NativeSpaceSchema, NativeVectorEnvConfig,
-};
-use crate::classic_control::{
-    BALL_BEAM_ID, BallBeamEnv, BallBeamParams, FURUTA_PENDULUM_ID, FurutaPendulumEnv,
-    FurutaPendulumParams, QUADROTOR_2D_ID, Quadrotor2DEnv, Quadrotor2DParams,
-};
 #[cfg(feature = "rapier")]
 use crate::control_suite::{
     AcrobotSwingupEnv, AcrobotSwingupParams, FINGER_SPIN_ID, FingerSpinEnv, FingerSpinParams,
@@ -69,6 +50,13 @@ use crate::control_suite::{
 use crate::control_suite::{
     CartpoleBalanceEnv, CartpoleEnv, CartpoleSwingupEnv, CartpoleSwingupParams, CartpoleTask,
 };
+use crate::device_tasks::{
+    CELL_GARDEN_ID, CellGarden, CellGardenEnv, Device, EchoLocate, EchoLocateEnv, FluidHerding,
+    FluidHerdingEnv, HiddenLander, HiddenLanderEnv, MAZE_ID, MazeBeacon, MazeBeaconEnv, MazeKeys,
+    MazeKeysEnv, MazeRecall, MazeRecallEnv, PatternSculpting, PatternSculptingEnv, Shepherd,
+    ShepherdEnv, WILDFIRE_ID, Wildfire, WildfireEnv,
+};
+use crate::masked::MaskedTask;
 #[cfg(feature = "rapier")]
 use crate::physics::lander::{
     register as register_lander, register_continuous as register_lander_continuous,
@@ -87,6 +75,13 @@ use crate::physics::{
 };
 #[cfg(feature = "rapier")]
 use crate::physics::{SWIMMER_ID, SwimmerEnv, SwimmerParams};
+use crate::swarm::{Flocking, FlockingEnv, SwarmTask, TargetTracking, TargetTrackingEnv};
+use crate::task_env::HostTask;
+use crate::toy_text::{
+    BLACKJACK_ID, BlackjackEnv, BlackjackParams, CliffWalkingEnv, CliffWalkingParams,
+    FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID, GridWorldEnv, GridWorldParams, TAXI_ID,
+    TaxiEnv, TaxiParams, blackjack, cliff_walking, frozen_lake, grid_world, taxi,
+};
 
 /// Closed set retained for the legacy discrete-action catalog surface.
 ///
@@ -257,11 +252,8 @@ impl<S, V> HostAdapter<S, V> {
     /// The adapter of the roster row whose environment type is `E`.
     pub(super) const fn of<E>() -> Self
     where
-        E: HostRow<Scalar = S, Vector = V, InfoType = gymnasium_core::Info>
-            + super::erased::HostInstanceSpec
-            + Send
-            + 'static,
-        E::InfoType: Into<gymnasium_core::Info>,
+        E: HostRow<Scalar = S, Vector = V, InfoType = Info> + HostInstanceSpec + Send + 'static,
+        E::InfoType: Into<Info>,
         E::TensorLike: Send,
         E::ActionTensorLike: Send,
         E::RewardType: Send,
@@ -1303,7 +1295,7 @@ fn make_host_vector<E>(
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<E::Vector>
 where
-    E: HostRow<InfoType = gymnasium_core::Info> + super::erased::HostInstanceSpec + Send + 'static,
+    E: HostRow<InfoType = Info> + HostInstanceSpec + Send + 'static,
     E::TensorLike: Send,
     E::ActionTensorLike: Send,
     E::RewardType: Send,
@@ -1323,7 +1315,7 @@ where
         }
     });
     let envs = SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode())?;
-    super::erased::CatalogVector::new(
+    CatalogVector::new(
         envs,
         cfg.vectorization_mode(),
         registry.spec_with_identity(identity)?.clone(),
@@ -1342,7 +1334,7 @@ where
     E: BatchRow + Env,
     E::Config: ClassicConfig<Params = <E as LaneDynamics>::Params>,
 {
-    let mut env_cfg = E::Config::from_seed_render(None, gymnasium_core::RenderMode::None);
+    let mut env_cfg = E::Config::from_seed_render(None, RenderMode::None);
     apply_param_overrides(&mut env_cfg, cfg.params())?;
     HostBatchEnv::<E>::new(
         *env_cfg.params_mut(),

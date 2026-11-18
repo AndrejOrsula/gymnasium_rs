@@ -1,18 +1,19 @@
+//! Variable-length ASCII-alphanumeric tensor spaces.
+
 use crate::backend::{DType, TensorLike};
 use crate::space::{
     Space, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
-    TextAlphabet, checked_tensor_values, try_reserve_space,
+    TextAlphabet,
 };
-use crate::{GymnasiumError, Result};
+use crate::{GymnasiumError, Result, space};
 use num_traits::{ConstZero, PrimInt};
 use rand::distr::uniform::SampleUniform;
 use rand::distr::{Alphanumeric, Distribution, Uniform};
 use rand::rngs::StdRng;
-use std::any;
 use std::fmt::{self, Debug, Formatter};
 use std::marker::PhantomData;
 use std::ops::{Range, RangeInclusive};
-use std::result;
+use std::{any, result};
 
 /// A scalar, variable-length space of ASCII-alphanumeric character tensors.
 ///
@@ -67,7 +68,7 @@ where
             });
         }
 
-        let value = match checked_tensor_values(value) {
+        let value = match space::checked_tensor_values(value) {
             Ok(value) => value,
             Err(check) => return check,
         };
@@ -144,7 +145,7 @@ where
 {
     fn sample(&self, rng: &mut StdRng) -> Result<T> {
         let len = Distribution::sample(&self.dist_len, rng);
-        let mut data = try_reserve_space(len, "an alphanumeric space sample")?;
+        let mut data = space::try_reserve_space(len, "an alphanumeric space sample")?;
         data.extend((0..len).map(|_| V::from(Distribution::sample(&self.dist_char, rng))));
         T::from_vec(data)
     }

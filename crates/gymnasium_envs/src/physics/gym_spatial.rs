@@ -13,8 +13,7 @@ use gymnasium_core::{GymnasiumError, GymnasiumResult, Info};
 use rand::rngs::StdRng;
 
 use super::locomotion::{
-    Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, standard_normal,
-    task_params, task_state, uniform_noise,
+    Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, task_params, task_state,
 };
 use super::spatial::{self, SpatialModel, SpatialSim};
 
@@ -134,7 +133,7 @@ fn noisy_state(
     qpos[..3].copy_from_slice(&model.root_origin);
     qpos[3] = 1.0;
     for value in &mut qpos {
-        *value += uniform_noise(rng, scale);
+        *value += super::locomotion::uniform_noise(rng, scale);
     }
     let norm = libm::sqrt(qpos[3..7].iter().map(|v| v * v).sum());
     for value in &mut qpos[3..7] {
@@ -143,9 +142,9 @@ fn noisy_state(
     let qvel = (0..model.nv())
         .map(|_| {
             if gaussian_rates {
-                scale * standard_normal(rng)
+                scale * super::locomotion::standard_normal(rng)
             } else {
-                uniform_noise(rng, scale)
+                super::locomotion::uniform_noise(rng, scale)
             }
         })
         .collect();

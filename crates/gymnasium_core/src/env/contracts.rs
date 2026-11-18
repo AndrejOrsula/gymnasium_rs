@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use num_traits::Float;
+
 use super::info::InfoValue;
 use super::params::{INITIAL_STATE_KEY, NativeResetRequest, PARAMS_KEY, TAG_KEY};
 use super::render::{RenderMode, RenderOutput};
@@ -31,7 +33,7 @@ pub trait Env {
     type ObservationSpace: Space<Self::DType, Self::TensorLike> + Clone;
 
     /// Type for the reward (floating point).
-    type RewardType: num_traits::Float;
+    type RewardType: Float;
 
     /// Type containing additional information from the environment.
     type InfoType;

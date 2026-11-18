@@ -1,3 +1,5 @@
+//! Result aliases for core operations.
+
 use std::result;
 
 use crate::GymnasiumError;

@@ -5,13 +5,12 @@ use core::f32::consts::TAU;
 
 use cubecl::prelude::*;
 
-use super::{clampf, hash3, key_at, start_row, unit};
 use crate::device_tasks::wildfire::{
     BURNING, CELLS, CREW_X, CREW_Y, FIRE, FUEL, IGNITED, N, P_BURN_COST, P_BURN_TIME,
     P_CREW_PENALTY, P_SPREAD, P_WIND, SALT_SPAWN, SALT_SPREAD, START_BURN, STATE_DIM, WIND_X,
     WIND_Y,
 };
-use crate::device_tasks::{DeviceTask, Wildfire};
+use crate::device_tasks::{DeviceTask, Wildfire, resident};
 
 const WIDTH: usize = STATE_DIM;
 const OBS: usize = <Wildfire as DeviceTask>::OBSERVATION_LEN;
@@ -19,26 +18,26 @@ const CAP: u32 = <Wildfire as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
+    resident::start_row(key, state, base, WIDTH);
     for c in 0..CELLS {
-        let draw = unit(hash3(key, SALT_SPAWN, u32::cast_from(c)));
+        let draw = resident::unit(resident::hash3(key, SALT_SPAWN, u32::cast_from(c)));
         state[base + FUEL + c] = select(draw < 0.08f32, 0.0f32, 0.4f32 + 0.6f32 * draw);
     }
     let cells = u32::cast_from(CELLS);
-    let h = hash3(key, SALT_SPAWN, cells);
+    let h = resident::hash3(key, SALT_SPAWN, cells);
     let crew_i = 4u32 + (h & 7u32);
     let crew_j = 4u32 + ((h >> 3u32) & 7u32);
     state[base + CREW_X] = f32::cast_from(crew_i);
     state[base + CREW_Y] = f32::cast_from(crew_j);
     state[base + FUEL + usize::cast_from(crew_j) * N + usize::cast_from(crew_i)] = 0.0f32;
     for index in 0..2u32 {
-        let g = hash3(key, SALT_SPAWN, cells + 1u32 + index);
+        let g = resident::hash3(key, SALT_SPAWN, cells + 1u32 + index);
         let c = usize::cast_from(20u32 + ((g >> 3u32) & 7u32)) * N
             + usize::cast_from(20u32 + (g & 7u32));
         state[base + FUEL + c] = 1.0f32;
         state[base + FIRE + c] = START_BURN;
     }
-    let angle = unit(hash3(key, SALT_SPAWN, cells + 3u32)) * TAU;
+    let angle = resident::unit(resident::hash3(key, SALT_SPAWN, cells + 3u32)) * TAU;
     state[base + WIND_X] = angle.cos();
     state[base + WIND_Y] = angle.sin();
     let mut burning = 0.0f32;
@@ -75,7 +74,7 @@ fn spared_by(
             let along = ((0.0f32 - f32::cast_from(di)) * state[base + WIND_X]
                 - f32::cast_from(dj) * state[base + WIND_Y])
                 * norm;
-            let chance = clampf(
+            let chance = resident::clampf(
                 chance_scale * weight * (1.0f32 + wind * along),
                 0.0f32,
                 1.0f32,
@@ -95,11 +94,11 @@ fn advance(
     next: &mut [f32],
     base: usize,
 ) -> f32 {
-    let key = key_at(state, base);
+    let key = resident::key_at(state, base);
     let step = u32::cast_from(state[base + 3]);
     let spread = params[p + P_SPREAD];
     let wind = params[p + P_WIND];
-    let burn_time = f32::cast_from(u32::cast_from(clampf(
+    let burn_time = f32::cast_from(u32::cast_from(resident::clampf(
         params[p + P_BURN_TIME],
         0.0f32,
         1.0e6f32,
@@ -146,7 +145,9 @@ fn advance(
                 spared *= spared_by(state, base, i, j, 1i32, -1i32, 0.7f32, scale, wind);
                 spared *= spared_by(state, base, i, j, -1i32, 1i32, 0.7f32, scale, wind);
                 spared *= spared_by(state, base, i, j, 1i32, 1i32, 0.7f32, scale, wind);
-                if unit(hash3(key ^ SALT_SPREAD, step, u32::cast_from(c))) < 1.0f32 - spared {
+                if resident::unit(resident::hash3(key ^ SALT_SPREAD, step, u32::cast_from(c)))
+                    < 1.0f32 - spared
+                {
                     next[base + FIRE + c] = burn_time;
                     ignitions += 1.0f32;
                     burning += 1.0f32;

@@ -40,4 +40,3 @@ pub use volleyball::{
 mod body;
 
 pub use body::Body;
-pub(crate) use body::{arc_points, count, uniform, uniform_in};

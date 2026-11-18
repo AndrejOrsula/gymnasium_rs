@@ -10,14 +10,16 @@
 //! reward is `1` while the spinner turns at `spin_velocity` or faster in the negative sense,
 //! else `0`. The task never terminates; 1,000 steps of 0.02 s.
 
-use rand::rngs::StdRng;
 use std::f64::consts as f64_consts;
+
+use gymnasium_core::Info;
+use rand::rngs::StdRng;
 
 use crate::physics::locomotion::{
     Before, LocomotionConfig, LocomotionEnv, LocomotionTask, Transition, task_params, task_state,
 };
 use crate::physics::models;
-use crate::physics::planar::{Model, PlanarSim, forward_kinematics};
+use crate::physics::planar::{self, Model, PlanarSim};
 
 /// Registration ID of the suite's finger spinning task.
 pub const FINGER_SPIN_ID: &str = "rs/control_suite/finger_spin";
@@ -90,7 +92,7 @@ fn segment_distance(p1: [f64; 2], q1: [f64; 2], p2: [f64; 2], q2: [f64; 2]) -> f
 
 /// Whether any colliding finger capsule overlaps a spinner capsule at `qpos`.
 fn finger_overlaps_spinner(model: &Model, qpos: &[f64]) -> bool {
-    let poses = forward_kinematics(model, qpos, &[0.0; 3]);
+    let poses = planar::forward_kinematics(model, qpos, &[0.0; 3]);
     let spinner = &model.links[SPINNER];
     [PROXIMAL, DISTAL].iter().any(|&finger| {
         model.links[finger]
@@ -207,7 +209,7 @@ impl LocomotionTask for FingerSpin {
         _ctrl: &[f64],
     ) -> Transition {
         let hinge_velocity = sim.qvel(model)[SPINNER];
-        let mut info = gymnasium_core::Info::new();
+        let mut info = Info::new();
         info.insert("hinge_velocity", hinge_velocity);
         Transition {
             reward: if hinge_velocity <= -params.spin_velocity {

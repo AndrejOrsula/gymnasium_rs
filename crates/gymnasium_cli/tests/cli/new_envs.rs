@@ -1,8 +1,5 @@
 //! CLI smoke coverage for the newly registered native environment families.
 
-#[cfg(feature = "envs")]
-use crate::{gymnasium, stderr, stdout};
-
 #[test]
 #[cfg(feature = "envs")]
 fn toy_text_rows_are_listed_discoverable_and_runnable() {
@@ -151,9 +148,13 @@ fn smoke_new_envs(ids: &[&str]) {
 /// those `--option` values select that implementation.
 #[cfg(feature = "envs")]
 fn smoke_variants(variants: &[(&str, &[&str], &str)]) {
-    let listed = gymnasium(&["list"]);
-    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
-    let listed = stdout(&listed);
+    let listed = crate::gymnasium(&["list"]);
+    assert!(
+        listed.status.success(),
+        "stderr: {}",
+        crate::stderr(&listed)
+    );
+    let listed = crate::stdout(&listed);
 
     for &(id, options, implementation) in variants {
         assert_eq!(
@@ -170,22 +171,22 @@ fn smoke_variants(variants: &[(&str, &[&str], &str)]) {
 
         let mut params_args = vec!["params", id, "--all"];
         params_args.extend(&option_args);
-        let params = gymnasium(&params_args);
+        let params = crate::gymnasium(&params_args);
         assert!(
             params.status.success(),
             "{id} {options:?} params stderr: {}",
-            stderr(&params)
+            crate::stderr(&params)
         );
 
         let mut rollout_args = vec!["rollout", id, "--steps", "1", "--seed", "17"];
         rollout_args.extend(&option_args);
-        let rollout = gymnasium(&rollout_args);
+        let rollout = crate::gymnasium(&rollout_args);
         assert!(
             rollout.status.success(),
             "{id} {options:?} rollout stderr: {}",
-            stderr(&rollout)
+            crate::stderr(&rollout)
         );
-        let rollout = stdout(&rollout);
+        let rollout = crate::stdout(&rollout);
         assert!(
             rollout.contains(&format!("env_id: {implementation}")),
             "{id} {options:?}: {rollout}"

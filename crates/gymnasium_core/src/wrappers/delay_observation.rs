@@ -3,17 +3,16 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::fmt;
 use std::marker::PhantomData;
-use std::result;
+use std::{fmt, result};
 
 use num_traits::Zero;
 use rand::distr::uniform::SampleUniform;
 
-use super::frame_stack::closest_to_zero_frame;
+use super::frame_stack;
 use crate::backend::{DType, TensorLike};
-use crate::space::{BoxSpace, checked_element_count};
-use crate::utils::error::environment_operation_error;
+use crate::space::{self, BoxSpace};
+use crate::utils::error;
 use crate::{Env, EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Wrapper};
 
 /// The shape of an observation space and its closest-to-zero member, flattened.
@@ -72,12 +71,12 @@ where
     <V as SampleUniform>::Sampler: Clone,
 {
     let shape = space.shape().to_vec();
-    let element_count = checked_element_count(&shape).ok_or_else(|| {
+    let element_count = space::checked_element_count(&shape).ok_or_else(|| {
         GymnasiumError::SpaceError(
             "DelayObservation observation space size overflows usize".to_owned(),
         )
     })?;
-    let frame = closest_to_zero_frame(space.bounds(), element_count);
+    let frame = frame_stack::closest_to_zero_frame(space.bounds(), element_count);
     Ok((shape, frame))
 }
 
@@ -91,7 +90,7 @@ where
     /// wrapped space; nothing has changed, so the provider is reported unchanged.
     fn pre_reset(&mut self, _env: &E) -> Result<()> {
         match &*self.zero_frame.borrow() {
-            Some(Err(message)) if self.delay > 0 => Err(environment_operation_error(
+            Some(Err(message)) if self.delay > 0 => Err(error::environment_operation_error(
                 EnvironmentOperation::Reset,
                 MutationDisposition::Unchanged,
                 GymnasiumError::SpaceError(message.clone()),
@@ -167,10 +166,12 @@ where
 
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
+    use ndarray::{Array, IxDyn};
+
     use super::*;
     use crate::{ClipObservation, EnvConfig, Info, ResetReturn, StepReturn, WrappedEnv};
 
-    type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+    type Tensor = Array<f32, IxDyn>;
 
     #[derive(Clone)]
     struct Config;
@@ -194,7 +195,7 @@ mod tests {
         }
 
         fn observation(&self) -> Tensor {
-            Tensor::from_shape_vec(ndarray::IxDyn(&[2]), vec![self.counter, self.counter + 0.5])
+            Tensor::from_shape_vec(IxDyn(&[2]), vec![self.counter, self.counter + 0.5])
                 .expect("observation shape matches two fixture values")
         }
     }
@@ -247,7 +248,7 @@ mod tests {
     }
 
     fn action() -> Tensor {
-        Tensor::zeros(ndarray::IxDyn(&[2]))
+        Tensor::zeros(IxDyn(&[2]))
     }
 
     /// The sequence Gymnasium's `DelayObservation(env, delay=2)` returns: zeros for the reset and
@@ -314,7 +315,7 @@ mod tests {
     fn a_wrong_shape_is_refused_before_the_queue_changes() {
         let inner = CounterEnv::new(Config).unwrap();
         let mut wrapper = DelayObservation::<CounterEnv>::new(1);
-        let mut wrong = Tensor::zeros(ndarray::IxDyn(&[3]));
+        let mut wrong = Tensor::zeros(IxDyn(&[3]));
         assert!(matches!(
             wrapper.wrap_observation(&inner, &mut wrong),
             Err(GymnasiumError::ValueError(_))

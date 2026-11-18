@@ -6,12 +6,13 @@
 //! admitted values.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::mem;
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
-use std::thread;
+use std::{fmt, mem, thread};
 
 use gymnasium_core::telemetry::FORBIDDEN_TELEMETRY_FIELDS;
+use tracing::field::Visit;
+use tracing::span::{Attributes, Record};
+use tracing::subscriber::Interest;
 use tracing::{Dispatch, Event, Metadata, Subscriber, field, span, subscriber};
 
 /// A second dispatcher kept alive for the whole test binary.
@@ -28,19 +29,19 @@ static INTEREST_KEEPER: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(Inte
 struct InterestKeeper;
 
 impl Subscriber for InterestKeeper {
-    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> subscriber::Interest {
-        subscriber::Interest::sometimes()
+    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
     }
 
     fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
         false
     }
 
-    fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
+    fn new_span(&self, _span: &Attributes<'_>) -> span::Id {
         span::Id::from_u64(1)
     }
 
-    fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
+    fn record(&self, _span: &span::Id, _values: &Record<'_>) {}
 
     fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
 
@@ -73,7 +74,7 @@ struct CapturedSpan {
 
 struct FieldMap<'fields>(&'fields mut BTreeMap<String, String>);
 
-impl field::Visit for FieldMap<'_> {
+impl Visit for FieldMap<'_> {
     fn record_debug(&mut self, field: &field::Field, value: &dyn fmt::Debug) {
         self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
@@ -112,7 +113,7 @@ impl Subscriber for CaptureSubscriber {
         true
     }
 
-    fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
+    fn new_span(&self, span: &Attributes<'_>) -> span::Id {
         let mut state = self.state.lock().unwrap();
         state.next_span_id += 1;
         let id = span::Id::from_u64(state.next_span_id);
@@ -129,7 +130,7 @@ impl Subscriber for CaptureSubscriber {
         id
     }
 
-    fn record(&self, span: &span::Id, values: &span::Record<'_>) {
+    fn record(&self, span: &span::Id, values: &Record<'_>) {
         let mut state = self.state.lock().unwrap();
         let Some(index) = state.span_indexes.get(&span.clone().into_u64()).copied() else {
             return;
@@ -270,13 +271,15 @@ fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
 
 #[cfg(feature = "ndarray")]
 mod registration_values {
-    use super::*;
     use gymnasium_core::space::BoxSpace;
     use gymnasium_core::{
         Env, EnvConfig, EnvSpec, GymnasiumResult, Registry, ResetReturn, StepReturn,
     };
+    use ndarray::{Array, IxDyn};
 
-    type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+    use super::*;
+
+    type Tensor = Array<f32, IxDyn>;
 
     #[derive(Clone, Copy)]
     struct Config;
@@ -316,7 +319,7 @@ mod registration_values {
 
         fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
             Ok(StepReturn {
-                observation: ndarray::Array::from_vec(vec![0.0]).into_dyn(),
+                observation: Array::from_vec(vec![0.0]).into_dyn(),
                 reward: 0.0,
                 terminated: false,
                 truncated: false,
@@ -326,7 +329,7 @@ mod registration_values {
 
         fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
             Ok(ResetReturn {
-                observation: ndarray::Array::from_vec(vec![0.0]).into_dyn(),
+                observation: Array::from_vec(vec![0.0]).into_dyn(),
                 info: (),
             })
         }
@@ -361,10 +364,11 @@ mod registration_values {
 
 #[cfg(feature = "dataset")]
 mod dataset_values {
-    use super::*;
     use gymnasium_core::{
         DatasetMetadata, JsonlTrajectoryReader, JsonlTrajectoryWriter, TrajectoryBatch,
     };
+
+    use super::*;
 
     fn metadata() -> DatasetMetadata {
         DatasetMetadata::new(
@@ -405,12 +409,12 @@ mod dataset_values {
     #[cfg(feature = "arrow")]
     #[test]
     fn arrow_metadata_round_trip_keeps_env_id_in_data_only() {
-        use std::{env, fs, process};
-
-        use gymnasium_core::{ArrowIpcTrajectoryWriter, TrajectoryWriter, summarize_arrow_ipc};
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::{SystemTime, UNIX_EPOCH};
+        use std::{env, fs, process};
+
+        use gymnasium_core::{ArrowIpcTrajectoryWriter, TrajectoryWriter, dataset};
 
         static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
         let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
@@ -428,7 +432,7 @@ mod dataset_values {
             let mut writer = ArrowIpcTrajectoryWriter::create(&path, &batch).unwrap();
             writer.write_batch(&batch).unwrap();
             writer.finish().unwrap();
-            let summary = summarize_arrow_ipc(&path).unwrap();
+            let summary = dataset::summarize_arrow_ipc(&path).unwrap();
             serde_json::from_str::<DatasetMetadata>(
                 summary
                     .metadata()
@@ -447,14 +451,17 @@ mod dataset_values {
 
 #[cfg(feature = "python")]
 mod python_values {
-    use super::*;
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
     use pyo3::ffi::c_str;
     use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
+    use pyo3::{Bound, Python};
+    use subscriber::NoSubscriber;
+
+    use super::*;
 
     static PYTHON_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn python_setup<'py>(py: pyo3::Python<'py>, locals: &pyo3::Bound<'py, PyDict>) {
+    fn python_setup<'py>(py: Python<'py>, locals: &Bound<'py, PyDict>) {
         if cfg!(feature = "numpy") {
             py.run(
                 c_str!(
@@ -543,8 +550,8 @@ def fake_make(id, max_episode_steps=None, disable_env_checker=None, **kwargs):
     #[test]
     fn declared_render_modes_preserve_labels_and_provider_arguments() {
         let _serial = PYTHON_TEST_LOCK.lock().unwrap();
-        pyo3::Python::initialize();
-        pyo3::Python::attach(|py| {
+        Python::initialize();
+        Python::attach(|py| {
             if py.import("gymnasium").is_err() {
                 eprintln!("Skipping render-mode telemetry test: gymnasium is not installed");
                 return;
@@ -569,8 +576,7 @@ def fake_make(id, max_episode_steps=None, disable_env_checker=None, **kwargs):
                         render_mode: mode.clone(),
                     })
                 };
-                let disabled =
-                    subscriber::with_default(subscriber::NoSubscriber::default(), construct);
+                let disabled = subscriber::with_default(NoSubscriber::default(), construct);
                 let (captured, traced) = CaptureSubscriber::run(construct);
                 registration
                     .setattr("make", original_make.bind(py))
@@ -623,8 +629,8 @@ def fake_make(id, max_episode_steps=None, disable_env_checker=None, **kwargs):
     #[test]
     fn custom_render_mode_is_classified_without_changing_provider_calls_or_errors() {
         let _serial = PYTHON_TEST_LOCK.lock().unwrap();
-        pyo3::Python::initialize();
-        pyo3::Python::attach(|py| {
+        Python::initialize();
+        Python::attach(|py| {
             let Ok(_gymnasium) = py.import("gymnasium") else {
                 eprintln!("Skipping custom-render telemetry test: gymnasium is not installed");
                 return;
@@ -725,8 +731,8 @@ def fake_make(id, max_episode_steps=None, disable_env_checker=None, **kwargs):
     #[test]
     fn arbitrary_provider_version_text_stays_in_diagnostics() {
         let _serial = PYTHON_TEST_LOCK.lock().unwrap();
-        pyo3::Python::initialize();
-        pyo3::Python::attach(|py| {
+        Python::initialize();
+        Python::attach(|py| {
             let Ok(gymnasium) = py.import("gymnasium") else {
                 eprintln!("Skipping Python-version telemetry test: gymnasium is not installed");
                 return;

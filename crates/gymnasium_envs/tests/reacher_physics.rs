@@ -83,7 +83,10 @@ fn pinned_angles_match_independent_two_link_forward_geometry_and_observation_lay
         (observed[12], 0.1),
         (observed[13], -0.2),
     ] {
-        assert!((f64::from(actual) - expected).abs() < 2.0e-6);
+        assert!(
+            (f64::from(actual) - expected).abs() < 2.0e-6,
+            "observation component {actual} differs from expected {expected}"
+        );
     }
     assert!(observed[3..6].iter().all(|value| *value == 0.0));
     assert!(observed[9..12].iter().all(|value| *value == 0.0));
@@ -122,7 +125,10 @@ fn reset_centers_have_velocity_from_joint_rates_and_clear_prior_action() {
         (observed[10], expected[4]),
         (observed[11], expected[5]),
     ] {
-        assert!((f64::from(actual) - expected).abs() < 2.0e-6);
+        assert!(
+            (f64::from(actual) - expected).abs() < 2.0e-6,
+            "observation component {actual} differs from expected {expected}"
+        );
     }
 }
 

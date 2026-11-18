@@ -6,7 +6,7 @@
 use gymnasium_core::Env;
 use gymnasium_envs::{Body, VolleyballConfig, VolleyballEnv, VolleyballParams, VolleyballState};
 
-use super::{Mix, floats, int, values};
+use super::Mix;
 
 // The module constants of slimevolley.py, spelled as there.
 const REF_W: f64 = 24.0 * 2.0;
@@ -324,7 +324,7 @@ fn every_transition_matches_the_transcribed_python_game_loop() {
         assert_eq!((state.ball.x, state.ball.y), (0.0, 12.0));
         assert_eq!(state.serve_delay, 30);
         assert_eq!(
-            values(&reset.observation),
+            super::values(&reset.observation),
             narrowed(&python_observation(
                 state.agent,
                 state.ball,
@@ -351,7 +351,7 @@ fn every_transition_matches_the_transcribed_python_game_loop() {
                 .step(VolleyballEnv::action(vec![action]).expect("action"))
                 .expect("step");
             let after = env.state().expect("state");
-            let other = usize::try_from(int(&step.info, "opponent_action")).expect("action");
+            let other = usize::try_from(super::int(&step.info, "opponent_action")).expect("action");
             let (left, right, ball, result, bounces) = python_step(&before, action, other);
             assert_eq!((after.opponent, after.agent), (left, right), "players");
             contacts += bounces;
@@ -378,7 +378,7 @@ fn every_transition_matches_the_transcribed_python_game_loop() {
                 assert_eq!(after.opponent_lives, before.opponent_lives - won);
             }
             assert_eq!(
-                values(&step.observation),
+                super::values(&step.observation),
                 narrowed(&python_observation(
                     after.agent,
                     after.ball,
@@ -387,13 +387,13 @@ fn every_transition_matches_the_transcribed_python_game_loop() {
                 ))
             );
             assert_eq!(
-                floats(&step.info, "opponent_observation"),
+                super::floats(&step.info, "opponent_observation"),
                 python_observation(after.opponent, after.ball, after.agent, -1.0)
                     .iter()
                     .map(|value| f64::from(*value as f32))
                     .collect::<Vec<_>>()
             );
-            assert_eq!(int(&step.info, "lives"), i64::from(after.lives));
+            assert_eq!(super::int(&step.info, "lives"), i64::from(after.lives));
             checked += 1;
             before = after;
             if step.terminated {

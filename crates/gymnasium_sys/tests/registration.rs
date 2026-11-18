@@ -2,6 +2,8 @@
 #![cfg(feature = "python")]
 
 // The shared module is compiled per target; each target uses a subset.
+use provenance::ProvenanceInputs;
+
 #[allow(
     dead_code,
     reason = "the shared module is compiled per target and each target uses a subset"
@@ -9,12 +11,13 @@
 #[path = "../examples/generate_registration/provenance.rs"]
 mod provenance;
 
+use std::env;
+use std::path::Path;
+
 use gymnasium_sys::registration::{self, VectorizeMode};
 use pyo3::exceptions::PyModuleNotFoundError;
 use pyo3::types::PyAnyMethods;
 use pyo3::{PyResult, Python};
-use std::env;
-use std::path::Path;
 
 /// Only an absent `gymnasium` skips the smoke; a broken install must fail it.
 fn gymnasium_registration_available(py: Python<'_>) -> PyResult<bool> {
@@ -78,7 +81,7 @@ fn generated_registration_bindings_are_current_when_requested() {
         return;
     }
 
-    let inputs = provenance::ProvenanceInputs::from_env(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let inputs = ProvenanceInputs::from_env(Path::new(env!("CARGO_MANIFEST_DIR")));
     match provenance::check(&inputs) {
         Ok(evidence) => {
             println!(

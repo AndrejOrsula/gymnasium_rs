@@ -1,21 +1,21 @@
-use super::{
-    AutoResetMode, DatasetMetadata, validate_dataset_metadata_version,
-    validate_tensor_element_count,
-};
-use crate::backend::{DType, TensorLike};
-use crate::{GymnasiumError, GymnasiumResult, Info};
-use std::iter;
+use std::iter::FusedIterator;
 use std::slice;
 
+use serde::{Deserialize, Serialize};
+
+use super::{AutoResetMode, DatasetMetadata};
+use crate::backend::{DType, TensorLike};
+use crate::{GymnasiumError, GymnasiumResult, Info};
+
 /// A tensor's shape and contiguous values stored in a trajectory dataset.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(try_from = "TensorRecordWire<T>")]
 pub struct TensorRecord<T> {
     pub(super) shape: Vec<usize>,
     pub(super) values: Vec<T>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 struct TensorRecordWire<T> {
     shape: Vec<usize>,
     values: Vec<T>,
@@ -37,7 +37,7 @@ impl<T> TensorRecord<T> {
     /// Returns [`GymnasiumError::ValueError`] if the shape's element count
     /// overflows `usize` or differs from `values.len()`.
     pub fn new(shape: Vec<usize>, values: Vec<T>) -> GymnasiumResult<Self> {
-        validate_tensor_element_count(&shape, values.len())?;
+        super::validate_tensor_element_count(&shape, values.len())?;
         Ok(Self { shape, values })
     }
 
@@ -96,7 +96,7 @@ where
 }
 
 /// Observation and auxiliary information produced by an environment reset.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct ResetRecord<O> {
     pub(super) observation: TensorRecord<O>,
     pub(super) info: Info,
@@ -117,7 +117,7 @@ impl<O> ResetRecord<O> {
 }
 
 /// One recorded action, resulting observation, reward, and episode-end flags.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(try_from = "TransitionWire<O, A, R>")]
 pub struct Transition<O, A, R> {
     pub(super) action: TensorRecord<A>,
@@ -129,7 +129,7 @@ pub struct Transition<O, A, R> {
     pub(super) info: Info,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 struct TransitionWire<O, A, R> {
     action: TensorRecord<A>,
     observation: TensorRecord<O>,
@@ -315,7 +315,7 @@ impl<'episode, O, A, R> TransitionView<'episode, O, A, R> {
 }
 
 /// Reset data and ordered transitions recorded for one episode.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(try_from = "EpisodeWire<O, A, R>")]
 pub struct Episode<O, A, R> {
     pub(super) worker_index: Option<usize>,
@@ -324,7 +324,7 @@ pub struct Episode<O, A, R> {
     pub(super) transitions: Vec<Transition<O, A, R>>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 struct EpisodeWire<O, A, R> {
     worker_index: Option<usize>,
     auto_reset_mode: AutoResetMode,
@@ -496,7 +496,7 @@ impl<'episode, O, A, R> Iterator for TransitionViewIter<'episode, O, A, R> {
 }
 
 impl<O, A, R> ExactSizeIterator for TransitionViewIter<'_, O, A, R> {}
-impl<O, A, R> iter::FusedIterator for TransitionViewIter<'_, O, A, R> {}
+impl<O, A, R> FusedIterator for TransitionViewIter<'_, O, A, R> {}
 
 impl<'episode, O, A, R> IntoIterator for &'episode Episode<O, A, R> {
     type IntoIter = TransitionViewIter<'episode, O, A, R>;
@@ -512,14 +512,14 @@ impl<'episode, O, A, R> IntoIterator for &'episode Episode<O, A, R> {
 /// Deserializing a batch checks its schema version, as the dataset readers
 /// do, so a batch loaded through plain `serde` cannot carry a version this
 /// crate does not understand.
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(try_from = "TrajectoryBatchWire<O, A, R>")]
 pub struct TrajectoryBatch<O, A, R> {
     pub(super) metadata: DatasetMetadata,
     pub(super) episodes: Vec<Episode<O, A, R>>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 struct TrajectoryBatchWire<O, A, R> {
     metadata: DatasetMetadata,
     episodes: Vec<Episode<O, A, R>>,
@@ -529,7 +529,7 @@ impl<O, A, R> TryFrom<TrajectoryBatchWire<O, A, R>> for TrajectoryBatch<O, A, R>
     type Error = GymnasiumError;
 
     fn try_from(wire: TrajectoryBatchWire<O, A, R>) -> GymnasiumResult<Self> {
-        validate_dataset_metadata_version(&wire.metadata, None)?;
+        super::validate_dataset_metadata_version(&wire.metadata, None)?;
         Ok(Self::new(wire.metadata, wire.episodes))
     }
 }

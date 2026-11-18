@@ -1,36 +1,38 @@
 //! Regression tests for space behavior over ndarray tensor values.
 #![cfg(feature = "ndarray")]
 
-use gymnasium_core::space::{
-    AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform,
-    MultiBinarySpace, MultiDiscreteSpace, SpaceBatchabilityIssue, SpaceCheckIssue,
-    SpaceCompatibility, SpaceSampleUniform, SpaceSemantics, TextAlphabet, TextSpace, TupleSpace,
-};
-use gymnasium_core::{DType, GymnasiumError, GymnasiumResult, Space, TensorLike};
-use rand::SeedableRng;
-use rand::distr::Uniform;
-use rand::rngs::StdRng;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
-type ArrayChar = ndarray::Array<char, ndarray::IxDyn>;
-type ArrayU8 = ndarray::Array<u8, ndarray::IxDyn>;
-type ArrayUsize = ndarray::Array<usize, ndarray::IxDyn>;
+use gymnasium_core::space::{
+    AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform,
+    MultiBinarySpace, MultiDiscreteSpace, SpaceBatchabilityIssue, SpaceCheckIssue,
+    SpaceCompatibility, SpaceSampleUniform, SpaceSemantics, TextAlphabet, TextSpace, TupleSpace,
+};
+use gymnasium_core::{DType, GymnasiumError, GymnasiumResult, Space, TensorLike};
+use ndarray::{Array, IxDyn};
+use rand::SeedableRng;
+use rand::distr::Uniform;
+use rand::rngs::StdRng;
+
+type ArrayF32 = Array<f32, IxDyn>;
+type ArrayChar = Array<char, IxDyn>;
+type ArrayU8 = Array<u8, IxDyn>;
+type ArrayUsize = Array<usize, IxDyn>;
 
 fn array_f32(shape: &[usize], data: Vec<f32>) -> ArrayF32 {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(shape), data).expect("valid f32 test array")
+    Array::from_shape_vec(IxDyn(shape), data).expect("valid f32 test array")
 }
 
 fn array_u8(shape: &[usize], data: Vec<u8>) -> ArrayU8 {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(shape), data).expect("valid u8 test array")
+    Array::from_shape_vec(IxDyn(shape), data).expect("valid u8 test array")
 }
 
 fn array_usize(shape: &[usize], data: Vec<usize>) -> ArrayUsize {
-    ndarray::Array::from_shape_vec(ndarray::IxDyn(shape), data).expect("valid usize test array")
+    Array::from_shape_vec(IxDyn(shape), data).expect("valid usize test array")
 }
 
 #[derive(Clone)]
@@ -453,7 +455,7 @@ fn box_space_check_reports_shape_layout_and_bounds() {
         })
     );
 
-    let non_contiguous = ndarray::Array::from_shape_vec((3, 2), vec![0.0; 6])
+    let non_contiguous = Array::from_shape_vec((3, 2), vec![0.0; 6])
         .unwrap()
         .reversed_axes()
         .into_dyn();

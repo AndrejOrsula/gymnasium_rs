@@ -4,8 +4,7 @@
 use super::schema::{COLUMNS, ColumnType};
 use crate::dataset::{DatasetLimits, limits};
 use crate::{DatasetLimit, GymnasiumError, GymnasiumResult};
-use arrow_ipc::reader;
-use arrow_ipc::{Block, Buffer, Message, MetadataVersion, RecordBatch};
+use arrow_ipc::{Block, Buffer, Message, MetadataVersion, RecordBatch, reader};
 use std::any::Any;
 use std::fmt::Display;
 use std::fs::File;

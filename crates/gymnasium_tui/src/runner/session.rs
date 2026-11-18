@@ -3,33 +3,28 @@
 //! active-session registry behind the chained panic hook, stdio TTY-contract
 //! validation, and staged failure injection.
 
-use std::env;
 #[cfg(unix)]
 use std::ffi::c_int;
 use std::fmt::Display;
 use std::io::{self, BufWriter, IsTerminal, Write};
-use std::mem;
-use std::panic;
-use std::process;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
+use std::{env, mem, panic, process};
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::Command;
-use ratatui::crossterm::ExecutableCommand;
 use ratatui::crossterm::cursor::{Hide, Show};
-use ratatui::crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-    is_raw_mode_enabled,
-};
+use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
+use ratatui::crossterm::{Command, ExecutableCommand};
 
-use crate::event::lock_recover;
 #[cfg(unix)]
 use signal_hook::consts::signal;
+#[cfg(unix)]
+use signal_hook::low_level;
 
 use super::RunnerError;
+use crate::event;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FailureStage {
@@ -142,11 +137,11 @@ pub(super) struct RealTerminalOps;
 
 impl TerminalOps for RealTerminalOps {
     fn raw_enabled(&self) -> Result<bool, String> {
-        is_raw_mode_enabled().map_err(|error| error.to_string())
+        terminal::is_raw_mode_enabled().map_err(|error| error.to_string())
     }
 
     fn enable_raw(&self) -> Result<(), String> {
-        enable_raw_mode().map_err(|error| error.to_string())
+        terminal::enable_raw_mode().map_err(|error| error.to_string())
     }
 
     fn enter_alternate(&self, target: OutputTarget) -> Result<(), String> {
@@ -170,7 +165,7 @@ impl TerminalOps for RealTerminalOps {
     }
 
     fn disable_raw(&self) -> Result<(), String> {
-        disable_raw_mode().map_err(|error| error.to_string())
+        terminal::disable_raw_mode().map_err(|error| error.to_string())
     }
 }
 
@@ -269,7 +264,7 @@ impl RestoreSession {
         let _operations = if self.owns_current_thread() && thread::panicking() {
             None
         } else {
-            Some(lock_recover(&self.terminal_operations))
+            Some(event::lock_recover(&self.terminal_operations))
         };
         let mut errors = Vec::new();
         self.restore_stage(
@@ -290,13 +285,13 @@ impl RestoreSession {
             || self.ops.disable_raw(),
             &mut errors,
         );
-        lock_recover(&self.cleanup_errors).extend(errors.iter().cloned());
+        event::lock_recover(&self.cleanup_errors).extend(errors.iter().cloned());
         errors
     }
 
     #[must_use]
     pub(super) fn take_cleanup_errors(&self) -> Vec<String> {
-        mem::take(&mut *lock_recover(&self.cleanup_errors))
+        mem::take(&mut *event::lock_recover(&self.cleanup_errors))
     }
 
     fn restore_stage(
@@ -346,7 +341,7 @@ impl TerminalSession {
         ops: Arc<dyn TerminalOps>,
     ) -> Result<Self, String> {
         let state = Arc::new(RestoreSession::new(target, ops));
-        let mut active = lock_recover(&ACTIVE_SESSION);
+        let mut active = event::lock_recover(&ACTIVE_SESSION);
         if active.is_some() {
             return Err("another terminal restore session is already active".to_string());
         }
@@ -371,7 +366,7 @@ impl Drop for TerminalSession {
 }
 
 fn unregister_session(registry: &ActiveRegistry, state: &Arc<RestoreSession>) {
-    let mut active = lock_recover(registry);
+    let mut active = event::lock_recover(registry);
     if active
         .as_ref()
         .is_some_and(|current| Arc::ptr_eq(current, state))
@@ -389,7 +384,6 @@ pub(super) fn install_termination_signal_handler() -> Result<(), String> {
     TERMINATION_SIGNALS_INSTALLED
         .get_or_init(|| {
             use signal_hook::iterator::Signals;
-            use signal_hook::low_level::emulate_default_handler;
 
             let mut signals = Signals::new(TERMINATION_SIGNALS)
                 .map_err(|error| format!("register terminal termination signals: {error}"))?;
@@ -398,7 +392,7 @@ pub(super) fn install_termination_signal_handler() -> Result<(), String> {
                 .spawn(move || {
                     for signal in signals.forever() {
                         restore_registered_then(&ACTIVE_SESSION, || {
-                            if let Err(error) = emulate_default_handler(signal) {
+                            if let Err(error) = low_level::emulate_default_handler(signal) {
                                 tracing::error!(
                                     signal,
                                     error = %error,
@@ -430,7 +424,7 @@ pub(super) fn install_panic_hook() {
 }
 
 fn restore_registered_on_owner_thread_then(registry: &ActiveRegistry, continuation: impl FnOnce()) {
-    let active = lock_recover(registry).clone();
+    let active = event::lock_recover(registry).clone();
     if let Some(active) = active.filter(|active| active.owns_current_thread()) {
         let _ = active.restore();
     }
@@ -441,7 +435,7 @@ fn restore_registered_on_owner_thread_then(registry: &ActiveRegistry, continuati
 /// listener uses it; elsewhere only the tests do.
 #[cfg(any(test, unix))]
 fn restore_registered_then(registry: &ActiveRegistry, continuation: impl FnOnce()) {
-    let active = lock_recover(registry).clone();
+    let active = event::lock_recover(registry).clone();
     if let Some(active) = active {
         let _ = active.restore();
     }
@@ -452,7 +446,7 @@ pub(super) fn perform_setup(
     state: &RestoreSession,
     failure: FailureInjection,
 ) -> Result<(), String> {
-    let _operations = lock_recover(&state.terminal_operations);
+    let _operations = event::lock_recover(&state.terminal_operations);
     let raw_was_enabled = state
         .ops
         .raw_enabled()
@@ -562,7 +556,7 @@ mod tests {
 
     use signal_hook::consts;
 
-    use super::super::test_support::{FakeTerminalOps, restore_session};
+    use super::super::test_support::{self, FakeTerminalOps};
     use super::*;
 
     #[cfg(unix)]
@@ -630,7 +624,7 @@ mod tests {
         for case in cases {
             let ops = Arc::new(FakeTerminalOps::default());
             ops.fail(case.failure_operation, 1);
-            let session = restore_session(OutputTarget::Stdout, &ops);
+            let session = test_support::restore_session(OutputTarget::Stdout, &ops);
 
             let error = perform_setup(&session, FailureInjection::default()).unwrap_err();
             assert_eq!(error, case.primary, "case {}", case.failure_operation);
@@ -667,7 +661,7 @@ mod tests {
         ];
         for (stage, expected_restore, expected_error) in cases {
             let ops = Arc::new(FakeTerminalOps::default());
-            let session = restore_session(OutputTarget::Stdout, &ops);
+            let session = test_support::restore_session(OutputTarget::Stdout, &ops);
             let error = perform_setup(&session, FailureInjection(Some(stage))).unwrap_err();
             assert_eq!(error, expected_error);
             let before_restore = ops.calls().len();
@@ -677,7 +671,7 @@ mod tests {
 
         for stage in [None, Some(FailureStage::AfterTerminal)] {
             let ops = Arc::new(FakeTerminalOps::default());
-            let session = restore_session(OutputTarget::Stdout, &ops);
+            let session = test_support::restore_session(OutputTarget::Stdout, &ops);
             perform_setup(&session, FailureInjection::default()).unwrap();
             let primary = match stage {
                 None => finish_terminal_new::<(), _>(Err("constructor broke")).unwrap_err(),
@@ -707,7 +701,7 @@ mod tests {
     fn preexisting_raw_mode_is_preserved_and_output_target_is_exact() {
         for target in [OutputTarget::Stdout, OutputTarget::Stderr] {
             let ops = Arc::new(FakeTerminalOps::with_raw_enabled(true));
-            let session = restore_session(target, &ops);
+            let session = test_support::restore_session(target, &ops);
             perform_setup(&session, FailureInjection::default()).unwrap();
             assert_eq!(session.restore(), [] as [String; 0]);
             let calls = ops.calls();
@@ -733,7 +727,7 @@ mod tests {
     #[test]
     fn restore_attempts_every_stage_and_retries_only_failures() {
         let ops = Arc::new(FakeTerminalOps::default());
-        let session = restore_session(OutputTarget::Stdout, &ops);
+        let session = test_support::restore_session(OutputTarget::Stdout, &ops);
         session.arm(RAW_RESTORE_NEEDED | ALTERNATE_RESTORE_NEEDED | CURSOR_RESTORE_NEEDED);
         for operation in [
             "show_cursor:stdout",
@@ -784,7 +778,7 @@ mod tests {
     #[test]
     fn hook_and_drop_restore_failures_remain_available_for_exact_aggregation() {
         let ops = Arc::new(FakeTerminalOps::default());
-        let state = Arc::new(restore_session(OutputTarget::Stdout, &ops));
+        let state = Arc::new(test_support::restore_session(OutputTarget::Stdout, &ops));
         state.arm(RAW_RESTORE_NEEDED);
         ops.fail("disable_raw", 1);
         let registry = Mutex::new(Some(Arc::clone(&state)));
@@ -797,7 +791,7 @@ mod tests {
         );
 
         let ops = Arc::new(FakeTerminalOps::default());
-        let state = Arc::new(restore_session(OutputTarget::Stdout, &ops));
+        let state = Arc::new(test_support::restore_session(OutputTarget::Stdout, &ops));
         state.arm(RAW_RESTORE_NEEDED);
         ops.fail("disable_raw", 2);
         let registry: &'static ActiveRegistry =
@@ -811,7 +805,7 @@ mod tests {
             ["disable raw mode: injected disable_raw failure"]
         );
         drop(session);
-        assert!(lock_recover(registry).is_none());
+        assert!(event::lock_recover(registry).is_none());
         assert_eq!(
             state.take_cleanup_errors(),
             [
@@ -824,11 +818,11 @@ mod tests {
     #[test]
     fn registered_restore_finishes_before_continuation_and_unlocks_registry() {
         let ops = Arc::new(FakeTerminalOps::default());
-        let state = Arc::new(restore_session(OutputTarget::Stdout, &ops));
+        let state = Arc::new(test_support::restore_session(OutputTarget::Stdout, &ops));
         state.arm(RAW_RESTORE_NEEDED | ALTERNATE_RESTORE_NEEDED | CURSOR_RESTORE_NEEDED);
         let registry = Mutex::new(Some(Arc::clone(&state)));
         restore_registered_then(&registry, || {
-            lock_recover(&registry).take();
+            event::lock_recover(&registry).take();
             ops.call("previous_hook").unwrap();
         });
 
@@ -841,13 +835,13 @@ mod tests {
                 "previous_hook"
             ]
         );
-        assert!(lock_recover(&registry).is_none());
+        assert!(event::lock_recover(&registry).is_none());
     }
 
     #[test]
     fn panic_hook_restores_only_on_owner_thread_and_always_chains() {
         let ops = Arc::new(FakeTerminalOps::default());
-        let state = Arc::new(restore_session(OutputTarget::Stdout, &ops));
+        let state = Arc::new(test_support::restore_session(OutputTarget::Stdout, &ops));
         state.arm(RAW_RESTORE_NEEDED);
         let registry = Mutex::new(Some(Arc::clone(&state)));
 
@@ -880,17 +874,17 @@ mod tests {
     #[test]
     fn unregister_is_identity_safe_and_hook_installer_is_permanent_once() {
         let ops = Arc::new(FakeTerminalOps::default());
-        let first = Arc::new(restore_session(OutputTarget::Stdout, &ops));
-        let second = Arc::new(restore_session(OutputTarget::Stderr, &ops));
+        let first = Arc::new(test_support::restore_session(OutputTarget::Stdout, &ops));
+        let second = Arc::new(test_support::restore_session(OutputTarget::Stderr, &ops));
         let registry = Mutex::new(Some(Arc::clone(&second)));
         unregister_session(&registry, &first);
         assert!(
-            lock_recover(&registry)
+            event::lock_recover(&registry)
                 .as_ref()
                 .is_some_and(|active| Arc::ptr_eq(active, &second))
         );
         unregister_session(&registry, &second);
-        assert!(lock_recover(&registry).is_none());
+        assert!(event::lock_recover(&registry).is_none());
 
         let cell = OnceLock::new();
         let installs = AtomicUsize::new(0);

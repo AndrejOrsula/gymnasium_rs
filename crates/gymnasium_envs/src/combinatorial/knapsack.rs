@@ -13,9 +13,12 @@
 //! in item order. The scalar info reports `packed_value`, `remaining_capacity` and, at the end,
 //! `greedy_value`, the value the greedy value-per-weight rule packs, as a baseline.
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Scene};
-use rand::rngs::StdRng;
 use std::array;
+
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, Info, InfoValue, Primitive, Registry, Scene,
+};
+use rand::rngs::StdRng;
 
 use crate::masked;
 use crate::masked::{MaskedConfig, MaskedEnv, MaskedTask};
@@ -370,14 +373,15 @@ pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Op
 /// # Errors
 ///
 /// Returns [`GymnasiumError::RegistrationError`] if the ID is already registered.
-pub fn register(registry: &mut gymnasium_core::Registry) -> GymnasiumResult<()> {
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     masked::register_task::<Knapsack>(registry)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rand::SeedableRng;
+
+    use super::*;
 
     #[test]
     fn packing_until_nothing_fits_returns_the_packed_value() {

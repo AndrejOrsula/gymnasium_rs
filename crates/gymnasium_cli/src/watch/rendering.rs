@@ -26,7 +26,7 @@ pub(super) fn write_line(buffer: &mut Buffer, area: Rect, row: u16, text: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gymnasium_tui::buffer_to_string;
+    use gymnasium_tui::headless;
 
     #[test]
     fn watch_header_preserves_graphemes_and_wide_cell_boundaries() {
@@ -47,7 +47,7 @@ mod tests {
         assert_eq!(buffer[(8, 8)].symbol(), " ");
         outln!(
             "CAPTURE unicode_header\n{}END_CAPTURE",
-            buffer_to_string(&buffer)
+            headless::buffer_to_string(&buffer)
         );
     }
 }

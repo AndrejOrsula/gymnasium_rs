@@ -16,9 +16,8 @@ use std::f32::consts::TAU;
 
 use gymnasium_core::{Info, InfoValue, Primitive, Scene};
 
-use super::{
-    DeviceTask, HEADER, STEP, TERMINAL, clamp, device_row, hash3, key_of, start_row, unit,
-};
+use super::{DeviceTask, HEADER, STEP, TERMINAL, device_row};
+use crate::device_tasks;
 use crate::task_env::ContinuousActions;
 use crate::task_params::task_params;
 
@@ -70,17 +69,19 @@ pub(crate) const PERSONAL: f32 = 0.8;
 pub(crate) const WALL: f32 = 0.2;
 
 fn spawn(key: u32, state: &mut [f32]) {
-    start_row(key, state);
-    let corner = hash3(key, SALT_SPAWN, 0) & 3;
+    device_tasks::start_row(key, state);
+    let corner = device_tasks::hash3(key, SALT_SPAWN, 0) & 3;
     let near = |bit: u32| if corner & bit == 0 { 3.0 } else { FIELD - 3.0 };
     state[PEN_X] = near(1);
     state[PEN_Y] = near(2);
     // The flock gathers mid-field; the dog starts in the corner diagonally opposite the pen.
-    let cx = 7.0 + 6.0 * unit(hash3(key, SALT_SPAWN, 1));
-    let cy = 7.0 + 6.0 * unit(hash3(key, SALT_SPAWN, 2));
+    let cx = 7.0 + 6.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 1));
+    let cy = 7.0 + 6.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 2));
     for s in 0..SHEEP {
-        let angle = unit(hash3(key, SALT_SPAWN, 3 + 2 * s as u32)) * TAU;
-        let radius = 3.0 * unit(hash3(key, SALT_SPAWN, 4 + 2 * s as u32)).sqrt();
+        let angle =
+            device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 3 + 2 * s as u32)) * TAU;
+        let radius =
+            3.0 * device_tasks::unit(device_tasks::hash3(key, SALT_SPAWN, 4 + 2 * s as u32)).sqrt();
         let base = FLOCK + s * SHEEP_WIDTH;
         state[base] = cx + radius * angle.cos();
         state[base + 1] = cy + radius * angle.sin();
@@ -90,13 +91,13 @@ fn spawn(key: u32, state: &mut [f32]) {
 }
 
 fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f32 {
-    let key = key_of(state);
+    let key = device_tasks::key_of(state);
     let step = state[STEP] as u32;
     let dog_speed = params[P_DOG_SPEED];
-    let dvx = clamp(action[0], -1.0, 1.0) * dog_speed;
-    let dvy = clamp(action[1], -1.0, 1.0) * dog_speed;
-    let dog_x = clamp(state[DOG_X] + dvx, 0.0, FIELD);
-    let dog_y = clamp(state[DOG_Y] + dvy, 0.0, FIELD);
+    let dvx = device_tasks::clamp(action[0], -1.0, 1.0) * dog_speed;
+    let dvy = device_tasks::clamp(action[1], -1.0, 1.0) * dog_speed;
+    let dog_x = device_tasks::clamp(state[DOG_X] + dvx, 0.0, FIELD);
+    let dog_y = device_tasks::clamp(state[DOG_Y] + dvy, 0.0, FIELD);
     next[DOG_X] = dog_x;
     next[DOG_Y] = dog_y;
     next[DOG_VX] = dvx;
@@ -146,8 +147,17 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
             fy += (sum_y / count - y) * params[P_COHESION];
         }
         let jitter = params[P_JITTER];
-        fx += (unit(hash3(key ^ SALT_JITTER, step, 2 * s as u32)) * 2.0 - 1.0) * jitter;
-        fy += (unit(hash3(key ^ SALT_JITTER, step, 2 * s as u32 + 1)) * 2.0 - 1.0) * jitter;
+        fx += (device_tasks::unit(device_tasks::hash3(key ^ SALT_JITTER, step, 2 * s as u32))
+            * 2.0
+            - 1.0)
+            * jitter;
+        fy += (device_tasks::unit(device_tasks::hash3(
+            key ^ SALT_JITTER,
+            step,
+            2 * s as u32 + 1,
+        )) * 2.0
+            - 1.0)
+            * jitter;
         let mut vx = state[base + 2] * DAMPING + fx;
         let mut vy = state[base + 3] * DAMPING + fy;
         let speed = (vx * vx + vy * vy).sqrt();
@@ -158,11 +168,11 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
         let mut nx = x + vx;
         let mut ny = y + vy;
         if !(WALL..=FIELD - WALL).contains(&nx) {
-            nx = clamp(nx, WALL, FIELD - WALL);
+            nx = device_tasks::clamp(nx, WALL, FIELD - WALL);
             vx = 0.0;
         }
         if !(WALL..=FIELD - WALL).contains(&ny) {
-            ny = clamp(ny, WALL, FIELD - WALL);
+            ny = device_tasks::clamp(ny, WALL, FIELD - WALL);
             vy = 0.0;
         }
         let px = nx - state[PEN_X];
@@ -189,14 +199,14 @@ fn advance(params: &[f32], state: &[f32], action: &[f32], next: &mut [f32]) -> f
 
 /// A field coordinate in `[-1, 1]`.
 fn scaled(value: f32) -> f32 {
-    clamp(value / FIELD * 2.0 - 1.0, -1.0, 1.0)
+    device_tasks::clamp(value / FIELD * 2.0 - 1.0, -1.0, 1.0)
 }
 
 fn observe(state: &[f32], out: &mut [f32]) {
     out[0] = scaled(state[DOG_X]);
     out[1] = scaled(state[DOG_Y]);
-    out[2] = clamp(state[DOG_VX], -1.0, 1.0);
-    out[3] = clamp(state[DOG_VY], -1.0, 1.0);
+    out[2] = device_tasks::clamp(state[DOG_VX], -1.0, 1.0);
+    out[3] = device_tasks::clamp(state[DOG_VY], -1.0, 1.0);
     out[4] = scaled(state[PEN_X]);
     out[5] = scaled(state[PEN_Y]);
     for s in 0..SHEEP {
@@ -332,7 +342,7 @@ mod tests {
         }
         .to_f32_values();
         let mut state = vec![0.0; STATE_DIM];
-        start_row(1, &mut state);
+        device_tasks::start_row(1, &mut state);
         state[PEN_X] = 3.0;
         state[PEN_Y] = 3.0;
         state[DOG_X] = 10.0;

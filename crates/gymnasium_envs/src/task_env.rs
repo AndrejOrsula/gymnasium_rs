@@ -33,7 +33,6 @@ use crate::classic_control::contract::{self, ClassicState};
 use crate::classic_control::lanes::{self, LaneDynamics, LaneStep};
 use crate::classic_control::{
     self, ClassicConfig, ContinuousAction, DiscreteAction, Observation, RenderSize,
-    needs_reset_text, scene_before_reset, step_before_reset,
 };
 use crate::task_params::ResetState;
 
@@ -450,7 +449,9 @@ impl<T: HostTask> Env for HostTaskEnv<T> {
         let elements =
             <T::Actions as HostTaskActions>::extract(&self.action_space, &action, T::NAME)?;
         <Self as LaneDynamics>::admit_action(&self.cfg.params, &elements)?;
-        let state = self.state().ok_or_else(|| step_before_reset(T::NAME))?;
+        let state = self
+            .state()
+            .ok_or_else(|| classic_control::step_before_reset(T::NAME))?;
         let step = Self::step_lane(&self.cfg.params, state, &mut (), &elements, &mut self.rng)?;
         self.store(step.state);
         Ok(StepReturn {
@@ -484,10 +485,12 @@ impl<T: HostTask> Env for HostTaskEnv<T> {
             RenderSize::Fixed { width, height },
             || match self.state() {
                 Some(state) => T::text(&self.cfg.params, &state),
-                None => needs_reset_text(T::NAME),
+                None => classic_control::needs_reset_text(T::NAME),
             },
             || {
-                let state = self.state().ok_or_else(|| scene_before_reset(T::NAME))?;
+                let state = self
+                    .state()
+                    .ok_or_else(|| classic_control::scene_before_reset(T::NAME))?;
                 let observation = Self::observation_values(&self.cfg.params, &state);
                 T::scene_from_observation(&self.cfg.params, &observation).ok_or_else(|| {
                     GymnasiumError::ValueError(format!(

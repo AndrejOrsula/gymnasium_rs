@@ -3,13 +3,12 @@
 
 use cubecl::prelude::*;
 
-use super::{hash3, key_at, start_row, unit};
 use crate::device_tasks::cell_garden::{
     CELLS, COUNTDOWN, CURSOR_X, CURSOR_Y, FIRST_TICK, GARDEN_CELLS, GARDEN_HIGH, GARDEN_LOW, GRID,
     N, P_TICK_EVERY, P_WEED_PENALTY, P_WEED_RATE, RING, RING_CELLS, SALT_SPAWN, SALT_WEED, SOUP,
     STATE_DIM, TICKS,
 };
-use crate::device_tasks::{CellGarden, DeviceTask};
+use crate::device_tasks::{CellGarden, DeviceTask, resident};
 
 const WIDTH: usize = STATE_DIM;
 const OBS: usize = <CellGarden as DeviceTask>::OBSERVATION_LEN;
@@ -44,11 +43,11 @@ fn in_ring(i: usize, j: usize) -> bool {
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
+    resident::start_row(key, state, base, WIDTH);
     for j in GARDEN_LOW..GARDEN_HIGH {
         for i in GARDEN_LOW..GARDEN_HIGH {
             let c = j * N + i;
-            if unit(hash3(key, SALT_SPAWN, u32::cast_from(c))) < SOUP {
+            if resident::unit(resident::hash3(key, SALT_SPAWN, u32::cast_from(c))) < SOUP {
                 state[base + GRID + c] = 1.0f32;
             }
         }
@@ -67,7 +66,7 @@ fn advance(
     next: &mut [f32],
     base: usize,
 ) -> f32 {
-    let key = key_at(state, base);
+    let key = resident::key_at(state, base);
     let mut reward = 0.0f32;
     if state[base + COUNTDOWN] <= 1.0f32 {
         let tick = u32::cast_from(state[base + TICKS]);
@@ -94,7 +93,9 @@ fn advance(
                 let born = live == 3.0f32 || (alive && live == 2.0f32);
                 let mut weed = false;
                 if !alive && !in_garden(i, j) {
-                    weed = unit(hash3(key ^ SALT_WEED, tick, u32::cast_from(c))) < weed_rate;
+                    weed =
+                        resident::unit(resident::hash3(key ^ SALT_WEED, tick, u32::cast_from(c)))
+                            < weed_rate;
                 }
                 let now = select(born || weed, 1.0f32, 0.0f32);
                 next[base + GRID + c] = now;

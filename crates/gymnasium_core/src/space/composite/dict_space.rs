@@ -1,3 +1,5 @@
+//! Implementation of the ordered dictionary composite space.
+
 use super::tuple_space as composite_vec;
 use crate::backend::{DType, TensorLike};
 use crate::space::{

@@ -8,9 +8,10 @@
 #[path = "resident"]
 mod cpu {
     use cubecl::cpu::CpuRuntime;
+    use gymnasium_envs::CpuHostCartPoleVectorEnv;
 
     type Rt = CpuRuntime;
-    type HostCartPole = gymnasium_envs::CpuHostCartPoleVectorEnv;
+    type HostCartPole = CpuHostCartPoleVectorEnv;
     #[path = "rendering.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
     mod suite;
@@ -20,9 +21,10 @@ mod cpu {
 #[path = "resident"]
 mod wgpu {
     use cubecl::wgpu::WgpuRuntime;
+    use gymnasium_envs::WgpuHostCartPoleVectorEnv;
 
     type Rt = WgpuRuntime;
-    type HostCartPole = gymnasium_envs::WgpuHostCartPoleVectorEnv;
+    type HostCartPole = WgpuHostCartPoleVectorEnv;
     #[path = "rendering.rs"]
     #[allow(clippy::duplicate_mod, reason = "one suite per enabled CubeCL runtime")]
     mod suite;
@@ -30,11 +32,11 @@ mod wgpu {
     /// Host-helper device admission against a second device selector. CubeCL CPU has exactly one
     /// device, so these cases are not observable there.
     mod external_host_helpers_device {
-        use super::suite::external_host_helpers::{self, Continuous, Pixel};
-        use cubecl::wgpu::WgpuDevice;
-        use cubecl::wgpu::WgpuDeviceKind;
+        use cubecl::wgpu::{WgpuDevice, WgpuDeviceKind};
         use gymnasium_core::DeviceDType;
         use gymnasium_envs::{ResidentContinuousEnv, ResidentPixelEnv};
+
+        use super::suite::external_host_helpers::{self, Continuous, Pixel};
 
         #[test]
         fn continuous_host_readback_rejects_other_device() {

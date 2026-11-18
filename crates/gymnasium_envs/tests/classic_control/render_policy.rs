@@ -9,11 +9,12 @@ use gymnasium_core::{
 use gymnasium_envs::{
     ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv, FLAPPY_ID,
     MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
-    MountainCarEnv, NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
-    PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
+    MountainCarEnv, NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeEnvVariant,
+    NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv,
+    PointMassConfig, PointMassEnv,
 };
 
-use crate::support::assert_opaque_render_lifecycle_error;
+use crate::support;
 
 fn rgb_parts(output: RenderOutput) -> (Vec<u8>, usize, usize) {
     let RenderOutput::RgbArray {
@@ -139,7 +140,7 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
                     .with_render_mode(RenderMode::Scene),
             )
             .unwrap();
-        assert_opaque_render_lifecycle_error(env.render().unwrap_err());
+        support::assert_opaque_render_lifecycle_error(env.render().unwrap_err());
         env.reset().unwrap();
         let RenderOutput::Scene(scene) = env.render().unwrap() else {
             panic!("{env_id} must return typed scene output");
@@ -164,7 +165,7 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
                     .with_render_mode(RenderMode::Scene),
             )
             .unwrap();
-        assert_opaque_render_lifecycle_error(env.render().unwrap_err());
+        support::assert_opaque_render_lifecycle_error(env.render().unwrap_err());
         env.reset().unwrap();
         let RenderOutput::Scene(scene) = env.render().unwrap() else {
             panic!("{env_id} must return typed scene output");
@@ -276,7 +277,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
         let output = match descriptor.action_kind() {
             NativeActionKind::Discrete => {
                 let mut env = catalog.make(config).unwrap();
-                assert_opaque_render_lifecycle_error(env.render().unwrap_err());
+                support::assert_opaque_render_lifecycle_error(env.render().unwrap_err());
                 env.reset().unwrap();
                 let first = rgb_parts(env.render().unwrap());
                 let second = rgb_parts(env.render().unwrap());
@@ -286,7 +287,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             }
             NativeActionKind::Continuous => {
                 let mut env = catalog.make_continuous(config).unwrap();
-                assert_opaque_render_lifecycle_error(env.render().unwrap_err());
+                support::assert_opaque_render_lifecycle_error(env.render().unwrap_err());
                 env.reset().unwrap();
                 let first = rgb_parts(env.render().unwrap());
                 let second = rgb_parts(env.render().unwrap());
@@ -701,7 +702,7 @@ fn declared_render_modes_construct_for_every_catalog_environment_family() {
 }
 
 /// Independent expected renderer for a public identity; never used to construct an environment.
-fn render_key(variant: &gymnasium_envs::NativeEnvVariant) -> &str {
+fn render_key(variant: &NativeEnvVariant) -> &str {
     let value = |name: &str| variant.options().get(name).map(String::as_str);
     match variant.row_id() {
         CART_POLE_ID if value("action") == Some("continuous") => {

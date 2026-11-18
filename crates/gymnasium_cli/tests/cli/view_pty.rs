@@ -1,9 +1,7 @@
 //! Interactive view lifecycle under a real PTY: pause/step/resize, terminal restore, and failure-stage injection (harness included).
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-use portable_pty::{
-    Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
-};
+use portable_pty::{Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize};
 #[cfg(all(feature = "envs", feature = "ratatui", feature = "dataset"))]
 use std::fs;
 #[cfg(all(feature = "envs", feature = "ratatui"))]
@@ -321,7 +319,7 @@ struct PtyHarness {
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 impl PtyHarness {
     fn spawn(args: &[&str], failure_stage: Option<&str>) -> Self {
-        let pair = native_pty_system()
+        let pair = portable_pty::native_pty_system()
             .openpty(PTY_SIZE_A)
             .expect("failed to create PTY");
         #[cfg(unix)]

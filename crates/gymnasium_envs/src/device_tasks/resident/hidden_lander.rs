@@ -5,13 +5,12 @@ use core::f32::consts::{PI, TAU};
 
 use cubecl::prelude::*;
 
-use super::{clampf, hash3, key_at, start_row, unit};
 use crate::device_tasks::hidden_lander::{
     ANGLE, BOX_HALF_WIDTH, CEILING, DT, OUTCOME, P_EFFICIENCY_HIGH, P_EFFICIENCY_LOW, P_FUEL_COST,
     P_GRAVITY_HIGH, P_GRAVITY_LOW, P_MAX_WIND, PAD, PAD_HALF_WIDTH, SALT_HIDDEN, SALT_SPAWN, SPIN,
     STATE_DIM, THRUST, TORQUE, VX, VY, X, Y,
 };
-use crate::device_tasks::{DeviceTask, HiddenLander};
+use crate::device_tasks::{DeviceTask, HiddenLander, resident};
 
 const WIDTH: usize = STATE_DIM;
 const OBS: usize = <HiddenLander as DeviceTask>::OBSERVATION_LEN;
@@ -19,12 +18,12 @@ const CAP: u32 = <HiddenLander as DeviceTask>::MAX_EPISODE_STEPS as u32;
 
 #[cube]
 fn spawn(key: u32, state: &mut [f32], base: usize) {
-    start_row(key, state, base, WIDTH);
-    state[base + X] = 16.0f32 * unit(hash3(key, SALT_SPAWN, 0u32)) - 8.0f32;
+    resident::start_row(key, state, base, WIDTH);
+    state[base + X] = 16.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 0u32)) - 8.0f32;
     state[base + Y] = 12.0f32;
-    state[base + VX] = 2.0f32 * unit(hash3(key, SALT_SPAWN, 1u32)) - 1.0f32;
-    state[base + ANGLE] = 0.4f32 * unit(hash3(key, SALT_SPAWN, 2u32)) - 0.2f32;
-    state[base + PAD] = 12.0f32 * unit(hash3(key, SALT_SPAWN, 3u32)) - 6.0f32;
+    state[base + VX] = 2.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 1u32)) - 1.0f32;
+    state[base + ANGLE] = 0.4f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 2u32)) - 0.2f32;
+    state[base + PAD] = 12.0f32 * resident::unit(resident::hash3(key, SALT_SPAWN, 3u32)) - 6.0f32;
 }
 
 #[cube]
@@ -41,18 +40,21 @@ fn advance(
     next: &mut [f32],
     base: usize,
 ) -> f32 {
-    let key = key_at(state, base);
+    let key = resident::key_at(state, base);
     let gravity_low = params[p + P_GRAVITY_LOW];
     let gravity = gravity_low
-        + (params[p + P_GRAVITY_HIGH] - gravity_low) * unit(hash3(key, SALT_HIDDEN, 0u32));
+        + (params[p + P_GRAVITY_HIGH] - gravity_low)
+            * resident::unit(resident::hash3(key, SALT_HIDDEN, 0u32));
     let max_wind = params[p + P_MAX_WIND];
     let wind = (0.0f32 - max_wind)
-        + (max_wind - (0.0f32 - max_wind)) * unit(hash3(key, SALT_HIDDEN, 1u32));
+        + (max_wind - (0.0f32 - max_wind))
+            * resident::unit(resident::hash3(key, SALT_HIDDEN, 1u32));
     let efficiency_low = params[p + P_EFFICIENCY_LOW];
     let efficiency = efficiency_low
-        + (params[p + P_EFFICIENCY_HIGH] - efficiency_low) * unit(hash3(key, SALT_HIDDEN, 2u32));
-    let throttle = (clampf(action[a], -1.0f32, 1.0f32) + 1.0f32) * 0.5f32;
-    let torque = clampf(action[a + 1], -1.0f32, 1.0f32);
+        + (params[p + P_EFFICIENCY_HIGH] - efficiency_low)
+            * resident::unit(resident::hash3(key, SALT_HIDDEN, 2u32));
+    let throttle = (resident::clampf(action[a], -1.0f32, 1.0f32) + 1.0f32) * 0.5f32;
+    let torque = resident::clampf(action[a + 1], -1.0f32, 1.0f32);
     let spin = state[base + SPIN] + torque * TORQUE * DT;
     let mut angle = state[base + ANGLE] + spin * DT;
     if angle > PI {
@@ -111,17 +113,17 @@ fn advance(
 
 #[cube]
 fn observe(state: &[f32], base: usize, out: &mut [f32], o: usize) {
-    out[o] = clampf(
+    out[o] = resident::clampf(
         (state[base + X] - state[base + PAD]) / BOX_HALF_WIDTH,
         -1.0f32,
         1.0f32,
     );
-    out[o + 1] = clampf(state[base + Y] / CEILING * 2.0f32 - 1.0f32, -1.0f32, 1.0f32);
-    out[o + 2] = clampf(state[base + VX] / 5.0f32, -1.0f32, 1.0f32);
-    out[o + 3] = clampf(state[base + VY] / 5.0f32, -1.0f32, 1.0f32);
+    out[o + 1] = resident::clampf(state[base + Y] / CEILING * 2.0f32 - 1.0f32, -1.0f32, 1.0f32);
+    out[o + 2] = resident::clampf(state[base + VX] / 5.0f32, -1.0f32, 1.0f32);
+    out[o + 3] = resident::clampf(state[base + VY] / 5.0f32, -1.0f32, 1.0f32);
     out[o + 4] = state[base + ANGLE].sin();
     out[o + 5] = state[base + ANGLE].cos();
-    out[o + 6] = clampf(state[base + SPIN] / 5.0f32, -1.0f32, 1.0f32);
+    out[o + 6] = resident::clampf(state[base + SPIN] / 5.0f32, -1.0f32, 1.0f32);
 }
 
 super::resident_task!(

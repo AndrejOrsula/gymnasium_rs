@@ -33,6 +33,7 @@ use gymnasium_core::{
 };
 
 use super::flappy_params::{FLAPPY_PARAM_COUNT, FlappyParams};
+use super::resident::ResidentSceneEnv;
 use super::{flappy_params as param_layout, resident};
 
 /// Flappy's per-lane scene, drawn from the resident state rather than from the rendered pixels.
@@ -40,7 +41,7 @@ use super::{flappy_params as param_layout, resident};
 /// The pixel lease is a 16x16 raster; a scene is resolution-independent, so a terminal tile
 /// renders crisply at any size. Both views exist because they answer different questions: the
 /// raster is what a conv policy sees, the scene is what a person reads.
-impl<R: CubeClBackend> resident::ResidentSceneEnv for ResidentFlappy<R> {
+impl<R: CubeClBackend> ResidentSceneEnv for ResidentFlappy<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "Flappy scene state")?;
         #[allow(
@@ -65,10 +66,7 @@ use super::resident::ResidentFailureStage;
 use super::resident::family::{
     self, Boundary, OutputLaunch, OutputPass, RESIDENT_CUBE_BLOCK, ResidentFamily, StepKernel,
 };
-use super::resident::{
-    ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv, autoreset_flag_index,
-    hash_draw,
-};
+use super::resident::{ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv};
 
 // ---- World layout (16×16 frame == coordinate system; y grows downward). -----------------------
 // The frame size is baked; the physics and pipe geometry (gravity, flap velocity, scroll speed,
@@ -128,14 +126,14 @@ fn flappy_autoreset_step(
         // Per-lane parameters, one flat row of FLAPPY_PARAM_COUNT slots per lane. The indices
         // are the ones `flappy_params` publishes; the host test pins them against the schema.
         let p = idx * FLAPPY_PARAM_COUNT;
-        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        let flag = resident::autoreset_flag_index(idx, out_reward.len(), 2);
         if counters[flag] == 1u32 {
             let ep = counters[idx * 2];
             let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             out_state[idx * 4] = 8.0f32;
             out_state[idx * 4 + 1] = 0.0f32;
             out_state[idx * 4 + 2] = 16.0f32;
-            out_state[idx * 4 + 3] = hash_draw(
+            out_state[idx * 4 + 3] = resident::hash_draw(
                 base ^ 5u32,
                 params[p + param_layout::IDX_GAP_DRAW_LOW],
                 params[p + param_layout::IDX_GAP_DRAW_SPAN],
@@ -169,7 +167,7 @@ fn flappy_autoreset_step(
             let serial = counters[idx * 2 + 1];
             let rgap = select(
                 passed,
-                hash_draw(
+                resident::hash_draw(
                     (seed
                         ^ (lane * 2654435761u32)
                         ^ (counters[idx * 2] * 40503u32)
@@ -663,9 +661,10 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
 
 #[cfg(test)]
 mod tests {
+    use cubecl_runtime::runtime::Runtime;
+
     use super::*;
     use crate::classic_control::FlappyState;
-    use cubecl_runtime::runtime::Runtime;
     // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
     // runs both.
     #[cfg(feature = "cubecl-wgpu")]
@@ -846,9 +845,10 @@ mod tests {
     /// Callers keep every engineered value a multiple of `0.25`, so `f32` and `f64` agree
     /// exactly until a drawn gap enters; from then on the gap is the kernel's own `f32`.
     fn run_twins(params: FlappyParams, start: FlappyState, actions: &[u32]) -> TwinRun {
+        use gymnasium_core::Env;
+
         use super::super::flappy_params::PIPE_RESPAWN_X;
         use crate::classic_control::{FlappyConfig, FlappyEnv};
-        use gymnasium_core::Env;
 
         let host_env = |state: FlappyState| {
             let mut env = FlappyEnv::new(

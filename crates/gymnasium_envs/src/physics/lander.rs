@@ -20,19 +20,17 @@ use gymnasium_core::{
     ParamMutability, ParamSchema, ParameterizedEnv, Primitive, Registry, RenderMode, RenderOutput,
     ResetOptions, ResetReturn, Scene, StepReturn,
 };
+use ndarray::{Array, IxDyn};
 use rand::rngs::StdRng;
 use rapier2d_f64::math::{Pose, Vector};
 use rapier2d_f64::prelude::{
     ColliderBuilder, ColliderHandle, ContactPair, RigidBodyBuilder, RigidBodyHandle,
 };
 
-use crate::catalog::options;
-use crate::classic_control::contract::{
-    ClassicState, decode_configured_reset, reset_info, validate_params_and_state,
-};
-use crate::classic_control::{RenderSize, finish_spec, render_frame, seeded_rng};
-
 use super::world::PhysicsWorld;
+use crate::catalog::options;
+use crate::classic_control::contract::{self, ClassicState};
+use crate::classic_control::{self, RenderSize};
 
 /// Public lander row ID; select the discrete task with `action=discrete`.
 pub const LANDER_ID: &str = "rs/physics/lander";
@@ -297,9 +295,9 @@ pub struct LanderContinuousConfig {
 
 crate::classic_control::impl_classic_config!(LanderContinuousConfig, LanderState, LanderParams);
 
-type Observation = ndarray::Array<f32, ndarray::IxDyn>;
-type DiscreteAction = ndarray::Array<usize, ndarray::IxDyn>;
-type ContinuousAction = ndarray::Array<f32, ndarray::IxDyn>;
+type Observation = Array<f32, IxDyn>;
+type DiscreteAction = Array<usize, IxDyn>;
+type ContinuousAction = Array<f32, IxDyn>;
 
 fn observation(values: [f64; 9]) -> GymnasiumResult<Observation> {
     TensorLike::from_shape_vec(&[9], values.into_iter().map(|v| v as f32).collect())
@@ -343,7 +341,7 @@ impl LanderCore {
     fn new(params: LanderParams, seed: Option<u64>) -> Self {
         let mut core = Self {
             params,
-            rng: seeded_rng(seed),
+            rng: classic_control::seeded_rng(seed),
             world: PhysicsWorld::new(
                 Vector::new(0.0, -params.gravity),
                 params.dt / SUBSTEPS as f64,
@@ -434,7 +432,7 @@ impl LanderCore {
         self.reset(state);
         Ok(ResetReturn {
             observation: state.observation(false, false)?,
-            info: reset_info(&self.params, tag),
+            info: contract::reset_info(&self.params, tag),
         })
     }
 
@@ -460,9 +458,9 @@ impl LanderCore {
     where
         E: Env<TensorLike = Observation, InfoType = Info>,
     {
-        let candidate = decode_configured_reset(options, self.params, configured)?;
+        let candidate = contract::decode_configured_reset(options, self.params, configured)?;
         if let Some(seed) = candidate.seed {
-            self.rng = seeded_rng(Some(seed));
+            self.rng = classic_control::seeded_rng(Some(seed));
         }
         let state = candidate
             .state
@@ -733,7 +731,7 @@ fn lander_spec(id: &str, name: &'static str) -> GymnasiumResult<EnvSpec> {
     EnvSpec::new_rs(id, name)?
         .with_max_episode_steps(LANDER_MAX_EPISODE_STEPS)?
         .with_decision_interval(Duration::from_secs_f64(DEFAULT_DT))
-        .map(finish_spec)
+        .map(classic_control::finish_spec)
 }
 
 fn instance_spec(spec: EnvSpec, params: LanderParams) -> GymnasiumResult<EnvSpec> {
@@ -789,7 +787,7 @@ impl Env for LanderEnv {
         &self.observation_space
     }
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
-        validate_params_and_state(&cfg.params, cfg.initial_state)?;
+        contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let core = LanderCore::new(cfg.params, cfg.seed);
         Ok(Self {
             cfg,
@@ -822,7 +820,8 @@ impl Env for LanderEnv {
         self.core.reset_configured(self.cfg.initial_state)
     }
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_configured_reset(options, self.core.params, self.cfg.initial_state).map(drop)
+        contract::decode_configured_reset(options, self.core.params, self.cfg.initial_state)
+            .map(drop)
     }
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
         self.core.reset_with(&options, self.cfg.initial_state)
@@ -858,7 +857,7 @@ impl Env for LanderContinuousEnv {
         &self.observation_space
     }
     fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
-        validate_params_and_state(&cfg.params, cfg.initial_state)?;
+        contract::validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let core = LanderCore::new(cfg.params, cfg.seed);
         Ok(Self {
             cfg,
@@ -889,7 +888,8 @@ impl Env for LanderContinuousEnv {
         self.core.reset_configured(self.cfg.initial_state)
     }
     fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
-        decode_configured_reset(options, self.core.params, self.cfg.initial_state).map(drop)
+        contract::decode_configured_reset(options, self.core.params, self.cfg.initial_state)
+            .map(drop)
     }
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
         self.core.reset_with(&options, self.cfg.initial_state)
@@ -922,7 +922,7 @@ macro_rules! impl_lander_parameterized {
                 state: Option<&[f64]>,
             ) -> GymnasiumResult<()> {
                 let state = state.map(LanderState::from_values).transpose()?;
-                validate_params_and_state(params, state)
+                contract::validate_params_and_state(params, state)
             }
             fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
                 self.validate_params(&params)?;
@@ -948,7 +948,7 @@ fn render(
     left: bool,
     right: bool,
 ) -> GymnasiumResult<RenderOutput> {
-    render_frame(
+    classic_control::render_frame(
         mode,
         env_name,
         RenderSize::Fixed {
@@ -1177,8 +1177,9 @@ pub fn register_lander_continuous(registry: &mut Registry) -> GymnasiumResult<()
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use gymnasium_core::{InfoValue, Space};
+
+    use super::*;
 
     #[test]
     fn discrete_and_continuous_action_families_share_state_transition() {
