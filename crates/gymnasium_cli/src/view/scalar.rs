@@ -15,6 +15,7 @@ use gymnasium_tui::runner::{RunnerMode, RunnerState, TerminalApp};
 use gymnasium_tui::{EpisodeProgress, TileStatus, TileVisual};
 use rand::rngs::StdRng;
 
+use super::command::MAX_VIEW_EXTENT;
 use super::support::{self, Presentation};
 use crate::{CliError, CliResult, cleanup};
 
@@ -217,6 +218,11 @@ impl ScalarLiveApp {
 
     fn add_scalar_tile(&mut self) -> CliResult<()> {
         let index = self.tiles.len();
+        if index >= MAX_VIEW_EXTENT {
+            return Err(CliError::unsupported(format!(
+                "view shows at most {MAX_VIEW_EXTENT} tiles"
+            )));
+        }
         let tile = ScalarTile::new(
             &self.catalog,
             &self.env_id,
@@ -319,6 +325,25 @@ mod tests {
 
     use super::*;
     use crate::view::support::DEFAULT_FALLBACK_FPS;
+
+    #[test]
+    fn adding_tiles_stops_at_the_view_extent() {
+        let mut app = ScalarLiveApp::new(
+            NativeEnvCatalog::new().unwrap(),
+            "rs/classic_control/cart_pole",
+            MAX_VIEW_EXTENT - 1,
+            3,
+            BTreeMap::new(),
+            DEFAULT_FALLBACK_FPS,
+        )
+        .unwrap();
+
+        TerminalApp::add_tile(&mut app).expect("the last tile within the extent is admitted");
+        assert_eq!(app.tile_count(), MAX_VIEW_EXTENT);
+        let error = TerminalApp::add_tile(&mut app).expect_err("one tile past the extent");
+        assert!(error.to_string().contains("at most 1024 tiles"), "{error}");
+        assert_eq!(app.tile_count(), MAX_VIEW_EXTENT);
+    }
 
     #[test]
     fn scalar_live_catalog_tiles_start_from_deterministic_visible_resets() {

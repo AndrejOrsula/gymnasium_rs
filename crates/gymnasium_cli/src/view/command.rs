@@ -21,7 +21,7 @@ use crate::{CliError, CliResult, ViewRequest, native_env};
 /// Upper bound on `--count`, `--width` and `--height`. Each sizes an allocation (one environment
 /// per tile, one cell per headless position), so an unbounded value would abort the process
 /// instead of reporting an error; no terminal shows more.
-const MAX_VIEW_EXTENT: usize = 1024;
+pub(super) const MAX_VIEW_EXTENT: usize = 1024;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ViewOptions {
