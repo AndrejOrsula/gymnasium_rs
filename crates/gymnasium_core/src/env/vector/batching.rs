@@ -42,9 +42,9 @@ where
     }
     // A finite upper bound is a trusted capacity hint, not a substitute for the per-worker
     // checks below: iterators may yield fewer entries, and a malformed tensor must still report
-    // its worker-specific error in the incremental loop. If the hint's total overflows, leave
-    // capacity growth to those incremental fallible reservations so a smaller actual iterator
-    // can still succeed.
+    // its worker-specific error in the incremental loop. If the hint's total overflows or
+    // cannot be reserved, leave capacity growth to those incremental fallible reservations so a
+    // smaller actual iterator can still succeed.
     let mut values = Vec::new();
     let mut upper_capacity_reserved = false;
     let mut worker_count = 0usize;
@@ -71,11 +71,8 @@ where
             if let Some(capacity) =
                 maximum_tensor_count.and_then(|tensor_count| tensor_count.checked_mul(single_len))
             {
-                values.try_reserve_exact(capacity).map_err(|error| {
-                    GymnasiumError::ValueError(format!(
-                        "Cannot reserve {capacity} values for batched tensor: {error}"
-                    ))
-                })?;
+                // Best effort: a loose upper bound must not fail a batch that fits.
+                let _ = values.try_reserve_exact(capacity);
             }
             upper_capacity_reserved = true;
         }

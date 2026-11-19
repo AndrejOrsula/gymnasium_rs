@@ -269,6 +269,37 @@ fn ndarray_from_vec_and_shape_errors_are_fallible() {
     assert!(bad_shape.is_err());
 }
 
+/// Yields its items while reporting an upper bound no allocator can satisfy.
+#[cfg(feature = "ndarray")]
+struct LooseUpperBound<I>(I);
+
+#[cfg(feature = "ndarray")]
+impl<I: Iterator> Iterator for LooseUpperBound<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(usize::MAX))
+    }
+}
+
+#[cfg(feature = "ndarray")]
+#[test]
+fn batch_tensors_ignores_an_unreservable_upper_size_hint() {
+    let first = <ArrayF32 as TensorLike<f32>>::from_shape_vec(&[1], vec![0.5]).unwrap();
+    let second = <ArrayF32 as TensorLike<f32>>::from_shape_vec(&[1], vec![1.5]).unwrap();
+
+    let batch =
+        core_env::batch_tensors::<f32, ArrayF32>(LooseUpperBound([&first, &second].into_iter()))
+            .expect("two one-element tensors fit whatever the iterator's upper bound claims");
+
+    assert_eq!(batch.shape(), &[2, 1]);
+    assert_eq!(batch.to_vec().unwrap(), vec![0.5, 1.5]);
+}
+
 #[cfg(feature = "ndarray")]
 #[test]
 fn ndarray_metadata_scalar_space_and_batch_roundtrip() {
