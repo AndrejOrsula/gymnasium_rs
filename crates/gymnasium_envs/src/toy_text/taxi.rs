@@ -29,8 +29,8 @@ pub const TAXI_MAX_EPISODE_STEPS: u64 = 200;
 const LOCATIONS: [(usize, usize); 4] = [(0, 0), (0, 4), (4, 0), (4, 3)];
 const LOCATION_NAMES: [&str; 4] = ["Red", "Green", "Yellow", "Blue"];
 
-/// Reward configuration. All fields can change between steps; the EnvSpec deliberately
-/// publishes an unbounded reward range so it stays truthful after a parameter replacement.
+/// Reward configuration. All fields can change between steps; the EnvSpec publishes the reward
+/// range of the default parameters, which a parameter replacement does not update.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TaxiParams {
     /// Reward for a legal action that does not deliver the passenger.

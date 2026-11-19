@@ -720,6 +720,10 @@ impl ParameterizedEnv for PusherEnv {
         if params == self.cfg.params {
             return Ok(());
         }
+        // The pinned reset state must stay admissible, or the next plain reset would fail.
+        if let Some(state) = self.cfg.initial_state {
+            state.validate(&params)?;
+        }
 
         if let Some(episode) = self.episode.as_mut() {
             let bodies = &mut episode.bodies;
@@ -974,6 +978,25 @@ mod tests {
             Some(live_state),
             "parameter writes preserve state"
         );
+    }
+
+    #[test]
+    fn parameters_that_make_the_pinned_state_a_success_are_refused() {
+        // The puck starts one unit from the target: outside the default radius, inside 1.1.
+        let pinned = PusherState::new([-1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        let mut env = make_env(pinned);
+        let before = *env.params();
+
+        let error = env
+            .set_params(PusherParams {
+                success_radius: 1.1,
+                ..before
+            })
+            .expect_err("a radius that swallows the pinned puck must be refused");
+        assert!(error.to_string().contains("success_radius"), "{error}");
+        assert_eq!(*env.params(), before, "a refused write leaves parameters");
+        env.reset()
+            .expect("the pinned reset still works after the refused write");
     }
 
     #[test]
