@@ -715,8 +715,8 @@ type WorkerParams = Vec<Option<BTreeMap<String, InfoValue>>>;
 /// Parse the `params` argument of a vector reset into one optional map per lane.
 ///
 /// Two shapes are accepted, because both are natural for different callers: a
-/// single dict, which is the same level for every lane, and a per-lane sequence
-/// of dicts or `None`, which is what a level-design loop assigns when each lane
+/// single dict, which is the same level for every lane, and a per-lane `list`
+/// or `tuple` of dicts or `None`, which is what a level-design loop assigns when each lane
 /// gets its own level. A sequence of the wrong length is refused rather than
 /// padded, so a lane never silently keeps the previous level. One conversion
 /// budget covers all lane slots and expanded maps, including broadcast copies.
@@ -742,7 +742,7 @@ fn parse_worker_params_bounded(
     }
     budget.charge_elements(num_envs, "vector reset parameters")?;
 
-    if let Ok(list) = params.cast::<PyList>() {
+    if let Some(list) = ListOrTuple::cast(params) {
         if list.len() != num_envs {
             return Err(PyValueError::new_err(format!(
                 "Vector reset parameter list must contain exactly {num_envs} entries, got {}",
@@ -959,6 +959,29 @@ mod parameter_budget_tests {
                     assert!(error.to_string().contains(expected), "{error}");
                 }
             }
+        });
+    }
+
+    #[test]
+    fn worker_parameters_accept_a_tuple_of_lanes() {
+        use pyo3::types::PyTuple;
+
+        Python::initialize();
+        Python::attach(|py| {
+            let map = PyDict::new(py);
+            map.set_item("g", 5.0)
+                .expect("insert the parameter fixture");
+            let none = py.None().into_bound(py);
+            let lanes = PyTuple::new(py, [map.as_any(), none.as_any()])
+                .expect("construct the two-lane tuple fixture");
+            let decoded = parse_worker_params(Some(lanes.as_any()), 2)
+                .expect("a tuple is a per-lane sequence, as a list is")
+                .expect("tuple conversion should return lane maps");
+            assert_eq!(
+                decoded[0].as_ref().expect("first lane has parameters")["g"],
+                InfoValue::F64(5.0)
+            );
+            assert!(decoded[1].is_none());
         });
     }
 

@@ -437,7 +437,7 @@ has two-dimensional actions with independent bounds, and Flappy observes one
 `[1, 16, 16]` pixel frame. Upstream Gymnasium registration is scalar-only;
 native vectors use `gymnasium_rs.make_vec`. Default native resets return empty
 info, except the masked and swarm tasks above (their mask or agent rewards and
-metrics). Python `render_mode="scene"` returns aspect_ratio and typed primitive
+metrics) and the device tasks (an integer `key` and task-specific entries). Python `render_mode="scene"` returns aspect_ratio and typed primitive
 dictionaries; `render_mode="rgb_array"` returns a `(height, width, 3)` uint8
 array of that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 

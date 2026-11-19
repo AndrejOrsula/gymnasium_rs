@@ -561,6 +561,17 @@ def test_vector_reset_options_write_one_level_per_lane() -> None:
         env.close()
 
 
+def test_vector_reset_options_accept_a_tuple_of_lane_levels() -> None:
+    env = gymnasium_rs.make_vec(CART_POLE, num_envs=2, seed=1, action="discrete")
+    try:
+        env.reset(seed=1, options={"params": ({"gravity": 5.0}, None)})
+        gravities = [lane["gravity"] for lane in env.params]
+        assert gravities[0] == pytest.approx(5.0)
+        assert gravities[1] == pytest.approx(9.8)
+    finally:
+        env.close()
+
+
 def test_vector_reset_options_reject_a_mismatched_lane_count() -> None:
     env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1, action="discrete")
     try:
