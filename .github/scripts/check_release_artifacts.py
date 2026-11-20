@@ -33,9 +33,12 @@ EXPECTED_WHEEL_TARGETS = (
     "macos-x86_64",
     "macos-aarch64",
 )
+# Wheel targets a release publishes. Windows and macOS wheels build only on
+# manual dispatch, where their rows keep the per-wheel checks.
+RELEASE_WHEEL_TARGETS = ("linux-x86_64",)
 EXPECTED_WHEEL_COMBINATIONS = frozenset(
     (target, python_tag, abi_tag)
-    for target in EXPECTED_WHEEL_TARGETS
+    for target in RELEASE_WHEEL_TARGETS
     for python_tag, abi_tag in EXPECTED_WHEEL_PROFILES
 )
 _RECORD_HASH_ALGORITHMS = frozenset(

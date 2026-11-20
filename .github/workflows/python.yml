@@ -378,9 +378,9 @@ jobs:
           if-no-files-found: error
 
   wheels_windows:
-    # Native runners are deferred. Manual Linux evidence must finish without them;
-    # a release still requires every platform before publication.
-    if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms) }}
+    # Releases publish the sdist and Linux wheels only. Windows and macOS wheels
+    # build only when a manual run opts in.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms }}
     needs:
       - pytest
       - release_credentials
@@ -437,7 +437,7 @@ jobs:
           if-no-files-found: error
 
   wheels_macos:
-    if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms }}
     needs:
       - pytest
       - release_credentials
@@ -531,8 +531,6 @@ jobs:
     needs:
       - wheels_sdist
       - wheels_linux
-      - wheels_windows
-      - wheels_macos
       - release_credentials
     runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
     timeout-minutes: 20

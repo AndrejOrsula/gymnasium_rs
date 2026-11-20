@@ -702,7 +702,10 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
 fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
     const BUILD_CONDITION: &str =
         "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}";
-    const DEFERRED_CONDITION: &str = "if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms) }}";
+    // Releases publish Linux wheels and the sdist only; Windows and macOS wheels
+    // build only when a manual run opts in.
+    const DEFERRED_CONDITION: &str =
+        "if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms }}";
 
     let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
@@ -729,7 +732,7 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
     for job in ["wheels_windows", "wheels_macos"] {
         assert!(
             job_block(&workflow, job).contains(DEFERRED_CONDITION),
-            "{job} must require manual opt-in while staying mandatory on release events"
+            "{job} must run only on manual opt-in while releases waive it"
         );
     }
     let credentials = workflow
@@ -758,15 +761,23 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
             && !publication.contains(BUILD_CONDITION),
         "manual wheel evidence must never enable PyPI publication"
     );
-    for dependency in [
-        "wheels_sdist",
-        "wheels_linux",
-        "wheels_windows",
-        "wheels_macos",
-    ] {
+    let publication_needs = publication
+        .split_once("    needs:\n")
+        .expect("pypi_release should declare needs")
+        .1
+        .split_once("    runs-on:")
+        .expect("pypi_release needs should end before runs-on")
+        .0;
+    for dependency in ["wheels_sdist", "wheels_linux", "release_credentials"] {
         assert!(
-            publication.contains(&format!("      - {dependency}\n")),
+            publication_needs.contains(&format!("      - {dependency}\n")),
             "publication must still require {dependency}"
+        );
+    }
+    for waived in ["wheels_windows", "wheels_macos"] {
+        assert!(
+            !publication_needs.contains(waived),
+            "publication must not wait for the waived {waived} rows"
         );
     }
 }

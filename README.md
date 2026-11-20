@@ -608,11 +608,12 @@ per-launch Xauthority file read-only and accepts only `--restart no`. These
 credentials grant access to the selected X server, so only use GUI mode with
 trusted images and container users.
 
-The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_64
-and macOS arm64, each with `cp310-cp310` for CPython 3.10 and `cp311-abi3` for
-GIL-enabled CPython 3.11 and newer. CI tests CPython 3.10–3.14. PyPy and
-free-threaded CPython wheels are not provided. CI selects self-hosted
-OS/architecture runner labels; Windows/macOS validation is deferred.
+Releases publish an sdist and manylinux_2_28_x86_64 wheels, each with
+`cp310-cp310` for CPython 3.10 and `cp311-abi3` for GIL-enabled CPython 3.11 and
+newer. CI tests CPython 3.10–3.14. PyPy and free-threaded CPython wheels are not
+provided. Windows x86_64, macOS x86_64 and macOS arm64 wheel rows exist but run
+only on manual opt-in, since no native runners are registered; other platforms
+build from the sdist.
 Rust/dataset/PTY evidence is Linux-only.
 
 ## Known limits

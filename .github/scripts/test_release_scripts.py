@@ -302,71 +302,56 @@ class ReleaseScriptTests(unittest.TestCase):
         ):
             _check_interpreter_profile("cp311", "abi3")
 
-    def test_release_manifest_requires_every_platform_profile_pair(self) -> None:
-        platform_tags = {
-            "linux-x86_64": "manylinux_2_28_x86_64",
-            "windows-x86_64": "win_amd64",
-            "macos-x86_64": "macosx_10_12_x86_64",
-            "macos-aarch64": "macosx_11_0_arm64",
-        }
+    def _write_release(
+        self, root: Path, wheels: list[tuple[str, tuple[str, str]]]
+    ) -> None:
+        _write_sdist(root / f"{ROOT_NAME}.tar.gz")
+        for platform_tag, profile in wheels:
+            python_tag, abi_tag = profile
+            filename = (
+                f"gymnasium_rs-{VERSION}-{python_tag}-{abi_tag}-{platform_tag}.whl"
+            )
+            _write_wheel(root / filename, profile=profile, platform_tag=platform_tag)
+
+    def test_release_manifest_requires_every_linux_profile(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
             root = Path(temp)
-            _write_sdist(root / f"{ROOT_NAME}.tar.gz")
-            for target, platform_tag in platform_tags.items():
-                for profile in EXPECTED_WHEEL_PROFILES:
-                    python_tag, abi_tag = profile
-                    filename = (
-                        f"gymnasium_rs-{VERSION}-{python_tag}-{abi_tag}-"
-                        f"{platform_tag}.whl"
-                    )
-                    _write_wheel(
-                        root / filename, profile=profile, platform_tag=platform_tag
-                    )
+            self._write_release(
+                root,
+                [
+                    ("manylinux_2_28_x86_64", profile)
+                    for profile in EXPECTED_WHEEL_PROFILES
+                ],
+            )
             validate_manifest(root, VERSION)
 
-    def test_release_manifest_rejects_missing_and_duplicate_profiles(self) -> None:
-        platform_tags = {
-            "linux-x86_64": "manylinux_2_28_x86_64",
-            "windows-x86_64": "win_amd64",
-            "macos-x86_64": "macosx_10_12_x86_64",
-            "macos-aarch64": "macosx_11_0_arm64",
-        }
-        for duplicate in (False, True):
+    def test_release_manifest_rejects_missing_profiles_and_waived_platforms(
+        self,
+    ) -> None:
+        linux_cp310 = ("manylinux_2_28_x86_64", ("cp310", "cp310"))
+        linux_pairs = [
+            ("manylinux_2_28_x86_64", profile) for profile in EXPECTED_WHEEL_PROFILES
+        ]
+        cases = (
+            ("needs 2 wheels", [linux_cp310]),
+            (
+                "incomplete or duplicated",
+                [linux_cp310, ("win_amd64", ("cp311", "abi3"))],
+            ),
+            (
+                "needs 2 wheels",
+                [*linux_pairs, ("macosx_11_0_arm64", ("cp311", "abi3"))],
+            ),
+        )
+        for expected_error, wheels in cases:
             with (
-                self.subTest(duplicate=duplicate),
+                self.subTest(expected_error=expected_error, wheels=len(wheels)),
                 tempfile.TemporaryDirectory(
                     prefix="gymnasium_rs_release_test_"
                 ) as temp,
             ):
                 root = Path(temp)
-                _write_sdist(root / f"{ROOT_NAME}.tar.gz")
-                for target, platform_tag in platform_tags.items():
-                    profiles = (
-                        EXPECTED_WHEEL_PROFILES if duplicate else (("cp310", "cp310"),)
-                    )
-                    for profile in profiles:
-                        wheel_profile = profile
-                        wheel_platform_tag = platform_tag
-                        if (
-                            duplicate
-                            and target == "macos-x86_64"
-                            and profile == ("cp311", "abi3")
-                        ):
-                            wheel_profile = ("cp310", "cp310")
-                            wheel_platform_tag = "macosx_14_0_x86_64"
-                        python_tag, abi_tag = wheel_profile
-                        filename = (
-                            f"gymnasium_rs-{VERSION}-{python_tag}-{abi_tag}-"
-                            f"{wheel_platform_tag}.whl"
-                        )
-                        _write_wheel(
-                            root / filename,
-                            profile=wheel_profile,
-                            platform_tag=wheel_platform_tag,
-                        )
-                expected_error = (
-                    "incomplete or duplicated" if duplicate else "needs 8 wheels"
-                )
+                self._write_release(root, wheels)
                 with self.assertRaisesRegex(ValueError, expected_error):
                     validate_manifest(root, VERSION)
 
