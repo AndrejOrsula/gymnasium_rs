@@ -832,7 +832,7 @@ fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
     for required in [
         "runs-on: [self-hosted, Linux]\n",
         "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
-        "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7\n        with:\n          python-version: ${{ matrix.python-version }}\n",
+        "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7\n        with:\n          python-version: ${{ matrix.python-version }}\n",
         "      - name: Create job-owned pytest virtual environments",
         "venv_root=\"$(mktemp -d \"${RUNNER_TEMP}/gymnasium-rs-pytest-venvs.XXXXXX\")\"",
         "printf 'PYTEST_VENV_ROOT=%s\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
