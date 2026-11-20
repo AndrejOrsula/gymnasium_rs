@@ -354,7 +354,8 @@ pub struct VectorStepReturn<V: VectorEnv> {
     pub truncations: Vec<bool>,
     /// Step info, represented as one optional value per key and worker.
     pub infos: VectorInfo,
-    /// Workers reset automatically at the start of this step.
+    /// Workers this call reset automatically: under `NextStep`, at the start of the step (their
+    /// row is the reset observation); under `SameStep`, at its end, after the episode ended.
     pub auto_reset_mask: Vec<bool>,
     /// Workers whose episode ended (terminated or truncated) on this step.
     pub final_observation_mask: Vec<bool>,
