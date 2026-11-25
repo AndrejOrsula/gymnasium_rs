@@ -177,7 +177,7 @@ fn gymnasium_tui_manifest_matches_supported_feature_policy() {
         "ratatui-core = { version = \"0.1\" }",
         "ratatui-image = { version = \"11\", default-features = false }",
         "ratatui-widgets = { version = \"0.3\" }",
-        "insta = { version = \"1.48.0\" }",
+        "insta = { version = \"1.49.0\" }",
     ] {
         assert!(
             cargo_toml.contains(required),
@@ -240,7 +240,7 @@ fn cli_owns_optional_tui_routing_and_legacy_ratatui_surfaces_are_removed() {
         "CLI should not depend directly on Ratatui"
     );
     assert!(
-        workspace_manifest.contains("sha2 = { version = \"0.11.0\" }"),
+        workspace_manifest.contains("sha2 = { version = \"0.11.1\" }"),
         "workspace should own the CLI fixture hash dependency version"
     );
 
@@ -287,8 +287,8 @@ fn python_project_metadata_matches_release_target() {
         "Python package name should match the import/package release target"
     );
     assert!(
-        pyproject.contains("requires = [\"maturin>=1.13.1,<2.0\"]"),
-        "the build backend floor should include maturin 1.13.1's abi3 wheel-tag fix"
+        pyproject.contains("requires = [\"maturin>=1.16.0,<2.0\"]"),
+        "the build backend floor should match the reviewed maturin 1.16 line"
     );
     assert!(
         pyproject.contains("dynamic = [\"version\"]"),

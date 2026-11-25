@@ -369,7 +369,7 @@ fn ranked_burn_conversions_preserve_float_dtype_and_f64_precision() {
     use burn::tensor::{DType, Device, Tensor};
     use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
     type Ranked = Tensor<1>;
-    let device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
+    let device = Device::ndarray();
     let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
     let from_helper =
         burn_tensor_from_shape_vec_on::<f64, 1>(&[2], values.clone(), &device).unwrap();
@@ -397,7 +397,7 @@ fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
     use burn::tensor::{DType, Device, Tensor, TensorData};
 
     type Ranked = Tensor<1>;
-    let device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
+    let device = Device::ndarray();
     let original = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
     let mut tensor = Ranked::from_data(
         TensorData::new(original.clone(), [2]),
@@ -442,7 +442,7 @@ fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
 fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
     use burn::tensor::{DType, Device, Tensor};
     use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
-    let device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
+    let device = Device::ndarray();
     assert!(burn_tensor_from_shape_vec_on::<f32, 0>(&[], vec![1.0], &device).is_err());
     let scalar = BurnTensor::<f32>::from_shape_vec(&[], vec![1.0]).unwrap();
     assert!(scalar.into_ranked_on::<0>(&device).is_err());
@@ -473,7 +473,7 @@ fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
     use burn::tensor::{DType, Device, Tensor, TensorData};
     use gymnasium_core::{BurnTensor, GymnasiumError};
     type Ranked = Tensor<2>;
-    let device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
+    let device = Device::ndarray();
     let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
     let tensor = Ranked::from_data(
         TensorData::new(values.clone(), [1, 2]),
@@ -537,7 +537,7 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     tensor.replace_from_vec(vec![4.0, 3.0, 2.0, 1.0]).unwrap();
     assert_eq!(tensor.to_vec().unwrap(), vec![4.0, 3.0, 2.0, 1.0]);
 
-    let target_device = Device::new(burn_ndarray::NdArrayDevice::Cpu);
+    let target_device = Device::ndarray();
     let ranked: RankedBurnTensor2 = tensor.clone().into_ranked_on(&target_device).unwrap();
     let ranked_metadata = <RankedBurnTensor2 as TensorLike<f32>>::metadata(&ranked);
     assert_eq!(ranked_metadata.backend, BackendKind::Burn);

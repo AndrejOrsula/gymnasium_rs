@@ -34,7 +34,6 @@ repos:
     rev: v6.4.3
     hooks:
       - id: beautysh
-        additional_dependencies: ["setuptools<82"]
 
   - repo: https://github.com/psf/black
     rev: 26.10.1

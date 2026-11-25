@@ -502,7 +502,7 @@ fn burn_host_views_reject_unchecked_dtype_mismatch_without_calling_closures() {
     // Per-tensor dtype avoids changing the backend's global device policy.
     let ranked = Ranked::from_data(
         TensorData::new(values.clone(), [2]),
-        (&Device::new(burn_ndarray::NdArrayDevice::Cpu), DType::F64),
+        (&Device::ndarray(), DType::F64),
     );
     let mut host = BurnTensor::<f32>::from_ranked(ranked);
     let called = Cell::new(false);

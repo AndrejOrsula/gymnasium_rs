@@ -4725,8 +4725,8 @@ try {
   // ------------------------------------------------------------ Oniro CPU playground
   const oniro = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const olog = watch(oniro, "oniro");
-  const oresp = await oniro.goto(origin + BASE + "oniro/", { waitUntil: "load" });
-  check("Oniro CPU playground responds 200", oresp?.status() === 200, String(oresp?.status()));
+  const playgroundStatus = (await oniro.request.get(origin + BASE + "oniro/")).status();
+  check("Oniro CPU playground responds 200", playgroundStatus === 200, String(playgroundStatus));
   // Every one-click preset must be accepted exactly (a rejected link trains nothing and logs nothing).
   const accepted = [];
   for (const [i, query] of presets.entries()) {

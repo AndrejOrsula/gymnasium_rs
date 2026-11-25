@@ -85,7 +85,7 @@ fn github_action_pins_track_current_release_gate_lines() {
         );
     }
     assert!(
-        python_workflow.contains("dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87"),
+        python_workflow.contains("dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca"),
         "Python Rust-dependent jobs should use the repository's pinned stable toolchain action"
     );
     for (name, workflow) in [
@@ -99,7 +99,7 @@ fn github_action_pins_track_current_release_gate_lines() {
 
     assert!(
         docker_workflow
-            .contains("docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7",),
+            .contains("docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0",),
         "Docker workflow should use the current build-push-action major"
     );
     assert!(
@@ -151,8 +151,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
     for required in [
         "rust-version = \"1.95\"",
         "burn = { version = \"0.22.1\"",
-        "burn-ndarray = { version = \"0.22.1\"",
-        "cubecl = { version = \"0.11.3\"",
+        "cubecl = { version = \"0.11.4\"",
     ] {
         assert!(
             cargo_toml.contains(required),
@@ -171,10 +170,6 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
     assert!(
         dockerfile.contains("ARG RUST_IMAGE=\"rust:1.95.0-bookworm@sha256:"),
         "Docker release build should satisfy Burn/CubeCL's Rust floor"
-    );
-    assert!(
-        pre_commit.contains("additional_dependencies: [\"setuptools<82\"]"),
-        "beautysh should install setuptools so pkg_resources is available"
     );
     assert!(
         pre_commit.contains(
@@ -338,16 +333,20 @@ fn python_bridge_dependencies_track_current_pair() {
 }
 
 #[test]
-fn arrow_dependencies_track_current_release_line() {
+fn arrow_dependencies_preserve_recording_compatibility() {
     let root = crate::workspace_root();
     let cargo_toml =
         fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml should be readable");
 
-    for package in ["arrow-array", "arrow-ipc", "arrow-schema"] {
-        let expected = format!("{package} = {{ version = \"60.0.0\"");
+    for (package, version) in [
+        ("arrow-array", "60.2.0"),
+        ("arrow-ipc", "=60.0.0"),
+        ("arrow-schema", "60.2.0"),
+    ] {
+        let expected = format!("{package} = {{ version = \"{version}\"");
         assert!(
             cargo_toml.contains(&expected),
-            "workspace {package} dependency should track the current Arrow release line"
+            "workspace {package} dependency should use the qualified version {version}"
         );
     }
 }

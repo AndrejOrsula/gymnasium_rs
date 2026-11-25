@@ -54,12 +54,12 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
     for required in [
         "runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\",\"trusted\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\"]') }}",
         "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
-        "      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"22.14.0\"",
+        "      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"26.13.1\"",
         "      - name: stable | Node resident harness regression\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test .github/scripts/test_resident_webgpu.mjs",
     ] {
         assert!(
             cargo.contains(required),
-            "stable Linux CI must provision Node 22 and run the resident harness under the existing PR guard: {required}"
+            "stable Linux CI must provision the pinned Node version and run the resident harness under the existing PR guard: {required}"
         );
     }
     assert_eq!(
@@ -83,7 +83,7 @@ fn stable_linux_ci_runs_the_web_gate_unit_tests_once() {
     let step = "      - name: stable | Node web gate unit tests\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test 'web/**/*.test.mjs'";
     assert!(
         cargo.contains(step),
-        "stable Linux CI must run the web gate's node:test files under the Node 22 setup: {step}"
+        "stable Linux CI must run the web gate's node:test files with the configured Node runtime: {step}"
     );
     assert_eq!(
         cargo.matches("node --test 'web/**/*.test.mjs'").count(),
@@ -107,7 +107,7 @@ fn wasm_ci_lints_the_wasm_only_targets_with_stable_clippy() {
         .find("toolchain: ${{ env.MSRV }}")
         .expect("the wasm job should check its targets on the MSRV toolchain");
     let stable = wasm
-        .find("      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable\n        with:\n          targets: wasm32-unknown-unknown\n          components: clippy\n")
+        .find("      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25\n        with:\n          targets: wasm32-unknown-unknown\n          components: clippy\n")
         .expect("the wasm job should install stable Clippy with the wasm32 target");
     let consumer = wasm
         .find("--features dataset,envs --target wasm32-unknown-unknown\n")
@@ -511,8 +511,9 @@ fn deny_ci_checks_locked_default_and_all_feature_graphs() {
         .0;
 
     assert!(
-        deny.contains("uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b")
-            && deny.contains("tool: cargo-deny@0.20.2\n"),
+        deny.contains(
+            "uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8"
+        ) && deny.contains("tool: cargo-deny@0.22.1\n"),
         "cargo-deny should be one pinned, hash-checked release binary"
     );
     assert!(
@@ -631,7 +632,7 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
         .expect(".github/scripts/container_smoke.py should be readable");
 
     for required in [
-        "python:3.10.21-bookworm@sha256:94c362db08c5b38857943d31b10558ff1856e918605c474d205d72a534929d4e",
+        "python:3.10.22-bookworm@sha256:f72a86806f92fe13a49f49aeca1db0b19ea5cf4a0470b842a01b0e14314945b8",
         "rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1",
         "gymnasium==${GYMNASIUM_VERSION}",
         "numpy==${NUMPY_VERSION}",
@@ -784,7 +785,7 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
 
 #[test]
 fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
-    const TOOLCHAIN: &str = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87";
+    const TOOLCHAIN: &str = "dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca";
 
     let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
@@ -827,7 +828,7 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
     assert!(
         userbase
             < sdist
-                .find("run: python -m pip install maturin==1.15.0")
+                .find("run: python -m pip install maturin==1.16.0")
                 .expect("wheels_sdist should install the pinned maturin"),
         "wheels_sdist must empty the user base before installing maturin"
     );
@@ -852,7 +853,7 @@ fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
         "printf 'PYTHONUSERBASE=%s/userbase\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
         "MATURIN_INTERPRETER: ${{ matrix.maturin-interpreter }}",
         "\"${MATURIN_INTERPRETER}\" -m venv \"${venv_root}/build\"",
-        "\"${PYTEST_PYTHON}\" -m pip install maturin==1.15.0",
+        "\"${PYTEST_PYTHON}\" -m pip install maturin==1.16.0",
         "\"${PYTEST_PYTHON}\" -m maturin build --release --locked",
         "--interpreter \"${PYTEST_PYTHON}\" --out dist",
         "GYMNASIUM_RS_EXPECT_ENVS: \"1\"",
@@ -1062,9 +1063,9 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "test \"$(uname -m)\" = \"${{ matrix.runner_arch }}\"",
         "self-hosted macos/x64 label must be registered on a native Intel runner",
         "self-hosted macos/arm64 label must be registered on a native arm64 runner",
-        "maturin-version: v1.15.0",
-        "run: test \"$(\"${PYTEST_PYTHON}\" -m maturin --version)\" = \"maturin 1.15.0\"",
-        "run: test \"$(python -m maturin --version)\" = \"maturin 1.15.0\"",
+        "maturin-version: v1.16.0",
+        "run: test \"$(\"${PYTEST_PYTHON}\" -m maturin --version)\" = \"maturin 1.16.0\"",
+        "run: test \"$(python -m maturin --version)\" = \"maturin 1.16.0\"",
         "maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311",
         "--release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}",
         "--python-tag \"${{ matrix.python-tag }}\" --abi-tag \"${{ matrix.abi-tag }}\"",

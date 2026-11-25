@@ -20,7 +20,7 @@ set -euo pipefail
 # pin checks, without Trunk, so CI can refuse a stale pin before compiling.
 
 TRUNK_BIN=${TRUNK_BIN:-trunk}
-TRUNK_VERSION=0.21.14
+TRUNK_VERSION=0.22.2
 WEB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_DIR=$(cd "$WEB_DIR/.." && pwd -P)
 ONIRO_DIR=$(cd "$REPO_DIR/.." && pwd -P)/oniro

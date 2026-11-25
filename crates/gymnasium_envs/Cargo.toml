@@ -25,10 +25,10 @@ tracing = { workspace = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 # Keep the browser harness aligned with the runtime versions in Cargo.lock.
-js-sys = "=0.3.106"
-wasm-bindgen = "=0.2.129"
-wasm-bindgen-futures = "=0.4.79"
-wasm-bindgen-test = "=0.3.79"
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+wasm-bindgen-test = "=0.3.80"
 
 [features]
 default = ["ndarray"]

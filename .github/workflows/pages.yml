@@ -41,21 +41,21 @@ env:
   # runs with RUSTUP_AUTO_INSTALL=0, so a pin that drifts fails instead of
   # downloading a toolchain mid-build.
   ONIRO_RUST_VERSION: "1.95.0"
-  TRUNK_VERSION: "0.21.14"
-  PLAYWRIGHT_VERSION: "1.63.0"
-  # npm's dist.integrity for playwright-core 1.63.0, which has no dependencies.
-  PLAYWRIGHT_INTEGRITY: sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg==
+  TRUNK_VERSION: "0.22.2"
+  PLAYWRIGHT_VERSION: "1.65.1"
+  # npm's dist.integrity for playwright-core 1.65.1, which has no dependencies.
+  PLAYWRIGHT_INTEGRITY: sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw==
   # The wasm-bindgen every Trunk.toml pins and the wasm-opt CI uses, by release
   # tarball SHA-256 (each matches its GitHub release digest). wasm-opt
   # version_123 crashed (SIGSEGV) on oniro_web's bundle on the Pages runner only,
-  # twice (run 42437566125), so CI overrides the Trunk.toml pins with
-  # TRUNK_TOOLS_WASM_OPT.
-  WASM_BINDGEN_VERSION: "0.2.129"
-  WASM_BINDGEN_SHA256: 82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e
+  # twice (run 42437566125); both Trunk.toml and CI now pin version_133.
+  WASM_BINDGEN_VERSION: "0.2.130"
+  WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
   WASM_OPT_VERSION: version_133
   WASM_OPT_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
-  # Playwright 1.63.0, Ubuntu Noble, Linux AMD64; browsers and OS libraries included.
-  BROWSER_IMAGE: mcr.microsoft.com/playwright@sha256:bc6ab0d6d44ff4826e4cb8c1e6d801e185bfc42bb0753f8e2a30efc70db054c7
+  # Playwright 1.65.1, Ubuntu Noble, Linux AMD64; browser image digest.
+  # playwright-core is fetched separately and integrity-checked.
+  BROWSER_IMAGE: mcr.microsoft.com/playwright@sha256:766137e2d9caad4744187e53cdc89320ba6f2eb57cff097374020944b44dd0a9
 
 # Each event runs exactly one job and stores no artifacts. Publication is manual:
 # a workflow_dispatch on dev builds, checks and publishes together (every publish
@@ -151,7 +151,7 @@ jobs:
           echo "PAGES_WORK=$RUNNER_TEMP/gymnasium-rs-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - &install-rust
         name: Install pinned Rust and WASM target
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-08
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: wasm32-unknown-unknown
@@ -169,12 +169,11 @@ jobs:
             --target wasm32-unknown-unknown --component clippy,rustfmt --no-self-update
       - &install-trunk
         name: Install pinned Trunk
-        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: trunk@${{ env.TRUNK_VERSION }}
       # Trunk downloads these by version alone. Verified copies on PATH match
-      # the versions Trunk asks for (TRUNK_TOOLS_WASM_OPT overrides the
-      # Trunk.toml wasm-opt pin), so Trunk uses them; TRUNK_OFFLINE makes it refuse
+      # the versions Trunk asks for. TRUNK_OFFLINE makes it refuse
       # to download any other (build_site.sh fetches crates first, because
       # offline Trunk also runs Cargo offline).
       - &install-wasm-tools

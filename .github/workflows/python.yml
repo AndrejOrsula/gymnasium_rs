@@ -135,7 +135,7 @@ jobs:
           mkdir -p "$RUNNER_WORKSPACE/.cargo"
           printf '%s\n' '[profile.dev.package."*"]' 'opt-level = 0' '[profile.dev.build-override]' 'opt-level = 0' \
             > "$RUNNER_WORKSPACE/.cargo/config.toml"
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
       # A multi-line list installs every interpreter as python3.X on PATH.
@@ -163,11 +163,11 @@ jobs:
 
       - name: Install pinned build tool
         run: |
-          "${PYTEST_PYTHON}" -m pip install maturin==1.15.0
+          "${PYTEST_PYTHON}" -m pip install maturin==1.16.0
       # `python -m maturin` runs the first `maturin` script in any sysconfig
       # scheme, user scheme included, so a user-level install can shadow the pin.
       - name: Check the pinned maturin runs
-        run: test "$("${PYTEST_PYTHON}" -m maturin --version)" = "maturin 1.15.0"
+        run: test "$("${PYTEST_PYTHON}" -m maturin --version)" = "maturin 1.16.0"
       - name: Build locked ${{ matrix.python-tag }}-${{ matrix.abi-tag }} Python wheel
         run: >-
           "${PYTEST_PYTHON}" -m maturin build --release --locked
@@ -241,7 +241,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - *rust-home
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -255,11 +255,11 @@ jobs:
           userbase="$(mktemp -d "$RUNNER_TEMP/gymnasium-rs-userbase.XXXXXX")"
           echo "PYTHONUSERBASE=$userbase" >> "$GITHUB_ENV"
       - name: Install pinned sdist build tool
-        run: python -m pip install maturin==1.15.0
+        run: python -m pip install maturin==1.16.0
       # `python -m maturin` runs the first `maturin` script in any sysconfig
       # scheme, user scheme included, so a user-level install can shadow the pin.
       - name: Check the pinned maturin runs
-        run: test "$(python -m maturin --version)" = "maturin 1.15.0"
+        run: test "$(python -m maturin --version)" = "maturin 1.16.0"
       - name: Check release version against workspace manifests
         run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
       - name: Test release checkers
@@ -269,7 +269,7 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: sdist
-          maturin-version: v1.15.0
+          maturin-version: v1.16.0
           args: --out dist
       - name: Check sdist manifest
         run: python .github/scripts/check_release_artifacts.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --mode sdist
@@ -345,7 +345,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - *rust-home
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -362,7 +362,7 @@ jobs:
       - name: Build ${{ matrix.python-tag }}-${{ matrix.abi-tag }} wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          maturin-version: v1.15.0
+          maturin-version: v1.16.0
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
           manylinux: "2_28"
@@ -407,7 +407,7 @@ jobs:
             maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -422,7 +422,7 @@ jobs:
       - name: Build ${{ matrix.python-tag }}-${{ matrix.abi-tag }} wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          maturin-version: v1.15.0
+          maturin-version: v1.16.0
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
       - name: Install and smoke wheel (native Windows x86_64)
@@ -494,7 +494,7 @@ jobs:
       RETAIN_PATTERN: "*.whl"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -510,7 +510,7 @@ jobs:
       - name: Build ${{ matrix.python-tag }}-${{ matrix.abi-tag }} wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          maturin-version: v1.15.0
+          maturin-version: v1.16.0
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
       - name: Install and smoke wheel (native macOS ${{ matrix.smoke_target }})
@@ -552,7 +552,7 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: upload
-          maturin-version: v1.15.0
+          maturin-version: v1.16.0
           args: dist/*
       - name: Verify exact PyPI files and version
         run: python .github/scripts/verify_pypi_release.py --dist dist --version "${{ env.PACKAGE_VERSION }}"

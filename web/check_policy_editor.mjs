@@ -352,6 +352,9 @@ export async function runPolicyEditorGate({ page, check, capture }) {
       }
       await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
       touchStarted = false;
+      await waitFor(page, ({ index, weight }) =>
+        window.__lab.swarm.editableWeights()[index] === weight,
+      { index, weight: beforeTouch.weights[index] });
       afterTouch = await getState(page);
     } finally {
       try {

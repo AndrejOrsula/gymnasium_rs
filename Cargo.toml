@@ -50,41 +50,41 @@ gymnasium_tui = { path = "crates/gymnasium_tui", version = "0.1.0", default-feat
 clap = { version = "4.6", features = ["derive"] }
 image = { version = "0.25", default-features = false }
 libc = { version = "0.2" }
-libm = { version = "0.2.15" }
+libm = { version = "0.2.16" }
 num-traits = { version = "0.2" }
 pyo3 = { version = "0.30.1", default-features = false, features = ["macros"] }
 rand = { version = "0.10", features = ["chacha"] }
 rapier2d-f64 = { version = "=0.36.1", default-features = false, features = ["dim2", "f64", "std", "enhanced-determinism"] }
 rapier3d-f64 = { version = "=0.36.1", default-features = false, features = ["dim3", "f64", "std", "enhanced-determinism"] }
-ratatui = { version = "0.30.0", default-features = false }
+ratatui = { version = "0.30.2", default-features = false }
 ratatui-core = { version = "0.1" }
 ratatui-image = { version = "11", default-features = false }
 ratatui-widgets = { version = "0.3" }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.150" }
-signal-hook = { version = "0.3.18" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154" }
+signal-hook = { version = "0.4.6" }
 thiserror = { version = "2.0" }
 tracing = { version = "0.1.44" }
-tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 windows-sys = { version = "0.61.2" }
 
-arrow-array = { version = "60.0.0" }
-arrow-ipc = { version = "60.0.0" }
-arrow-schema = { version = "60.0.0" }
+arrow-array = { version = "60.2.0" }
+# The 60.1 and 60.2 IPC writers change the pinned dataset recording bytes.
+arrow-ipc = { version = "=60.0.0" }
+arrow-schema = { version = "60.2.0" }
 burn = { version = "0.22.1", default-features = false, features = ["std"] }
-burn-ndarray = { version = "0.22.1", default-features = false, features = ["std"] }
 # Default features would enable cubecl-runtime's `persistence` in every graph, the browser's
 # included; gymnasium_core re-enables it for native targets.
-cubecl = { version = "0.11.3", default-features = false, features = ["std", "stdlib"] }
-cubecl-common = { version = "0.11.3", default-features = false }
-cubecl-environment = { version = "0.11.3", default-features = false }
-cubecl-runtime = { version = "0.11.3", default-features = false }
-getrandom = { version = "0.4.2", default-features = false }
-insta = { version = "1.48.0" }
+cubecl = { version = "0.11.4", default-features = false, features = ["std", "stdlib"] }
+cubecl-common = { version = "0.11.4", default-features = false }
+cubecl-environment = { version = "0.11.4", default-features = false }
+cubecl-runtime = { version = "0.11.4", default-features = false }
+getrandom = { version = "0.4.3", default-features = false }
+insta = { version = "1.49.0" }
 ndarray = { version = "0.17" }
 numpy = { version = "0.30.0", default-features = false }
 portable-pty = { version = "0.9.0" }
-sha2 = { version = "0.11.0" }
+sha2 = { version = "0.11.1" }
 
 [workspace.lints.rust]
 # Rust idiom lints.

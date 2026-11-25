@@ -1,14 +1,14 @@
 # Keep the human-readable tags beside immutable multi-architecture index
 # digests. Updating either image is a reviewed supply-chain change.
-ARG PYTHON_IMAGE="python:3.10.21-bookworm@sha256:94c362db08c5b38857943d31b10558ff1856e918605c474d205d72a534929d4e"
+ARG PYTHON_IMAGE="python:3.10.22-bookworm@sha256:f72a86806f92fe13a49f49aeca1db0b19ea5cf4a0470b842a01b0e14314945b8"
 ARG RUST_IMAGE="rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1"
 
 FROM ${PYTHON_IMAGE} AS python_runtime
 
 ARG GYMNASIUM_VERSION="1.4.0"
 ARG NUMPY_VERSION="2.2.6"
-ARG MATURIN_VERSION="1.15.0"
-ARG CLOUDPICKLE_VERSION="3.1.2"
+ARG MATURIN_VERSION="1.16.0"
+ARG CLOUDPICKLE_VERSION="3.1.3"
 ARG FARAMA_NOTIFICATIONS_VERSION="0.0.6"
 ARG TYPING_EXTENSIONS_VERSION="4.16.0"
 RUN python3 -m pip install --no-cache-dir "cloudpickle==${CLOUDPICKLE_VERSION}" \

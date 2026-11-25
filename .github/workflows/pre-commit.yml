@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  PYTHON_VERSION: "3.10"
+  PYTHON_VERSION: "3.11"
   # This job provisions no Rust toolchain, so every hook that runs Cargo is
   # skipped here and rust.yml runs its equivalent.
   SKIP: cargo-fmt,cargo-update,cargo-clippy,cargo-check,cargo-test,cargo-test-doc,cargo-doc,cargo-miri-test,cargo-miri-run,cargo-deny-check,site-cargo-metadata-locked
@@ -40,10 +40,10 @@ jobs:
       ## artifact; the runner's home keeps the environments, and the diff shows
       ## any fix.
       - name: Install pre-commit
-        run: python -m pip install pre-commit==4.6.0
+        run: python -m pip install pre-commit==4.7.0
       # Run the module of the interpreter pip installed into, so a pre-commit
       # elsewhere on the persistent runner's PATH cannot shadow the pin.
       - name: Check the pinned pre-commit runs
-        run: test "$(python -m pre_commit --version)" = "pre-commit 4.6.0"
+        run: test "$(python -m pre_commit --version)" = "pre-commit 4.7.0"
       - name: Run pre-commit
         run: python -m pre_commit run --show-diff-on-failure --color=always --all-files

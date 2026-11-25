@@ -14,26 +14,26 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Host environments and their Scene renderers. Native builds (the bridge's unit tests) stop here.
 gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs", "rapier"] }
-wasm-bindgen = "=0.2.129"
+wasm-bindgen = "=0.2.130"
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
 
 [build-dependencies]
-serde_json = "1.0.150"
-sha2 = "0.11.0"
+serde_json = "1.0.154"
+sha2 = "0.11.1"
 
 [dev-dependencies]
-serde_json = "1.0.150"
-sha2 = "0.11.0"
+serde_json = "1.0.154"
+sha2 = "0.11.1"
 
 # The browser build adds the resident (CubeCL) environments, run through CubeCL's WGPU runtime on
 # the page's WebGPU adapter, and raw wgpu to request that adapter fallibly.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs", "rapier", "cubecl-wgpu"] }
-cubecl = { version = "0.11.3", default-features = false, features = ["std", "stdlib", "wgpu"] }
-cubecl-runtime = { version = "0.11.3", default-features = false }
-wgpu = "30.0.1"
+cubecl = { version = "0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
+cubecl-runtime = { version = "0.11.4", default-features = false }
+wgpu = "30.0.2"
 
 # A DETACHED sub-workspace: it is not a member of the root workspace, has its own lockfile, and
 # never takes part in crate or wheel publication.

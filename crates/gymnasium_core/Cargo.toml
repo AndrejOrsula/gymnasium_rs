@@ -50,7 +50,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-burn-ndarray = { workspace = true }
 serde_json = { workspace = true }
 
 [features]

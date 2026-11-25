@@ -115,7 +115,7 @@ jobs:
       ## Load the exact image that will be smoked and, on a release, pushed.
       - name: Build and load image
         id: build_image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
