@@ -1,6 +1,4 @@
-//! PRIVATE terminal-color-policy owner: straight-alpha compositing over the configured
-//! background (`scene_color`) and truecolor, xterm-256, ANSI-16 or monochrome emission
-//! (`terminal_color`, `nearest_xterm`, `nearest_ansi16`).
+//! Scene alpha compositing and terminal color selection.
 
 use ratatui_core::style::Color;
 

@@ -402,7 +402,7 @@ export class PolicyEditor {
       input.step = "any";
       input.dataset.increment = String(param.step);
       input.setAttribute("aria-label", param.label);
-      input.title = `Use the up and down arrows to change by ${float32Text(param.step)}; exact values are allowed.`;
+      input.title = `Use ↑ or ↓ for steps of ${float32Text(param.step)}, or type an exact value.`;
       input.addEventListener("keydown", (event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         const current = input.valueAsNumber;
@@ -572,7 +572,7 @@ export class PolicyEditor {
     const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = `policy-${this.env}.json`; anchor.click();
     URL.revokeObjectURL(url);
-    this.setNotice("Policy JSON exported.");
+    this.setNotice("JSON exported.");
   }
 
   hasPendingChanges() { return false; }

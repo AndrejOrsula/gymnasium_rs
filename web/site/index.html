@@ -10,21 +10,21 @@
          WebAssembly. A meta policy cannot set frame-ancestors; Pages sends no CSP header. -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' INLINE_SCRIPT_HASHES; style-src 'self' INLINE_STYLE_HASHES; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>gymnasium_rs — Rust reinforcement-learning environments, live in your browser</title>
-    <meta name="description" content="Rust-first Gymnasium environments compiled to WebAssembly: step, render and randomize native environments live in the browser, then train agents on them with Oniro." />
+    <title>gymnasium_rs — Reinforcement learning in your browser</title>
+    <meta name="description" content="Explore native Rust Gymnasium environments in WebAssembly, then train agents with Oniro." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="gymnasium_rs" />
     <meta property="og:url" content="https://andrejorsula.github.io/gymnasium_rs/" />
-    <meta property="og:title" content="gymnasium_rs — live in your browser" />
-    <meta property="og:description" content="Native Rust Gymnasium environments and Oniro trainers, running live in WebAssembly." />
+    <meta property="og:title" content="gymnasium_rs — RL in your browser" />
+    <meta property="og:description" content="Native Rust environments and Oniro training in WebAssembly." />
     <meta property="og:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="A wall of live classic-control environments behind the gymnasium_rs title" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="gymnasium_rs — live in your browser" />
-    <meta name="twitter:description" content="Native Rust Gymnasium environments and Oniro trainers, running live in WebAssembly." />
+    <meta name="twitter:title" content="gymnasium_rs — RL in your browser" />
+    <meta name="twitter:description" content="Native Rust environments and Oniro training in WebAssembly." />
     <meta name="twitter:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
     <link rel="canonical" href="https://andrejorsula.github.io/gymnasium_rs/" />
     <link data-trunk rel="copy-file" href="assets/demo-kit/theme.js" data-target-path="demo-kit" />
@@ -76,13 +76,12 @@
         <div class="hero-shade" aria-hidden="true"></div>
         <canvas id="wall-fx" class="wall-fx" aria-hidden="true"></canvas>
         <div class="hero-copy">
-            <p class="kicker"><span class="dot"></span> Rust-first Gymnasium &middot; compiled to WebAssembly</p>
+            <p class="kicker"><span class="dot"></span> Rust Gymnasium &middot; WebAssembly</p>
             <h1>RL environments, <span class="grad">live.</span></h1>
-            <p class="lede">Fifteen Gymnasium tasks, running as native Rust WebAssembly on your machine.
-                Explore each simulation, steer it yourself, or watch an agent learn. No server, no video.</p>
+            <p class="lede">Explore 15 Gymnasium tasks. Take control or watch an agent learn.</p>
             <div class="cta-row">
                 <a class="btn primary" href="#lab">Open the lab</a>
-                <a class="btn ghost" href="#train">Train an agent with Oniro &rarr;</a>
+                <a class="btn ghost" href="#train">Train with Oniro &rarr;</a>
             </div>
             <p class="still-url" aria-hidden="true">andrejorsula.github.io/gymnasium_rs</p>
             <dl class="stats" aria-live="off">
@@ -97,25 +96,18 @@
 
     <section id="arcade" class="section">
         <div class="section-head">
-            <p class="eyebrow">01 &middot; The catalog</p>
             <h2>Environment Catalog</h2>
-            <p>A curated set of classic control, games, toy tasks and physics scenes from the
-                Rust catalog. Each card runs locally with an RL network, a heuristic or random actions.</p>
-            <p class="try"><b>Try</b> Press a card's button to switch among its available policies.
-                Open any featured environment in the lab to take control yourself.</p>
+            <p>Switch a card's policy or open it in the lab to play.</p>
         </div>
         <div class="cards" id="cards"></div>
     </section>
 
     <section id="lab" class="section">
         <div class="section-head">
-            <p class="eyebrow">02 &middot; Lab</p>
-            <h2>Up to 16,384 instances at once.</h2>
-            <p>Run one environment as a vector, each with its own physics settings. Rapier physics
-                environments support up to 1,024 instances per vector. Large grids may run more
-                slowly. RL policies and heuristics know only the default physics.</p>
-            <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
-                <i>You</i> and steer every environment yourself.</p>
+            <h2>Parallel environment lab</h2>
+            <p>Run up to 16,384 copies at once. Rapier and Shepherd allow 1,024, Maze and Wildfire 256.
+                Larger grids run slower.</p>
+            <p>Vary the physics or choose <strong>You</strong> to take control.</p>
         </div>
         <div class="lab">
             <div class="lab-stage">
@@ -159,15 +151,15 @@
                 <div class="field">
                     <div class="row-between">Physics variation <output id="lab-spread-out">50%</output></div>
                     <input id="lab-spread" type="range" min="0" max="100" step="1" value="50" aria-label="Physics variation" />
-                    <p class="hint">How far each environment's physics may differ from the defaults (domain
-                        randomization): 0% keeps them identical, 100% uses the full randomization range.</p>
+                    <p class="hint">0% uses the default physics that policies were trained or tuned on.
+                        100% spans the full range.</p>
                     <div class="btn-row">
                         <button class="btn small primary" id="lab-randomize" type="button">New random physics</button>
                         <button class="btn small ghost" id="lab-defaults" type="button">All defaults</button>
                     </div>
                 </div>
                 <details class="params">
-                    <summary>Physics parameters <span class="muted">(set for every environment)</span></summary>
+                    <summary>Physics parameters <span class="muted">(all copies)</span></summary>
                     <div id="lab-params"></div>
                 </details>
                 <div class="lab-stats">
@@ -175,9 +167,9 @@
                     <div><span class="muted">mean return, last 128</span><b id="lab-mean">&ndash;</b></div>
                 </div>
                 <canvas id="lab-spark" class="spark" role="img" aria-label="Returns of recently finished episodes"></canvas>
-                <p class="hint">What environment 1 observes right now:</p>
+                <p class="hint">Environment 1 observation</p>
                 <div class="obs" id="lab-obs" role="group" aria-label="Observation of environment 1"></div>
-                <p class="hint">Its last step:</p>
+                <p class="hint">Last step</p>
                 <p class="transition" id="lab-transition">Environment 1 has not stepped yet.</p>
                 <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
             </aside>
@@ -191,16 +183,10 @@
 
     <section id="map" class="section">
         <div class="section-head">
-            <p class="eyebrow">03 &middot; Robustness</p>
-            <h2>Test the policies.</h2>
-            <p>Up to 16,384 environments on a grid. Resolution defaults to 64 &times; 64, or
-                8 &times; 8 for Rapier physics, Shepherd and RGB tasks. Maxima are
-                128 &times; 128 for ordinary tasks, 32 &times; 32 for Rapier and Shepherd,
-                and 16 &times; 16 for RGB tasks. Each cell sets two dynamic parameters and scores the chosen policy by its mean episode return: high,
-                bright cells succeed; low, dark cells fail. The beacon marks the default physics, the only
-                physics the policies were trained or tuned for.</p>
-            <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
-                <i>Watch in the lab</i>; in 3D terrain, drag to orbit.</p>
+            <h2>Policy robustness</h2>
+            <p>Vary two parameters. Brighter cells have higher mean episode returns.
+                The beacon marks the default physics used to train or tune policies.</p>
+            <p>Select a cell to watch it in the lab. Drag the 3D map to rotate it.</p>
         </div>
         <div class="map">
             <div class="map-stage">
@@ -235,13 +221,14 @@
                 </div>
                 <div class="field">Axis ranges
                     <div class="seg" id="map-range" role="radiogroup" aria-label="Axis ranges"></div>
-                    <p class="hint">Default spans what the lab randomizes at 100% variation. Drag either end
-                        of an axis for a custom range, up to two default spans past each end.</p>
+                    <p class="hint">Default spans the lab's full randomization range. Drag an axis end to customize it.</p>
                 </div>
                 <div class="field">
                     <label class="row-between" for="map-cells">Resolution <output id="map-cells-out">64 &times; 64</output></label>
                     <input id="map-cells" type="range" min="2" max="128" step="1" value="64" />
-                    <p class="hint">Cells along each axis. More cells take longer to score.</p>
+                    <p class="hint">Cells per axis. Most tasks start at 64 and allow 128.
+                        Rapier, Shepherd, Maze and Wildfire start at 8. Their limits are 32 for
+                        Rapier and Shepherd, 16 for Maze and Wildfire.</p>
                 </div>
                 <div class="field">Who acts
                     <div class="seg" id="map-policy" role="radiogroup" aria-label="Who acts"></div>
@@ -271,13 +258,9 @@
 
     <section id="train" class="section">
         <div class="section-head">
-            <p class="eyebrow">04 &middot; Train with Oniro</p>
-            <h2>Watch an agent learn, live.</h2>
-            <p>Oniro, a Rust reinforcement-learning trainer built on Burn, trains an agent from
-                random weights on gymnasium_rs environments, in WebAssembly on your CPU.</p>
-            <p class="try"><b>Try</b> Pick an experiment and press <i>Train</i>.
-                Within about a minute the status line reads
-                <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
+            <h2>Train with Oniro</h2>
+            <p>Choose an experiment to train an agent from random weights on your CPU.
+                Watch for <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b> in the status line.</p>
         </div>
         <div class="train">
             <div class="picks" id="train-preset" role="radiogroup" aria-label="Training experiment"></div>
@@ -290,33 +273,24 @@
                     </span>
                 </div>
                 <div class="frame-body">
-                    <!-- The sandbox removes what the trainer never uses (popups, top-level navigation,
-                         forms, modal dialogs, downloads). It is not isolation: the trainer needs
-                         allow-same-origin for its own fetches, storage and the host's theme, and
-                         this page parks its animation frames off screen (assets/app.js makeOniro),
-                         and same-origin script can reach this page. Oniro is trusted first-party
-                         code, built from the commit pinned in web/oniro.revision. -->
+                    <!-- Fetch, storage and theme sync need same-origin access. The pinned Oniro
+                         script can reach its parent, so the frame requires trusted code. -->
                     <iframe id="oniro-iframe" title="Oniro training playground" sandbox="allow-scripts allow-same-origin" allow="fullscreen" hidden></iframe>
                     <div class="frame-poster" id="oniro-poster">
                         <button class="btn primary play" id="oniro-start" type="button"><span aria-hidden="true">&#9654;</span> <span id="oniro-start-label">Start training</span></button>
-                        <p class="muted">Loads Oniro's 10&nbsp;MB WebAssembly trainer. The rest of this page pauses while
-                            the trainer is on screen, so it gets your whole CPU.</p>
+                        <p class="muted">10&nbsp;MB download. Other simulations pause while the trainer is visible.</p>
                     </div>
                 </div>
             </div>
-            <p class="train-note">Runs are seeded, so an experiment always draws the same curve. The
-                <a href="oniro/" target="_blank" rel="noopener">full playground&nbsp;&#8599;</a> adds SAC,
-                TD-MPC2 and a Dreamer-style world model, plus your own seed and settings. The model-based
-                algorithms take a minute or more per update on a browser CPU.</p>
+            <p class="train-note">Runs use a fixed seed. Open the full playground for SAC,
+                TD-MPC2, a Dreamer-style world model and custom settings.</p>
         </div>
     </section>
 
     <section id="code" class="section">
         <div class="section-head">
-            <p class="eyebrow">05 &middot; Code</p>
-            <h2>Use it from Rust or Python.</h2>
-            <p>A preview of the pre-release API. The crates and the Python package are not
-                published yet.</p>
+            <h2>Rust and Python examples</h2>
+            <p>Pre-release. Build the Rust crates or Python package from source.</p>
         </div>
         <div class="code">
             <div class="tabs" role="tablist">
@@ -341,8 +315,8 @@ vec = gymnasium_rs.make_vec(<span class="s">"rs/classic_control/point_mass"</spa
 </main>
 
 <footer class="foot">
-    <p>gymnasium_rs is in private pre-release development. The featured simulations run locally
-        in your browser on your CPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
+    <p>Runs locally in your browser. By
+        <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
     <p><a class="demo-home" href="/demos/">More demos</a></p>
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>

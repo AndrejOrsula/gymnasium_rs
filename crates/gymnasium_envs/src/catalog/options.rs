@@ -1,11 +1,6 @@
-//! Private public-row owner of the native catalog (see the seam map in [`super`]): which IDs are
-//! public rows, the closed set of named options a row declares, and the one resolution from a
-//! row and its option values to the implementation that builds it.
-//!
-//! The registry holds implementations; this table holds the rows users name. A row without
-//! options is its own implementation. A row with options lists every legal combination and the
-//! existing implementation it resolves to, so each combination keeps that implementation's fixed
-//! descriptor. Registrations are keyed by public identity, never an implementation ID.
+//! Maps public row IDs and declared options to registered implementations. Rows with options
+//! list every legal combination. Each variant keeps its implementation's descriptor.
+//! Registrations use public identities rather than implementation IDs.
 
 use std::any::TypeId;
 use std::collections::BTreeMap;

@@ -67,11 +67,11 @@ const SHARE_URL_MAX_LENGTH = 24 * 1024;
 // Who acts: wire values (share links, the bridge's `step`) and the labels shown for them.
 const POLICY_LABELS = { heuristic: "Heuristic", rl: "RL policy", editable: "Editable network", random: "Random", manual: "You" };
 const POLICY_HINTS = {
-  heuristic: "A small hand-written control law for each environment, not a learned policy.",
-  rl: "A neural-network policy. For environments without a shipped actor, this starts untrained.",
-  editable: "A visitor-editable neural network. Its score does not represent the shipped RL policy.",
-  random: "Uniformly random actions: a baseline for how hard the task is.",
-  manual: "Arrow keys (or the buttons on the stage) drive every environment at once.",
+  heuristic: "Hand-written rules choose actions.",
+  rl: "Uses a trained network when available. Otherwise it starts untrained.",
+  editable: "Scores reflect your edits. The original policy keeps its score.",
+  random: "Samples actions uniformly at random.",
+  manual: "Arrow keys or stage buttons drive all environments.",
 };
 // Share links from before the rename name the heuristic `controller` and the RL policy `pretrained`.
 const LEGACY_POLICIES = { controller: "heuristic", pretrained: "rl", editable: "rl" };
@@ -3020,24 +3020,21 @@ const CPU_PRESETS = [
     id: "ppo-cartpole",
     label: "PPO · CartPole",
     query: "algo=ppo&env=cartpole&seed=1&iters=400&envs=16&lanes=16&go=1",
-    note: "Balance 16 poles at once. 400 updates, solved in about a minute.",
+    note: "Balance 16 poles over 400 updates.",
   },
   {
     id: "ppo-acrobot",
     label: "PPO · Acrobot",
     query: "algo=ppo&env=acrobot&seed=1&iters=400&envs=16&lanes=4&go=1",
-    note: "Swing a two-link arm above the bar. 16 environments, 4 shown.",
+    note: "Swing above the bar. Watch 4 of 16 environments.",
   },
   {
     id: "reinforce-acrobot",
     label: "REINFORCE · Acrobot",
     query: "algo=reinforce&env=acrobot&seed=1&envs=16&lanes=16&go=1",
-    note: "The simplest policy gradient on the same task. 200 updates.",
+    note: "Simple policy gradient. 200 updates.",
   },
 ];
-// The trainer never starts by itself: it loads only when a button (Train, a preset or Restart) is
-// pressed.
-
 function makeOniro() {
   const frame = document.getElementById("oniro-frame");
   const iframe = document.getElementById("oniro-iframe");

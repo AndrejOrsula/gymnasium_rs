@@ -1,38 +1,9 @@
-//! Python extension for exposing Rust `gymnasium_rs` environments.
-//!
-//! # Private seam map
-//!
-//! The crate root owns only the `#[pymodule]` registration surface
-//! (`gymnasium_rs`: the `NativeEnv`/`NativeVectorEnv` classes, `available_env_ids`,
-//! `has_envs`, `HAS_ENVS`, the private `_max_episode_steps`/`_reward_threshold`/`_option_names`
-//! registration helpers and the `PYTHON_CONVERSION_*` limits); every other
-//! extension invariant has ONE private owner:
-//!
-//! - `scalar` — the scalar native-env adapter state machine: the `NativeEnv`
-//!   wrapper around the catalog's family-erased handle behind the Python
-//!   `NativeEnv` class, plus its `make_native_env` construction seam.
-//! - `vector` — the vector native-env adapter state machine: the
-//!   `NativeVecEnv` wrapper around the family-erased vector behind the Python
-//!   `NativeVectorEnv` class, its `make_native_vector_env` construction seam,
-//!   and the vector reset-argument parsing policy (per-worker seed lists and
-//!   reset masks).
-//! - `unavailable` (non-`envs` only) — `envs_unavailable_error`, the one
-//!   non-`envs` fallback error, and the stub wrappers that stand in for the
-//!   two family handles so both classes keep one cfg-free method surface.
-//! - `modes` — the Python-facing mode/metadata presentation policy:
-//!   render-mode and vector auto-reset-mode string parsing/formatting plus
-//!   spec-metadata dict assembly, compiled with and without `envs`.
-//! - `gil` (`envs`-only) — when a native call releases the GIL: synchronous
-//!   steps and resets release only after a call of the same kind on the same
-//!   owner ran natively for at least the interpreter's switch interval.
-//! - `convert` (`envs`-only) — the Rust-to-Python conversion owners; see its
-//!   own seam map for `transition`, `info`, `space`, `render`, `action`,
-//!   `numpy`, and `error`.
-//!
-//! Deliberately kept in the crate root: the `ClassicObservation` alias and the
-//! `convert` re-exports that `convert`'s `transition`/`info` owners reach
-//! through `crate::` paths. The root test
-//! module keeps the one construction test that spans both adapter seams.
+//! Native Gymnasium bindings for Python. Use `available_env_ids` to list
+//! environments and `HAS_ENVS` to check whether native environments are enabled.
+//! `NativeEnv` and `NativeVectorEnv` expose scalar and batched operations.
+//! The module exports the `PYTHON_CONVERSION_*` limits for values crossing the boundary.
+//! A synchronous vector call releases the GIL when the previous call of that kind
+//! on the same vector ran natively for at least the interpreter's switch interval.
 #![cfg(feature = "python")]
 
 #[cfg(feature = "envs")]

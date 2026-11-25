@@ -1,7 +1,5 @@
-//! Private space-conversion owner (see the seam map in [`super`]): Rust
-//! `DiscreteSpace`/`BoxSpace` metadata to Python `gymnasium.spaces` objects,
-//! including the batched MultiDiscrete/Box layouts the vector adapter
-//! exposes.
+//! Rust `DiscreteSpace`/`BoxSpace` metadata to Python `gymnasium.spaces`
+//! objects, including the batched MultiDiscrete/Box vector layouts.
 
 use gymnasium::space::{BoxBounds, BoxSpace, DiscreteSpace};
 use pyo3::prelude::*;

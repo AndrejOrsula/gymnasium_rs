@@ -1,53 +1,14 @@
-//! Typed catalog over every Rust-native environment row.
+//! Typed discovery and construction for Rust-native environments.
 //!
-//! Discovery spans discrete and continuous action families. Construction stays
-//! statically typed through [`NativeEnvCatalog::make_discrete`] and
-//! [`NativeEnvCatalog::make_continuous`] (plus their vector counterparts).
-//! The older [`NativeEnvCatalog::make`] and [`NativeEnvCatalog::make_vector`]
-//! names remain discrete compatibility shims. Consumers that hold one handle
-//! for every row (text previews, live views, host adapters) use
-//! [`NativeEnvCatalog::make_family`]/[`NativeEnvCatalog::make_family_vector`],
-//! which cover both families behind [`AnyNativeFamilyEnv`] and
-//! [`AnyNativeFamilyVectorEnv`].
+//! Use [`NativeEnvCatalog::make_discrete`] or
+//! [`NativeEnvCatalog::make_continuous`] for typed construction, with the
+//! corresponding vector methods for batches. The older `make` and
+//! `make_vector` methods remain discrete compatibility shims. Use
+//! [`NativeEnvCatalog::make_family`] when one handle must support either action
+//! family, or [`NativeEnvCatalog::make_family_vector`] for its vector form.
 //!
-//! Resident execution is discoverable through descriptors and `all_ids`; `ids`
-//! remains host-constructible only. A row with no host implementation would stay
-//! outside the host registry and Python export list, and host-erased construction
-//! would return a typed capability error for it; no current row is resident-only.
-//! Device-aware construction uses concrete types or `make_resident_flappy`.
-//! Discovery never substitutes a host implementation for a resident request.
-//!
-//! # Private seam map
-//!
-//! The catalog's cross-cutting concerns each have ONE private owner:
-//!
-//! - `adapters` — the single `REGISTRATIONS` table: spec registration, action
-//!   family, and the per-environment scalar/vector factories, one private
-//!   `CatalogRow` impl (schemas, capabilities, parameters) per environment.
-//! - `options` — the public rows: each row's closed set of named options, the one resolution
-//!   from a row and its option values to the implementation that builds it
-//!   ([`NativeEnvVariant`]).
-//!   Every descriptor lookup and construction door resolves through it once.
-//! - `descriptors` — typed discovery over that table ([`NativeActionKind`],
-//!   [`NativeEnvDescriptor`], ID/alias/namespace queries) plus the
-//!   registration-closure rule checked at [`NativeEnvCatalog::new`].
-//! - `construction` — the construction configs
-//!   ([`NativeEnvConfig`]/[`NativeVectorEnvConfig`]), seed derivation, and the
-//!   family-typed `make_*` paths with their vector-size and declared
-//!   render-mode preflight.
-//! - `erased` — the type-erased `AnyNative*` families those constructions
-//!   return, generated from ONE roster declaration (inner enums and static
-//!   dispatch): their `Env`/`VectorEnv` impls, erased return-type converters,
-//!   action admission, and the text-frame conversion capability policy behind
-//!   every erased `render_text*` door.
-//! - `family` — the family erasure
-//!   ([`AnyNativeFamilyEnv`]/[`AnyNativeFamilyVectorEnv`]) over the two typed
-//!   erased families plus the `make_family*` construction doors, so previews,
-//!   live views and host adapters drive any catalog row without matching on
-//!   its action family except where their action conversion differs.
-//!
-//! The catalog module tree keeps the handle and its capability-gated
-//! preview/rollout entry points in `handle`.
+//! Descriptors and `all_ids` include resident rows; `ids` lists host rows.
+//! Resident requests never fall back to host construction.
 
 #[cfg(feature = "dataset")]
 pub use crate::rollout::{

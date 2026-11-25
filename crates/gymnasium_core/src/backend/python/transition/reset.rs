@@ -1,6 +1,5 @@
-//! Private reset-conversion owner of the Python backend (see the seam map in
-//! [`super`]): the reset call protocol shared by every adapter — seed/options
-//! kwargs assembly, the 2-tuple output-shape rule, and reset-info extraction.
+//! Python reset calls shared by every adapter: seed/options assembly, two-item return validation,
+//! and reset-info extraction.
 
 use crate::{EnvironmentOperation, GymnasiumError, InfoValue, MutationDisposition, Result};
 use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyTuple};

@@ -1,40 +1,8 @@
-//! Terminal-runner state, deterministic event engine, and staged adapters.
+//! Runner state, the [`TerminalApp`] contract, and terminal session entry points.
 //!
-//! This module keeps the backend-independent runner interface: the pure state
-//! machine ([`RunnerMode`], [`RunnerAction`], [`ActionEffect`], [`RunnerState`]),
-//! the [`TerminalApp`] callback contract, per-session tuning ([`RunnerConfig`]),
-//! and the cleanup-preserving [`RunnerError`]. The staged terminal work behind
-//! the public entry points lives in private per-invariant submodules whose
-//! public functions are re-exported below, so every pre-split `runner::` path
-//! still resolves here unchanged.
-//!
-//! # Private seam map
-//!
-//! The runner's cross-cutting concerns each have ONE private owner; consumers
-//! reach them only through this module's re-exported functions and the public
-//! types re-exported here (no submodule path is public):
-//!
-//! - `input` — the default keymap (key/event → [`RunnerAction`]) and the
-//!   action-application policy: at most one application callback per action.
-//! - `render` — frame composition: the shared footer/help overlay wrapped
-//!   around the app's own rendering, and the loop's one terminal-draw door.
-//! - `session` — the terminal session/restore state machine: raw-mode,
-//!   alternate-screen, and cursor arming with at-most-once restore per stage,
-//!   the process-wide active-session registry behind the chained panic hook,
-//!   stdin/stdout/stderr TTY-contract validation, and staged failure
-//!   injection.
-//! - `drive` — the deterministic event/draw loop (bounded input drain,
-//!   service, deadline pacing) plus the run entries and finishers that order
-//!   setup → loop → restore → app close so the primary error always outranks
-//!   cleanup errors.
-//! - `dashboard` (`envs`) — the CartPole telemetry dashboard, the reference
-//!   [`TerminalApp`] behind the `dashboard` example and its PTY test: a
-//!   producer thread with panic containment, a bounded stop-and-join policy,
-//!   and environment-close verification, feeding latest-wins slots and lossy
-//!   telemetry that the app drains within a fixed budget.
-//! - `test_support` (`cfg(test)`) — shared deterministic doubles (manual
-//!   clock, scripted events, fake apps and terminal ops) for the submodules'
-//!   unit tests.
+//! The runner applies a shared keymap, help overlay, pacing policy, and terminal
+//! cleanup around application callbacks. Public entry points and types are
+//! re-exported here.
 
 mod app;
 #[cfg(feature = "envs")]

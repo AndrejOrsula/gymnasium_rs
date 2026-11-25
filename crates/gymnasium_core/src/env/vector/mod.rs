@@ -1,32 +1,7 @@
-//! Vectorized environment contracts: the [`VectorEnv`] trait, its typed
-//! reset/step return values, per-worker step classification, batched spaces,
-//! and tensor batching/splitting.
+//! Vectorized environment contracts, per-worker step results, batched spaces, and tensor helpers.
 //!
-//! # Private seam map
-//!
-//! The vector runtime's cross-cutting concerns each have ONE private owner:
-//!
-//! - `validation` — the single coherence rule set for vector returns and reset
-//!   plans: [`VectorResetOptions::resolve`]/[`VectorResetPlan`] reset-mask and
-//!   worker-option validation, [`VectorResetReturn`]/[`VectorStepReturn`]
-//!   structural and producer validation, per-worker
-//!   [`VectorWorkerStep`] classification, and the vector worker/operation
-//!   error constructors. [`SyncVectorEnv`] and the vector wrappers prove
-//!   their returns through this one owner; other implementations, such as the
-//!   native catalog batches, build their returns directly, and
-//!   [`check_vector_env`] checks any implementation.
-//! - `autoreset` — the shared autoreset state machine:
-//!   [`SyncVectorEnv`]'s per-worker lifecycle states, next-step/same-step
-//!   reset scheduling, poison/close bookkeeping, and in-place recovery rules.
-//!
-//! Native `async_env` transports provider calls to persistent workers and feeds their replies
-//! through that same state machine; admission and publication remain on the caller.
-//!
-//! The private `contracts` module owns the public contract types. Helpers live
-//! in sibling files and are re-exported here: `batch_space` holds the
-//! [`BatchSpace`] batched space, `checker` the [`check_vector_env`]
-//! conformance checker, and `batching` the
-//! [`batch_tensors`]/[`split_batched_tensor`] tensor layout owners.
+//! [`VectorEnv`] defines reset and step behavior. [`SyncVectorEnv`] and native async vectors share
+//! autoreset scheduling; [`VectorWorkerStep`] identifies each worker's transition and reset result.
 
 #[cfg(test)]
 use crate::{GymnasiumError, Info, InfoValue};

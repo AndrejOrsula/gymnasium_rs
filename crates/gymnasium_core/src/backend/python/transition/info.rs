@@ -1,7 +1,4 @@
-//! Private info-conversion owner of the Python backend (see the seam map in
-//! [`super`]): Rust [`InfoValue`] trees to Python dictionaries for reset
-//! options, and the provider info-dict extraction shared by the reset and
-//! step owners.
+//! Converts reset options from Rust [`InfoValue`] trees and extracts Python reset and step info.
 
 use crate::{GymnasiumError, InfoValue, IntoInfo, Result};
 use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple};

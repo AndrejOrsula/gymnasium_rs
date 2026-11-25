@@ -1,15 +1,7 @@
-//! Private autoreset owner of the vector runtime (see the seam map in
-//! [`super`]): [`SyncVectorEnv`]'s per-worker lifecycle state machine —
-//! next-step/same-step reset scheduling, poison and close bookkeeping, and
-//! full-reset recovery. Reset plans and produced returns are proved through
-//! the sibling `validation` owner before worker state is published.
+//! Synchronous vector workers and autoreset scheduling.
 //!
-//! The owner is split along its lifecycle: `construction` assembles workers
-//! and derives the shared spaces, `access` holds the observing and mutable
-//! doors, `reset` and `step` own the two scheduling paths, and `params` the per-lane
-//! parameter doors. Wrapped workers' threaded stepping lives in `crate::wrappers::threaded`.
-//! `sync_vector_env` owns the shared state and coordinates render and close with the lifecycle
-//! operations in those children.
+//! Finished workers follow the selected next-step or same-step reset policy. Failed operations
+//! update worker status. A full reset recovers poisoned workers.
 
 use super::validation::vector_operation_error;
 use super::{

@@ -1,7 +1,5 @@
-//! Live CartPole telemetry dashboard: a producer thread steps the catalog
-//! CartPole under a seeded random policy while the terminal runner drains its
-//! frames, progress, and lossy telemetry. Press `q` to quit; closing stops the
-//! producer and joins it within a bounded policy.
+//! Live seeded CartPole telemetry dashboard. Press `q` to quit. Shutdown stops
+//! the producer and joins it within a bounded policy.
 
 use std::error::Error;
 

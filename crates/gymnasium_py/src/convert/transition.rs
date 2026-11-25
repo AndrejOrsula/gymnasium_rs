@@ -1,5 +1,4 @@
-//! Private reset/step conversion owner (see the seam map in [`super`]):
-//! scalar and vector reset/step returns to Python tuples, observations to
+//! Scalar and vector reset/step returns to Python tuples, observations to
 //! NumPy arrays, and batched observation splitting.
 
 use gymnasium::{Info, VectorEnv as RustVectorEnv, VectorInfo, VectorStepReturn};

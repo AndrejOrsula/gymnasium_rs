@@ -1,8 +1,5 @@
-//! Private validation owner of the vector runtime (see the seam map in
-//! [`super`]): reset-plan resolution, vector return coherence rules,
-//! per-worker step classification, and the vector worker/operation error
-//! constructors. Every vector implementation proves its reset/step returns
-//! through this one rule set.
+//! Validates vector reset plans and reset/step returns, classifies worker steps, and builds
+//! vector-operation errors.
 
 use std::{mem, result};
 
@@ -34,8 +31,7 @@ impl VectorReturnValidationError {
 impl VectorResetOptions {
     /// Validate worker counts, mask semantics, and inactive-worker options.
     ///
-    /// An all-false mask is a valid post-reset no-op. The vector owner still
-    /// requires cached observations before it can return that no-op result.
+    /// An all-false mask after reset reuses the required cached observations.
     ///
     /// # Errors
     ///

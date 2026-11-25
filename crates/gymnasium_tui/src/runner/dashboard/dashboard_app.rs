@@ -76,14 +76,11 @@ pub(super) struct DashboardFrame {
 
 /// Live CartPole telemetry dashboard for the terminal runner.
 ///
-/// [`DashboardApp::new`] spawns a producer thread that steps the catalog
-/// CartPole under a seeded random policy for up to 10,000 steps. Each
-/// [`TerminalApp::service`] call drains at most 256 telemetry events, keeps
-/// the latest frame and progress even when events were dropped, and surfaces
-/// a producer failure as soon as its thread exits. [`TerminalApp::close`]
-/// (or dropping the app) stops the producer and joins it within five seconds;
-/// a producer stalled inside environment code is then detached and reported
-/// instead of being waited on forever.
+/// [`Self::new`] starts a seeded producer for up to 10,000 steps. Each
+/// [`TerminalApp::service`] drains at most 256 events, retains the latest frame
+/// and progress across drops, and surfaces producer failures.
+/// Closing or dropping the app requests a stop and waits up to five seconds
+/// before detaching a stalled producer. [`TerminalApp::close`] reports the timeout.
 #[derive(Debug)]
 pub struct DashboardApp {
     // Declared first: dropping the app stops and joins the producer before

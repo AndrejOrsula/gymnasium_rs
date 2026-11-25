@@ -1,6 +1,4 @@
-//! Rust-native environments for `gymnasium_rs`.
-//! The crate exposes native task environments and their registration, rendering, and rollout
-//! support.
+//! Rust-native environments, catalog discovery, rendering, and rollout support.
 
 #[cfg(feature = "ndarray")]
 use gymnasium_core::{GymnasiumResult, Registry};

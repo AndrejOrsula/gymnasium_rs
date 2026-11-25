@@ -36,40 +36,6 @@
 //! The generic traits remain checked, so generic resident consumers cannot silently skip the
 //! validation readback and no unsafe precondition is hidden behind trait dispatch.
 //!
-//! # Private seam map
-//!
-//! The resident area's cross-cutting concerns each have ONE private owner, generic over the CubeCL
-//! runtime rather than published behind a runtime-service trait:
-//!
-//! - `runtime` — provider runtime acquisition (`runtime::runtime_client` is the one
-//!   client-acquisition point; `runtime::stream_client` pins it to the stream an environment was
-//!   built on), synchronous-panic containment, launch dimensioning, launch-extent/allocation
-//!   preflight validation, the per-runtime launch shape, and `runtime::kernel_array`, the one
-//!   checked raw-handle-to-kernel-argument conversion every production launch binds through.
-//! - `lease` — typed device-lease minting (`runtime`-allocated handles → `CubeClBuffer<R>`)
-//!   and host/device action validation, so invalid actions fail before resident mutation.
-//! - `simulation` — the shared simulation policy: the resident state/autoreset buffer lifecycle
-//!   (`ResidentCore`), the per-step buffer protocol (`StepBuffers`), and the in-kernel `hash_draw`
-//!   reset/respawn PRNG.
-//! - `host` — host summaries: the one checked device→host readback door (`read_device_values`,
-//!   and `read_device_bytes_batch` for many handles in one provider read) behind rollout
-//!   summaries and validation-flag reads.
-//! - `family` — the resident lifecycle the seven resident types share, generic over the private
-//!   `family::ResidentFamily` kernel description each type implements next to its kernels (lane
-//!   layout, action domain, constructor preflight extents, the step kernel, the end-flag
-//!   boundary or classification launch, the observation/render pass, and the published labels).
-//!   It owns construction, the parameter setters, the all-lanes reset launch, the step launch,
-//!   the output leases, the checked/unchecked step doors and the per-lane scene decode; its
-//!   launches bind every kernel argument through `runtime::kernel_array`, so the family path
-//!   holds no `unsafe` launch block. The public methods remain on the concrete types as one-line
-//!   delegates, so no public trait gains a supertrait.
-//! - Rendering stays a per-environment private kernel (e.g. CartPole's `render_pixels`, Flappy's
-//!   `render_flappy`) named by the family's observation pass behind the public
-//!   `ResidentPixelEnv::render_packed_buffer` lease door; there is no shared drawing policy
-//!   because no two environments share one.
-//!
-//! `runtime`'s grid/extent helpers also serve `cart_pole_cubecl`'s host-state physics backends.
-
 /// The failure-disposition witnesses, compiled once per enabled CubeCL runtime.
 #[cfg(all(test, feature = "cubecl-cpu"))]
 #[path = "."]

@@ -1,9 +1,5 @@
-//! Private descriptor owner of the native catalog (see the seam map in
-//! [`super`]): typed discovery over the registration table — action families,
-//! per-environment descriptors, ID/alias/namespace queries — and the
-//! registration-closure rule that keeps the registry and the table a
-//! one-to-one match. Construction-side policy lives in the sibling
-//! `construction` owner.
+//! Typed discovery over native registrations: action families, environment descriptors,
+//! ID/alias/namespace queries, and validation that the registry matches the registration table.
 
 use std::collections::BTreeMap;
 

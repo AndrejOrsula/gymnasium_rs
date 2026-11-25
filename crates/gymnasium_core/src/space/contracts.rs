@@ -213,40 +213,22 @@ impl error::Error for SpaceBatchabilityIssue {
     }
 }
 
-/// Interface for all spaces that specify the valid values of actions and observations for each
-/// environment.
+/// Defines valid action and observation values for an environment.
 ///
-/// There are two primary categories of spaces: [`crate::space::fundamental`] and `composite`. Fundamental spaces
-/// are the most basic spaces, and composite spaces combine together multiple fundamental spaces.
-///
-/// All spaces implement this trait and can be used interchangeably. For the full list of spaces,
-/// see the [implementers](Space#implementers) of this trait.
+/// Composite spaces combine values from fundamental spaces.
 pub trait Space<A: DType, T: TensorLike<A>> {
-    /// Get the shape of the space.
+    /// Return the space's shape: each dimension's maximum extent.
     ///
-    /// Each element is the MAXIMUM extent of the corresponding dimension. For every built-in
-    /// space except [`crate::space::TextSpace`] this is also the exact shape of every sample; a
-    /// variable-length space such as [`crate::space::TextSpace`] reports its capacity here (e.g.
-    /// `[max_len]`) while realized samples vary within it. Callers that need a guaranteed
+    /// For every built-in space except [`crate::space::TextSpace`], this is the exact sample
+    /// shape. A variable-length space reports its capacity here (e.g. `[max_len]`) while samples
+    /// vary within it. Callers that need a guaranteed
     /// realized sample shape (fixed-tensor batching) must use
     /// [`Space::fixed_tensor_shape`], which variable-length spaces reject with a typed
     /// issue instead of overstating this capacity.
     ///
-    /// # Returns
-    ///
-    /// The shape of the space where each element represents the maximum size of the
-    /// corresponding dimension.
     fn shape(&self) -> &[usize];
 
-    /// Check if a value is valid for the space.
-    ///
-    /// # Arguments
-    ///
-    /// * `value` - The value to check.
-    ///
-    /// # Returns
-    ///
-    /// `true` if the value is valid for the space, `false` otherwise.
+    /// Return whether `value` belongs to this space.
     ///
     /// The built-in spaces, fundamental and composite, refuse a tensor that is not contiguous
     /// ([`SpaceCheckIssue::NonContiguous`] from [`Space::check`]) before reading its values, so
@@ -254,16 +236,8 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     /// [`TensorLike::ensure_contiguous`] first for a strided or transposed view.
     fn contains(&self, value: &T) -> bool;
 
-    /// Check if a value is valid for the space and return the first diagnostic issue.
-    ///
-    /// # Arguments
-    ///
-    /// * `value` - The value to check.
-    ///
-    /// # Returns
-    ///
-    /// [`SpaceCheck::Valid`] when the value is valid, otherwise [`SpaceCheck::Invalid`] with the
-    /// first issue found.
+    /// Check `value`, returning [`SpaceCheck::Valid`] or the first
+    /// [`SpaceCheck::Invalid`] issue.
     fn check(&self, value: &T) -> SpaceCheck {
         if self.contains(value) {
             SpaceCheck::Valid

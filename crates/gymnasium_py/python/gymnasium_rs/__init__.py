@@ -156,11 +156,10 @@ def _identity_spec(inner):
 
 
 class RustEnv(gym.Env):
-    """Thin Gymnasium Env wrapper around a Rust-native environment.
+    """Gymnasium ``Env`` for one Rust-native row.
 
-    A keyword argument named by one of the row's declared options (``action``,
-    ``task``, ``map``) selects that option's value; every other keyword
-    argument is a parameter. ``env_id`` of the result names the public row; metadata records its complete resolved options.
+    Row option keywords select a variant. Other keywords set parameters.
+    ``env_id`` names the public row, and metadata contains resolved options.
     """
 
     def __init__(
@@ -267,10 +266,10 @@ class RustEnv(gym.Env):
 
 
 class RustVectorEnv(gym.vector.VectorEnv):
-    """Thin Gymnasium VectorEnv wrapper around Rust-native vector environments.
+    """Gymnasium ``VectorEnv`` for one Rust-native row across all lanes.
 
-    Row options are keyword arguments, as for :class:`RustEnv`; every lane
-    runs the selected combination.
+    Option keywords select the variant. Other keywords set parameters across
+    all lanes. Metadata records the resolved options for the public ``env_id``.
     """
 
     def __init__(
@@ -386,8 +385,6 @@ class RustVectorEnv(gym.vector.VectorEnv):
 
     def render(self):
         frames = self._inner.render()
-        # As RustEnv.render: human mode displays each worker's text frame and
-        # reports None per worker, like SyncVectorEnv over human-mode envs.
         if self.render_mode == "human":
             for frame in frames:
                 print(frame)
@@ -566,6 +563,7 @@ def make_vec(
     vectorization_mode: str | gym.VectorizeMode = "sync",
     **param_kwargs,
 ) -> RustVectorEnv:
+    """Create a native vector environment with ``NEXT_STEP`` autoreset by default."""
     return RustVectorEnv(
         env_id,
         num_envs,

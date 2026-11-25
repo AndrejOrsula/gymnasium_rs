@@ -1,4 +1,3 @@
-//! Private render-output conversion owner (see the seam map in [`super`]):
 //! `RenderOutput` variants to Python objects — text, RGB `uint8` NumPy
 //! arrays, scene/primitive dicts, opaque passthrough — and the per-worker
 //! vector render tuple.

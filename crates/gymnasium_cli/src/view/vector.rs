@@ -1,9 +1,5 @@
-//! Private vector live-view owner of the view command (see the seam map in
-//! [`super`]): the fixed-width [`VectorLiveApp`] over one native vector
-//! environment, its per-worker [`VectorWorker`] mirrors, batched
-//! action/observation plumbing, and the NextStep-autoreset worker-update
-//! rules ([`apply_vector_worker_update`]) that reject mismatched reset
-//! semantics without mutating worker state.
+//! Run a fixed-width native vector environment as independently seeded worker
+//! views. Worker updates enforce NextStep autoreset semantics.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;

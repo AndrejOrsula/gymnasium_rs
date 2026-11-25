@@ -1,18 +1,4 @@
-//! Rollout capture for Rust-native environments.
-//!
-//! Seam map:
-//!
-//! - `config`: the scalar and vector rollout configs and the catalog configs they build.
-//! - `recorded`: materialized rollouts and the per-step summaries observers receive.
-//! - `chunking`: the streamed chunk policy and the streamed report.
-//! - `family`: the public `Recordable*` traits one implementation drives for both action
-//!   families.
-//! - `driver`: the single scalar and vector step loop (seeded draws, reset/step/record order,
-//!   summary construction) and the `RolloutSink` each door plugs into it.
-//! - `materialized` / `streaming`: the public recorder doors; each owns its span, prelude check
-//!   order, recorder options, error wrapping, and cleanup.
-//! - `progress`: streamed buffer accounting and chunk publication.
-//! - `metadata`: dataset provenance shared by every door.
+//! Materialized and streamed rollout capture for Rust-native environments.
 
 mod chunking;
 mod config;

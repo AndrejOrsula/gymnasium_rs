@@ -1,28 +1,7 @@
-//! Pure Ratatui rendering for normalized [`gymnasium::Scene`] values.
+//! Ratatui rendering for normalized [`gymnasium::Scene`] values.
 //!
-//! The public scene surface is re-exported here from `scene_widget`, preserving its existing
-//! paths; each private rendering concern has ONE owner below:
-//!
-//! # Private seam map
-//!
-//! - `primitives` — scene-shape geometry and clipping: the per-primitive drawability policy
-//!   (`SceneShape::is_drawable` rejects non-finite/degenerate inputs once, before any painter
-//!   work), primitive→rasterizer dispatch, stroke-aware source-space line clipping
-//!   (`clip_line_segment`), and the aspect-preserving terminal-cell letterbox
-//!   (`letterboxed_area`).
-//! - `raster` — the rasterization engine: the requested-area marker-grid transform
-//!   (`RasterTransform`) that keeps partial-overlap renders identical to full renders, the
-//!   painter pseudo-pixel space (`RasterSpace`) every draw clips against, and the rect/polygon
-//!   scan conversion (`polygon_scanline_spans`, `integer_fill_range`). Lines, circles and
-//!   polygon outlines go through the core [`gymnasium::env::RasterGrid`] (`RasterSpace::grid`),
-//!   the coverage rule [`gymnasium::Scene::rasterize`] also uses.
-//! - `scene_widget` — public marker, color, options and widget API with its Ratatui adapter.
-//! - `color` — terminal color policy: straight-alpha compositing over the configured
-//!   background (`scene_color`) and truecolor, xterm-256, ANSI-16 or monochrome emission
-//!   (`terminal_color`, `nearest_xterm`, `nearest_ansi16`).
-//!
-//! `tests` stays in this module so the committed insta snapshots keep their
-//! `gymnasium_tui__scene__tests__*` file names.
+//! Use [`SceneWidget::new`] to render a scene into a Ratatui buffer. The renderer preserves the
+//! scene's aspect ratio and draws primitives in listed back-to-front order.
 
 mod color;
 mod primitives;

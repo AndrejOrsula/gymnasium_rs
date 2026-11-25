@@ -1,8 +1,5 @@
-//! Private cross-family policy owner of the view command (see the seam map in
-//! [`super`]): deterministic per-tile seeding, render-output-to-visual
-//! lowering shared by the scalar and vector families, close-on-failure and
-//! cleanup composition, and the render-cadence rule that turns a native or
-//! fallback FPS into a step interval.
+//! Shared seeding, rendering, cadence, and cleanup policies for scalar and
+//! vector live views.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;

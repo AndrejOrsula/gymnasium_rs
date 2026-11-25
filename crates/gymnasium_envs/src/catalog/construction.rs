@@ -1,12 +1,6 @@
-//! Private construction owner of the native catalog (see the seam map in
-//! [`super`]): the scalar/vector construction configs, per-config seed
-//! derivation, and the family-typed `make_*` paths that preflight vector
-//! sizing and declared render-mode support before any environment is
-//! constructed. Discovery-side policy lives in the sibling `descriptors`
-//! owner; the per-environment factories live in the `adapters` registration
-//! table.
-//! Rollout-to-construction conversions live here so rollout config values stay independent
-//! of the catalog.
+//! Scalar, vector, and resident construction configs and catalog construction methods.
+//! Construction validates vector sizes and declared render modes before creating an
+//! environment. This module also derives seeds and converts rollout configurations.
 
 use std::collections::BTreeMap;
 

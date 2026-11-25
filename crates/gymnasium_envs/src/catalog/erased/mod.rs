@@ -1,29 +1,6 @@
-//! PRIVATE type-erasure owner for the catalog: the four `AnyNative*` erased
-//! environment families (discrete/continuous x scalar/vector), their
-//! `Env`/`VectorEnv` dispatch impls, the erased return-type converters, and the
-//! text-frame conversion capability policy shared by every erased `render_text*`
-//! door. Construction of these types stays in the sibling `construction` owner
-//! (through the `from_parts` constructors); resolution/discovery stays in
-//! `descriptors`; this module owns only what an already-constructed erased
-//! environment does.
-//!
-//! # Private seam map
-//!
-//! - this module — the ONE host roster (`native_roster!`), which generates the
-//!   four inner enums, each row's [`HostRow`] wrapping, the legacy
-//!   [`NativeEnvKind`] of each discrete variant, and the `dispatch_discrete!`/
-//!   `dispatch_continuous!` macros every erased method matches through; plus the
-//!   [`HostInstanceSpec`] rule for deriving an instance spec.
-//! - `scalar` — [`AnyNativeEnv`]/[`AnyNativeContinuousEnv`] and their `Env` impls.
-//! - `vector` — [`AnyNativeVectorEnv`]/[`AnyNativeContinuousVectorEnv`] and their
-//!   `VectorEnv` impls.
-//! - `any_native_batch_env` — [`AnyNativeBatchEnv`], the erased host batch of either action family.
-//! - `text_frame` — the text-conversion capability policy.
-//! - `admission` — action refusal before the wrapped provider sees an action.
-//! - `convert` — re-typing a concrete environment's returns as the erased family's.
-//!
-//! Dispatch stays static: every erased call is one `match` over the roster's
-//! variants, monomorphized per environment type.
+//! Type-erased host environments for discrete and continuous scalar, vector, and batch use.
+//! Their dispatch is static, with one match over the environment roster per call. This module
+//! also owns action admission and the text-frame conversion policy used by erased render methods.
 
 use gymnasium_core::{Env, GymnasiumResult, Info, VectorEnv, VectorStepReturn, WrappedEnv};
 #[cfg(feature = "rapier")]

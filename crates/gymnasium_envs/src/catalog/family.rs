@@ -1,15 +1,7 @@
-//! Private family-erasure owner of the native catalog (see the seam map in
-//! [`super`]): the [`AnyNativeFamilyEnv`] and [`AnyNativeFamilyVectorEnv`]
-//! handles that present both action families behind one surface. Consumers
-//! that never choose an action themselves (text previews, live terminal views)
-//! drive them with actions sampled from the wrapped family's own action space;
-//! host adapters that do choose actions (the Python extension, the web demo)
-//! hold the same handles and reach the typed family only where their action
-//! conversion genuinely differs, stepping a scalar handle through
-//! [`AnyNativeFamilyEnv::step_action`]. The typed `Env`/`VectorEnv` families
-//! stay in the sibling `erased` owner; this module only forwards to them and
-//! returns the observation-typed results, so a consumer written against it
-//! works for every catalog row without matching on the action family.
+//! Family-erased handles expose discrete and continuous catalog rows through one interface.
+//! Consumers can sample actions from the wrapped action space. Adapters that construct actions
+//! themselves can use [`AnyNativeFamilyEnv::step_action`]. The handles forward to the typed
+//! scalar and vector erased families while returning observation-typed results.
 
 use std::collections::BTreeMap;
 

@@ -1,8 +1,4 @@
-//! PRIVATE rasterization-engine owner: the requested-area marker-grid transform
-//! (`RasterTransform`) that keeps partial-overlap renders identical to full renders, the
-//! painter pseudo-pixel space every draw clips against (`RasterSpace`), and the rect/polygon
-//! scan conversion into painted cells. Lines, circles and polygon outlines use the core
-//! [`RasterGrid`] with lattice-point sampling, so they share the RGB rasterizer's coverage rule.
+//! Maps normalized scenes onto terminal marker pixels and rasterizes their geometry.
 
 use gymnasium::env::{PixelSampling, RasterGrid};
 use ratatui_core::layout::Rect;

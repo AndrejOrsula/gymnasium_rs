@@ -120,7 +120,7 @@ export class NetworkGraphEditor {
     this.next.type = "button";
     this.next.addEventListener("click", () => this.navigate(() => { this.page += 1; this.renderInspector(); }));
     this.instructions = element("p", "network-graph__instructions", this.root,
-      "Drag a connection up or down to change its value. Thicker lines show larger magnitudes; signed labels and line patterns show direction, with negative edges dashed. Focus an edge and use arrow keys, or enter an exact value below.");
+      "Drag up or down to change a weight. Line width shows magnitude. Dashed lines are negative. Focus a connection and use arrow keys, or enter a value below.");
     this.instructions.setAttribute("role", "note");
     this.graph = document.createElementNS(SVG, "svg");
     this.graph.classList.add("network-graph__diagram");

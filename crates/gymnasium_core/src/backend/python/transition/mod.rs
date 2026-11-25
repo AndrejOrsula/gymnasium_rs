@@ -1,23 +1,5 @@
-//! Shared provider-protocol layer of the Python backend: constructing,
-//! version-gating, closing, and rendering a Python Gymnasium environment, and
-//! converting its reset/step transitions into typed Rust values.
-//!
-//! # Private seam map
-//!
-//! The reset/step/info conversion each have ONE private owner:
-//!
-//! - `reset` — the reset call protocol: kwargs assembly (seed/options), the
-//!   2-tuple output-shape rule, and reset-info extraction.
-//! - `step` — the step output protocol: the 5-tuple output-shape rule and
-//!   reward/terminated/truncated/info metadata extraction.
-//! - `info` — info-dict conversion in both directions: Rust
-//!   [`InfoValue`](crate::InfoValue) trees to Python dictionaries and
-//!   provider info-dict extraction shared by the reset and step owners.
-//!
-//! This module keeps the session-level concerns every adapter shares:
-//! construction ([`make_env`]/[`from_py_env`]) with its major-version gate,
-//! build-failure cleanup, close, render dispatch, render-fps metadata, and
-//! action validation.
+//! Python Gymnasium provider lifecycle and transition conversion: construction and version checks,
+//! closing, rendering, and typed reset/step values.
 
 mod action;
 mod construction;

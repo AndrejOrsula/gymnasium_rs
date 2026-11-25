@@ -1,8 +1,5 @@
-//! Private recorder-state owner of the dataset domain (see the seam map in
-//! [`super`]): the scalar/vector recorder facades and the per-worker
-//! stage-then-commit episode state machine. Recording stages every record
-//! through the [`super::validation`] owner before any episode state mutates,
-//! so a rejected record leaves the active episode untouched.
+//! Scalar and vector episode recorders. Each record is validated before episode state changes, so
+//! a rejected record leaves the active episode untouched.
 
 use super::validation::EpisodeContinuity;
 use super::{

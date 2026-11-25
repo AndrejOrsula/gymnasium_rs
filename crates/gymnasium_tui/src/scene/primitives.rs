@@ -1,7 +1,4 @@
-//! PRIVATE scene-shape geometry-and-clipping owner: the per-primitive drawability policy and
-//! primitive→rasterizer dispatch (`SceneShape`), stroke-aware source-space line clipping
-//! (`ClipBounds`/`clip_line_segment`), and the aspect-preserving terminal-cell letterbox
-//! (`letterboxed_area`).
+//! Scene primitive geometry, viewport clipping, and aspect-ratio letterboxing.
 
 use gymnasium::Primitive;
 use ratatui_core::layout::Rect;

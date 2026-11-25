@@ -18,11 +18,10 @@ use crate::space;
 ))]
 use crate::{GymnasiumError, Result};
 
-/// Storage backend reported in [`TensorMetadata`].
+/// Storage backend used by a tensor and reported in [`TensorMetadata`].
 ///
 /// `Std` and `Other` are reserved for third-party tensor implementations; no bundled backend
 /// reports them.
-/// Identifies the storage backend used by a tensor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BackendKind {
@@ -49,11 +48,10 @@ pub enum BackendKind {
     Other(&'static str),
 }
 
-/// Device reported in [`TensorMetadata`].
+/// Device holding a tensor and reported in [`TensorMetadata`].
 ///
 /// `Cuda`, `Metal` and `Other` are reserved for third-party tensor implementations; bundled
 /// backends report `Cpu`, `Provider` or `Unknown`.
-/// Identifies the device holding a tensor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DeviceKind {

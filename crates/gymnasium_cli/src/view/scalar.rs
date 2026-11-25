@@ -1,8 +1,6 @@
-//! Private scalar live-view owner of the view command (see the seam map in
-//! [`super`]): per-tile environment ownership — [`ScalarTile`] construction,
-//! deterministic stepping, pending-reset handling, and close-once semantics —
-//! plus the resizable [`ScalarLiveApp`] grid that adds/removes tiles at
-//! runtime and collects every close error on shutdown.
+//! Manage a resizable grid of scalar live-view environments. Tiles step
+//! deterministically, reset after termination, and close once. Shutdown
+//! attempts every close and collects all errors.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;

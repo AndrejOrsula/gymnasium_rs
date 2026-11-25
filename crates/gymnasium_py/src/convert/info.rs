@@ -1,4 +1,3 @@
-//! Private info-conversion owner (see the seam map in [`super`]):
 //! `Info`/`InfoValue` trees to Python values, the vector dict-of-arrays
 //! layout with generated `_key` presence masks, the reserved terminal-key
 //! namespace rule, and same-step `final_obs`/`final_info` assembly.

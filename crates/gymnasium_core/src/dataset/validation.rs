@@ -1,17 +1,10 @@
-//! Private validation owner of the dataset domain (see the seam map in
-//! [`super`]): every structural ingress rule — tensor element counts, the
-//! final-observation pairing rule, and cross-transition episode continuity —
-//! lives here and nowhere else. Serde deserialization (via the wire-type
-//! `TryFrom` conversions in [`super`]), the JSONL reader, the Arrow row scan,
-//! and recorder staging all admit records through these rules.
+//! Structural checks for dataset tensor counts, terminal observations, and episode continuity.
 
 use super::{Episode, TensorRecord, Transition};
 use crate::{GymnasiumError, GymnasiumResult, space};
 
 /// Rejects tensor payloads whose declared shape and stored value count disagree.
 ///
-/// This is part of the dataset-domain validation owner: recorder staging, serde
-/// ingress, and the Arrow reader all fund tensor-count checking through it.
 pub(crate) fn validate_tensor_element_count(
     shape: &[usize],
     value_count: usize,
@@ -31,8 +24,6 @@ pub(crate) fn validate_tensor_element_count(
 
 /// Rejects transition payloads that pair terminal data with non-terminal flags.
 ///
-/// Shared per-transition rule of the dataset-domain validation owner, consumed
-/// by serde ingress and by the Arrow reader (which sees shapes, not records).
 pub(crate) fn validate_final_observation_rule(
     terminated: bool,
     truncated: bool,
@@ -56,12 +47,8 @@ pub(crate) fn validate_final_observation_rule(
     Ok(())
 }
 
-/// Cross-transition episode rules of the dataset-domain validation owner.
-///
-/// Episode deserialization, the Arrow reader's row scan, and recorder staging
-/// all admit transitions through this one rule set: an episode's transitions
-/// share the reset observation shape and one action shape, and no transition
-/// may follow one that already ended the episode.
+/// Tracks episode continuity: transitions share the reset observation shape and one action shape,
+/// and none may follow a transition that ended the episode.
 pub(crate) struct EpisodeContinuity {
     observation_shape: Vec<usize>,
     action_shape: Option<Vec<usize>>,

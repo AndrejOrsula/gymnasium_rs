@@ -1,34 +1,9 @@
 //! Experimental trajectory recording and interchange utilities.
 //!
-//! This module is intentionally a data boundary, not a replay buffer or trainer. It records
-//! reset observations and transitions into owned episode batches so downstream crates can decide
-//! how to sample, prioritize, shard, or train on them.
+//! Recorders retain reset observations and transitions in owned episode batches. Writers serialize
+//! validated records as JSONL or Arrow. JSON payloads reject non-finite floats, while Arrow's
+//! native reward column preserves IEEE values. Recorders retain original environment values.
 //!
-//! # Private seam map
-//!
-//! The dataset domain's cross-cutting concerns each have ONE private owner:
-//!
-//! - `validation` — the single structural-ingress rule set (tensor element
-//!   counts, the final-observation pairing rule, cross-transition
-//!   `validation::EpisodeContinuity`) consumed by serde deserialization via
-//!   the wire-type `TryFrom` conversions in `records`, the JSONL reader, the Arrow row
-//!   scan, and recorder staging.
-//! - `recorder` — the scalar/vector recorder facades and the per-worker
-//!   stage-then-commit episode state machine; staging funds every check
-//!   through `validation` before episode state mutates.
-//! - `writer` — atomic file publication shared by the JSONL and Arrow writers.
-//! - `threaded` — the opt-in writer adapter that moves another writer's
-//!   serialization onto a worker thread behind a byte-budgeted queue.
-//! - `finite_json` — single-pass admission of finite floats for both formats' JSON payloads.
-//! - `jsonl`/`arrow` — the two interchange formats over the same validated
-//!   domain records.
-//!
-//! Private metadata and record leaves own the public domain types and serde wire types.
-//!
-//! JSONL and Arrow JSON payloads reject non-finite floating-point values during serialization
-//! instead of silently writing null. Arrow's native reward column preserves IEEE values.
-//! Recorders retain the environment's original values; format admission belongs to writers.
-
 use crate::GymnasiumResult;
 use std::path::{Path, PathBuf};
 

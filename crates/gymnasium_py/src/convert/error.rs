@@ -1,7 +1,5 @@
-//! Private error-conversion owner (see the seam map in [`super`]):
-//! `GymnasiumError` to Python exception mapping — the per-variant exception
-//! classes and the structured operation-error unwrapping that preserves the
-//! source error's Python class.
+//! `GymnasiumError` to Python exceptions: per-variant classes, and structured
+//! operation errors unwrapped to preserve the source error's Python class.
 
 use gymnasium::GymnasiumError;
 use pyo3::exceptions::{PyImportError, PyRuntimeError, PyTypeError, PyValueError};

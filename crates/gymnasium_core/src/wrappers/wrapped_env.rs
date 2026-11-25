@@ -43,16 +43,7 @@ where
 }
 
 impl<E: Env> WrappedEnv<E> {
-    /// Create a new [`WrappedEnv`] around the given [`Env`] instance. The [`WrappedEnv`] is
-    /// initialized with no [`Wrapper`] instances.
-    ///
-    /// # Arguments
-    ///
-    /// * `env` - The [`Env`] instance to wrap.
-    ///
-    /// # Returns
-    ///
-    /// * The newly created [`WrappedEnv`] instance.
+    /// Create an empty wrapper stack around `env`.
     pub fn new(env: E) -> Self {
         let action_space = env.action_space().clone();
         let observation_space = env.observation_space().clone();

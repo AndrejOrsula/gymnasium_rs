@@ -1,6 +1,4 @@
-//! Private step-conversion owner of the Python backend (see the seam map in
-//! [`super`]): the step output protocol shared by every adapter — the 5-tuple
-//! output-shape rule and reward/terminated/truncated/info metadata extraction.
+//! Validates Python's five-item step result and extracts reward, termination, truncation, and info.
 
 use crate::{GymnasiumError, Result};
 use pyo3::types::{PyAnyMethods, PyDict, PyTuple};

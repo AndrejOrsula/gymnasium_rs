@@ -1,8 +1,4 @@
-//! Private composition owner of the view command surface (see the seam map in
-//! [`super`]): the [`LiveViewApp`] scalar/vector dispatch enum that presents
-//! both families behind one `TerminalApp`, the interactive runner entry
-//! ([`run_interactive_view`]), and the deterministic headless grid renderer
-//! ([`render_headless_view`]).
+//! Dispatch live views through the terminal runner and render headless grids.
 
 use std::num::NonZeroU32;
 use std::time::Duration;

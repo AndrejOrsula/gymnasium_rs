@@ -1,5 +1,4 @@
-//! Private action-conversion owner (see the seam map in [`super`]): Python
-//! discrete/continuous actions to Rust values — scalar extraction with
+//! Python discrete/continuous actions to Rust values — scalar extraction with
 //! sequence/`tolist`/`item` coercion, vector action-sequence validation (with a
 //! direct buffer read for exact native `int64`/`float32` NumPy batches the
 //! generic walk would accept unchanged), and batched action tensor assembly.

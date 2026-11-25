@@ -1,7 +1,5 @@
-//! Private NumPy array construction owner (see the seam map in [`super`]):
-//! typed NumPy array assembly — dtype selection plus reshape — shared by the
-//! other conversion owners and re-exported through the crate root for the
-//! `transition`/`info` owners' `crate::` paths.
+//! Typed NumPy array assembly (dtype selection plus reshape) and the
+//! exact-`ndarray` type check, shared by the conversion modules.
 
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;

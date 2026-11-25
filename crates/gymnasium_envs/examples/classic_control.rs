@@ -1,8 +1,4 @@
-//! Steps two text-rendered classic-control environments and prints each render.
-//!
-//! Both are constructed with [`RenderMode::Text`], so [`Env::render`] yields
-//! [`RenderOutput::Text`]; the example prints it rather than discarding it, since an
-//! example that renders invisibly demonstrates nothing to whoever runs it.
+//! Steps CartPole and MountainCar, then prints their text renders.
 
 use gymnasium_core::{Env, GymnasiumResult, RenderMode, RenderOutput};
 use gymnasium_envs::{CartPoleConfig, CartPoleEnv, MountainCarConfig, MountainCarEnv};

@@ -150,8 +150,11 @@ impl Default for SceneOptions {
 
 /// A borrowed normalized vector scene rendered into a Ratatui buffer.
 ///
-/// Partial buffer overlap preserves the full requested letterbox and
-/// marker-grid transform, then clips work to the visible cells.
+/// Scene space is normalized to `[-1, 1]`, with the origin at the center and +y upward. The
+/// renderer letterboxes the full requested area, even when the buffer clips it. Invalid aspect
+/// ratios use 1.0.
+/// It skips non-finite coordinates or dimensions, transparent primitives, non-positive
+/// dimensions, and polygons with fewer than three points.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneWidget<'scene> {
     scene: &'scene Scene,
