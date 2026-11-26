@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: "${{ github.workflow }} @ ${{ github.event_name }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
 # The workflow token is read-only; crates.io publication uses its own token.
@@ -23,10 +23,9 @@ env:
   PYTHON_VERSION: "3.10"
   GYMNASIUM_VERSION: "1.4.0"
   CARGO_TERM_COLOR: always
-  # No Actions caches; rust-cache used to set this.
+  # Hosted Ubuntu runners have a small ephemeral disk; keep build artifacts lean.
   CARGO_INCREMENTAL: "0"
-  # The self-hosted Linux runner pool must support the all-features debug build;
-  # debuginfo adds nothing to CI test outcomes.
+  # Debug info adds nothing to CI test outcomes and consumes substantial disk.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   PACKAGE_VERSION: "0.1.0"
@@ -40,35 +39,10 @@ env:
 
 jobs:
   rustfmt:
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Self-hosted hosts share one account across runner instances and
-      # repositories, and rust-toolchain cannot install over the shared
-      # ~/.cargo/bin/rustup. Keep Rust per runner instance and repository, as
-      # pages.yml does; no host state changes.
-      - &rust-home
-        name: Use runner-private Rust home
-        run: |
-          set -eu
-          rust_home="$RUNNER_WORKSPACE/rust-home"
-          mkdir -p "$rust_home/cargo/bin" "$rust_home/rustup"
-          {
-            echo "CARGO_HOME=$rust_home/cargo"
-            echo "RUSTUP_HOME=$rust_home/rustup"
-          } >> "$GITHUB_ENV"
-          echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
-          # Cargo's parent-directory walk reaches the trusted runner's account
-          # config (~/.cargo/config.toml), which compiles every dependency and
-          # build script at opt-level 3. For gymnasium_core with cubecl-wgpu
-          # that took 3.3x the rustc time and raised the largest rustc from 2.0
-          # to 2.6 GB. This nearer config, rewritten by every job, restores
-          # Cargo's dev defaults, which the ARM64 runners already build with.
-          mkdir -p "$RUNNER_WORKSPACE/.cargo"
-          printf '%s\n' '[profile.dev.package."*"]' 'opt-level = 0' '[profile.dev.build-override]' 'opt-level = 0' \
-            > "$RUNNER_WORKSPACE/.cargo/config.toml"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           components: rustfmt
@@ -79,27 +53,12 @@ jobs:
 
   cargo:
     needs: rustfmt
-    # X64, not `[self-hosted, Linux]`: the GPU tests need the provisioned lavapipe
-    # ICD and `--all-features` links cubecl-cpu's LLVM, neither of which the ARM64
-    # ARM64 image provides. Stable holds CODECOV_TOKEN, so it names `trusted`; the other legs may
-    # take a throwaway VM, which has the trusted runner's labels without `trusted`.
-    runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '["self-hosted","Linux","X64","ubuntu-latest","trusted"]' || '["self-hosted","Linux","X64","ubuntu-latest"]') }}
-    timeout-minutes: 120
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # Each matrix leg uses the same declared hosted OS and software Vulkan adapter.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
     env:
-      # The trusted runner's account Cargo config reaches this checkout through
-      # Cargo's parent-directory walk and links x86_64 with Ubuntu clang 14. Binaries
-      # it links hang in cubecl-cpu's LLVM JIT (the cubecl-cpu tests ran past the job
-      # timeout) and write no .profraw under llvm-cov. The system cc keeps the
-      # account's mold and target-cpu flags and links both correctly.
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc
-      # The same config wraps rustc in the account's sccache server, which runs
-      # outside the runner service, so the job's compiles escaped its memory
-      # accounting, and it hit 6% of the trusted runner's Rust compiles. Build directly.
-      RUSTC_WRAPPER: ""
-      # the trusted runner's threads and memory also serve other work; half the
-      # threads bounds concurrent rustc and link memory.
-      CARGO_BUILD_JOBS: "16"
+      # The hosted runner exposes four cores; bound concurrent compiler memory.
+      CARGO_BUILD_JOBS: "4"
     strategy:
       fail-fast: false
       matrix:
@@ -108,13 +67,19 @@ jobs:
           - stable
           - beta
     steps:
-      # Self-hosted runners are managed outside this workflow.  Check capacity
-      # without deleting host state or mutating the Docker daemon.
-      - name: check runner disk
+      - name: Check hosted runner disk
+        run: df -h /
+      - &native-build-dependencies
+        name: Install native build and software Vulkan dependencies
         run: |
-          df -h /
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential clang cmake pkg-config \
+            libasound2-dev libudev-dev libvulkan-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxkbcommon-dev \
+            libxrandr-dev mesa-vulkan-drivers vulkan-tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
+      - name: Reclaim hosted build disk space
+        run: bash .github/scripts/prepare_hosted_build_space.sh
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-25
         if: ${{ matrix.toolchain != 'MSRV' && matrix.toolchain != 'stable' }}
         with:
@@ -181,6 +146,9 @@ jobs:
       - name: stable | Workspace feature matrix rustdoc (private items)
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/check_feature_matrix.py --mode doc --document-private-items --keep-going
+      - name: Clean feature-matrix target artifacts
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: cargo clean
 
       ## cargo check
       - name: cargo check
@@ -199,34 +167,39 @@ jobs:
         run: cargo check --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features runner --all-targets --verbose
       - name: cargo check gymnasium_tui (graphics)
         run: cargo check --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features graphics --all-targets --verbose
+      - name: Clean check-profile target artifacts
+        run: cargo clean
 
       ## persisted-artifact reader and watch profiles
       - name: cargo test gymnasium_core (JSONL reader)
         run: cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset --lib jsonl_reader --verbose
       - name: cargo test gymnasium_cli (watch without Arrow)
         env:
-          # Cargo exposes CARGO_BIN_EXE_gymnasium inside the target tree. Keep
-          # each feature lane's executable in its own target tree so concurrent
-          # Cargo processes cannot replace a binary while another lane runs it.
-          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-without-arrow-${{ matrix.toolchain }}
+          # Cargo exposes CARGO_BIN_EXE_gymnasium inside the target tree. These
+          # feature scenarios run sequentially, sharing one temporary target so
+          # artifacts are reused without retaining four build trees on the runner.
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-${{ matrix.toolchain }}
         run: cargo test --locked -p gymnasium_cli --no-default-features --features ratatui,dataset watch --verbose
       - name: cargo test gymnasium_cli (watch with Arrow)
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-with-arrow-${{ matrix.toolchain }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-${{ matrix.toolchain }}
         run: cargo test --locked -p gymnasium_cli --no-default-features --features ratatui,dataset,arrow watch --verbose
       - name: cargo test gymnasium_cli (watch missing ratatui)
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-ratatui-${{ matrix.toolchain }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-${{ matrix.toolchain }}
         run: cargo test --locked -p gymnasium_cli --no-default-features --features dataset watch_requires_precise --verbose
       - name: cargo test gymnasium_cli (watch missing dataset)
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-dataset-${{ matrix.toolchain }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-${{ matrix.toolchain }}
         run: cargo test --locked -p gymnasium_cli --no-default-features --features ratatui watch_requires_precise --verbose
+      - name: Clean isolated CLI test target
+        run: rm -rf -- "$RUNNER_TEMP/gymnasium-cli-watch-${{ matrix.toolchain }}"
+      - name: Clean focused-test target artifacts
+        run: cargo clean
 
-      # Platform support policy: Rust, dataset, and PTY evidence is claimed on
-      # Linux self-hosted only.  Windows/macOS release claims are limited to their
-      # native Python wheels, which have an install/import smoke in python.yml.
-      - name: stable | Linux-only dataset and PTY release evidence
+      # Rust, dataset, and PTY evidence is claimed on Linux. Windows/macOS release
+      # claims remain limited to their native Python wheels in python.yml.
+      - name: stable | Linux dataset and PTY release evidence
         if: ${{ matrix.toolchain == 'stable' }}
         run: |
           cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset,ndarray --test dataset --verbose
@@ -270,16 +243,7 @@ jobs:
           printf '%s\n' "VK_DRIVER_FILES=$VK_DRIVER_FILES" "VK_ICD_FILENAMES=$VK_ICD_FILENAMES" \
             "__EGL_VENDOR_LIBRARY_FILENAMES=$__EGL_VENDOR_LIBRARY_FILENAMES" \
             "CUBECL_WGPU_DEFAULT_DEVICE=$CUBECL_WGPU_DEFAULT_DEVICE" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-          if ! vulkaninfo="$(command -v vulkaninfo)"; then
-            # The trusted runner provisions lavapipe (mesa-vulkan-drivers) but
-            # not vulkan-tools, and jobs have no root. apt-get download checks
-            # the package against apt's signed index; the extracted binary
-            # lives in the runner's per-job temp tree, outside the runtime dir below.
-            tools="$(mktemp -d "$RUNNER_TEMP/gymnasium-vulkan-tools.XXXXXX")"
-            (cd "$tools" && apt-get download vulkan-tools)
-            dpkg-deb -x "$tools"/vulkan-tools_*.deb "$tools/root"
-            vulkaninfo="$tools/root/usr/bin/vulkaninfo"
-          fi
+          vulkaninfo="$(command -v vulkaninfo)"
           "$vulkaninfo" --summary > "$XDG_RUNTIME_DIR/vulkan-summary.txt"
           cat "$XDG_RUNTIME_DIR/vulkan-summary.txt"
           python3 - "$XDG_RUNTIME_DIR/vulkan-summary.txt" <<'PY'
@@ -303,13 +267,19 @@ jobs:
       ## cargo test
       - name: cargo test
         run: cargo test --locked --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --lib --bins --tests --examples --verbose
+      - name: Clean default-feature test artifacts
+        run: cargo clean
       - name: cargo test --no-default-features
         run: cargo test --locked --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --lib --bins --tests --examples --no-default-features --verbose
+      - name: Clean no-default-feature test artifacts
+        run: cargo clean
       # On stable, `stable | Generate coverage` runs these same targets and features
       # under llvm-cov and fails the job on a test failure, so skip the duplicate run.
       - name: cargo test --all-features
         if: ${{ matrix.toolchain != 'stable' }}
         run: cargo test --locked --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --lib --bins --tests --examples --all-features --verbose
+      - name: Clean test target artifacts before documentation profiles
+        run: cargo clean
 
       ## cargo test (object arm: python feature without numpy/ndarray). Without target
       ## flags this covers lib, bins, tests and examples plus doctests.
@@ -365,6 +335,11 @@ jobs:
         run: cargo doc --locked --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-features --no-deps --document-private-items --verbose
 
       ## [stable] Code coverage
+      # Coverage rebuilds the all-feature test graph with instrumentation. Start
+      # with a clean target so prior docs and lint artifacts fit the hosted disk.
+      - name: Clean target before coverage
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: cargo clean
       - name: stable | Install cargo llvm-cov for code coverage
         uses: taiki-e/install-action@41e135bca37b18b5a9cc134855b5b3bccbedbf26 # cargo-llvm-cov
         if: ${{ matrix.toolchain == 'stable' }}
@@ -374,9 +349,12 @@ jobs:
         run: |
           cargo llvm-cov --locked --version
           cargo llvm-cov --locked --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-features --lib --bins --tests --examples --lcov --output-path lcov.info
-      ## [stable] Upload coverage to codecov.io
+      ## [stable] Upload coverage only from the owning repository's trusted events.
       - name: stable | Upload coverage
-        if: ${{ matrix.toolchain == 'stable' }}
+        if: >-
+          matrix.toolchain == 'stable' && github.repository_id == '1241024826' && github.actor != 'dependabot[bot]' &&
+          (github.event_name == 'push' || github.event_name == 'release' ||
+          (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -394,12 +372,10 @@ jobs:
   # Compile the physical-browser regression surface on the declared MSRV.
   # Running them needs a browser with a physical WebGPU adapter.
   wasm:
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-25
         with:
           toolchain: ${{ env.MSRV }}
@@ -467,14 +443,16 @@ jobs:
   ## those jobs stay eligible as required status checks; `publish` requires this job.
   provenance:
     needs: rustfmt
-    # X64 (trusted): the generator checkout uses a long-lived token, and other
-    # people administer the ARM64 runners.
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
+    # Runs only on trusted push, dispatch, or release events. Fork and
+    # Dependabot checks remain secretless and skip this gate.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: >-
+      github.repository_id == '1241024826' && github.actor != 'dependabot[bot]' &&
+      (github.event_name == 'push' || github.event_name == 'release' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -493,7 +471,7 @@ jobs:
       - name: Provision the pinned pyo3_bindgen generator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: AndrejOrsula/pyo3_bindgen
+          repository: ${{ vars.PYO3_BINDGEN_REPOSITORY || 'AndrejOrsula/pyo3_bindgen' }}
           ref: ${{ steps.generator_pin.outputs.revision }}
           token: ${{ secrets.PYO3_BINDGEN_CHECKOUT_TOKEN || secrets.GH_PAT || github.token }}
           persist-credentials: false
@@ -508,21 +486,22 @@ jobs:
         run: cargo run -p ${{ env.SYS_LIB_PACKAGE_NAME }} --example generate_registration --features python --locked -- --check
 
   gymnasium_py:
-    runs-on: [self-hosted, Linux]
-    timeout-minutes: 120
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CARGO_BUILD_JOBS: "4"
     steps:
+      - *native-build-dependencies
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
+      - name: Reclaim hosted build disk space
+        run: bash .github/scripts/prepare_hosted_build_space.sh
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           components: clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      # Test binaries embed Python, but a tool-cache build reports its hosted
-      # prefix (/opt/hostedtoolcache) as LIBDIR. Without this, only a runner whose
-      # system Python matches PYTHON_VERSION (the trusted runner's Ubuntu 22.04) can link them.
+      # Embedded Python test binaries link against the selected setup-python library directory.
       - name: Link against the selected Python
         run: echo "LIBRARY_PATH=${pythonLocation}/lib${LIBRARY_PATH:+:${LIBRARY_PATH}}" >> "$GITHUB_ENV"
 
@@ -545,6 +524,8 @@ jobs:
         run: cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets --no-deps --verbose -- --deny warnings
       - name: cargo clippy (all-features)
         run: cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --all-targets --no-deps --verbose -- --deny warnings
+      - name: Clean Python Clippy target artifacts
+        run: cargo clean
 
       ## cargo test
       - name: cargo test
@@ -560,19 +541,20 @@ jobs:
         run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --lib --bins --tests --examples --verbose
       - name: cargo test (python and envs features)
         run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --features python,envs --lib --tests --verbose
+      - name: Clean Python test profiles before all-features
+        run: cargo clean
       - name: cargo test (all Python crate features)
         run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --lib --tests --verbose
+      - name: Clean Python test target artifacts
+        if: ${{ always() }}
+        run: cargo clean
 
   deny:
-    # Portable: install-action fetches a hash-checked cargo-deny release binary
-    # for either runner architecture, so this job needs no Docker daemon (the
-    # Docker-based cargo-deny-action pinned it to trusted) and takes any idle runner.
-    runs-on: [self-hosted, Linux]
+    # install-action fetches a hash-checked cargo-deny release binary.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
       - name: Install cargo-deny
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
@@ -592,7 +574,7 @@ jobs:
   # token-conditioned success skip.
   release_credentials:
     if: ${{ github.event_name == 'release' }}
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -638,14 +620,13 @@ jobs:
       - release_credentials
       # Publishing requires current generated bindings.
       - provenance
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
+    runs-on: ubuntu-24.04
     # Bounded like the other release jobs (see python.yml).
     timeout-minutes: 30
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
       - name: Check release version against workspace manifests
         run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}" --publication
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25

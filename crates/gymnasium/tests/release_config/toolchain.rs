@@ -13,6 +13,10 @@ fn assert_workflow_runs_on_default_branch(name: &str, workflow: &str) {
         workflow.lines().any(|line| line.trim() == "- dev"),
         "{name} workflow should run on the repository default branch `dev`"
     );
+    assert!(
+        workflow.lines().any(|line| line.trim() == "pull_request:"),
+        "{name} workflow should retain pull request checks"
+    );
 }
 
 #[test]
@@ -92,10 +96,21 @@ fn github_action_pins_track_current_release_gate_lines() {
         ("Rust", &rust_workflow),
         ("Python", &python_workflow),
         ("pre-commit", &pre_commit_workflow),
-        ("Docker", &docker_workflow),
     ] {
         assert_workflow_runs_on_default_branch(name, workflow);
     }
+    assert!(
+        docker_workflow.contains("  push:\n    branches:\n      - main"),
+        "Docker workflow should build on pushes to the release branch `main`"
+    );
+    assert!(
+        docker_workflow.contains("  release:\n    types: [published]"),
+        "Docker workflow should build for published releases"
+    );
+    assert!(
+        docker_workflow.contains("  workflow_dispatch:"),
+        "Docker workflow should support manual builds"
+    );
 
     assert!(
         docker_workflow

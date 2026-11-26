@@ -45,15 +45,14 @@ fn rust_ci_checks_gymnasium_tui_supported_profiles() {
 }
 
 #[test]
-fn stable_linux_ci_runs_the_node_resident_harness_once() {
+fn hosted_linux_ci_runs_the_node_resident_harness_once() {
     let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
 
     for required in [
-        "runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\",\"trusted\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\"]') }}",
-        "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
+        "runs-on: ubuntu-24.04",
         "      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"26.13.1\"",
         "      - name: stable | Node resident harness regression\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test .github/scripts/test_resident_webgpu.mjs",
     ] {
@@ -68,6 +67,11 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
             .count(),
         1,
         "the non-GPU Node resident harness should run exactly once in the stable matrix lane"
+    );
+    assert!(
+        workflow.contains("\n  pull_request:\n")
+            && !cargo.contains("github.event.pull_request.head.repo.full_name"),
+        "secretless Node CI must run on public fork pull requests"
     );
 }
 
@@ -141,7 +145,7 @@ fn rust_ci_owns_every_cargo_pre_commit_hook() {
 
     // The pre-commit workflow is the non-Rust lint job: it provisions no Rust
     // toolchain, so a hook that runs Cargo there depends on whatever the
-    // self-hosted runner happens to carry on PATH.
+    // runner image happens to carry on PATH.
     assert!(
         !pre_commit.contains("rust-toolchain"),
         "the pre-commit workflow should stay the non-Rust lint job"
@@ -216,8 +220,6 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
         "lvp_icd.x86_64.json",
         "lvp_icd.json",
         "PHYSICAL_DEVICE_TYPE_CPU",
-        "if ! vulkaninfo=\"$(command -v vulkaninfo)\"; then",
-        "(cd \"$tools\" && apt-get download vulkan-tools)",
         "\"$vulkaninfo\" --summary > \"$XDG_RUNTIME_DIR/vulkan-summary.txt\"",
         "name: clean software Vulkan runtime",
         "if: ${{ always() && steps.vulkan.outputs.runtime != '' }}",
@@ -240,61 +242,17 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
 }
 
 #[test]
-fn rust_ci_cargo_job_links_with_cc_on_x64() {
-    // The trusted runner's account Cargo config reaches the checkout through
-    // Cargo's parent-directory walk and links with clang 14, whose binaries hang
-    // in cubecl-cpu's LLVM JIT and write no .profraw under llvm-cov.
-    let root = crate::workspace_root();
-    let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
-        .expect(".github/workflows/rust.yml should be readable");
-    let cargo = job_block(&workflow, "cargo");
-    let steps = cargo
-        .find("    steps:\n")
-        .expect("cargo job should have steps");
-    assert!(
-        cargo[..steps].contains("    env:\n")
-            && cargo[..steps].contains("      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc\n"),
-        "the cargo job must override the trusted runner's inherited clang linker for every step"
-    );
-}
-
-#[test]
-fn ci_builds_with_cargo_dev_defaults_and_bounded_parallelism_on_trusted_runner() {
-    // The trusted runner's account Cargo config also raises every dependency to
-    // opt-level 3 and wraps rustc in sccache; both multiply compile memory on the shared host.
+fn hosted_ci_bounds_cargo_parallelism() {
     let root = crate::workspace_root();
     let read = |path: &str| {
         fs::read_to_string(root.join(path)).unwrap_or_else(|_| panic!("{path} should be readable"))
     };
-    for path in [".github/workflows/rust.yml", ".github/workflows/python.yml"] {
-        let workflow = read(path);
-        let anchor = workflow
-            .find("      - &rust-home\n")
-            .unwrap_or_else(|| panic!("{path} should define the rust-home step"));
-        let end = anchor
-            + workflow[anchor..]
-                .find("      - uses: ")
-                .unwrap_or_else(|| panic!("{path} rust-home step should end"));
-        assert!(
-            workflow[anchor..end].contains(
-                "printf '%s\\n' '[profile.dev.package.\"*\"]' 'opt-level = 0' '[profile.dev.build-override]' 'opt-level = 0' \\\n            > \"$RUNNER_WORKSPACE/.cargo/config.toml\"\n"
-            ),
-            "{path} rust-home must restore Cargo's dev opt-levels above the checkout"
-        );
-    }
-
     let rust = read(".github/workflows/rust.yml");
-    let cargo = job_block(&rust, "cargo");
-    let steps = cargo
-        .find("    steps:\n")
-        .expect("cargo job should have steps");
-    for setting in [
-        "      RUSTC_WRAPPER: \"\"\n",
-        "      CARGO_BUILD_JOBS: \"16\"\n",
-    ] {
+    for (workflow, job) in [(&rust, "cargo"), (&rust, "gymnasium_py")] {
+        let block = job_block(workflow, job);
         assert!(
-            cargo[..steps].contains(setting),
-            "the X64 cargo job must set {setting:?} for every step"
+            block.contains("CARGO_BUILD_JOBS: \"4\""),
+            "hosted {job} job must bound Cargo work to the runner's four cores"
         );
     }
 
@@ -311,36 +269,42 @@ fn ci_builds_with_cargo_dev_defaults_and_bounded_parallelism_on_trusted_runner()
     );
     assert!(
         read(".github/workflows/docker.yml")
-            .contains("          build-args: |\n            CARGO_BUILD_JOBS=8\n"),
+            .contains("          build-args: |\n            CARGO_BUILD_JOBS=2\n"),
         "the CI image build must bound its fat-LTO jobs"
     );
 }
 
 #[test]
 fn pages_refuses_a_stale_oniro_pin_before_compiling() {
-    // The pin cycle needs only git; it used to fail after the bridge's lints and
-    // native tests had spent minutes on the trusted runner.
+    // The pin cycle needs only git; it should fail before the bridge's lints and
+    // native tests spend minutes on hosted runners.
     let root = crate::workspace_root();
     let read = |path: &str| {
         fs::read_to_string(root.join(path)).unwrap_or_else(|_| panic!("{path} should be readable"))
     };
     let workflow = read(".github/workflows/pages.yml");
-    // Dev pushes and pull requests build and check the site over the same paths.
+    // Private sibling checkouts stay on the trusted default-branch path; manual
+    // publication repeats the same checks in its own job.
     let triggers = &workflow[workflow
         .find("\non:\n")
         .expect("Pages should declare triggers")
         ..workflow
             .find("\nconcurrency:")
             .expect("Pages should declare concurrency")];
-    let paths = "    paths:\n      - \"web/**\"\n      - \"crates/gymnasium/**\"\n      - \"crates/gymnasium_core/**\"\n      - \"crates/gymnasium_envs/**\"\n      - \"Cargo.toml\"\n      - \".github/workflows/pages.yml\"\n";
     assert!(
-        triggers.contains(&format!("\n  push:\n    branches:\n      - dev\n{paths}"))
-            && triggers.contains(&format!("\n  pull_request:\n{paths}")),
-        "Pages should build dev pushes and pull requests over the same paths"
+        triggers.contains("\n  push:\n")
+            && triggers.contains("\n  workflow_dispatch:\n")
+            && !triggers.contains("\n  pull_request:\n"),
+        "Pages should expose push checks and only the guarded manual publication trigger"
+    );
+    assert!(
+        workflow.contains("github.event.repository.default_branch")
+            && workflow.contains("github.event_name == 'push'"),
+        "Pages build must run only for pushes to the source repository's default branch"
     );
     assert!(
         workflow.contains(
-            "      - &check-pins\n        name: Check the Oniro pin cycle\n        run: gymnasium_rs/web/build_site.sh --check-pins\n"
+            "        name: Check the Oniro pin cycle\n        run: gymnasium_rs/web/build_site.sh --check-pins\n"
         ),
         "Pages should run build_site.sh's pin checks as their own step"
     );
@@ -352,8 +316,8 @@ fn pages_refuses_a_stale_oniro_pin_before_compiling() {
                 .unwrap_or_else(|| panic!("Pages {job} should run {sigil}{name}"))
         };
         assert!(
-            step("checkout-oniro") < step("check-pins")
-                && step("check-pins") < step("install-rust"),
+            step("checkout_oniro") < step("check_pins")
+                && step("check_pins") < step("install_rust"),
             "Pages {job} should check the pins after checking out Oniro and before installing Rust"
         );
     }
@@ -464,7 +428,7 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
 
     for required in [
         "crates/gymnasium_sys/generated/pyo3_bindgen_commit.txt",
-        "repository: AndrejOrsula/pyo3_bindgen",
+        "vars.PYO3_BINDGEN_REPOSITORY || 'AndrejOrsula/pyo3_bindgen'",
         "token: ${{ secrets.PYO3_BINDGEN_CHECKOUT_TOKEN || secrets.GH_PAT || github.token }}",
         "persist-credentials: false",
         "ref: ${{ steps.generator_pin.outputs.revision }}",
@@ -586,18 +550,37 @@ fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
 }
 
 #[test]
-fn docker_image_builds_only_on_main_releases_and_dispatch() {
-    // The image build holds the trusted X64 runner for 40-80 minutes.
+fn docker_ci_and_release_jobs_have_separate_trust_scopes() {
     let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/docker.yml"))
         .expect(".github/workflows/docker.yml should be readable");
-    let gate = "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}";
-    for job in ["release_credentials", "docker"] {
-        assert!(
-            job_block(&workflow, job).contains(gate),
-            "{job} must skip dev pushes and pull requests"
-        );
-    }
+    let credentials = job_block(&workflow, "release_credentials");
+    let docker = job_block(&workflow, "docker");
+    let publish = job_block(&workflow, "publish");
+    let docker_gate = docker
+        .split_once("    steps:")
+        .expect("Docker smoke job should define steps")
+        .0;
+    assert!(
+        credentials.contains("if: ${{ github.event_name == 'release' }}"),
+        "Docker release credentials must be validated only for published releases"
+    );
+    assert!(
+        docker_gate.contains("github.event_name == 'workflow_dispatch'")
+            && docker_gate.contains("github.ref == 'refs/heads/main'")
+            && !docker_gate.contains("github.event_name == 'release'"),
+        "read-only Docker smoke must run for main pushes and manual verification"
+    );
+    assert!(
+        publish.contains("github.event_name == 'release'")
+            && publish.contains("packages: write")
+            && publish.contains("steps: *image_steps"),
+        "only the release publish job may get packages:write and it must repeat the same smoke steps"
+    );
+    assert!(
+        !workflow.contains("\n  pull_request:\n") && !docker.contains("packages: write"),
+        "Docker must skip PR builds and keep ordinary hosted smoke read-only"
+    );
 }
 
 #[test]
@@ -821,16 +804,9 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
                 .expect("workflow should contain python .github/scripts/sdist_smoke.py --dist dist --version"),
         "wheels_sdist must provision Rust before its source-build smoke test"
     );
-    // A runner account's ~/.local/bin/maturin must not shadow the pin.
-    let userbase = sdist
-        .find("echo \"PYTHONUSERBASE=$userbase\" >> \"$GITHUB_ENV\"")
-        .expect("wheels_sdist should select an empty Python user base");
     assert!(
-        userbase
-            < sdist
-                .find("run: python -m pip install maturin==1.16.0")
-                .expect("wheels_sdist should install the pinned maturin"),
-        "wheels_sdist must empty the user base before installing maturin"
+        sdist.contains("run: test \"$(python -m maturin --version)\" = \"maturin 1.16.0\""),
+        "wheels_sdist must verify that it runs the pinned maturin"
     );
 }
 
@@ -842,15 +818,12 @@ fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
     let pytest = job_block(&workflow, "pytest");
 
     for required in [
-        "runs-on: [self-hosted, Linux]\n",
-        "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
+        "runs-on: ubuntu-24.04\n",
         "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7\n        with:\n          python-version: ${{ matrix.python-version }}\n",
         "      - name: Create job-owned pytest virtual environments",
         "venv_root=\"$(mktemp -d \"${RUNNER_TEMP}/gymnasium-rs-pytest-venvs.XXXXXX\")\"",
         "printf 'PYTEST_VENV_ROOT=%s\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
         "printf 'PYTEST_PYTHON=%s/build/bin/python\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
-        "mkdir \"${venv_root}/userbase\"",
-        "printf 'PYTHONUSERBASE=%s/userbase\\n' \"${venv_root}\" >> \"${GITHUB_ENV}\"",
         "MATURIN_INTERPRETER: ${{ matrix.maturin-interpreter }}",
         "\"${MATURIN_INTERPRETER}\" -m venv \"${venv_root}/build\"",
         "\"${PYTEST_PYTHON}\" -m pip install maturin==1.16.0",
@@ -946,22 +919,11 @@ fn python_pytest_tests_each_candidate_wheel_in_owned_venvs() {
 }
 
 #[test]
-fn linux_wheel_job_uses_private_rust_home_and_runner_owned_output_parent() {
+fn linux_wheel_job_uses_runner_owned_output_parent() {
     let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/python.yml"))
         .expect(".github/workflows/python.yml should be readable");
     let linux = job_block(&workflow, "wheels_linux");
-
-    let rust_home = linux
-        .find("      - *rust-home")
-        .expect("Linux wheel builds must use runner-private Rust home");
-    let toolchain = linux
-        .find("uses: dtolnay/rust-toolchain@")
-        .expect("Linux wheel builds must install the pinned toolchain");
-    assert!(
-        rust_home < toolchain,
-        "runner-private Rust home must be configured before rustup runs"
-    );
 
     let output = linux
         .find("name: Prepare runner-owned Linux wheel output directory")
@@ -1053,16 +1015,14 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "Install and smoke wheel (native macOS",
         "--target \"${{ matrix.smoke_target }}\"",
         "target: x86_64",
-        "runner: [self-hosted, macos, x64]",
-        "runner: [self-hosted, macos, arm64]",
+        "runner: macos-15-intel",
+        "runner: macos-15",
         "runner_arch: x86_64",
         "runner_arch: arm64",
         "smoke_target: macos-x86_64",
         "smoke_target: macos-aarch64",
         "Assert native macOS ${{ matrix.runner_arch }} runner",
         "test \"$(uname -m)\" = \"${{ matrix.runner_arch }}\"",
-        "self-hosted macos/x64 label must be registered on a native Intel runner",
-        "self-hosted macos/arm64 label must be registered on a native arm64 runner",
         "maturin-version: v1.16.0",
         "run: test \"$(\"${PYTEST_PYTHON}\" -m maturin --version)\" = \"maturin 1.16.0\"",
         "run: test \"$(python -m maturin --version)\" = \"maturin 1.16.0\"",
@@ -1070,8 +1030,6 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "--release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}",
         "--python-tag \"${{ matrix.python-tag }}\" --abi-tag \"${{ matrix.abi-tag }}\"",
         "release-artifacts-linux-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}",
-        "release-artifacts-windows-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}",
-        "release-artifacts-${{ matrix.artifact }}-${{ matrix.python-tag }}-${{ matrix.abi-tag }}",
         "manylinux: \"2_28\"",
         "Test release checkers",
     ] {
@@ -1104,6 +1062,12 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
             "{job} must not advertise untested Python wheel profiles"
         );
     }
+    for job in ["wheels_windows", "wheels_macos"] {
+        assert!(
+            !job_block(&python_workflow, job).contains("actions/upload-artifact@"),
+            "manual-only {job} evidence must not enter the release artifact set"
+        );
+    }
     assert!(
         !python_workflow.contains("if: ${{ env.MATURIN_PYPI_TOKEN != '' }}")
             && !python_workflow.contains("--skip-existing")
@@ -1134,7 +1098,7 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
     );
     assert!(
         !python_workflow.contains("runner: macos-14"),
-        "retired macOS 14 arm64 label must not remain in the release matrix"
+        "retired macOS 14 label must not remain in the release matrix"
     );
     let pypi_release = python_workflow
         .split_once("\n  pypi_release:")
@@ -1371,10 +1335,9 @@ fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
     for required in [
-        "Platform support policy: Rust, dataset, and PTY evidence is claimed on",
-        "Linux self-hosted only",
-        "Windows/macOS release claims are limited to their",
-        "Linux-only dataset and PTY release evidence",
+        "Rust, dataset, and PTY evidence is claimed on Linux.",
+        "Windows/macOS release\n      # claims remain limited to their native Python wheels in python.yml.",
+        "stable | Linux dataset and PTY release evidence",
         "--features dataset,ndarray --test dataset",
         "--features envs,runner --test dashboard_pty",
     ] {
@@ -1386,27 +1349,18 @@ fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
 }
 
 #[test]
-fn cli_feature_test_lanes_use_distinct_target_directories() {
+fn cli_feature_test_lanes_share_and_clean_the_temporary_target() {
     let root = crate::workspace_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/rust.yml"))
         .expect(".github/workflows/rust.yml should be readable");
-    for (name, target_dir) in [
-        (
-            "watch without Arrow",
-            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-without-arrow-${{ matrix.toolchain }}",
-        ),
-        (
-            "watch with Arrow",
-            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-with-arrow-${{ matrix.toolchain }}",
-        ),
-        (
-            "watch missing ratatui",
-            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-ratatui-${{ matrix.toolchain }}",
-        ),
-        (
-            "watch missing dataset",
-            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-dataset-${{ matrix.toolchain }}",
-        ),
+    let target_dir =
+        "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-${{ matrix.toolchain }}";
+    let mut last_step_end = 0;
+    for name in [
+        "watch without Arrow",
+        "watch with Arrow",
+        "watch missing ratatui",
+        "watch missing dataset",
     ] {
         let marker = format!("      - name: cargo test gymnasium_cli ({name})");
         let (_, after_step) = workflow
@@ -1417,9 +1371,17 @@ fn cli_feature_test_lanes_use_distinct_target_directories() {
             .map_or(after_step, |(step, _)| step);
         assert!(
             step.contains(target_dir),
-            "CLI feature lane must use its isolated target directory: {name}"
+            "CLI feature lane must reuse its temporary target directory: {name}"
         );
+        last_step_end = workflow.find(step).unwrap() + step.len();
     }
+    let cleanup = workflow
+        .find("      - name: Clean isolated CLI test target\n        run: rm -rf -- \"$RUNNER_TEMP/gymnasium-cli-watch-${{ matrix.toolchain }}\"")
+        .expect("shared CLI test target must be removed after the feature lanes");
+    assert!(
+        last_step_end < cleanup,
+        "CLI target cleanup must follow all feature lanes"
+    );
 }
 
 #[test]
@@ -1557,18 +1519,22 @@ fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries()
 }
 
 #[test]
-fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests() {
+fn hosted_workflow_runner_inventory_runs_in_pre_commit() {
     let root = crate::workspace_root();
-    let rust = fs::read_to_string(root.join(".github/workflows/rust.yml"))
-        .expect(".github/workflows/rust.yml should be readable");
-    let python = fs::read_to_string(root.join(".github/workflows/python.yml"))
-        .expect(".github/workflows/python.yml should be readable");
-    let docker = fs::read_to_string(root.join(".github/workflows/docker.yml"))
-        .expect(".github/workflows/docker.yml should be readable");
-    let pre_commit = fs::read_to_string(root.join(".github/workflows/pre-commit.yml"))
-        .expect(".github/workflows/pre-commit.yml should be readable");
-    let dependabot = fs::read_to_string(root.join(".github/workflows/dependabot.yml"))
-        .expect(".github/workflows/dependabot.yml should be readable");
+    let workflows_dir = root.join(".github/workflows");
+    let pre_commit = fs::read_to_string(workflows_dir.join("pre-commit.yml"))
+        .expect("pre-commit workflow should be readable");
+    let runner_test = ".github/scripts/test_workflow_runners.py";
+    assert!(
+        root.join(runner_test).is_file()
+            && pre_commit.contains(&format!("run: python {runner_test}")),
+        "pre-commit CI must run the checked-in workflow runner inventory"
+    );
+
+    let rust = fs::read_to_string(workflows_dir.join("rust.yml")).unwrap();
+    let python = fs::read_to_string(workflows_dir.join("python.yml")).unwrap();
+    let docker = fs::read_to_string(workflows_dir.join("docker.yml")).unwrap();
+    let dependabot = fs::read_to_string(workflows_dir.join("dependabot.yml")).unwrap();
 
     for (name, workflow) in [
         ("Rust", &rust),
@@ -1578,93 +1544,100 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
         ("Dependabot", &dependabot),
     ] {
         assert!(
-            !workflow.contains("runs-on: ubuntu-"),
-            "{name} workflow must select a self-hosted runner"
-        );
-        for line in workflow.lines().filter(|line| line.contains("runs-on:")) {
-            assert!(
-                [
-                    "runs-on: [self-hosted, Linux]",
-                    "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
-                    "runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]",
-                    "runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\",\"trusted\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\"]') }}",
-                    "runs-on: [self-hosted, windows, x64]",
-                    "runs-on: ${{ matrix.runner }}",
-                ]
-                .contains(&line.trim()),
-                "{name} workflow must select a known self-hosted runner class: {line}"
-            );
-        }
-    }
-    // Portable jobs take any idle Linux runner (the trusted X64 runner, a throwaway
-    // VM or an ARM64 container without Docker, sudo or GPU). `x64` jobs take the
-    // trusted runner or a throwaway VM; `trusted` jobs hold a long-lived secret or
-    // need the trusted runner's host.
-    let portable = "    runs-on: [self-hosted, Linux]\n";
-    let x64 = "    runs-on: [self-hosted, Linux, X64, ubuntu-latest]\n";
-    let trusted = "    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]\n";
-    let cargo = "    runs-on: ${{ fromJSON(matrix.toolchain == 'stable' && '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\",\"trusted\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"ubuntu-latest\"]') }}\n";
-    for (workflow, job, selector) in [
-        (&rust, "rustfmt", portable),
-        (&rust, "wasm", portable),
-        (&rust, "gymnasium_py", portable),
-        (&rust, "deny", portable),
-        (&python, "pytest", portable),
-        (&python, "wheels_sdist", portable),
-        (&docker, "release_credentials", portable),
-        (&dependabot, "dependabot_automation", portable),
-        (&rust, "cargo", cargo),
-        (&rust, "provenance", trusted),
-        (&rust, "release_credentials", trusted),
-        (&rust, "publish", trusted),
-        (&python, "release_credentials", trusted),
-        (&python, "wheels_linux", trusted),
-        (&python, "pypi_release", trusted),
-        (&docker, "docker", trusted),
-        (&pre_commit, "pre-commit", x64),
-    ] {
-        assert!(
-            job_block(workflow, job).contains(selector),
-            "{job} must keep its runner class: {selector}"
+            workflow.contains("permissions:\n  contents: read\n"),
+            "{name} hosted workflow must grant only read access to repository contents"
         );
     }
+    let provenance = job_block(&rust, "provenance");
     assert!(
-        job_block(&python, "wheels_windows").contains("    runs-on: [self-hosted, windows, x64]\n"),
-        "wheels_windows must keep its native Windows runner"
+        provenance.contains("vars.PYO3_BINDGEN_REPOSITORY || 'AndrejOrsula/pyo3_bindgen'")
+            && provenance.contains("persist-credentials: false")
+            && provenance.contains("github.repository_id == '1241024826'")
+            && provenance.contains("github.actor != 'dependabot[bot]'")
+            && provenance.contains("github.event_name == 'push'")
+            && provenance.contains("github.event_name == 'release'")
+            && provenance.contains("github.event_name == 'workflow_dispatch'")
+            && provenance.contains("github.event.repository.default_branch")
+            && !provenance.contains("github.event_name == 'pull_request'"),
+        "private generator fetch must be scoped to the provenance job without persisted credentials"
     );
-    let macos = job_block(&python, "wheels_macos");
+    let rust_cargo = job_block(&rust, "cargo");
+    let codecov = rust_cargo
+        .split_once("name: stable | Upload coverage\n")
+        .expect("coverage upload should have a named step")
+        .1
+        .split_once("\n      - name:")
+        .expect("coverage upload should end before the next step")
+        .0;
     assert!(
-        macos.contains("    runs-on: ${{ matrix.runner }}\n")
-            && !macos.contains("runner: [self-hosted, Linux"),
-        "wheels_macos must select only its native macOS matrix runners"
-    );
-    for workflow in [&rust, &python, &pre_commit] {
-        assert!(
-            workflow.contains("github.event.pull_request.head.repo.full_name == github.repository"),
-            "self-hosted code execution must skip pull requests from another repository"
-        );
-    }
-    // Docker's jobs skip every pull request, a superset of the fork guard.
-    assert!(
-        docker.matches("    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}\n").count() == 2,
-        "self-hosted Docker jobs must not run for pull requests"
+        codecov.contains("github.repository_id == '1241024826'")
+            && codecov.contains("github.actor != 'dependabot[bot]'")
+            && codecov.contains("secrets.CODECOV_TOKEN"),
+        "Codecov's private token must be limited to trusted owning-repository events"
     );
     assert!(
-        dependabot.contains("github.actor == 'dependabot[bot]'")
-            && dependabot
-                .contains("github.event.pull_request.head.repo.full_name == github.repository"),
-        "credentialed Dependabot automation must require the internal bot pull request"
+        !python.contains("pull_request_target"),
+        "Python CI must not execute pull request code in a privileged event"
     );
-    for required in [
-        "runs-on: [self-hosted, windows, x64]",
-        "runner: [self-hosted, macos, x64]",
-        "runner: [self-hosted, macos, arm64]",
-    ] {
-        assert!(
-            python.contains(required),
-            "Python release workflow must keep a native self-hosted platform gate: {required}"
-        );
-    }
+    assert!(
+        python.contains("\n  pull_request:\n")
+            && !job_block(&python, "pytest")
+                .contains("github.event.pull_request.head.repo.full_name")
+            && !job_block(&python, "pytest").contains("secrets."),
+        "Python wheel tests must run for fork pull requests without a private-source guard"
+    );
+    assert!(
+        pre_commit.contains("\n  pull_request:\n")
+            && !pre_commit.contains("github.event.pull_request.head.repo.full_name"),
+        "read-only pre-commit checks must run on fork pull requests"
+    );
+    assert!(
+        dependabot.contains("on: pull_request\n")
+            && dependabot.contains("github.actor == 'dependabot[bot]'"),
+        "Dependabot reporting must support bot pull requests from forks"
+    );
+    assert!(
+        job_block(&docker, "docker").contains("github.event_name == 'workflow_dispatch'")
+            && job_block(&docker, "docker").contains("github.ref == 'refs/heads/main'")
+            && job_block(&docker, "publish").contains("packages: write"),
+        "Docker smoke must use hosted main/manual jobs and isolate release write permission"
+    );
+    let pages = fs::read_to_string(workflows_dir.join("pages.yml")).unwrap();
+    let pages_build = job_block(&pages, "build");
+    assert!(
+        pages_build.contains("github.repository_id == '1241024826'")
+            && pages_build.contains("github.actor != 'dependabot[bot]'")
+            && pages_build.contains("github.event_name == 'push'")
+            && pages_build.contains("github.event.repository.default_branch")
+            && !pages_build.contains("github.event_name == 'pull_request'"),
+        "private Pages source fetch must be limited to the configured repository's pushes"
+    );
+    assert!(
+        pages_build.contains("persist-credentials: false"),
+        "private Pages source fetch must not persist checkout credentials"
+    );
+    assert!(
+        pages_build.contains("vars.ONIRO_REPOSITORY || 'AndrejOrsula/oniro'")
+            && pages_build.contains("vars.WORLD_MODEL_REPOSITORY || 'AndrejOrsula/world_model'")
+            && pages_build.contains("secrets.ONIRO_CHECKOUT_TOKEN"),
+        "Pages private sibling fetches must use explicit repository inputs and scoped tokens"
+    );
+    let pages_publish = job_block(&pages, "publish");
+    assert!(
+        pages_publish.contains("github.repository_id == '1241024826'")
+            && pages_publish.contains("github.event_name == 'workflow_dispatch'")
+            && pages_publish.contains("github.event.repository.default_branch"),
+        "Pages publication must require manual dispatch from the configured source branch"
+    );
+    let deploy = pages_publish
+        .split_once("name: Push the checked site to the public Pages branch")
+        .expect("Pages publish job should name its write step")
+        .1;
+    assert!(
+        deploy.contains("github.actor != 'dependabot[bot]'")
+            && deploy.contains("secrets.PAGES_DEPLOY_KEY"),
+        "Pages deploy key must be injected only in the guarded publish step"
+    );
 }
 
 #[test]
@@ -1790,66 +1763,49 @@ fn workflows_write_no_actions_storage() {
             }
         }
     }
+}
 
-    let python =
-        fs::read_to_string(workflows.join("python.yml")).expect("python.yml should be readable");
+#[test]
+fn manual_wheel_summaries_and_release_uploads_follow_the_smoke_tests() {
+    let python = fs::read_to_string(crate::workspace_root().join(".github/workflows/python.yml"))
+        .expect("python.yml should be readable");
     let sdist = job_block(&python, "wheels_sdist");
     for required in [
-        "      - &retain-outputs\n",
-        "        shell: python\n",
-        "os.environ",
-        "\"RUNNER_WORKSPACE\"], \"release-outputs\"",
-        "refusing to overwrite",
-        "hashlib.sha256",
+        "      - &summarize-outputs\n",
+        "name: Summarize and verify manual outputs",
+        "GITHUB_STEP_SUMMARY",
+        "no manual outputs to summarize",
     ] {
         assert!(
             sdist.contains(required),
-            "the retention step must keep hashed outputs beside the checkout: {required}"
+            "manual wheel evidence must be validated and summarized without artifact storage: {required}"
         );
     }
-    for (job, dist, pattern, marker) in [
-        (
-            "wheels_sdist",
-            "RETAIN_DIST: dist\n",
-            "RETAIN_PATTERN: \"*.tar.gz\"\n",
-            "      - &retain-outputs\n",
-        ),
-        (
-            "wheels_linux",
-            "RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}\n",
-            "RETAIN_PATTERN: \"*.whl\"\n",
-            "      - *retain-outputs\n",
-        ),
-        (
-            "wheels_windows",
-            "RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}\n",
-            "RETAIN_PATTERN: \"*.whl\"\n",
-            "      - *retain-outputs\n",
-        ),
-        (
-            "wheels_macos",
-            "RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}\n",
-            "RETAIN_PATTERN: \"*.whl\"\n",
-            "      - *retain-outputs\n",
-        ),
-    ] {
+    for job in ["wheels_sdist", "wheels_linux"] {
         let block = job_block(&python, job);
         assert!(
-            block.contains(dist) && block.contains(pattern),
-            "{job} must name the outputs it retains"
+            block.contains("OUTPUT_DIST:") && block.contains("OUTPUT_PATTERN:"),
+            "{job} must identify the local outputs it verifies"
         );
-        let retain = block
-            .find(marker)
-            .unwrap_or_else(|| panic!("{job} must keep its outputs on the runner"));
-        let smoke = block
-            .find("_smoke.py --dist")
-            .unwrap_or_else(|| panic!("{job} must smoke its outputs"));
+        let smoke = block.find("_smoke.py --dist").unwrap_or_else(|| {
+            panic!("{job} must smoke its outputs before summarizing or uploading")
+        });
+        let summary = block.find("summarize-outputs").unwrap_or_else(|| {
+            panic!("{job} must summarize outputs in the same job without ordinary storage")
+        });
         let upload = block
             .find("actions/upload-artifact@")
-            .unwrap_or_else(|| panic!("{job} must keep its release upload"));
+            .unwrap_or_else(|| panic!("{job} must upload release outputs"));
         assert!(
-            smoke < retain && retain < upload,
-            "{job} must retain only smoked outputs, before the release-only upload"
+            smoke < summary && summary < upload,
+            "{job} must smoke and summarize outputs before its release-only upload"
+        );
+    }
+    for job in ["wheels_windows", "wheels_macos"] {
+        let block = job_block(&python, job);
+        assert!(
+            block.contains("summarize-outputs") && !block.contains("actions/upload-artifact@"),
+            "manual-only {job} outputs must be summarized on the runner without Actions storage"
         );
     }
 }

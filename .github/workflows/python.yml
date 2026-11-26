@@ -11,13 +11,13 @@ on:
   workflow_dispatch:
     inputs:
       include_deferred_platforms:
-        description: "Also validate Windows/macOS wheels (requires native self-hosted runners)"
+        description: "Also validate Windows and macOS wheels on native hosted runners"
         type: boolean
         required: false
         default: false
 
 concurrency:
-  group: "${{ github.workflow }} @ ${{ github.event_name }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
 # The workflow token is read-only; PyPI publication uses its own token.
@@ -38,20 +38,19 @@ jobs:
   # dev, stops before artifact jobs start.  The two accepted tag spellings keep
   # the package version check deterministic while allowing a v-prefixed tag.
   # On workflow_dispatch this job deliberately succeeds without reading a
-  # credential, enabling non-publishing self-hosted wheel evidence. Only the
-  # release and dispatch wheel jobs need it, so pushes and pull requests skip
-  # it rather than queue a no-op behind trusted, where the secret must stay.
+  # credential, so manual runs can build and test wheels without publishing.
   release_credentials:
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
     env:
-      PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
       - name: Require PyPI credential and matching release version
         if: ${{ github.event_name == 'release' }}
         shell: bash
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
         run: |
           if [[ -z "${PYPI_TOKEN}" ]]; then
             echo "::error::PYPI_TOKEN is required for a published release"
@@ -85,9 +84,8 @@ jobs:
 
   pytest:
     name: pytest (${{ matrix.python-tag }}-${{ matrix.abi-tag }})
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # Maturin --features replaces pyproject's feature list, so ABI3 entries repeat its base features.
     # The abi3 wheel is identical for every interpreter, so one leg builds it
     # with maturin-interpreter and tests it under each python-version in turn.
@@ -111,30 +109,6 @@ jobs:
             maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Self-hosted hosts share one account across runner instances and
-      # repositories, and rust-toolchain cannot install over the shared
-      # ~/.cargo/bin/rustup. Keep Rust per runner instance and repository, as
-      # pages.yml does; no host state changes.
-      - &rust-home
-        name: Use runner-private Rust home
-        run: |
-          set -eu
-          rust_home="$RUNNER_WORKSPACE/rust-home"
-          mkdir -p "$rust_home/cargo/bin" "$rust_home/rustup"
-          {
-            echo "CARGO_HOME=$rust_home/cargo"
-            echo "RUSTUP_HOME=$rust_home/rustup"
-          } >> "$GITHUB_ENV"
-          echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
-          # Cargo's parent-directory walk reaches the trusted runner's account
-          # config (~/.cargo/config.toml), which compiles every dependency and
-          # build script at opt-level 3. For gymnasium_core with cubecl-wgpu
-          # that took 3.3x the rustc time and raised the largest rustc from 2.0
-          # to 2.6 GB. This nearer config, rewritten by every job, restores
-          # Cargo's dev defaults, which the ARM64 runners already build with.
-          mkdir -p "$RUNNER_WORKSPACE/.cargo"
-          printf '%s\n' '[profile.dev.package."*"]' 'opt-level = 0' '[profile.dev.build-override]' 'opt-level = 0' \
-            > "$RUNNER_WORKSPACE/.cargo/config.toml"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
@@ -154,10 +128,6 @@ jobs:
           venv_root="$(mktemp -d "${RUNNER_TEMP}/gymnasium-rs-pytest-venvs.XXXXXX")"
           printf 'PYTEST_VENV_ROOT=%s\n' "${venv_root}" >> "${GITHUB_ENV}"
           printf 'PYTEST_PYTHON=%s/build/bin/python\n' "${venv_root}" >> "${GITHUB_ENV}"
-          # An empty user base keeps a runner account's ~/.local/bin/maturin
-          # (one runner had 1.13.1) from shadowing the build venv's pinned maturin.
-          mkdir "${venv_root}/userbase"
-          printf 'PYTHONUSERBASE=%s/userbase\n' "${venv_root}" >> "${GITHUB_ENV}"
           "${MATURIN_INTERPRETER}" -m venv "${venv_root}/build"
           test -x "${venv_root}/build/bin/python"
 
@@ -231,29 +201,19 @@ jobs:
     needs:
       - pytest
       - release_credentials
-    runs-on: [self-hosted, Linux]
-    # Release-only jobs get bounds too, so a hang cannot hold a self-hosted
-    # runner for GitHub's 360-minute default.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      RETAIN_DIST: dist
-      RETAIN_PATTERN: "*.tar.gz"
+      OUTPUT_DIST: dist
+      OUTPUT_PATTERN: "*.tar.gz"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      # An empty user base keeps a runner account's ~/.local/bin/maturin
-      # (one runner had 1.13.1) from shadowing the pinned maturin installed below.
-      - name: Use an empty Python user base
-        run: |
-          set -eu
-          userbase="$(mktemp -d "$RUNNER_TEMP/gymnasium-rs-userbase.XXXXXX")"
-          echo "PYTHONUSERBASE=$userbase" >> "$GITHUB_ENV"
       - name: Install pinned sdist build tool
         run: python -m pip install maturin==1.16.0
       # `python -m maturin` runs the first `maturin` script in any sysconfig
@@ -275,34 +235,30 @@ jobs:
         run: python .github/scripts/check_release_artifacts.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --mode sdist
       - name: Build and smoke-test sdist
         run: python .github/scripts/sdist_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}"
-      - &retain-outputs
-        name: Retain smoked outputs on this runner
-        # No Actions storage: copy the job's outputs beside the checkout,
-        # outside its cleanup, and log their SHA-256. The job sets RETAIN_DIST
-        # and RETAIN_PATTERN.
+      - &summarize-outputs
+        name: Summarize and verify manual outputs
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        # Manual runs keep outputs in this ephemeral job and publish their
+        # checksums in the run summary. Release runs use the artifact handoff.
         shell: python
         run: |
-          import glob, hashlib, os, shutil, sys
+          import glob, hashlib, os, sys
           env = os.environ
-          files = sorted(glob.glob(os.path.join(env["RETAIN_DIST"], env["RETAIN_PATTERN"])))
+          files = sorted(glob.glob(os.path.join(env["OUTPUT_DIST"], env["OUTPUT_PATTERN"])))
           if not files:
-              sys.exit("error: no release outputs to retain")
-          run = f"{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}"
-          out = os.path.join(env["RUNNER_WORKSPACE"], "release-outputs", run)
-          os.makedirs(out, exist_ok=True)
-          lines = [f"Retained on {env.get('RUNNER_NAME', 'unknown runner')} in {out}:"]
-          for source in files:
-              target = os.path.join(out, os.path.basename(source))
-              if os.path.exists(target):
-                  sys.exit(f"error: refusing to overwrite {target}")
-              shutil.copyfile(source, target)
-              digests = []
-              for path in (source, target):
-                  with open(path, "rb") as handle:
-                      digests.append(hashlib.sha256(handle.read()).hexdigest())
-              if digests[0] != digests[1]:
-                  sys.exit(f"error: retained copy differs from {source}")
-              lines.append(f"{digests[1]}  {os.path.basename(target)}")
+              sys.exit("error: no manual outputs to summarize")
+          def sha256(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+          lines = ["SHA-256 checksums for outputs validated in this job:"]
+          for path in files:
+              digest = sha256(path)
+              if sha256(path) != digest:
+                  sys.exit(f"error: output changed while checksumming: {path}")
+              lines.append(f"{digest}  {os.path.basename(path)}")
           print("\n".join(lines))
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("```\n" + "\n".join(lines) + "\n```\n")
@@ -311,19 +267,20 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-artifacts-sdist
-          path: dist
+          path: dist/*.tar.gz
           if-no-files-found: error
+          retention-days: 3
 
   wheels_linux:
     if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
     needs:
       - pytest
       - release_credentials
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
-      RETAIN_PATTERN: "*.whl"
+      OUTPUT_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+      OUTPUT_PATTERN: "*.whl"
     strategy:
       fail-fast: false
       matrix:
@@ -344,7 +301,6 @@ jobs:
             maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - *rust-home
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: stable
@@ -368,7 +324,7 @@ jobs:
           manylinux: "2_28"
       - name: Install and smoke wheel (native Linux x86_64)
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target linux-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
-      - *retain-outputs
+      - *summarize-outputs
       - name: Upload wheels
         if: ${{ github.event_name == 'release' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -376,6 +332,7 @@ jobs:
           name: release-artifacts-linux-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
           path: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}/*.whl
           if-no-files-found: error
+          retention-days: 3
 
   wheels_windows:
     # Releases publish the sdist and Linux wheels only. Windows and macOS wheels
@@ -384,11 +341,11 @@ jobs:
     needs:
       - pytest
       - release_credentials
-    runs-on: [self-hosted, windows, x64]
+    runs-on: windows-2025
     timeout-minutes: 90
     env:
-      RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
-      RETAIN_PATTERN: "*.whl"
+      OUTPUT_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+      OUTPUT_PATTERN: "*.whl"
     strategy:
       fail-fast: false
       matrix:
@@ -413,7 +370,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python-version }}
-          architecture: ${{ matrix.target }}
+          architecture: x64
       - name: Check release version against workspace manifests
         run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
@@ -427,14 +384,7 @@ jobs:
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
       - name: Install and smoke wheel (native Windows x86_64)
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target windows-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
-      - *retain-outputs
-      - name: Upload wheels
-        if: ${{ github.event_name == 'release' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-artifacts-windows-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
-          path: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}/*.whl
-          if-no-files-found: error
+      - *summarize-outputs
 
   wheels_macos:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms }}
@@ -451,8 +401,8 @@ jobs:
             abi-tag: cp310
             maturin-interpreter: python
             maturin-features: ""
-            # The self-hosted macos/x64 label must be registered on a native Intel runner.
-            runner: [self-hosted, macos, x64]
+            runner: macos-15-intel
+            python-architecture: x64
             runner_arch: x86_64
             smoke_target: macos-x86_64
             artifact: macos-x86_64
@@ -462,7 +412,8 @@ jobs:
             abi-tag: abi3
             maturin-interpreter: python
             maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
-            runner: [self-hosted, macos, x64]
+            runner: macos-15-intel
+            python-architecture: x64
             runner_arch: x86_64
             smoke_target: macos-x86_64
             artifact: macos-x86_64
@@ -472,8 +423,8 @@ jobs:
             abi-tag: cp310
             maturin-interpreter: python
             maturin-features: ""
-            # The self-hosted macos/arm64 label must be registered on a native arm64 runner.
-            runner: [self-hosted, macos, arm64]
+            runner: macos-15
+            python-architecture: arm64
             runner_arch: arm64
             smoke_target: macos-aarch64
             artifact: macos-aarch64
@@ -483,15 +434,16 @@ jobs:
             abi-tag: abi3
             maturin-interpreter: python
             maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
-            runner: [self-hosted, macos, arm64]
+            runner: macos-15
+            python-architecture: arm64
             runner_arch: arm64
             smoke_target: macos-aarch64
             artifact: macos-aarch64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
-      RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
-      RETAIN_PATTERN: "*.whl"
+      OUTPUT_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+      OUTPUT_PATTERN: "*.whl"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
@@ -500,6 +452,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.python-architecture }}
       - name: Check release version against workspace manifests
         run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
@@ -515,14 +468,7 @@ jobs:
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
       - name: Install and smoke wheel (native macOS ${{ matrix.smoke_target }})
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target "${{ matrix.smoke_target }}" --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
-      - *retain-outputs
-      - name: Upload wheels
-        if: ${{ github.event_name == 'release' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-artifacts-${{ matrix.artifact }}-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
-          path: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}/*.whl
-          if-no-files-found: error
+      - *summarize-outputs
 
   pypi_release:
     permissions:
@@ -532,7 +478,7 @@ jobs:
       - wheels_sdist
       - wheels_linux
       - release_credentials
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}

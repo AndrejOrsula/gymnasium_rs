@@ -1,12 +1,15 @@
 version: 2
 updates:
+  # Remove the zero limits to resume version updates when CI is enabled.
   - package-ecosystem: "github-actions"
     directory: "/"
+    open-pull-requests-limit: 0
     schedule:
       interval: "weekly"
 
   - package-ecosystem: "cargo"
     directory: "/"
+    open-pull-requests-limit: 0
     schedule:
       interval: "weekly"
     # Arrow crates release in lockstep; one PR instead of one per crate.
@@ -18,17 +21,20 @@ updates:
   # The browser demo is a detached workspace with its own Cargo.lock.
   - package-ecosystem: "cargo"
     directory: "/web/site"
+    open-pull-requests-limit: 0
     schedule:
       interval: "weekly"
 
   # Python package metadata (pyproject.toml).
   - package-ecosystem: "pip"
     directory: "/"
+    open-pull-requests-limit: 0
     schedule:
       interval: "weekly"
 
   # Digest-pinned base images in the Dockerfile.
   - package-ecosystem: "docker"
     directory: "/"
+    open-pull-requests-limit: 0
     schedule:
       interval: "weekly"

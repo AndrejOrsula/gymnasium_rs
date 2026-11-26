@@ -3,19 +3,17 @@ name: Docker
 on:
   push:
     branches:
-      - dev
       - main
-  pull_request:
   release:
     types: [published]
   workflow_dispatch:
 
 concurrency:
-  group: "${{ github.workflow }} @ ${{ github.event_name }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
-# The workflow token is read-only; only the image job, which pushes to GHCR on
-# release events, adds packages: write.
+# The workflow token is read-only. Only the release-only publish job adds
+# packages: write.
 permissions:
   contents: read
 
@@ -29,13 +27,9 @@ jobs:
   # Docker Hub is deliberately not a release target, so no optional credential branch can make a release
   # appear green while publishing only part of its declared image set.
   release_credentials:
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The image build recompiles the whole workspace in release mode, 40-80
-    # minutes on trusted, the one X64 runner every repository shares. Dev
-    # pushes and pull requests rely on the Rust and Python gates; main,
-    # releases and manual dispatch build and smoke the image.
-    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    if: ${{ github.event_name == 'release' }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -75,21 +69,15 @@ jobs:
           fi
 
   docker:
-    needs: release_credentials
-    # The only job that pushes; packages: write serves its release-only GHCR
-    # login and push steps.
-    permissions:
-      contents: read
-      packages: write
-    runs-on: [self-hosted, Linux, X64, ubuntu-latest, trusted]
-    timeout-minutes: 120
-    # The image build recompiles the whole workspace in release mode, 40-80
-    # minutes on trusted, the one X64 runner every repository shares. Dev
-    # pushes and pull requests rely on the Rust and Python gates; main,
-    # releases and manual dispatch build and smoke the image.
-    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    steps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    steps: &image_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Reclaim hosted build disk space
+        run: bash .github/scripts/prepare_hosted_build_space.sh
       - name: Check release version against workspace manifests
         if: ${{ github.event_name == 'release' }}
         run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}" --publication
@@ -112,7 +100,8 @@ jobs:
             type=ref,event=pr
             type=raw,value=${{ env.PACKAGE_VERSION }},enable=${{ github.event_name == 'release' }}
 
-      ## Load the exact image that will be smoked and, on a release, pushed.
+      # The loaded image stays on this fresh hosted runner: smoke it before
+      # release publishing, with no Actions artifact or cache transfer.
       - name: Build and load image
         id: build_image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -120,10 +109,8 @@ jobs:
           context: .
           load: true
           push: false
-          # Every release target links with fat LTO. One job per runner
-          # thread (32) drove the shared host's load to 197; bound rustc and links.
           build-args: |
-            CARGO_BUILD_JOBS=8
+            CARGO_BUILD_JOBS=2
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
 
@@ -145,8 +132,7 @@ jobs:
               --features cubecl-wgpu --test resident_contract container_wgpu_runtime_is_operational_or_fails_closed -- \
               --exact --nocapture
 
-      ## GHCR is the only required release registry. Docker Hub publication is
-      ## intentionally unsupported until it has its own explicit release gate.
+      # GHCR is the only required release registry.
       - name: Login to GitHub container registry
         if: ${{ github.event_name == 'release' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -204,3 +190,13 @@ jobs:
             exit 1
           fi
           echo "GHCR release target ${IMAGE,,} verified at ${actual_digest}"
+
+  publish:
+    needs: release_credentials
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    if: ${{ github.event_name == 'release' }}
+    steps: *image_steps

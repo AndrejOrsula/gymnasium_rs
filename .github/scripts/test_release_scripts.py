@@ -15,6 +15,8 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -47,6 +49,10 @@ REQUIRED_SDIST_MEMBERS = (
 WHEEL_NAME = f"gymnasium_rs-{VERSION}-cp310-cp310-manylinux_2_28_x86_64.whl"
 WHEEL_INFO_DIR = f"gymnasium_rs-{VERSION}.dist-info"
 WHEEL_RECORD_NAME = f"{WHEEL_INFO_DIR}/RECORD"
+PYPI_ARTIFACTS = {
+    WHEEL_NAME: b"wheel bytes",
+    f"{ROOT_NAME}.tar.gz": b"sdist bytes",
+}
 SDIST_PKG_INFO = (
     b"Metadata-Version: 2.4\n"
     b"Name: gymnasium_rs\n"
@@ -55,6 +61,12 @@ SDIST_PKG_INFO = (
     b"\n"
     b"# Gymnasium RS\n\nRelease test description.\n"
 )
+
+
+@contextmanager
+def _release_dir() -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as directory:
+        yield Path(directory)
 
 
 def _regular(name: str, data: bytes = b"payload") -> tuple[tarfile.TarInfo, bytes]:
@@ -210,10 +222,15 @@ def _pypi_payload(artifacts: dict[str, bytes]) -> dict[str, object]:
     }
 
 
+def _write_pypi_artifacts(directory: Path) -> None:
+    for name, data in PYPI_ARTIFACTS.items():
+        (directory / name).write_bytes(data)
+
+
 class ReleaseScriptTests(unittest.TestCase):
     def test_wheel_accepts_cp311_stable_abi_profile(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / (
+        with _release_dir() as root:
+            path = root / (
                 f"gymnasium_rs-{VERSION}-cp311-abi3-manylinux_2_28_x86_64.whl"
             )
             _write_wheel(path, profile=("cp311", "abi3"))
@@ -223,8 +240,7 @@ class ReleaseScriptTests(unittest.TestCase):
             )
 
     def test_wheel_rejects_unsupported_profile_and_embedded_tag_mismatch(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            root = Path(temp)
+        with _release_dir() as root:
             unsupported = root / (
                 f"gymnasium_rs-{VERSION}-cp312-abi3-manylinux_2_28_x86_64.whl"
             )
@@ -261,13 +277,8 @@ class ReleaseScriptTests(unittest.TestCase):
             ),
         }
         for case, (metadata, error) in cases.items():
-            with (
-                self.subTest(case=case),
-                tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp,
-            ):
-                path = Path(temp) / WHEEL_NAME
+            with self.subTest(case=case), _release_dir() as root:
+                path = root / WHEEL_NAME
                 _write_wheel(path, metadata=metadata)
                 with self.assertRaisesRegex(ValueError, error):
                     validate_wheel(path, VERSION)
@@ -314,8 +325,7 @@ class ReleaseScriptTests(unittest.TestCase):
             _write_wheel(root / filename, profile=profile, platform_tag=platform_tag)
 
     def test_release_manifest_requires_every_linux_profile(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            root = Path(temp)
+        with _release_dir() as root:
             self._write_release(
                 root,
                 [
@@ -346,18 +356,14 @@ class ReleaseScriptTests(unittest.TestCase):
         for expected_error, wheels in cases:
             with (
                 self.subTest(expected_error=expected_error, wheels=len(wheels)),
-                tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp,
+                _release_dir() as root,
             ):
-                root = Path(temp)
                 self._write_release(root, wheels)
                 with self.assertRaisesRegex(ValueError, expected_error):
                     validate_manifest(root, VERSION)
 
     def test_release_manifest_rejects_subdirectory(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            root = Path(temp)
+        with _release_dir() as root:
             _write_sdist(root / f"{ROOT_NAME}.tar.gz")
             (root / "nested").mkdir()
             (root / "nested" / WHEEL_NAME).write_bytes(b"nested wheel")
@@ -365,18 +371,12 @@ class ReleaseScriptTests(unittest.TestCase):
                 validate_manifest(root, VERSION)
 
     def test_pypi_verification_matches_flat_release_directory(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            root = Path(temp)
-            artifacts = {
-                WHEEL_NAME: b"wheel bytes",
-                f"{ROOT_NAME}.tar.gz": b"sdist bytes",
-            }
-            for name, data in artifacts.items():
-                (root / name).write_bytes(data)
+        with _release_dir() as root:
+            _write_pypi_artifacts(root)
             with patch.object(
                 verify_pypi_release,
                 "_fetch",
-                return_value=_pypi_payload(artifacts),
+                return_value=_pypi_payload(PYPI_ARTIFACTS),
             ) as fetch:
                 self.assertEqual(
                     verify_pypi_release.main(
@@ -387,10 +387,6 @@ class ReleaseScriptTests(unittest.TestCase):
             fetch.assert_called_once_with(VERSION)
 
     def test_pypi_verification_rejects_nested_entries_before_fetching(self) -> None:
-        artifacts = {
-            WHEEL_NAME: b"wheel bytes",
-            f"{ROOT_NAME}.tar.gz": b"sdist bytes",
-        }
         # PyPI lists exactly the top-level artifacts, so only the nested entry
         # distinguishes these directories from a verified release.
         for nested_directory, nested_file in (
@@ -401,13 +397,9 @@ class ReleaseScriptTests(unittest.TestCase):
         ):
             with (
                 self.subTest(directory=nested_directory, file=nested_file),
-                tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp,
+                _release_dir() as root,
             ):
-                root = Path(temp)
-                for name, data in artifacts.items():
-                    (root / name).write_bytes(data)
+                _write_pypi_artifacts(root)
                 (root / nested_directory).mkdir()
                 if nested_file is not None:
                     (root / nested_directory / nested_file).write_bytes(b"nested")
@@ -415,7 +407,7 @@ class ReleaseScriptTests(unittest.TestCase):
                     patch.object(
                         verify_pypi_release,
                         "_fetch",
-                        return_value=_pypi_payload(artifacts),
+                        return_value=_pypi_payload(PYPI_ARTIFACTS),
                     ) as fetch,
                     self.assertRaisesRegex(ValueError, "non-file entry"),
                 ):
@@ -515,8 +507,8 @@ class ReleaseScriptTests(unittest.TestCase):
                     _target_for_platform(platform_tag)
 
     def test_wheel_record_accepts_strong_hashes_and_empty_payload(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / WHEEL_NAME
+        with _release_dir() as root:
+            path = root / WHEEL_NAME
             payloads = _wheel_payloads()
             algorithms = {
                 "gymnasium_rs/__init__.py": "sha3_256",
@@ -539,14 +531,11 @@ class ReleaseScriptTests(unittest.TestCase):
             "extra": valid_rows + [["gymnasium_rs/ghost", "sha256=AAAA", "0"]],
         }
         for case, rows in cases.items():
-            with self.subTest(case=case):
-                with tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp:
-                    path = Path(temp) / WHEEL_NAME
-                    _write_wheel(path, record_rows=rows)
-                    with self.assertRaisesRegex(ValueError, "RECORD"):
-                        validate_wheel(path, VERSION, "linux-x86_64")
+            with self.subTest(case=case), _release_dir() as root:
+                path = root / WHEEL_NAME
+                _write_wheel(path, record_rows=rows)
+                with self.assertRaisesRegex(ValueError, "RECORD"):
+                    validate_wheel(path, VERSION, "linux-x86_64")
 
     def test_wheel_record_rejects_malformed_rows_encoding_and_hashes(self) -> None:
         payloads = _wheel_payloads()
@@ -583,14 +572,11 @@ class ReleaseScriptTests(unittest.TestCase):
             "invalid-encoding": b"\xff\n",
         }
         for case, record_bytes in malformed.items():
-            with self.subTest(case=case):
-                with tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp:
-                    path = Path(temp) / WHEEL_NAME
-                    _write_wheel(path, record_bytes=record_bytes)
-                    with self.assertRaises(ValueError):
-                        validate_wheel(path, VERSION, "linux-x86_64")
+            with self.subTest(case=case), _release_dir() as root:
+                path = root / WHEEL_NAME
+                _write_wheel(path, record_bytes=record_bytes)
+                with self.assertRaises(ValueError):
+                    validate_wheel(path, VERSION, "linux-x86_64")
 
     def test_wheel_record_rejects_wrong_digest_and_size(self) -> None:
         payloads = _wheel_payloads()
@@ -606,10 +592,8 @@ class ReleaseScriptTests(unittest.TestCase):
                     rows[0][1] = f"sha256={wrong}"
                 else:
                     rows[0][2] = str(len(payloads[rows[0][0]]) + 1)
-                with tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp:
-                    path = Path(temp) / WHEEL_NAME
+                with _release_dir() as root:
+                    path = root / WHEEL_NAME
                     _write_wheel(path, record_rows=rows)
                     with self.assertRaisesRegex(ValueError, "RECORD"):
                         validate_wheel(path, VERSION, "linux-x86_64")
@@ -617,15 +601,15 @@ class ReleaseScriptTests(unittest.TestCase):
     def test_wheel_record_requires_empty_self_record_fields(self) -> None:
         rows = _wheel_record_rows(_wheel_payloads())
         rows[-1] = [WHEEL_RECORD_NAME, "sha256=AAAA", "0"]
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / WHEEL_NAME
+        with _release_dir() as root:
+            path = root / WHEEL_NAME
             _write_wheel(path, record_rows=rows)
             with self.assertRaisesRegex(ValueError, "RECORD"):
                 validate_wheel(path, VERSION, "linux-x86_64")
 
     def test_valid_sdist_passes_without_extraction(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+        with _release_dir() as root:
+            path = root / f"{ROOT_NAME}.tar.gz"
             _write_sdist(path)
             validate_sdist(path, VERSION)
 
@@ -650,13 +634,8 @@ class ReleaseScriptTests(unittest.TestCase):
             ),
         }
         for case, (pkg_info, error) in cases.items():
-            with (
-                self.subTest(case=case),
-                tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp,
-            ):
-                path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            with self.subTest(case=case), _release_dir() as root:
+                path = root / f"{ROOT_NAME}.tar.gz"
                 _write_sdist(path, pkg_info=pkg_info)
                 with self.assertRaisesRegex(ValueError, error):
                     validate_sdist(path, VERSION)
@@ -668,13 +647,8 @@ class ReleaseScriptTests(unittest.TestCase):
             f"{ROOT_NAME}/web/site/index.html",
             f"{ROOT_NAME}/crates/gymnasium/tests/release_config/ci_gates.rs",
         ):
-            with (
-                self.subTest(name=name),
-                tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp,
-            ):
-                path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            with self.subTest(name=name), _release_dir() as root:
+                path = root / f"{ROOT_NAME}.tar.gz"
                 _write_sdist(path, _regular(name))
                 with self.assertRaisesRegex(ValueError, "unapproved source path"):
                     validate_sdist(path, VERSION)
@@ -682,13 +656,8 @@ class ReleaseScriptTests(unittest.TestCase):
     def test_sdist_rejects_private_route_identifiers_in_allowed_source(self) -> None:
         path_name = f"{ROOT_NAME}/crates/gymnasium_core/src/lib.rs"
         for identifier in (b"PYO3_BINDGEN_CHECKOUT_TOKEN",):
-            with (
-                self.subTest(identifier=identifier),
-                tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp,
-            ):
-                path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            with self.subTest(identifier=identifier), _release_dir() as root:
+                path = root / f"{ROOT_NAME}.tar.gz"
                 _write_sdist(path, _regular(path_name, b"source " + identifier))
                 with self.assertRaisesRegex(
                     ValueError, "private repository or credential identifier"
@@ -696,8 +665,8 @@ class ReleaseScriptTests(unittest.TestCase):
                     validate_sdist(path, VERSION)
 
     def test_sdist_allows_unrelated_private_word_in_source(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+        with _release_dir() as root:
+            path = root / f"{ROOT_NAME}.tar.gz"
             _write_sdist(
                 path,
                 _regular(
@@ -714,18 +683,15 @@ class ReleaseScriptTests(unittest.TestCase):
             _regular(f"{ROOT_NAME}/nested/../../escape"),
         )
         for entry in malicious:
-            with self.subTest(name=entry[0].name):
-                with tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp:
-                    path = Path(temp) / f"{ROOT_NAME}.tar.gz"
-                    _write_sdist(path, entry)
-                    with self.assertRaises(ValueError):
-                        validate_sdist(path, VERSION)
+            with self.subTest(name=entry[0].name), _release_dir() as root:
+                path = root / f"{ROOT_NAME}.tar.gz"
+                _write_sdist(path, entry)
+                with self.assertRaises(ValueError):
+                    validate_sdist(path, VERSION)
 
     def test_sdist_rejects_duplicate_and_special_members(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            duplicate = Path(temp) / f"{ROOT_NAME}.tar.gz"
+        with _release_dir() as root:
+            duplicate = root / f"{ROOT_NAME}.tar.gz"
             duplicate_entry = _regular(f"{ROOT_NAME}/duplicate")
             _write_sdist(duplicate, duplicate_entry, _regular(duplicate_entry[0].name))
             with self.assertRaises(ValueError):
@@ -739,21 +705,18 @@ class ReleaseScriptTests(unittest.TestCase):
             tarfile.BLKTYPE,
             tarfile.GNUTYPE_SPARSE,
         ):
-            with self.subTest(member_type=member_type):
-                with tempfile.TemporaryDirectory(
-                    prefix="gymnasium_rs_release_test_"
-                ) as temp:
-                    path = Path(temp) / f"{ROOT_NAME}.tar.gz"
-                    info = tarfile.TarInfo(f"{ROOT_NAME}/special")
-                    info.type = member_type
-                    info.linkname = f"{ROOT_NAME}/Cargo.toml"
-                    _write_sdist(path, (info, b""))
-                    with self.assertRaises(ValueError):
-                        validate_sdist(path, VERSION)
+            with self.subTest(member_type=member_type), _release_dir() as root:
+                path = root / f"{ROOT_NAME}.tar.gz"
+                info = tarfile.TarInfo(f"{ROOT_NAME}/special")
+                info.type = member_type
+                info.linkname = f"{ROOT_NAME}/Cargo.toml"
+                _write_sdist(path, (info, b""))
+                with self.assertRaises(ValueError):
+                    validate_sdist(path, VERSION)
 
     def test_sdist_rejects_pax_sparse_regular_member(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+        with _release_dir() as root:
+            path = root / f"{ROOT_NAME}.tar.gz"
             sparse, _ = _regular(f"{ROOT_NAME}/sparse", b"x")
             sparse.pax_headers = {
                 "GNU.sparse.map": "0,1",
@@ -764,8 +727,8 @@ class ReleaseScriptTests(unittest.TestCase):
                 validate_sdist(path, VERSION)
 
     def test_sdist_smoke_rejects_unsafe_archive_before_build(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+        with _release_dir() as root:
+            path = root / f"{ROOT_NAME}.tar.gz"
             link = tarfile.TarInfo(f"{ROOT_NAME}/link")
             link.type = tarfile.SYMTYPE
             link.linkname = f"{ROOT_NAME}/Cargo.toml"
@@ -778,8 +741,8 @@ class ReleaseScriptTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_sdist_smoke_build_failure_reaches_gate(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+        with _release_dir() as root:
+            path = root / f"{ROOT_NAME}.tar.gz"
             _write_sdist(path)
             failure = subprocess.CalledProcessError(
                 17,
@@ -796,8 +759,8 @@ class ReleaseScriptTests(unittest.TestCase):
             )
 
     def test_sdist_dataset_check_failure_stops_before_wheel(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
-            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+        with _release_dir() as root:
+            path = root / f"{ROOT_NAME}.tar.gz"
             _write_sdist(path)
             failure = subprocess.CalledProcessError(23, ["cargo", "check"])
             with patch("sdist_smoke._run", side_effect=[failure]) as run:
