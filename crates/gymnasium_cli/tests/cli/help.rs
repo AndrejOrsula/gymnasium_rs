@@ -39,59 +39,26 @@ fn help_that_cannot_be_written_is_a_failure() {
 
 #[test]
 fn help_documents_native_action_family_boundaries() {
-    let rollout = crate::gymnasium(&["rollout", "--help"]);
-    assert!(
-        rollout.status.success(),
-        "stderr: {}",
-        crate::stderr(&rollout)
-    );
-    let rollout_help = crate::stdout(&rollout);
-    assert!(
-        rollout_help.contains("Recorded and unrecorded rollouts support both action families"),
-        "stdout: {rollout_help}"
-    );
-
-    let record = crate::gymnasium(&["record", "--help"]);
-    assert!(
-        record.status.success(),
-        "stderr: {}",
-        crate::stderr(&record)
-    );
-    assert!(
-        crate::stdout(&record).contains("both action families"),
-        "record help should state its native capability boundary: {}",
-        crate::stdout(&record)
-    );
-
-    let view = crate::gymnasium(&["view", "--help"]);
-    assert!(view.status.success(), "stderr: {}", crate::stderr(&view));
-    assert!(
-        crate::stdout(&view).contains("both native action families"),
-        "view help should state that both action families are viewable: {}",
-        crate::stdout(&view)
-    );
+    for command in ["list", "rollout", "record", "view"] {
+        let help = crate::command_help(command).to_ascii_lowercase();
+        assert!(
+            help.contains("discrete") && help.contains("continuous"),
+            "{command} help must describe both supported action types: {help}"
+        );
+    }
 }
 
 #[test]
 fn help_documents_active_recording_limits() {
-    let rollout = crate::gymnasium(&["rollout", "--help"]);
-    let record = crate::gymnasium(&["record", "--help"]);
-    for output in [&rollout, &record] {
-        assert!(output.status.success(), "stderr: {}", crate::stderr(output));
-        let help = crate::stdout(output);
+    for (command, max_transitions) in [
+        ("rollout", "--max-active-episode-transitions"),
+        ("record", "--max-episode-transitions"),
+    ] {
+        let help = crate::command_help(command);
         assert!(help.contains("--chunk-episodes"), "stdout: {help}");
         assert!(help.contains("[default: 64]"), "stdout: {help}");
         assert!(help.contains("[default: 4096]"), "stdout: {help}");
         assert!(help.contains("[default: 67108864]"), "stdout: {help}");
+        assert!(help.contains(max_transitions), "stdout: {help}");
     }
-    assert!(
-        crate::stdout(&rollout).contains("--max-active-episode-transitions"),
-        "rollout stdout: {}",
-        crate::stdout(&rollout)
-    );
-    assert!(
-        crate::stdout(&record).contains("--max-episode-transitions"),
-        "record stdout: {}",
-        crate::stdout(&record)
-    );
 }

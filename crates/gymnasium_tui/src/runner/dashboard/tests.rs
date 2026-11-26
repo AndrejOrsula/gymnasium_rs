@@ -271,8 +271,8 @@ fn overflow_warning_is_permanent_visible_and_yellow() {
     assert!(app.service().expect("service telemetry"));
 
     let buffer = render(&app, 40, 8);
-    assert!(crate::buffer_to_string(&buffer).contains("telemetry dropped=1"));
-    for x in 0..u16::try_from("telemetry dropped=1".len()).expect("banner width") {
+    assert!(crate::buffer_to_string(&buffer).contains("events dropped=1"));
+    for x in 0..u16::try_from("events dropped=1".len()).expect("banner width") {
         let cell = &buffer[(x, 0)];
         if cell.symbol() != " " {
             assert_eq!(cell.fg, Color::Yellow);
@@ -754,7 +754,7 @@ fn production_prefill_guarantees_a_visible_drop_before_spawn() {
     wait_for_worker(&app);
     assert!(app.service().expect("service telemetry"));
     assert_eq!(app.dropped, 1);
-    assert!(crate::buffer_to_string(&render(&app, 40, 8)).contains("telemetry dropped=1"));
+    assert!(crate::buffer_to_string(&render(&app, 40, 8)).contains("events dropped=1"));
     app.close().expect("close prefilled producer");
 }
 

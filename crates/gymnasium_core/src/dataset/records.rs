@@ -259,21 +259,19 @@ pub struct TransitionView<'episode, O, A, R> {
 }
 
 impl<'episode, O, A, R> TransitionView<'episode, O, A, R> {
-    /// Zero-based transition index within the episode.
-    /// Action applied for this transition.
+    /// Zero-based index of this transition within the episode.
     #[must_use]
     pub const fn step_index(&self) -> usize {
         self.step_index
     }
 
     /// Observation before the action was applied.
-    /// Reward returned for this transition.
     #[must_use]
     pub const fn observation(&self) -> &'episode TensorRecord<O> {
         self.observation
     }
 
-    /// Whether this transition ended the task-defined episode.
+    /// Action applied during this transition.
     #[must_use]
     pub const fn action(&self) -> &'episode TensorRecord<A> {
         self.action
@@ -283,13 +281,12 @@ impl<'episode, O, A, R> TransitionView<'episode, O, A, R> {
     ///
     /// For an autoreset transition this selects `final_observation`, when
     /// recorded, rather than a following episode's reset observation.
-    /// Whether this transition ended due to truncation.
     #[must_use]
     pub const fn next_observation(&self) -> &'episode TensorRecord<O> {
         self.next_observation
     }
 
-    /// Auxiliary information returned for this transition.
+    /// Reward returned for this transition.
     #[must_use]
     pub const fn reward(&self) -> &'episode R {
         self.reward
@@ -422,8 +419,7 @@ impl<'episode, O, A, R> EpisodeView<'episode, O, A, R> {
         self.episode.reset()
     }
 
-    /// Iterate over zero-copy state/action/next-state transition views.
-    /// Returns the number of recorded transitions.
+    /// Iterates over borrowed state/action/next-state transition views.
     #[must_use]
     pub const fn transitions(self) -> TransitionViewIter<'episode, O, A, R> {
         TransitionViewIter {
@@ -432,13 +428,13 @@ impl<'episode, O, A, R> EpisodeView<'episode, O, A, R> {
         }
     }
 
-    /// Reports whether the episode contains no transitions.
+    /// Returns the number of recorded transitions.
     #[must_use]
     pub fn len(self) -> usize {
         self.episode.len()
     }
 
-    /// Whether the episode has no recorded steps.
+    /// Reports whether the episode contains no transitions.
     #[must_use]
     pub fn is_empty(self) -> bool {
         self.episode.is_empty()

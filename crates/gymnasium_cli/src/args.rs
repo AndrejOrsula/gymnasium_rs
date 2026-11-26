@@ -22,12 +22,12 @@ pub(crate) struct Args {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Command {
-    /// List registered native environments with discrete and continuous actions.
+    /// List native environments with discrete or continuous actions.
     List {
         /// Show aliases with canonical environment IDs.
         #[arg(long)]
         aliases: bool,
-        /// Print parameter schemas as optimiser-DSL lines.
+        /// Show each environment's parameter settings as `name=spec` lines.
         #[arg(long = "params")]
         params: bool,
     },
@@ -35,7 +35,7 @@ pub(crate) enum Command {
     Check {
         /// Environment ID or alias.
         env_id: String,
-        /// Deterministic seed for checking and environment configuration.
+        /// Seed for repeatable checks and environment setup.
         #[arg(long, default_value_t = 0)]
         seed: u64,
         /// Exit nonzero if the checker reports an issue.
@@ -44,17 +44,17 @@ pub(crate) enum Command {
         #[command(flatten)]
         param: ParamArgs,
     },
-    /// Run a short random-action rollout. Recorded and unrecorded rollouts support both action families.
+    /// Run a short random-action rollout in a native or Python environment. Supports discrete and continuous actions.
     Rollout {
         /// Environment ID or alias.
         env_id: String,
         /// Maximum steps to execute.
         #[arg(long, default_value_t = 5)]
         steps: u64,
-        /// Deterministic seed for action sampling and environment configuration.
+        /// Seed for repeatable action sampling and environment setup.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// Render mode to request from the environment.
+        /// Requested environment render mode.
         #[arg(long, default_value = "none", value_parser = parsing::parse_render_mode)]
         render_mode: RenderMode,
         /// Write a JSONL trajectory dataset (requires the `dataset` feature).
@@ -63,56 +63,56 @@ pub(crate) enum Command {
         /// Write an experimental Arrow IPC dataset (requires the `arrow` feature).
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
-        /// Recording only. Completed episodes per output chunk. [default: 64]
+        /// When recording, write a chunk after this many episodes finish. [default: 64]
         #[arg(long)]
         chunk_episodes: Option<usize>,
-        /// Recording only. Maximum transitions per active episode. [default: 4096]
+        /// Maximum steps per recorded episode. [default: 4096]
         #[arg(
             long = "max-active-episode-transitions",
             alias = "max-episode-transitions"
         )]
         max_active_episode_transitions: Option<usize>,
-        /// Recording only. Maximum deterministic logical bytes per active episode. [default: 67108864]
+        /// Maximum bytes of values and metadata per recorded episode. [default: 67108864]
         #[arg(long = "max-active-episode-bytes", alias = "max-episode-bytes")]
         max_active_episode_bytes: Option<usize>,
         #[command(flatten)]
         param: ParamArgs,
     },
-    /// Record a short random-action rollout for native environments (both action families).
+    /// Record a short random-action rollout from one or more copies of a native environment. Supports discrete and continuous actions.
     Record {
         /// Environment ID or alias.
         env_id: String,
-        /// Dataset output path.
+        /// Path for the JSONL trajectory dataset.
         path: PathBuf,
         /// Maximum steps to execute.
         #[arg(long, default_value_t = 5)]
         steps: u64,
-        /// Deterministic seed for action sampling and environment configuration.
+        /// Seed for repeatable action sampling and environment setup.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// Render mode to request from the environment.
+        /// Requested environment render mode.
         #[arg(long, default_value = "none", value_parser = parsing::parse_render_mode)]
         render_mode: RenderMode,
-        /// Number of native vector workers to record.
+        /// Number of environment copies to run and record.
         #[arg(long, default_value_t = 1)]
         num_envs: usize,
-        /// Vector autoreset mode when recording more than one environment.
+        /// Choose when an environment resets after an episode ends.
         #[arg(long = "auto-reset", default_value = "next_step", value_parser = parsing::parse_vector_auto_reset_mode)]
         auto_reset_mode: VectorAutoResetMode,
         /// Also write an experimental Arrow IPC dataset (requires the `arrow` feature).
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
-        /// Completed episodes per output chunk.
+        /// Write a chunk after this many episodes finish.
         #[arg(long, default_value_t = 64)]
         chunk_episodes: usize,
-        /// Transitions retained per active episode.
+        /// Maximum steps kept in one episode.
         #[arg(
             long = "max-episode-transitions",
             alias = "max-active-episode-transitions",
             default_value_t = 4096
         )]
         max_active_episode_transitions: usize,
-        /// Deterministic logical bytes retained per active episode.
+        /// Maximum logical episode size in bytes. Counts record data and metadata, not JSON encoding.
         #[arg(
             long = "max-episode-bytes",
             alias = "max-active-episode-bytes",
@@ -127,14 +127,14 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: DatasetCommand,
     },
-    /// Replay a saved trajectory or inspect metrics or an Arrow summary offline.
+    /// Replay a trajectory, chart metrics, or inspect an Arrow summary offline.
     Watch {
         /// Path to the saved artifact.
         path: PathBuf,
         /// Override file-format detection.
         #[arg(long, value_enum)]
         format: Option<WatchFormat>,
-        /// Replay scenes (default) or rasterized RGB frames.
+        /// Replay scenes (default) or RGB frames.
         #[arg(long, value_enum)]
         render: Option<ViewRender>,
         #[command(flatten)]
@@ -142,17 +142,17 @@ pub(crate) enum Command {
         #[command(flatten)]
         limits: WatchLimitArgs,
     },
-    /// Render a deterministic headless grid or run a live terminal viewer (both native action families).
+    /// Render a deterministic grid of a native environment or open a live terminal viewer. Supports discrete and continuous actions.
     View {
         /// Environment ID or alias.
         env_id: String,
-        /// Run a live terminal viewer instead of printing one headless frame.
+        /// Open a live viewer instead of printing one frame.
         #[arg(long)]
         interactive: bool,
-        /// Use one fixed-width native vector environment in live mode.
+        /// Run the environment copies together in one vector environment (live mode only).
         #[arg(long = "vec")]
         vector: bool,
-        /// Number of environment tiles in the grid.
+        /// Number of environment copies to show.
         #[arg(long, default_value_t = 4)]
         count: usize,
         /// Tile to focus.
@@ -167,38 +167,39 @@ pub(crate) enum Command {
         /// Deterministic seed for rendered environments.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// Frames per second when an environment reports no native cadence.
+        /// Frame rate when the environment sets none.
         #[arg(long, default_value = "20")]
         fallback_fps: NonZeroU32,
-        /// Run the environment's CubeCL-resident twin instead of its host version.
+        /// Use the environment's CPU or WGPU implementation.
         ///
         /// Requires `cubecl-wgpu` or `cubecl-cpu`. `--runtime` selects the backend. Each tile
-        /// shows one resident lane: Flappy uses pixels and other environments use scenes.
+        /// shows one copy. Flappy uses pixels and other environments use scenes.
         #[arg(long)]
         resident: bool,
-        /// Choose scene or RGB output.
+        /// Output scenes or RGB frames.
         ///
-        /// By default, host views show scenes and resident Flappy shows pixels. In headless host
-        /// mode, omit `--render`, `--pixels` and `--color` for a text preview. Set any of them for
-        /// picture tiles. Headless resident views always show pictures.
+        /// Host views default to scenes and resident Flappy to pixels. In headless host mode,
+        /// omit `--render`, `--pixels` and `--color` for a text preview. Any switch shows pictures.
+        /// Resident views always show pictures.
         #[arg(long, value_enum)]
         render: Option<ViewRender>,
         #[command(flatten)]
         picture: PictureArgs,
-        /// Auto selects WGPU when available, otherwise CPU.
+        /// Choose the resident backend. `auto` uses WGPU when built with `cubecl-wgpu`.
+        /// Otherwise it uses CPU when built with `cubecl-cpu`. Hardware availability does not change the choice.
         #[arg(long, value_enum, default_value_t = ViewRuntime::Auto)]
         runtime: ViewRuntime,
         #[command(flatten)]
         param: ParamArgs,
     },
-    /// Print an environment's parameter schema as optimiser-DSL `name=spec` lines.
+    /// Show environment settings as `name=spec` lines.
     Params {
         /// Environment ID or alias.
         env_id: String,
-        /// Include non-searchable fields too.
+        /// Include settings that cannot be searched.
         ///
-        /// These fields print their fixed defaults. `Static` fields cannot change after
-        /// construction; `I64` and `Bool` fields cannot be searched continuously.
+        /// Includes construction-only settings and their defaults. Continuous search excludes
+        /// integers and booleans.
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -209,10 +210,10 @@ pub(crate) enum Command {
 // Shared by every command that constructs a native environment.
 #[derive(Clone, Debug, Default, ClapArgs)]
 pub(crate) struct ParamArgs {
-    /// Set an environment parameter. Repeat for multiple `NAME=VALUE` overrides.
+    /// Set an environment parameter as `NAME=VALUE`. Repeat for more overrides.
     ///
-    /// Overrides apply during construction, when `Static` fields can be set. Use a canonical
-    /// name or declared alias from `gymnasium params <id>`.
+    /// Overrides apply at construction, when `Static` fields can be set. Use a name or alias from
+    /// `gymnasium params <id>`.
     #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
     pub(crate) param: Vec<ParamAssignment>,
     #[command(flatten)]
@@ -222,10 +223,10 @@ pub(crate) struct ParamArgs {
 // Shared by every command that names a native environment.
 #[derive(Clone, Debug, Default, ClapArgs)]
 pub(crate) struct OptionArgs {
-    /// Select a row option, e.g. `--option action=discrete`. Repeat for multiple options.
+    /// Choose an environment option, e.g. `--option action=discrete`. Repeat for more options.
     ///
-    /// Omitted options use their defaults. Unsupported combinations fail. See
-    /// `gymnasium params <id>` for valid names, values and combinations.
+    /// Omitted options use their defaults. Invalid combinations fail. See `gymnasium params <id>`
+    /// for valid names and values.
     #[arg(long = "option", value_name = "NAME=VALUE", value_parser = params::parse_option_assignment)]
     pub(crate) option: Vec<OptionAssignment>,
 }
@@ -234,7 +235,7 @@ pub(crate) struct OptionArgs {
 // TUI's pixel and colour modes.
 #[derive(Clone, Copy, Debug, Default, ClapArgs)]
 pub(crate) struct PictureArgs {
-    /// Pixel encoding for rendered pictures (default: auto).
+    /// Pixel encoding (default: auto).
     #[arg(long, value_enum)]
     pub(crate) pixels: Option<ViewPixels>,
     /// Terminal color mode (default: auto).
@@ -307,17 +308,16 @@ pub(crate) enum WatchFormat {
     Arrow,
 }
 
-/// Resource budgets for the offline watch reader.
+/// Input limits for offline watch.
 ///
-/// These are deliberately command-line values rather than environment
-/// variables, so a replay has an explicit, reproducible admission policy.
+/// Command-line limits make each replay's input bounds explicit and repeatable.
 #[derive(Clone, Copy, Debug, ClapArgs)]
 #[expect(
     clippy::struct_field_names,
     reason = "every field is a `max_*` limit flag"
 )]
 pub(crate) struct WatchLimitArgs {
-    /// Physical bytes allowed per JSONL row, including its trailing newline.
+    /// Physical bytes per JSONL row, including its newline.
     #[arg(
         long = "max-record-bytes",
         visible_alias = "max-row-bytes",
@@ -352,31 +352,30 @@ pub(crate) struct WatchLimitArgs {
         default_value_t = DEFAULT_WATCH_ROWS
     )]
     pub(crate) max_rows: usize,
-    /// Transitions to load per trajectory episode.
+    /// Steps to load per trajectory episode.
     #[arg(long, default_value_t = DEFAULT_WATCH_TRANSITIONS)]
     pub(crate) max_transitions_per_episode: usize,
     /// JSON nesting depth allowed per input record.
     #[arg(long, default_value_t = DEFAULT_WATCH_JSON_DEPTH)]
     pub(crate) max_json_depth: usize,
-    /// Total array elements and object members allowed per JSON record.
+    /// Array elements and object members per JSON record.
     #[arg(long, default_value_t = DEFAULT_WATCH_JSON_ELEMENTS)]
     pub(crate) max_json_elements: usize,
-    /// Values allowed per trajectory tensor.
+    /// Values per trajectory tensor.
     #[arg(long, default_value_t = DEFAULT_WATCH_TENSOR_ELEMENTS)]
     pub(crate) max_tensor_elements: usize,
-    /// Decoded UTF-8 bytes allowed per JSON string.
+    /// Decoded UTF-8 bytes per JSON string.
     #[arg(long, default_value_t = DEFAULT_WATCH_STRING_BYTES)]
     pub(crate) max_string_bytes: usize,
-    /// Physical bytes allowed per trajectory row and deterministic logical JSON bytes per decoded
-    /// episode. Deserialization staging stays within the row limit. This is not a process-memory
-    /// limit.
+    /// Physical bytes per trajectory row and logical JSON bytes per decoded episode. Staging stays
+    /// within the row limit. This is not a process-memory limit.
     #[arg(
         long,
         visible_alias = "max-active-bytes",
         default_value_t = DEFAULT_WATCH_CACHE_BYTES
     )]
     pub(crate) max_cache_bytes: usize,
-    /// Trajectory frames to index, including resets and transitions.
+    /// Trajectory frames to index, including resets and steps.
     #[arg(
         long,
         visible_alias = "max-frames",
@@ -386,17 +385,17 @@ pub(crate) struct WatchLimitArgs {
     /// Distinct metric series to accept.
     #[arg(long, default_value_t = DEFAULT_WATCH_METRIC_SERIES)]
     pub(crate) max_series: usize,
-    /// Metric values allowed in one row's `values` object.
+    /// Metric values per row's `values` object.
     #[arg(long, default_value_t = DEFAULT_WATCH_METRIC_VALUES)]
     pub(crate) max_values_per_row: usize,
-    /// Points allowed per metric series.
+    /// Points per metric series.
     #[arg(
         long,
         visible_alias = "max-series-points",
         default_value_t = DEFAULT_WATCH_METRIC_POINTS_PER_SERIES
     )]
     pub(crate) max_points_per_series: usize,
-    /// Total metric points allowed across all series.
+    /// Total metric points across all series.
     #[arg(long, default_value_t = DEFAULT_WATCH_METRIC_TOTAL_POINTS)]
     pub(crate) max_total_points: usize,
 }

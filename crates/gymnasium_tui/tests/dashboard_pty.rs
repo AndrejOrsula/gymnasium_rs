@@ -30,10 +30,10 @@ const ALT_ENTER: &[u8] = b"\x1b[?1049h";
 const ALT_LEAVE: &[u8] = b"\x1b[?1049l";
 const CURSOR_HIDE: &[u8] = b"\x1b[?25l";
 const CURSOR_SHOW: &[u8] = b"\x1b[?25h";
-const DASHBOARD_TITLE: &[u8] = b"CartPole random policy";
+const DASHBOARD_TITLE: &[u8] = b"CartPole (random actions)";
 const PROGRESS_TITLE: &[u8] = b"progress";
 const TILE_STATUS: &[u8] = b"r=";
-const DROP_PREFIX: &[u8] = b"telemetry dropped=";
+const DROP_PREFIX: &[u8] = b"events dropped=";
 const METRIC_HISTORY: &[u8] = b"metric=episode_return";
 const EPISODE_HISTORIES: [&[u8]; 3] = [
     b"episode=terminated",

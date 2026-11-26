@@ -102,8 +102,8 @@ def _validate_reset_options(
 
     if unsupported is not None:
         raise NotImplementedError(
-            f"Rust{'Vector' if allow_reset_mask else ''}Env reset options are not supported yet: "
-            f"{unsupported}"
+            f"Rust{'Vector' if allow_reset_mask else ''}Env does not accept reset option "
+            f"{unsupported!r}"
         )
     return reset_mask, params, initial_state, tag
 
@@ -331,9 +331,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
                 options, allow_reset_mask=True
             )
         if initial_state is not None or tag is not None:
-            raise NotImplementedError(
-                "RustVectorEnv reset options initial_state and tag are not supported yet"
-            )
+            raise NotImplementedError("Use RustEnv.reset for initial_state or tag")
         return self._inner.reset(seed=seed, reset_mask=reset_mask, params=params)
 
     @property
@@ -375,9 +373,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
                 options, allow_reset_mask=True
             )
             if initial_state is not None or tag is not None:
-                raise NotImplementedError(
-                    "RustVectorEnv reset options initial_state and tag are not supported yet"
-                )
+                raise NotImplementedError("Use RustEnv.reset for initial_state or tag")
         self._inner.reset_async(seed=seed, reset_mask=reset_mask, params=params)
 
     def reset_wait(self, timeout: float | None = None):
@@ -429,11 +425,9 @@ def _split_options(env_id: str, kwargs: dict) -> tuple[dict | None, dict]:
 def _merge_params(params: dict | None, param_kwargs: dict) -> dict:
     """Combine an explicit ``params`` mapping with parameter keyword arguments.
 
-    Both spellings exist because both are natural: ``make(env_id, gravity=5.0)``
-    reads like Gymnasium's own constructor kwargs, while ``params={...}`` is what
-    a program with a computed level passes. A name given twice is an error rather
-    than a silent precedence rule, because the two spellings would otherwise
-    disagree about which value the environment received.
+    Keyword arguments fit simple calls such as ``make(env_id, gravity=5.0)``.
+    Use ``params={...}`` for computed values. Duplicate names raise ``ValueError``
+    before either value can take precedence.
     """
 
     explicit_count = 0 if params is None else _parameter_mapping_count(params)

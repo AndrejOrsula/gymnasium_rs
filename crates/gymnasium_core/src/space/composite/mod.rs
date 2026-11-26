@@ -1,12 +1,10 @@
-//! Composite (Tuple/Dict) spaces over **flattened homogeneous tensors**.
+//! Composite Tuple and Dict spaces over flattened homogeneous tensors.
 //!
-//! This is an intentional representation limit: a composite value is one flat rank-1 tensor of
-//! a single dtype whose elements are the member tensors concatenated in declared order.
-//! Heterogeneous member dtypes are unrepresentable by construction (one element type parameter
-//! per space), and a structured value with the right element count in the wrong shape is
-//! rejected with a typed `WrongShape` issue rather than silently reshaped. A genuinely
-//! heterogeneous canonical value model is a deliberate future decision requiring batching and
-//! Python conversion designs of its own, not an incremental change here.
+//! Each composite value is one flat rank-1 tensor. Member tensors share one dtype and are
+//! concatenated in declared order. The single element type parameter makes heterogeneous member
+//! dtypes unrepresentable. A value with the right element count but the wrong shape returns a typed
+//! `WrongShape` issue, and the implementation does not reshape it. Supporting heterogeneous values
+//! requires separate designs for batching and Python conversion.
 
 mod dict_space;
 mod tuple_space;

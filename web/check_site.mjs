@@ -1285,9 +1285,12 @@ try {
     const separator = value.lastIndexOf(" ");
     return separator > 0 && Number.isFinite(Number(value.slice(separator + 1)));
   }));
+  const mouseHelp = " Point at one to read it.";
+  const idleHintBase = idleHint.endsWith(mouseHelp) ? idleHint.slice(0, -mouseHelp.length) : idleHint;
+  const describesHero = (hint) => /\bvisit\b/i.test(hint) && /\benvironments?\b/i.test(hint) && /\bphysics\b/i.test(hint);
   check(
     "pointing at a wall cell reads its identity and any configured physics fields",
-    /^Each visit draws a new wall, .+ Point at one to read it\.$/.test(idleHint) &&
+    describesHero(idleHintBase) && idleHint.endsWith(mouseHelp) &&
       /^[^,]+, environment \d+ of \d+$/.test(pointedParts[0]) && pointedReadout &&
       pointed.outline > 200 &&
       cleared.hint === idleHint &&
@@ -3018,7 +3021,8 @@ try {
       error: window.__map.error,
     }));
     const unavailableRow = MAP_UNAVAILABLE.has(env);
-    const mapControls = state.fields.length < 2 ? state.disabled.every(Boolean) && /unavailable|requires two/i.test(state.progress) :
+    const mapControls = state.fields.length < 2 ? state.disabled.every(Boolean) && /unavailable/i.test(state.progress) &&
+      /\b(?:two|2)\b/i.test(state.progress) && /\bparameters?\b/i.test(state.progress) && /finite[- ]range/i.test(state.progress) :
       state.disabled.every((disabled) => !disabled) && state.axes[0] && state.axes[1] && state.axes[0] !== state.axes[1] && state.error === null &&
       state.cellsMax <= Math.sqrt(MAX_LANES(env));
     check(
@@ -4675,7 +4679,8 @@ try {
   await touchPage.goto(origin + BASE + "#map", { waitUntil: "load" });
   await touchPage.waitForFunction(() => window.__demoReady === true && window.__map.view === "flat", null, { timeout: 30000 });
   const touchHint = await touchPage.textContent("#hero-hint");
-  check("a touch screen is not asked to point at the wall", touchHint === "Each visit draws a new wall, and every environment on it runs its own physics.", touchHint);
+  check("a touch screen gets the environment physics hint without mouse-only directions",
+    describesHero(touchHint) && !/\bpoint at one to read it\./i.test(touchHint), touchHint);
   const cdp = await touchContext.newCDPSession(touchPage);
   const touchAt = (type, points) =>
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 })) });

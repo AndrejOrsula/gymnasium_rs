@@ -1,8 +1,7 @@
-//! PointMass2D: a planar point-mass thruster — the classic-control roster's first environment
-//! with a MULTI-DIMENSIONAL continuous action whose bounds DIFFER per dimension (`ax ∈ [-1, 1]`,
-//! `ay ∈ [-2, 2]`). It exists to exercise the per-dimension action-bounds contract that a scalar
-//! bound cannot express (every other continuous env here is 1-dim); it has no Python Gymnasium
-//! counterpart, so its dynamics are pinned by in-repo golden traces instead of a parity harness.
+//! PointMass2D is a planar point-mass task with two continuous thrust actions, `ax ∈ [-1, 1]` and
+//! `ay ∈ [-2, 2]`. It is the classic-control roster's first task with independently bounded
+//! action dimensions. Other continuous tasks in the roster use one-dimensional actions. This task
+//! has no Gymnasium counterpart, so its dynamics are checked against in-repository golden traces.
 
 use std::any;
 use std::f64::consts;

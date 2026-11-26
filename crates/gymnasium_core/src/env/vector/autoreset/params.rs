@@ -9,15 +9,13 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-/// Per-lane parameter doors.
+/// Per-lane parameter access for synchronous vector environments.
 ///
 /// These are inherent methods rather than a trait so that a `SyncVectorEnv` over an environment
 /// with no parameters is entirely unaffected: the bound is checked per method, at the call site.
 ///
-/// The point of a per-lane door is that an outer procedure can retarget one lane, leaving the
-/// other lanes' trajectories untouched. That is what a level-design or curriculum loop needs
-/// while the batch keeps stepping, and it is why these writes touch no worker state, no space,
-/// and no random number generator.
+/// These methods let an outer procedure retarget one lane while the batch keeps stepping. Writes
+/// change parameters only and leave worker state, spaces, and random number generators unchanged.
 impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
     /// The parameters of one lane.
     ///
@@ -218,10 +216,10 @@ impl<E: Env + ParameterizedEnv> SyncVectorEnv<E> {
         self.commit_all_params_owned(updated)
     }
 
-    /// Apply a partial `Dynamic` parameter map to ONE lane, leaving every other lane alone.
+    /// Apply a partial `Dynamic` parameter map to one lane, leaving the others unchanged.
     ///
-    /// This is the door a population-based or level-replay loop needs: lanes hold different
-    /// levels at the same time, so a write to one lane must not be a write to the batch.
+    /// Population-based and level-replay loops can assign different levels to different lanes.
+    /// This method changes only the selected lane.
     ///
     /// # Errors
     ///

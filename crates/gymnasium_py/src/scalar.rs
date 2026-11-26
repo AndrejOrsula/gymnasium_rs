@@ -1,8 +1,7 @@
-//! Private scalar native-environment adapter owner: the [`NativeEnv`] wrapper
-//! around the family-erased catalog handle behind the Python-facing
-//! `NativeEnv` extension class ([`PyNativeEnv`]), its seeded-replacement state
-//! machine, and its `make_native_env` construction seam. Without `envs` the
-//! wrapper and the seam come from the `unavailable` stand-in.
+//! Implement the scalar `NativeEnv` wrapper around the family-erased catalog
+//! handle exposed by the Python `NativeEnv` class ([`PyNativeEnv`]). This module
+//! also handles seeded-reset replacement and environment construction. Without
+//! `envs`, the wrapper and constructor come from `unavailable`.
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -301,9 +300,9 @@ impl PyNativeEnv {
 
     /// Write parameters between steps.
     ///
-    /// Only `Dynamic` fields are writable here; a `Static` field is refused,
-    /// because changing one would change a space, a tensor shape, or the spec
-    /// that Python already holds. Pass it to the constructor instead.
+    /// Only `Dynamic` fields can change between steps. Set `Static` fields at
+    /// construction because they define spaces, tensor shapes, or the spec
+    /// already held by Python.
     fn set_params(&mut self, params: &Bound<'_, PyAny>) -> PyResult<()> {
         self.ensure_usable()?;
         self.inner.set_params_py(params)

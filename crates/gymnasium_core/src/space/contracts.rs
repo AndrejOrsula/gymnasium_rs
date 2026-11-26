@@ -336,9 +336,9 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     /// Return a same-shaped version of this space whose per-value bounds are relaxed to the whole
     /// (unbounded) dtype range, or `None` when no such counterpart exists.
     ///
-    /// This is the seam a value-rescaling wrapper (e.g. observation normalization) uses to declare
-    /// its transformed observation space: the rescaled values keep the shape and dtype of the
-    /// inner space but need not inhabit its bounds. The default is `None` — most spaces
+    /// Value-rescaling wrappers such as observation normalization use this method to describe the
+    /// transformed observation space. Rescaled values keep the inner space's shape and dtype but
+    /// may fall outside its bounds. The default is `None` — most spaces
     /// (discrete, text, integer-bounded boxes, external implementations) have no meaningful
     /// unbounded counterpart, and a wrapper receiving `None` must leave the space unchanged.
     /// Built-in float [`crate::space::BoxSpace`]s override this with an

@@ -1,5 +1,6 @@
-//! Live seeded CartPole telemetry dashboard. Press `q` to quit. Shutdown stops
-//! the producer and joins it within a bounded policy.
+//! Seeded CartPole dashboard with random actions. Press `q` to quit.
+//! Shutdown requests stop, waits up to five seconds, then detaches a stalled
+//! producer.
 
 use std::error::Error;
 

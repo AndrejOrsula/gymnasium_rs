@@ -1,11 +1,13 @@
 //! The batch of lanes the page steps, its catalog, and its action policies.
 //!
-//! [`Swarm`] owns the simulator and every lane's bookkeeping. Its concerns live in submodules:
-//! `lanes` the catalog rows, their lane budgets and the all-or-nothing per-lane parameter writes;
-//! `policy` the action policies and how each lane's action is chosen; `action` the action space's
-//! admission, mapping and sampling rules; `stats` each lane's last transition and the episode
-//! statistics; `resident` (browser builds only) the resident (CubeCL) bridge: its construction,
-//! asynchronous step and read, and device-failure state.
+//! [`Swarm`] owns the simulator and each lane's bookkeeping. Its submodules cover:
+//!
+//! - `lanes` reads the catalog, sets lane budgets, and applies parameter writes atomically.
+//! - `policy` defines the action policies and chooses each lane's actions.
+//! - `action` validates, maps, and samples actions in the action space.
+//! - `stats` records each lane's last transition and episode statistics.
+//! - In browser builds, `resident` manages the resident (CubeCL) bridge, including construction,
+//!   asynchronous steps and reads, and device-failure state.
 
 mod action;
 mod lanes;

@@ -27,10 +27,10 @@ pub fn summarize_arrow_ipc(path: impl AsRef<Path>) -> GymnasiumResult<ArrowIpcSu
 /// payloads are then scanned for JSON depth, element, string, and tensor
 /// budgets before typed domain values are materialized. Arrow's decoder still
 /// allocates its encoded block buffer and physical arrays before this row-level
-/// scan. Those immutable-snapshot and admitted-decoder temporaries are an
-/// intentional part of this contract: structural checks own admission, while
-/// the dependency consumes only validated file/body spans. This does not claim
-/// a fixed peak magnitude or eliminate dependency-owned allocation.
+/// scan. The immutable snapshot and decoder temporaries are part of this
+/// Structural checks validate admission, and Arrow receives only validated
+/// file and body spans. Peak memory depends on Arrow's allocations. This contract
+/// sets no fixed peak magnitude or dependency allocation limit.
 ///
 /// # Errors
 ///

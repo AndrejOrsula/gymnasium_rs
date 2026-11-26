@@ -1,8 +1,7 @@
 //! The one owner of PointMass's physics, reset distribution, and declared bounds.
 //!
-//! PointMass is the workspace's own environment rather than a Gymnasium port, and it exists to
-//! exercise a multi-dimensional action space with DIFFERENT bounds per dimension. Those bounds
-//! are therefore static, like every other published space bound.
+//! PointMass is a workspace-specific environment for two-dimensional control. Its x and y action
+//! bounds differ, and each bound stays static because it defines the published action space.
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamMutability, Scale};
 
@@ -20,7 +19,7 @@ pub(crate) const DEFAULT_RESET_RADIUS_LOW: f64 = 1.5;
 pub(crate) const DEFAULT_RESET_RADIUS_HIGH: f64 = 2.5;
 
 params_spec! {
-    /// PointMass's parameters.
+    /// Parameters for PointMass.
     pub struct PointMassParams {
         /// Linear drag coefficient in `v' = v + a*dt - drag*v*dt`.
         drag: f64 [IDX_DRAG] = field(DEFAULT_DRAG, (0.0, 100.0))
@@ -108,8 +107,8 @@ params_spec! {
     /// PointMass's declared schema, in flat-vector order.
     schema POINT_MASS_PARAM_SCHEMA;
 
-    /// PointMass's declared level schema: what an environment designer proposes, the
-    /// searchable parameters followed by one field per initial-state component.
+    /// Parameters exposed to environment-design searches, followed by one field for each
+    /// initial-state component.
     ///
     /// The schema is type-level, so its initial-state bounds are those of the default arena
     /// (`±3`) and speed limit (`±5`); it cannot follow an `arena_bound` or `max_speed` chosen at

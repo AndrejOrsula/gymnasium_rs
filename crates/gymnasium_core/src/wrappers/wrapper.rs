@@ -21,12 +21,10 @@ where
     tensor.replace_from_vec(values)
 }
 
-/// Abstraction for wrapping [`Env`] instances with additional functionality.
+/// Hooks for adding behavior around an [`Env`].
 pub trait Wrapper<E: Env> {
-    /// In-place modification of the input [`Env::ActionSpace`] used by [`Env::step()`].
-    /// This wrapper is applied before [`Wrapper::pre_step()`]. Actions pass through the wrapper
-    /// sequence in reverse, from the last-added wrapper (whose action space is published) to the
-    /// first, which hands the action to the environment.
+    /// Modify the action before [`Env::step`]. This runs before [`Wrapper::pre_step`].
+    /// Action hooks run in reverse wrapper order, from the last-added wrapper to the first.
     ///
     /// This hook borrows the wrapper and the environment immutably and must not change the
     /// provider (for example through interior mutability in the environment): [`crate::wrappers::WrappedEnv`]
@@ -38,25 +36,24 @@ pub trait Wrapper<E: Env> {
     ///
     /// # Errors
     ///
-    /// Return an error to refuse the action; [`crate::wrappers::WrappedEnv::step`] reports it as
-    /// described above. The default implementation never fails.
+    /// Return an error to refuse the action. [`crate::wrappers::WrappedEnv::step`] reports it as
+    /// an [`EnvironmentOperationError`](crate::GymnasiumError::EnvironmentOperationError) with
+    /// [`MutationDisposition::Unchanged`](crate::MutationDisposition::Unchanged), unless the error
+    /// already carries a disposition. The default implementation succeeds.
     fn wrap_action(&self, _env: &E, _action: &mut E::ActionTensorLike) -> Result<()> {
         Ok(())
     }
 
-    /// Custom call before [`Env::step()`], made in the same reverse order as
-    /// [`Wrapper::wrap_action()`].
+    /// Run before [`Env::step`], in reverse wrapper order after the action hooks.
     ///
-    /// If the environment, or the [`Wrapper::wrap_action()`] of a wrapper visited after this one,
-    /// then refuses the step and reports
-    /// [`MutationDisposition::Unchanged`](crate::MutationDisposition::Unchanged), the refusal is
-    /// returned as-is and the wrapped environment stays usable, so this hook must not commit state
-    /// that assumes the step happened; the same holds for the reset hook.
+    /// The environment or a later action hook can refuse the step with
+    /// [`MutationDisposition::Unchanged`](crate::MutationDisposition::Unchanged). In that case the
+    /// environment remains usable without a reset. Do not commit state that assumes the step ran.
     ///
     /// # Errors
     ///
-    /// Return an error to abort the step before [`Env::step()`] runs.
-    /// [`crate::wrappers::WrappedEnv::step`] returns an error reporting
+    /// Return an error to abort the step before [`Env::step`] runs.
+    /// [`crate::wrappers::WrappedEnv::step`] reports
     /// [`MutationDisposition::Unchanged`](crate::MutationDisposition::Unchanged)
     /// as-is and reports any other with
     /// [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
@@ -65,11 +62,11 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// Custom call after [`Env::step()`].
+    /// Run after [`Env::step`].
     ///
     /// # Errors
     ///
-    /// Return an error to fail the step after [`Env::step()`] ran;
+    /// Return an error to fail the step after [`Env::step`] ran.
     /// [`crate::wrappers::WrappedEnv::step`] reports it with
     /// [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     /// The default implementation never fails.
@@ -77,8 +74,7 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// In-place modification of the entire [`StepReturn`] returned by [`Env::step()`].
-    /// This wrapper is applied after [`Wrapper::post_step()`].
+    /// Modify the complete [`StepReturn`] after [`Wrapper::post_step`].
     ///
     /// # Errors
     ///
@@ -88,12 +84,12 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// Custom call before [`Env::reset()`].
+    /// Run before [`Env::reset`].
     ///
     /// # Errors
     ///
-    /// Return an error to abort the reset before [`Env::reset()`] runs.
-    /// [`crate::wrappers::WrappedEnv::reset`] returns an error reporting
+    /// Return an error to abort the reset before [`Env::reset`] runs.
+    /// [`crate::wrappers::WrappedEnv::reset`] reports
     /// [`MutationDisposition::Unchanged`](crate::MutationDisposition::Unchanged)
     /// as-is and reports any other with
     /// [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
@@ -102,11 +98,11 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// Custom call after [`Env::reset()`].
+    /// Run after [`Env::reset`].
     ///
     /// # Errors
     ///
-    /// Return an error to fail the reset after [`Env::reset()`] ran;
+    /// Return an error to fail the reset after [`Env::reset`] ran.
     /// [`crate::wrappers::WrappedEnv::reset`] reports it with
     /// [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown).
     /// The default implementation never fails.
@@ -114,8 +110,7 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// In-place modification of the entire [`ResetReturn`] returned by [`Env::reset()`].
-    /// This wrapper is applied after [`Wrapper::post_reset()`].
+    /// Modify the complete [`ResetReturn`] after [`Wrapper::post_reset`].
     ///
     /// # Errors
     ///
@@ -125,11 +120,10 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// In-place modification of the output observations contained in [`StepReturn`] and [`ResetReturn`].
-    /// This wrapper is applied both after [`Wrapper::wrap_step_return()`] and [`Wrapper::wrap_reset_return()`].
+    /// Modify the observations in [`StepReturn`] and [`ResetReturn`] after their return hooks.
     ///
-    /// Takes `&mut self` so a wrapper can carry running state (e.g. the running mean/variance a
-    /// normalizing wrapper updates from each observation). Applied in the wrapper sequence order.
+    /// This hook takes `&mut self` for wrappers with running state, such as observation
+    /// normalizers. It runs in wrapper order.
     ///
     /// # Errors
     ///
@@ -141,9 +135,8 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// In-place modification of the output rewards contained in [`StepReturn`].
-    /// This wrapper is applied after [`Wrapper::wrap_step_return()`]. Takes `&mut self` so a
-    /// wrapper can carry running state.
+    /// Modify the reward in [`StepReturn`] after [`Wrapper::wrap_step_return`]. The mutable
+    /// receiver lets wrappers keep running state.
     ///
     /// # Errors
     ///
@@ -153,8 +146,7 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// In-place modification of the output information contained in [`StepReturn`] and [`ResetReturn`].
-    /// This wrapper is applied both after [`Wrapper::wrap_step_return()`] and [`Wrapper::wrap_reset_return()`].
+    /// Modify the info in [`StepReturn`] and [`ResetReturn`] after their return hooks.
     ///
     /// # Errors
     ///
@@ -164,15 +156,12 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// Override the observation space reported for the wrapped env. This wrapper is applied in
-    /// wrapper-sequence order by [`crate::wrappers::WrappedEnv::observation_space()`], threading the space computed
-    /// so far (`space`, starting from the inner env's actual [`Env::observation_space()`]) through
-    /// each wrapper in turn.
+    /// Override the observation space reported by the wrapped environment. Hooks run in wrapper
+    /// order, each receiving the space returned by the previous hook. The first receives the
+    /// inner environment's [`Env::observation_space`].
     ///
-    /// The default no-op returns `space` unchanged, so wrapper stacks made entirely of default
-    /// implementers are unaffected, and non-overriding wrappers elsewhere in the stack do not
-    /// discard an earlier wrapper's override. Override this when a wrapper changes the
-    /// shape/bounds of observations it produces (e.g. a clipping or normalizing wrapper).
+    /// The default returns `space` unchanged. Override this when the wrapper changes observation
+    /// shape or bounds, for example by clipping or normalizing observations.
     fn observation_space<'env>(
         &self,
         _env: &'env E,
@@ -184,15 +173,12 @@ pub trait Wrapper<E: Env> {
         space
     }
 
-    /// Override the action space reported for the wrapped env. This wrapper is applied in
-    /// wrapper-sequence order by [`crate::wrappers::WrappedEnv::action_space()`], threading the space computed so
-    /// far (`space`, starting from the inner env's actual [`Env::action_space()`]) through each
-    /// wrapper in turn.
+    /// Override the action space reported by the wrapped environment. Hooks run in wrapper order,
+    /// each receiving the space returned by the previous hook. The first receives the inner
+    /// environment's [`Env::action_space`].
     ///
-    /// The default no-op returns `space` unchanged, so wrapper stacks made entirely of default
-    /// implementers are unaffected, and non-overriding wrappers elsewhere in the stack do not
-    /// discard an earlier wrapper's override. Override this when a wrapper changes the
-    /// shape/bounds of actions it accepts (e.g. a clipping wrapper).
+    /// The default returns `space` unchanged. Override this when the wrapper changes action
+    /// shape or bounds, for example by clipping actions.
     fn action_space<'env>(
         &self,
         _env: &'env E,
@@ -204,7 +190,7 @@ pub trait Wrapper<E: Env> {
         space
     }
 
-    /// Custom call before [`Env::render()`].
+    /// Run before [`Env::render`].
     ///
     /// # Errors
     ///
@@ -215,7 +201,7 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// Custom call after [`Env::render()`].
+    /// Run after [`Env::render`].
     ///
     /// # Errors
     ///
@@ -225,7 +211,7 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// In-place modification of the output render data.
+    /// Modify the render output.
     ///
     /// # Errors
     ///
@@ -235,7 +221,7 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// Custom call before [`Env::close()`].
+    /// Run before [`Env::close`].
     ///
     /// # Errors
     ///
@@ -246,7 +232,7 @@ pub trait Wrapper<E: Env> {
         Ok(())
     }
 
-    /// Custom call after [`Env::close()`].
+    /// Run after [`Env::close`].
     ///
     /// # Errors
     ///

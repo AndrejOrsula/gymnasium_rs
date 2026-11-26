@@ -27,9 +27,9 @@ macro_rules! row_option_builders {
         /// Construction resolves the ID and these options once, through
         /// [`NativeEnvCatalog::resolve`](crate::catalog::NativeEnvCatalog::resolve): omitted
         /// options take the row's defaults, and an undeclared name, an illegal value or an
-        /// unlisted combination is refused before any environment is built. What is built,
-        /// recorded or reported carries the public row ID and resolved options. This replaces the
-        /// previous map.
+        /// unlisted combination is refused before an environment is built. The public row ID and
+        /// resolved options are carried into construction, recordings, and reports. Calling this
+        /// `with_options` replaces the current option map, including when `options` is empty.
         #[must_use]
         pub fn with_options(
             mut self,
@@ -420,7 +420,7 @@ impl NativeEnvCatalog {
     /// Resolve a row (or ordinary registered alias) and requested option values to one variant.
     ///
     /// Omitted options take the row's defaults. Resolution happens here once; every
-    /// construction door and descriptor lookup goes through it.
+    /// construction methods and descriptor lookups use it.
     ///
     /// # Errors
     ///

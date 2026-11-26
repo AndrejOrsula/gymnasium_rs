@@ -570,10 +570,10 @@ impl Debug for Constructor {
 
 /// Creates one concrete environment from its typed configuration.
 ///
-/// This seam keeps runtime behavior on [`Env`] while allowing construction to
-/// inject owned dependencies, pools, or test fixtures. Ordinary registrations
-/// continue to use [`Env::new`]; callers only need a custom factory when
-/// construction genuinely varies. Cloned registries share the same retained
+/// This trait keeps runtime behavior on [`Env`] while allowing constructors to
+/// receive owned dependencies, pools, or test fixtures. Ordinary registrations
+/// continue to use [`Env::new`]. Use a custom factory when construction behavior needs to differ.
+/// Cloned registries share the same retained
 /// factory instance, so mutable factory state requires internal synchronization.
 pub trait EnvFactory<E>: Send + Sync + 'static
 where
@@ -870,7 +870,7 @@ impl Registry {
 
     /// Resolve `id` to its spec and constructor without invoking the constructor.
     ///
-    /// This is the LOOKUP phase, split out from construction so that callers holding a lock
+    /// This is the lookup phase, split out from construction so that callers holding a lock
     /// guard over the registry (e.g. the global free functions below) can release it before
     /// running the (potentially expensive and possibly reentrant) constructor closure. Both
     /// returned values are cheap, owned clones (`EnvSpec` and an `Arc`-cloned `Constructor`), so
@@ -940,9 +940,9 @@ impl Registry {
 
 /// Invoke a previously looked-up constructor and downcast its output.
 ///
-/// This is the CONSTRUCT phase: it takes only an owned `EnvSpec` and a cloned `Constructor`
-/// (an `Arc`, cheap to hold), so it never touches `Registry` or any lock guarding one. Callers
-/// must complete the LOOKUP phase (`Registry::lookup`) and drop any registry lock guard first.
+/// Construction takes an owned `EnvSpec` and a cloned `Constructor` (an `Arc`, cheap to hold), so
+/// it never touches `Registry` or any lock guarding one. Callers must complete lookup through
+/// `Registry::lookup` and drop any registry lock guard first.
 fn invoke_constructor<E>(
     spec: EnvSpec,
     constructor: &Constructor,
@@ -1065,12 +1065,10 @@ where
 
 /// Build a global-registry environment and apply registry-level wrappers.
 ///
-/// The registry read lock is held only for the LOOKUP phase (resolving `id` to a cloned
-/// `EnvSpec`/`Constructor`) inside the scoped block below, and is explicitly dropped before the
-/// CONSTRUCT phase runs `E::new`. This is required, not just an optimization: environment
-/// construction can be expensive and, if it is reentrant (e.g. it calls back into
-/// `registration::make`/`register` on this same global registry from the same thread), holding
-/// the guard across the call would deadlock against `std::sync::RwLock`, which is not reentrant.
+/// The registry read lock covers only lookup, which clones the `EnvSpec` and `Constructor`. The
+/// scoped block drops the guard before `E::new` runs. Constructors may be expensive or reentrant.
+/// If construction calls `registration::make` or `register` on this global registry from the same
+/// thread while the read guard is held, the non-reentrant `std::sync::RwLock` would deadlock.
 ///
 /// # Errors
 ///

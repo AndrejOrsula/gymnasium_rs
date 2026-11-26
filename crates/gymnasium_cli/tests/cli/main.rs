@@ -1,20 +1,4 @@
-//! Integration suite for the `gymnasium` CLI binary, split by command/policy family.
-//!
-//! Seam map:
-//! - `tracing`: stderr telemetry opt-in policy vs. the stdout command protocol.
-//! - `help`: top-level help surface.
-//! - `native`: native env discovery/check routing and the envs-feature gate.
-//! - `params`: `--param` overrides across commands and the `params`/`list --params` output.
-//! - `rollout`: rollout command semantics and Arrow publication paths.
-//! - `record`: record command JSONL/vector output and the dataset-feature gate.
-//! - `dataset_inspect`: dataset inspect summaries and the arrow-feature gate.
-//! - `watch`: offline watch format detection, validation, and feature gates.
-//! - `view`: headless view rendering, help, and envs/ratatui feature gating.
-//! - `view_pty`: interactive view lifecycle under a real PTY (harness included).
-//! - `python`: Python/Gymnasium environment routing behind the python feature.
-//!
-//! Shared helpers (CLI invocation, output decoding, fixture/temp paths, Python
-//! module scaffolding) live here at the crate root; submodules import them.
+//! End-to-end tests run the `gymnasium` CLI with the features selected for this build.
 
 use std::ffi::OsStr;
 #[cfg(any(feature = "dataset", feature = "arrow"))]
@@ -387,6 +371,16 @@ fn skip_json_whitespace(characters: &[char], index: &mut usize) {
 
 fn gymnasium_command() -> Command {
     Command::new(gymnasium_binary_path())
+}
+
+fn command_help(command: &str) -> String {
+    let output = gymnasium(&[command, "--help"]);
+    assert!(
+        output.status.success(),
+        "{command} --help failed: {}",
+        stderr(&output)
+    );
+    stdout(&output)
 }
 
 #[test]

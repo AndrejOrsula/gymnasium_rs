@@ -12,33 +12,28 @@ use crate::{GymnasiumError, Result};
 
 const WRAPPER: &str = "VectorNormalizeReward";
 
-/// A [`VectorWrapper`] that rescales every worker's reward by the running standard deviation of
-/// the **discounted return**, using statistics shared across all `num_envs` workers.
+/// A [`VectorWrapper`] that rescales each reward by the running standard deviation of its
+/// discounted return, using one estimator shared across all `num_envs` workers.
 ///
-/// This is the batched analogue of [`super::normalize_reward::NormalizeReward`]. The motivating
-/// difference is statistical, not ergonomic: running the scalar wrapper independently inside each
-/// worker of a [`crate::env::SyncVectorEnv`] would give every worker its own estimator fed by only
-/// `1/num_envs` of the trajectory stream. This wrapper instead keeps
-///
-/// - one *per-lane* discounted-return accumulator (`discounted_return[i] = discounted_return[i] *
-///   gamma + reward[i]`), because the discounted return is a property of an individual worker's
-///   episode, and
-/// - exactly **one** dim-1 running mean/variance estimator shared by every lane, into which each
-///   lane's updated discounted return is folded in worker order.
+/// Like [`super::normalize_reward::NormalizeReward`], it tracks discounted returns with
+/// `discounted_return[i] = discounted_return[i] * gamma + reward[i]`. Each worker has its own
+/// return accumulator because returns belong to individual episodes. The wrapper folds each
+/// updated return, in worker order, into one shared one-dimensional running mean and variance.
+/// A scalar normalizer inside each worker would keep a separate estimator over only that worker's
+/// `1/num_envs` share of the trajectory stream.
 ///
 /// Each reward is then rescaled by the shared running standard deviation,
 /// `reward[i] / sqrt(Var(discounted_return) + epsilon)`, evaluated *after* that lane's own update
-/// so a single-worker vector env reproduces the scalar wrapper exactly. As in the scalar wrapper
-/// the rescaling is scale-only: the running mean is **not** subtracted (reward normalization
-/// rescales, it does not center).
+/// so a single-worker vector env reproduces the scalar wrapper exactly. The transform divides by
+/// the standard deviation and does not subtract the running mean.
 ///
-/// The shared statistics start empty, without Gymnasium's variance-1 prior; see
+/// The shared statistics start empty, without Gymnasium's variance-1 prior. See
 /// [`super::normalize_reward::NormalizeReward`] for what that means for the first rewards.
 ///
-/// The `mean`/`m2`/`count` statistics accumulate across episodes and are never reset; only the
-/// per-lane discounted-return accumulators are zeroed. Non-finite rewards of recorded transitions
-/// are rejected before the step return or running state is changed; synthetic reset rows are
-/// skipped without reading their reward (see the lane policy below).
+/// The `mean`/`m2`/`count` statistics accumulate across episodes. Only the per-lane discounted
+/// returns are zeroed. Non-finite rewards on recorded transitions are rejected before changing
+/// the step return or running state. Synthetic reset rows skip reward validation (see the lane
+/// policy below).
 /// [`set_update_running_mean(false)`](VectorNormalizeReward::set_update_running_mean) freezes statistics for evaluation;
 /// changing mode clears all lane accumulators without discarding their established width.
 ///
@@ -81,8 +76,8 @@ pub struct VectorNormalizeReward<V: VectorEnv> {
 ///
 /// Obtained via [`VectorNormalizeReward::state`] and installed via
 /// [`VectorNormalizeReward::set_state`] so a training run can persist and resume vector
-/// reward-normalization statistics — including every lane's in-flight discounted-return
-/// accumulator — across a process restart instead of silently restarting them from scratch.
+/// reward-normalization statistics and each lane's in-flight discounted-return accumulator across
+/// a process restart.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorNormalizeRewardState {
@@ -221,10 +216,10 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] when this wrapper has already established a
-    /// `num_envs` (i.e. it has seen at least one step or reset) and
-    /// `state.discounted_returns.len()` disagrees with it — restoring a checkpoint taken with a
-    /// different vector width would silently mis-attribute every lane's accumulator. It also
-    /// returns [`GymnasiumError::ValueError`] if any discounted return, `mean`, or `m2` is
+    /// `num_envs` (it has seen at least one step or reset) and
+    /// `state.discounted_returns.len()` disagrees with it. A checkpoint from another vector width
+    /// would assign accumulators to the wrong lanes. It also returns
+    /// [`GymnasiumError::ValueError`] if any discounted return, `mean`, or `m2` is
     /// non-finite, `m2` is negative, or `count` is zero while any discounted return, `mean`, or
     /// `m2` is non-zero. No field is installed on error.
     pub fn set_state(&mut self, state: VectorNormalizeRewardState) -> Result<()> {
@@ -243,13 +238,10 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// [`VectorNormalizeReward::set_state`], additionally proving the state against a
     /// caller-declared worker count.
     ///
-    /// [`VectorNormalizeReward::set_state`]'s own width guard is vacuous on a fresh wrapper (no
-    /// `num_envs` established yet, so any internally consistent state is adopted) — exactly the
-    /// checkpoint-restore situation. This variant lets the caller declare the `num_envs` it knows
-    /// from its vector environment, so restoring a checkpoint taken with a different vector width
-    /// is refused up front instead of silently mis-attributing every lane's accumulator. An empty
-    /// state (no accumulators established) declares no width and is accepted against any
-    /// `expected_num_envs`.
+    /// A fresh wrapper has no established `num_envs`, so [`VectorNormalizeReward::set_state`]
+    /// accepts any internally consistent state. This variant also checks the caller's known worker
+    /// count, preventing a checkpoint from associating lane accumulators with the wrong workers.
+    /// An empty state declares no width and is accepted for any `expected_num_envs`.
     ///
     /// # Errors
     ///

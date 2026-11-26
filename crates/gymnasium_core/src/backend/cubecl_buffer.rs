@@ -1,10 +1,9 @@
-//! Typed ownership lease for the provider-specific CubeCL transport seam.
+//! Typed ownership leases for supported CubeCL runtimes.
 //!
-//! This is intentionally concrete per runtime, not a universal accelerator abstraction. It records
-//! the information a consumer needs to bridge a resident environment buffer safely while retaining
-//! an explicit escape hatch to CubeCL. [`CubeClBackend`] names the CubeCL runtimes gymnasium
-//! supports (WGPU with feature `cubecl-wgpu`, CubeCL CPU with feature `cubecl-cpu`);
-//! `CubeClWgpuBuffer` and `CubeClCpuBuffer` are the lease for each.
+//! Each lease records the metadata needed to bridge a resident environment buffer safely and
+//! exposes its CubeCL handle for consumers that use CubeCL directly. [`CubeClBackend`] supports
+//! WGPU with feature `cubecl-wgpu` and CPU with feature `cubecl-cpu`. The corresponding lease types
+//! are `CubeClWgpuBuffer` and `CubeClCpuBuffer`.
 
 use core::fmt::{self, Debug, Formatter};
 #[cfg(feature = "cubecl-cpu")]
@@ -205,14 +204,12 @@ impl<R: CubeClBackend> CubeClBuffer<R> {
         })
     }
 
-    /// Logical row-major shape.
     /// Returns the logical row-major dimensions.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
 
-    /// Element representation.
     /// Returns the element representation.
     #[must_use]
     pub const fn dtype(&self) -> DeviceDType {

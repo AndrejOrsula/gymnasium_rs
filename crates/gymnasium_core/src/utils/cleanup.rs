@@ -1,13 +1,10 @@
-//! Close-exactly-once composition of a primary operation with the cleanup of the resource it ran
-//! against.
+//! Run an operation against a resource and close it once, while preserving both outcomes.
 //!
-//! Every driver that constructs a resource (a scalar or vector environment), runs one operation
-//! against it and must then close it shares the same state machine:
-//! one close attempt whatever happened, a failed close never retried, the primary and cleanup
-//! outcomes both reported, and a best-effort close from `Drop` when unwinding skips the normal
-//! path. [`run_with_cleanup`] owns that state machine. What legitimately differs between drivers
-//! (how a failed close is classified, which error type carries the dual failure and how an
-//! unobservable failure is logged) is the caller's [`CleanupPolicy`].
+//! Drivers that own scalar or vector environments use [`run_with_cleanup`] to manage this
+//! sequence. It attempts close once even when the operation fails, never retries a failed close,
+//! and reports both outcomes. If unwinding skips normal completion, `Drop` makes one best-effort
+//! close attempt. The caller's [`CleanupPolicy`] classifies close failures, combines dual errors,
+//! and logs failures that cannot be returned.
 
 use std::marker::PhantomData;
 use std::{panic, thread};

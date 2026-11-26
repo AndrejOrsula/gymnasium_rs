@@ -14,14 +14,12 @@ const WRAPPER: &str = "VectorRecordEpisodeStatistics";
 /// [`VectorStepReturn::infos`] as a nested `"episode"` entry with `"r"`/`"l"` for the worker whose
 /// episode ended on that step (`terminations[i] || truncations[i]`).
 ///
-/// This is the batched analogue of
-/// [`RecordEpisodeStatistics`](super::record_episode_statistics::RecordEpisodeStatistics), and
-/// unlike the reward/observation normalizers it keeps **no** shared statistics: an episode return
-/// and length belong to one worker's episode, so every lane gets its own pair of counters. The
-/// motivation for a vector-level wrapper is instead structural — running the scalar wrapper inside
-/// each worker of a [`SyncVectorEnv`](crate::env::SyncVectorEnv) would inject `"episode"` into the
-/// *scalar* infos before vectorization, where the per-worker autoreset semantics below are no
-/// longer observable.
+/// Like [`RecordEpisodeStatistics`](super::record_episode_statistics::RecordEpisodeStatistics),
+/// it records each episode's return and length. Each lane has its own counters because those
+/// values belong to one worker's episode. The wrapper keeps no shared statistics and must run at
+/// the vector level to apply the per-worker autoreset rules below. A scalar wrapper inside each
+/// worker would add `"episode"` to scalar info before vectorization, where those rules are no
+/// longer visible.
 ///
 /// The emitted payload is the same nested [`Info`] the scalar wrapper produces, so a one-lane
 /// vector env reproduces the scalar wrapper exactly.
@@ -32,18 +30,18 @@ const WRAPPER: &str = "VectorRecordEpisodeStatistics";
 /// ended on the *previous* step contributes a synthetic reset entry to this step, carrying a
 /// placeholder reward that never existed in the environment. Such lanes
 /// ([`VectorWorkerStepKind::NextStepAutoReset`], i.e. `!VectorWorkerStep::records_transition()`)
-/// are not counted — neither the return nor the length advances — but their counters *are* zeroed,
-/// because that entry is exactly where the lane's new episode begins. This mirrors the scalar
-/// wrapper, which never observes such a transition and zeroes its counters in
+/// do not advance either counter. The wrapper zeros the counters because this entry starts the
+/// lane's new episode. The scalar wrapper follows the same rule. It does not observe this
+/// transition and zeros its counters in
 /// [`Wrapper::post_reset`](crate::wrappers::Wrapper::post_reset).
 ///
 /// Lanes classified as [`VectorWorkerStepKind::SameStepAutoReset`] carry a *real* terminal step:
-/// they are counted and reported, and only then are their counters zeroed, within the same call —
-/// the reset that starts their next episode already happened inside this step.
+/// they are counted and reported before their counters are zeroed in the same call. The reset for
+/// the next episode has already happened inside this step.
 ///
-/// The `"episode"` entry is always written to [`VectorStepReturn::infos`], never to
-/// [`VectorStepReturn::final_infos`] — including for a [`VectorWorkerStepKind::SameStepAutoReset`]
-/// lane, whose *environment* info is carried in `final_infos` instead
+/// The `"episode"` entry goes in [`VectorStepReturn::infos`]. For a
+/// [`VectorWorkerStepKind::SameStepAutoReset`] lane, the environment info goes in
+/// [`VectorStepReturn::final_infos`]
 /// ([`VectorWorkerStep::transition_info_source`](crate::env::VectorWorkerStep::transition_info_source)
 /// reports [`VectorStepInfoSource::FinalInfos`](crate::env::VectorStepInfoSource::FinalInfos) for
 /// it). This matches Python Gymnasium, which places `RecordEpisodeStatistics`' payload in the
@@ -83,10 +81,9 @@ pub struct VectorRecordEpisodeStatistics<V: VectorEnv> {
 
 /// A checkpointable snapshot of [`VectorRecordEpisodeStatistics`]'s per-lane episode counters.
 ///
-/// Obtained via [`VectorRecordEpisodeStatistics::state`] and installed via
-/// [`VectorRecordEpisodeStatistics::set_state`] so a training run can persist and resume every
-/// lane's mid-episode return/length bookkeeping across a process restart instead of silently
-/// reporting truncated `"episode"` payloads at each lane's next episode end.
+/// Use [`VectorRecordEpisodeStatistics::state`] and
+/// [`VectorRecordEpisodeStatistics::set_state`] to save and restore each lane's in-progress
+/// counters across a process restart.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorRecordEpisodeStatisticsState {
@@ -153,8 +150,8 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
     /// - a lane's episode length is zero while its episode return is non-zero or NaN (such a
     ///   return can only have been accumulated across at least one counted step), or
     /// - this wrapper has already established a vector width (from a prior step/reset) that
-    ///   differs from the state's lane count — restoring a checkpoint taken with a different
-    ///   vector width would silently mis-attribute every lane's counters.
+    ///   differs from the state's lane count. A checkpoint from another vector width would assign
+    ///   counters to the wrong lanes.
     ///
     /// A wrapper that has not yet observed anything has no established width, so it accepts any
     /// internally consistent state and adopts its width.

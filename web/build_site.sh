@@ -1,23 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build the public demo site: the gymnasium_rs page (web/site) plus Oniro's CPU
-# playground, assembled into one static tree.
-#
-#   web/build_site.sh --output DIR [--oniro-dir DIR] [--allow-oniro-mismatch]
-#   web/build_site.sh --check-pins [--oniro-dir DIR]
-#
-# Layout of DIR:  /  (web/site)   /oniro/  (oniro_web)
-#
-# Oniro's detached web crates resolve gymnasium_rs through ../../../gymnasium_rs,
-# so the Oniro checkout must sit beside a directory named gymnasium_rs that is
-# this checkout. web/oniro.revision pins the Oniro commit; a different checkout
-# is refused unless --allow-oniro-mismatch is given (local experiments only).
-# The pin cycle's reverse half: Oniro's gymnasium-rs.revision names the
-# gymnasium_rs commit Oniro was verified against, and the trees Oniro consumes
-# from it (Cargo.toml, crates/) must equal this checkout's, clean;
-# the same flag downgrades that check to a warning. --check-pins runs only the
-# pin checks, without Trunk, so CI can refuse a stale pin before compiling.
+usage() {
+    cat <<'EOF'
+web/build_site.sh --output DIR [--oniro-dir DIR] [--allow-oniro-mismatch]
+web/build_site.sh --check-pins [--oniro-dir DIR]
+
+Build the gymnasium_rs demo in DIR and Oniro's CPU playground in DIR/oniro.
+Place the Oniro checkout beside this checkout, which must be named gymnasium_rs.
+Use --check-pins to verify both revisions without compiling.
+
+Oniro must be clean at web/oniro.revision. Cargo.toml and crates/
+must match Oniro's gymnasium-rs.revision and have no uncommitted changes.
+For local experiments, --allow-oniro-mismatch reports pin mismatches as warnings.
+EOF
+}
 
 TRUNK_BIN=${TRUNK_BIN:-trunk}
 TRUNK_VERSION=0.22.2
@@ -39,7 +36,7 @@ while [ "$#" -gt 0 ]; do
         --oniro-dir) ONIRO_DIR=${2:?--oniro-dir needs a directory}; shift 2 ;;
         --allow-oniro-mismatch) ALLOW_MISMATCH=1; shift ;;
         --check-pins) CHECK_PINS=1; shift ;;
-        -h|--help) sed -n '4,21p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
         *) fail "unknown argument: $1" ;;
     esac
 done

@@ -1,9 +1,8 @@
-//! Private vector native-environment adapter owner: the [`NativeVecEnv`]
-//! wrapper around the family-erased catalog vector behind the Python-facing
-//! `NativeVectorEnv` extension class ([`PyNativeVectorEnv`]), its
-//! `make_native_vector_env` construction seam, and the vector reset-argument
-//! parsing policy (per-worker seed lists and reset masks). Without `envs` the
-//! wrapper comes from the `unavailable` stand-in.
+//! Implement the vector `NativeVecEnv` wrapper around the family-erased
+//! catalog vector exposed by the Python `NativeVectorEnv` class
+//! ([`PyNativeVectorEnv`]). This module also handles construction and parses
+//! per-worker seeds and reset masks. Without `envs`, the wrapper comes from
+//! `unavailable`.
 
 #[cfg(feature = "envs")]
 use gymnasium::InfoValue;
@@ -714,12 +713,9 @@ type WorkerParams = Vec<Option<BTreeMap<String, InfoValue>>>;
 
 /// Parse the `params` argument of a vector reset into one optional map per lane.
 ///
-/// Two shapes are accepted, because both are natural for different callers: a
-/// single dict, which is the same level for every lane, and a per-lane `list`
-/// or `tuple` of dicts or `None`, which is what a level-design loop assigns when each lane
-/// gets its own level. A sequence of the wrong length is refused rather than
-/// padded, so a lane never silently keeps the previous level. One conversion
-/// budget covers all lane slots and expanded maps, including broadcast copies.
+/// A dict sets parameters for all lanes. A `list` or `tuple` must contain exactly one
+/// dict or `None` per lane. Use `None` to keep that lane's parameters. One conversion
+/// budget covers every lane and expanded map, including broadcast copies.
 #[cfg(feature = "envs")]
 fn parse_worker_params(
     params: Option<&Bound<'_, PyAny>>,

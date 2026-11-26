@@ -1,14 +1,11 @@
-//! A fully device-resident PointMass2D — the FIRST resident continuous env
-//! with `ACT_DIM > 1` and per-dimension-DIFFERING action bounds (`ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`),
-//! exercising the `[N, ACT_DIM]` action-lease contract end to end (the kernel reads
-//! `in_action[idx * 2 + k]`, not the 1-dim envs' `in_action[idx]`). State (`x`, `y`, `vx`,
-//! `vy`) plus a per-lane step counter live as device handles held across steps;
-//! [`ResidentPointMass::step_device`] takes a CONTINUOUS `[N, 2]` `f32` thrust lease and runs
-//! physics + reward + step-cap autoreset on-device. Its checked door synchronously reads reusable
-//! validation flags; [`ResidentPointMass::step_device_unchecked`] omits that readback when
-//! the caller proves the action contract.
-//! [`ResidentContinuousEnv::obs_packed_buffer`] emits `[N, 4] = [x, y, vx, vy]` (the observation
-//! IS the state, like MountainCarContinuous).
+//! PointMass2D resident environments keep state and per-lane step counters on the selected device.
+//! This is the first resident continuous-control task with `ACT_DIM > 1` and independently bounded
+//! actions (`ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`). Its kernel reads the lane-major `[N, 2]` action lease
+//! through `in_action[idx * 2 + k]`. [`ResidentPointMass::step_device`] runs physics, reward, and
+//! step-cap autoreset on-device. The checked method reads reusable validation flags synchronously.
+//! [`ResidentPointMass::step_device_unchecked`] skips that read when the caller proves the action
+//! contract. [`ResidentContinuousEnv::obs_packed_buffer`] returns `[N, 4] = [x, y, vx, vy]`, which
+//! is also the environment state.
 //!
 //! PointMass never self-terminates, so a lane resets at a fixed step cap (200) via the same
 //! `done`-driven NextStep autoreset the resident Pendulum uses (the public transition maps the
@@ -16,14 +13,15 @@
 //! in-kernel murmur3 (`‖p‖ ∈ [reset_radius_low, reset_radius_high)`, by default `[1.5, 2.5)`;
 //! angle `∈ [-π, π)`; `v = 0`).
 //!
-//! Physics mirrors the CPU [`super::point_mass::PointMassEnv`] exactly, but in f32 (WGSL has no
-//! f64): per-dimension clip into each dimension's OWN bounds before the dynamics and the
-//! `-0.05·‖a‖²` reward penalty; drag-damped integration
-//! `v' = v + a·dt - 0.1·v·dt` clamped per component to `±5`; position clamped to the `[-3, 3]²`
-//! arena with an inelastic per-component wall stop; reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
-//! position. f32 on every runtime → seed-stable + within-tolerance of an f32 scalar oracle, not bit-exact;
-//! constructors check element/byte extents and the u32 index limit. Kernels tile across a
-//! `CubeCount` grid and length-guard each lane; provider memory limits still apply.
+//! The physics follows [`super::point_mass::PointMassEnv`] in `f32` (WGSL has no `f64`). Each
+//! action component is clipped to its own bounds before the dynamics and the
+//! `-0.05·‖a‖²` reward penalty. Drag-damped integration uses
+//! `v' = v + a·dt - 0.1·v·dt`, clamped per component to `±5`. Position is clamped to the `[-3, 3]²`
+//! arena, with an inelastic wall stop on each axis. Reward `-(‖p'‖ + 0.05·‖a‖²)` uses the post-step
+//! position. All runtimes use `f32`, so runs are seed-stable and within tolerance of the
+//! host scalar implementation, but not bit-exact. Constructors check element and byte extents and
+//! the `u32` index limit. Kernels tile across a `CubeCount` grid and guard each lane by buffer
+//! length, subject to provider memory limits.
 
 #[cfg(feature = "cubecl-cpu")]
 use cubecl::cpu::CpuRuntime;
@@ -61,30 +59,29 @@ use super::resident::family::{
 };
 use super::resident::{ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore};
 
-/// The step cap at which the never-terminating PointMass autoresets — the CPU env's
-/// `POINT_MASS_MAX_EPISODE_STEPS`. Baked into the kernel AND re-exported as
-/// [`ResidentContinuousEnv::MAX_EPISODE_STEPS`] from the SAME const (the resident Pendulum's
-/// pattern), so the two can never drift. Derived from that host const itself, so the resident cap
-/// and the registered TimeLimit cannot drift apart either.
+/// Step cap for the resident PointMass autoreset, derived from the CPU environment's
+/// `POINT_MASS_MAX_EPISODE_STEPS`. The kernel and
+/// [`ResidentContinuousEnv::MAX_EPISODE_STEPS`] use this constant, keeping the resident cap equal
+/// to the registered `TimeLimit`.
 const PM_STEP_CAP: u32 = super::point_mass::POINT_MASS_MAX_EPISODE_STEPS as u32;
 const _: () = assert!(
     super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MAX as u64,
     "PointMass episode limit must fit the resident u32 step counter"
 );
 
-/// Fully on-device PointMass step WITH step-cap autoreset. The bounds and coefficients quoted
-/// below are the defaults; each is read per lane from `params`. A live lane steps the physics
-/// (per-dimension thrust clip — `ax` to `[-1, 1]`, `ay` to `[-2, 2]` — drag-damped velocity
+/// Fully on-device PointMass step with step-cap autoreset. The bounds and coefficients below are
+/// defaults. The kernel reads each lane's values from `params`. A live lane advances the physics
+/// by clipping `ax` to `[-1, 1]` and `ay` to `[-2, 2]`, then updating drag-damped velocity
 /// clamped per component to `[-5, 5]`, position clamped to the `[-3, 3]²` arena with an
-/// inelastic per-component wall stop) + the dense reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
-/// position and the clipped action; a lane whose autoreset flag is set (it hit the 200-step cap last
-/// step) is RESET instead — fresh `‖p‖` in the lane's reset-radius range (by default
-/// `[1.5, 2.5)`), angle `∈ [-π, π)`, `v = 0` drawn
-/// on-device, `reward = 0`, per-lane `episode` (counter slot 0) advanced + `step_count` (slot 1)
-/// zeroed. The flags follow the counters in `counters` and each step stores the value it writes
-/// to `out_terminated`.
-/// The action buffer is `[N, 2]` lane-major: lane `i`'s thrust dims at `in_action[i*2 + k]` —
-/// the ACT_DIM > 1 indexing this env exists to exercise.
+/// inelastic wall stop on each axis. It computes reward `-(‖p'‖ + 0.05·‖a‖²)` from the
+/// post-step position and clipped action. If a lane reached the 200-step cap on the previous step,
+/// it instead draws a fresh state on-device. The draw uses `‖p‖` in the lane's reset-radius range
+/// (default `[1.5, 2.5)`), angle `∈ [-π, π)`, and `v = 0`. The reset reward is zero. The episode
+/// counter (slot 0) advances, and the step counter (slot 1) resets. Autoreset flags follow the
+/// counters in `counters`, and each step writes its value to `out_terminated`.
+///
+/// Actions use a lane-major `[N, 2]` buffer. Lane `i`'s thrust components are at
+/// `in_action[i*2 + k]`.
 #[cube(launch)]
 // π baked as an f32 literal: `#[cube]` compiles to WGSL and does not expand
 // `f32::consts::PI` through the macro.
@@ -233,19 +230,17 @@ fn pack_obs_point_mass(state: &[f32], out: &mut [f32]) {
     }
 }
 
-/// A device-resident batched PointMass2D on CubeCL runtime `R` — the first resident continuous
-/// env with a MULTI-DIMENSIONAL action. State (`x`, `y`, `vx`, `vy`, and the per-lane counters)
-/// lives as
-/// device handles held across steps; [`Self::step_device`] runs one on-device step (physics +
-/// dense reward + step-cap autoreset) driven by a CONTINUOUS `[N, 2]` `f32` thrust lease, and
-/// [`ResidentContinuousEnv::obs_packed_buffer`] emits the `[N, 4]` `[x, y, vx, vy]` observation
-/// without an observation host round-trip; the checked action door still reads reusable validity
-/// flags. Implements [`ResidentContinuousEnv`] with `ACT_DIM = 2` and
-/// per-dimension-DIFFERING bounds, so a generic actor-critic trainer must consume
-/// `ACTION_LOW_PER_DIM`/`ACTION_HIGH_PER_DIM` (the scalar consts cannot express this env).
+/// A device-resident batch of PointMass2D environments on CubeCL runtime `R`. State and lane
+/// counters remain in device buffers between steps. [`Self::step_device`] runs physics, reward,
+/// and step-cap autoreset from a continuous `[N, 2]` `f32` thrust lease. The checked method reads
+/// reusable action-validity flags. [`ResidentContinuousEnv::obs_packed_buffer`] returns the
+/// `[N, 4]` observation without reading it back to the host.
 ///
-/// f32 on every runtime → seed-stable + within-tolerance, not bit-exact. Constructors check lane extents
-/// and the u32 index limit; provider memory limits still apply.
+/// This environment implements [`ResidentContinuousEnv`] with `ACT_DIM = 2` and separate bounds
+/// for each action dimension. Generic trainers should use `ACTION_LOW_PER_DIM` and
+/// `ACTION_HIGH_PER_DIM` because scalar bounds cannot represent this action space. Runs use `f32`
+/// on all runtimes. They are seed-stable and within tolerance, but not bit-exact. Constructors
+/// check lane extents and the `u32` index limit. Provider memory limits also apply.
 #[derive(Debug)]
 pub struct ResidentPointMass<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, 4]` lane-major state (lane `i`'s dims at
@@ -462,13 +457,12 @@ impl<R: CubeClBackend> ResidentPointMass<R> {
 impl<R: CubeClBackend> ResidentContinuousEnv<R> for ResidentPointMass<R> {
     /// Observation dimensionality (`[x, y, vx, vy]`).
     const OBS_DIM: usize = 4;
-    /// Continuous action dimensionality — the first resident env with `ACT_DIM > 1`.
+    /// Number of continuous action dimensions.
     const ACT_DIM: usize = 2;
-    /// Legacy scalar bounds: the per-dimension bounds DIFFER here (`[-1, 1]` × `[-2, 2]`), which
-    /// a single scalar cannot express, so these carry the widest per-dimension ENVELOPE
-    /// (`[-2, 2]`, still symmetric). [`Self::ACTION_LOW_PER_DIM`]/[`Self::ACTION_HIGH_PER_DIM`]
-    /// are the authoritative bounds; [`ResidentContinuousEnv::action_bounds`] validates and
-    /// serves them, and `step_device` validates actions against them per dimension.
+    /// Legacy scalar bounds span both action dimensions (`[-2, 2]`). Use
+    /// [`Self::ACTION_LOW_PER_DIM`] and [`Self::ACTION_HIGH_PER_DIM`] for the actual bounds,
+    /// `[-1, 1]` for x and `[-2, 2]` for y. [`ResidentContinuousEnv::action_bounds`] returns those
+    /// bounds, and `step_device` validates each action component against its own interval.
     const ACTION_LOW: f32 =
         param_layout::DEFAULT_ACTION_LOW[0].min(param_layout::DEFAULT_ACTION_LOW[1]);
     const ACTION_HIGH: f32 =

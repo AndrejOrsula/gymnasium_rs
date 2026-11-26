@@ -1,4 +1,4 @@
-//! The typed parameter-set trait and the environment door every parameter consumer uses.
+//! Typed parameter sets and the environment parameter interface.
 
 use std::collections::BTreeMap;
 
@@ -107,9 +107,7 @@ pub trait EnvParams: Clone + Sized {
         Self::schema().values_to_map(&self.to_values())
     }
 
-    /// Only the entries that differ from the schema default.
-    ///
-    /// This is the reset-provenance form: an environment left at its defaults emits nothing.
+    /// Entries that differ from the schema defaults, for reset provenance.
     #[must_use]
     fn to_non_default_map(&self) -> BTreeMap<String, InfoValue> {
         Self::schema().values_to_non_default_map(&self.to_values())
@@ -157,12 +155,11 @@ pub trait EnvParams: Clone + Sized {
     }
 }
 
-/// An environment whose parameters are readable and writable through the shared contract.
+/// Read and write an environment's parameters through the shared contract.
 ///
-/// This is the door every parameter consumer uses: a domain-randomization wrapper, a curriculum
-/// or level-design driver, a system-identification loop, and the Python and command-line
-/// surfaces. It is deliberately separate from [`crate::Env`] so environments that have no
-/// parameters, and wrappers that do not care about them, are unaffected.
+/// Domain-randomization wrappers, curriculum and level-design drivers, system-identification
+/// loops, and Python and command-line APIs use this interface. It is separate from [`crate::Env`],
+/// so environments and wrappers that do not use parameters need not implement it.
 ///
 /// # Contract
 ///

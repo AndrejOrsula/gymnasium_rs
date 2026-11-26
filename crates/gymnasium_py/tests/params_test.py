@@ -1,9 +1,7 @@
-"""Environment parameters through the Python surface.
+"""Exercise parameter handling through the Python environment wrappers.
 
-A Python consumer never holds the typed Rust environment: it holds ``RustEnv``
-or ``RustVectorEnv``. These tests drive the parameter contract only through
-that surface, so a door that exists in Rust but is unreachable from Python
-fails here.
+These tests cover ``RustEnv``, ``RustVectorEnv``, and the direct ``NativeEnv``
+extension class, including behavior that must remain reachable from Python.
 """
 
 from __future__ import annotations

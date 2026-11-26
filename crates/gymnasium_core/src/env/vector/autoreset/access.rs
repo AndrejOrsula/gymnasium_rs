@@ -50,7 +50,7 @@ where
         }
     }
 
-    /// Fallibly borrow all workers through the compatibility mutable-access door.
+    /// Fallibly borrow all workers mutably.
     ///
     /// Any mutable escape can change provider lifecycle or space state without this owner being
     /// able to observe which fields changed. The owner is therefore pessimistically poisoned and
@@ -68,11 +68,11 @@ where
         Ok(&mut self.envs)
     }
 
-    /// Mutably borrow all workers through the legacy slice API.
+    /// Mutably borrow all workers through the legacy slice accessor.
     ///
-    /// This compatibility door pessimistically poisons the aggregate. It panics after close;
-    /// callers that need a typed terminal error should use [`Self::try_envs_mut`]. Direct field
-    /// mutation can also invalidate cached spaces, so call [`Self::refresh_spaces`] before the
+    /// This accessor pessimistically poisons the aggregate. It panics after close. Use
+    /// [`Self::try_envs_mut`] to handle that refusal as a typed error. Direct field mutation can
+    /// also invalidate cached spaces, so call [`Self::refresh_spaces`] before the
     /// recovery reset when worker spaces may have changed.
     ///
     /// # Panics
@@ -176,9 +176,8 @@ where
     /// [`VectorAutoResetMode::NextStep`]), with a lane's flag cleared again once an explicit
     /// [`VectorEnv::reset`] touches it. All `false` before the first step.
     ///
-    /// This exposes the autoreset bookkeeping the env already performs so a caller holding the
-    /// "don't masked-reset a lane that was just autoreset" invariant can enforce it — or use
-    /// [`SyncVectorEnv::reset_checked`], which enforces it here.
+    /// Use this mask to avoid resetting a lane twice in the same scheduling step. Alternatively,
+    /// call [`SyncVectorEnv::reset_checked`], which rejects that reset.
     ///
     /// [`VectorEnv::step`]: super::VectorEnv::step
     /// [`VectorEnv::reset`]: super::VectorEnv::reset

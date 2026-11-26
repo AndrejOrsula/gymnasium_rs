@@ -1,7 +1,7 @@
-//! Lane-scaling harness for one catalog row: the same `--lanes` x `--steps` random play stepped
-//! through the sync vector door, lane by lane through the scalar door, and (where the row has
-//! one) through the host batch door, each reduced to one trace digest so the three paths can be
-//! held to each other at any lane count and episode length. With `--record` it first streams a
+//! Lane-scaling harness for one catalog row. It runs the same `--lanes` x `--steps` random play
+//! through the sync vector API, lane by lane through the scalar API, and, when available, through
+//! the host batch API. Each run produces a trace digest for comparison at any lane count and
+//! episode length. With `--record` it first streams a
 //! recorded vector rollout of the same shape to a JSONL dataset through the chunked recorder,
 //! which is the memory-bound case: every lane keeps one active episode in memory until it ends.
 //!
@@ -237,7 +237,7 @@ struct Plan {
     domain: Domain,
 }
 
-/// The two action families the catalog's doors are split by.
+/// The two action families exposed by the catalog.
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Discrete,
@@ -497,7 +497,7 @@ struct PathReport {
     first_end_step: Option<u64>,
 }
 
-/// Build one step's batched action tensor for a vector door.
+/// Build one step's batched action tensor for a vector environment.
 fn batched_tensor<T: Clone>(
     values: Vec<T>,
     lanes: usize,

@@ -13,22 +13,21 @@
 //! hooks through a real [`VectorEnv`]. The concrete vector wrappers built on it live in sibling
 //! modules:
 //!
-//! - [`VectorNormalizeObservation`](super::vector_normalize::VectorNormalizeObservation) —
-//!   observation normalization against **one** per-dimension running mean/variance estimator
+//! - [`VectorNormalizeObservation`](super::vector_normalize::VectorNormalizeObservation):
+//!   observation normalization against one per-dimension running mean/variance estimator
 //!   shared across every worker lane.
-//! - [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward) — scale-only
+//! - [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward): scale-only
 //!   reward normalization against one shared running estimator of the discounted return, with a
 //!   per-lane discounted-return accumulator.
-//! - [`VectorRecordEpisodeStatistics`](super::vector_record_episode_statistics::VectorRecordEpisodeStatistics)
-//!   — per-lane episode return/length, emitted as a nested `"episode"` info entry with `"r"`/`"l"`.
+//! - [`VectorRecordEpisodeStatistics`](super::vector_record_episode_statistics::VectorRecordEpisodeStatistics):
+//!   per-lane episode return and length, emitted under `"episode"` as `"r"` and `"l"`.
 //!
-//! Sharing statistics is the entire reason these exist as vector wrappers rather than as the
-//! scalar [`Wrapper`](crate::wrappers::Wrapper) normalizers attached inside each worker of a
-//! [`SyncVectorEnv`](crate::env::SyncVectorEnv): a per-worker estimator would only ever see
-//! `1/num_envs` of the trajectory stream instead of folding statistics across every worker.
-//! [`VectorWrapper::wrap_rewards`]/[`VectorWrapper::wrap_batched_observation`]/
-//! [`VectorWrapper::wrap_step_return`] receive the *entire* per-step batch in one call precisely
-//! so a single shared estimator can be maintained. Each concrete normalizer documents its
+//! A vector normalizer keeps one estimator across all workers. A scalar
+//! [`Wrapper`](crate::wrappers::Wrapper) attached inside each worker of a
+//! [`SyncVectorEnv`](crate::env::SyncVectorEnv) sees only that worker's `1/num_envs` share of the
+//! trajectory stream. [`VectorWrapper::wrap_rewards`],
+//! [`VectorWrapper::wrap_batched_observation`], and [`VectorWrapper::wrap_step_return`] receive
+//! the full batch, so each can update shared statistics. Concrete normalizers document their
 //! update order.
 //!
 //! # Batch and autoreset semantics
@@ -36,9 +35,7 @@
 //! Observation and reward normalizers use different update orders:
 //!
 //! - **Observation statistics.** Within one batch, *all* `num_envs` rows update the shared
-//!   estimator first (in worker order), and only then is every row transformed with the resulting
-//!   statistics — so all lanes of one batch see the same statistics, rather than lane `i` being
-//!   normalized before lane `i + 1` has been folded in.
+//!   estimator first (in worker order). Every row is then transformed with the same statistics.
 //! - **Reward statistics.** Real transitions update the shared estimator and scale their
 //!   reward one lane at a time, in ascending worker order. Later lanes include earlier lanes'
 //!   updates, as documented by [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward).
@@ -99,14 +96,13 @@ use crate::env::{
 use crate::utils::error;
 use crate::{EnvironmentOperation, GymnasiumError, MutationDisposition, Result};
 
-/// Abstraction for wrapping [`VectorEnv`] instances with additional functionality.
+/// Hooks for adding behavior around a [`VectorEnv`].
 ///
 /// Every hook is a default no-op, mirroring [`Wrapper`](crate::wrappers::Wrapper): a
 /// [`VectorWrapper`] stack made entirely of default implementors leaves the wrapped
 /// [`VectorEnv`] observably unchanged.
 pub trait VectorWrapper<V: VectorEnv> {
-    /// In-place modification of the batched actions used by [`VectorEnv::step()`]. Applied
-    /// before [`VectorWrapper::pre_step()`].
+    /// Modify the batched actions before [`VectorEnv::step`] and [`VectorWrapper::pre_step`].
     ///
     /// As with [`Wrapper::wrap_action`](crate::Wrapper::wrap_action), this hook must not change
     /// the provider: [`WrappedVectorEnv`] reports its error as a refusal with
@@ -115,18 +111,16 @@ pub trait VectorWrapper<V: VectorEnv> {
     ///
     /// # Errors
     ///
-    /// Return an error to refuse the actions; [`WrappedVectorEnv::step`] reports it
-    /// as described above. The default implementation never fails.
+    /// Return an error to refuse the actions. [`WrappedVectorEnv::step`] reports it as described
+    /// above. The default implementation succeeds.
     fn wrap_actions(&self, _env: &V, _actions: &mut V::BatchedActionTensorLike) -> Result<()> {
         Ok(())
     }
 
-    /// Custom call before [`VectorEnv::step()`].
+    /// Run before [`VectorEnv::step`].
     ///
-    /// If the environment then refuses the step and reports
-    /// [`MutationDisposition::Unchanged`], the refusal is
-    /// returned as-is and the wrapped environment stays usable, so this hook must not commit state
-    /// that assumes the step happened; the same holds for the reset hook.
+    /// The environment can refuse the step with [`MutationDisposition::Unchanged`]. In that case
+    /// it remains usable without a reset. Do not commit state that assumes the step ran.
     ///
     /// # Errors
     ///
@@ -139,7 +133,7 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
-    /// Custom call after [`VectorEnv::step()`].
+    /// Run after [`VectorEnv::step`].
     ///
     /// # Errors
     ///
@@ -151,14 +145,12 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
-    /// In-place modification of the entire [`VectorStepReturn`] returned by
-    /// [`VectorEnv::step()`]. Applied after [`VectorWrapper::post_step()`].
+    /// Modify the complete [`VectorStepReturn`] after [`VectorWrapper::post_step`].
     ///
-    /// Takes `&mut self` so a wrapper can carry running state updated from the *whole* step
-    /// return. This is the only hook that sees `rewards` alongside
-    /// `terminations`/`truncations`/`auto_reset_mask`, which a reward normalizer needs in order to
-    /// tell a real transition from a synthetic autoreset entry and to know when a per-lane
-    /// accumulator must restart; [`VectorWrapper::wrap_rewards`] sees the rewards alone.
+    /// The mutable receiver lets wrappers keep running state. This hook sees `rewards` together
+    /// with `terminations`, `truncations`, and `auto_reset_mask`, so reward normalizers can
+    /// distinguish transitions from synthetic autoreset entries and reset per-lane accumulators.
+    /// [`VectorWrapper::wrap_rewards`] receives only the rewards.
     ///
     /// # Errors
     ///
@@ -168,7 +160,7 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
-    /// Custom call before [`VectorEnv::reset()`].
+    /// Run before [`VectorEnv::reset`].
     ///
     /// # Errors
     ///
@@ -181,7 +173,7 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
-    /// Custom call after [`VectorEnv::reset()`].
+    /// Run after [`VectorEnv::reset`].
     ///
     /// # Errors
     ///
@@ -193,12 +185,10 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
-    /// In-place modification of the entire [`VectorResetReturn`] returned by
-    /// [`VectorEnv::reset()`]. Applied after [`VectorWrapper::post_reset()`].
+    /// Modify the complete [`VectorResetReturn`] after [`VectorWrapper::post_reset`].
     ///
-    /// Takes `&mut self` so a wrapper can carry running state; it is the only reset-side hook that
-    /// sees [`VectorResetReturn::reset_mask`], i.e. which workers a (possibly partial) reset
-    /// actually touched.
+    /// The mutable receiver lets wrappers keep running state. This is the only reset hook that
+    /// sees [`VectorResetReturn::reset_mask`], which identifies the workers reset by this call.
     ///
     /// # Errors
     ///
@@ -212,14 +202,12 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
-    /// In-place modification of the batched output observations contained in
-    /// [`VectorStepReturn::observations`] and [`VectorResetReturn::observations`]. Applied after
-    /// [`VectorWrapper::wrap_step_return()`]/[`VectorWrapper::wrap_reset_return()`].
+    /// Modify observations from [`VectorStepReturn`] and [`VectorResetReturn`] after their return
+    /// hooks.
     ///
-    /// Takes `&mut self` so a wrapper can carry running state (e.g. a shared running
-    /// mean/variance estimator, see the module-level docs). Note this does **not** touch
-    /// [`VectorStepReturn::final_observations`]; see [`VectorWrapper::wrap_final_observations`]
-    /// for that.
+    /// The mutable receiver lets wrappers keep running state, such as a shared mean and variance
+    /// estimator. This hook leaves [`VectorStepReturn::final_observations`] unchanged. Use
+    /// [`VectorWrapper::wrap_final_observations`] to transform those observations.
     ///
     /// # Errors
     ///
@@ -265,10 +253,9 @@ pub trait VectorWrapper<V: VectorEnv> {
     /// In-place modification of the entire per-worker reward vector contained in
     /// [`VectorStepReturn::rewards`]. Applied after [`VectorWrapper::wrap_step_return()`].
     ///
-    /// Unlike [`Wrapper::wrap_reward`](crate::wrappers::Wrapper::wrap_reward), which is called
-    /// once per scalar reward, this is called once per [`VectorEnv::step()`] with every worker's
-    /// reward for that step. Takes `&mut self` so a wrapper can carry running state that is
-    /// properly shared across all workers instead of duplicated per-worker.
+    /// Runs once per [`VectorEnv::step`] with every worker's reward. The mutable receiver lets a
+    /// wrapper keep running state shared across workers. The scalar
+    /// [`Wrapper::wrap_reward`](crate::wrappers::Wrapper::wrap_reward) hook runs once per reward.
     ///
     /// # Errors
     ///
@@ -291,11 +278,9 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
-    /// Override the per-worker observation space reported for the wrapped vector env, mirroring
-    /// [`Wrapper::observation_space`](crate::wrappers::Wrapper::observation_space): the space
-    /// computed so far (`space`, starting from the inner env's actual
-    /// [`VectorEnv::observation_space`]) is threaded through, and the default no-op returns it
-    /// unchanged, so wrapper stacks made entirely of default implementers are unaffected.
+    /// Override the per-worker observation space reported by the wrapped vector environment.
+    /// Hooks receive the space returned by the previous hook. The first receives the inner
+    /// environment's [`VectorEnv::observation_space`]. The default returns the space unchanged.
     ///
     /// Override this when a wrapper changes the shape/bounds of the observations it produces
     /// (e.g. [`VectorNormalizeObservation`](super::vector_normalize::VectorNormalizeObservation),
@@ -314,8 +299,8 @@ pub trait VectorWrapper<V: VectorEnv> {
         space
     }
 
-    /// Batched counterpart of [`VectorWrapper::observation_space`]: overrides the space reported
-    /// by [`VectorEnv::batched_observation_space`] on the wrapped env. An overriding wrapper must
+    /// Override the batched space reported by [`VectorEnv::batched_observation_space`]. An
+    /// overriding wrapper must
     /// keep the two consistent (the batched space is the per-worker space repeated across the
     /// leading `num_envs` dimension). [`WrappedVectorEnv`] also proves post-wrap step/reset
     /// observations against this declared space instead of the inner env's own, so a transforming
@@ -414,13 +399,10 @@ pub(super) fn check_restored_lane_width(
     Ok(())
 }
 
-/// Implementation of a wrapped [`VectorEnv`] with a single [`VectorWrapper`] instance.
-///
-/// Unlike [`WrappedEnv`](crate::wrappers::WrappedEnv), which carries an ordered `Vec` of
-/// dynamically-dispatched wrappers, [`WrappedVectorEnv`] carries exactly one statically-typed
-/// [`VectorWrapper`]; stacking multiple behaviors is left to composing `W` (e.g. a tuple-struct
-/// wrapper that itself forwards to further wrappers) rather than baking dynamic dispatch into
-/// this minimal adapter shell.
+/// A [`VectorEnv`] wrapped by one statically typed [`VectorWrapper`]. Compose multiple behaviors
+/// by nesting [`WrappedVectorEnv`] values, or by implementing a wrapper type that forwards to
+/// several wrappers. Unlike [`WrappedEnv`](crate::wrappers::WrappedEnv), this adapter does not
+/// store wrappers in a dynamically dispatched list.
 #[derive(Debug)]
 pub struct WrappedVectorEnv<V: VectorEnv, W: VectorWrapper<V>> {
     /// Inner [`VectorEnv`] instance.
@@ -540,7 +522,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         Ok(())
     }
 
-    /// Mutably access the inner vector through a lifecycle-aware door.
+    /// Mutably access the inner vector with lifecycle tracking.
     ///
     /// The returned borrow pessimistically invalidates this wrapper's provider knowledge. Call
     /// a full `reset` before the next step or render. Direct access through the legacy public `env`
@@ -557,7 +539,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         Ok(&mut self.env)
     }
 
-    /// Mutably access the wrapper through a lifecycle-aware door.
+    /// Mutably access the wrapper with lifecycle tracking.
     ///
     /// Wrapper state may affect output semantics, so this door also requires a successful full
     /// reset before ordinary use. Direct access through the legacy public `wrapper` field cannot be

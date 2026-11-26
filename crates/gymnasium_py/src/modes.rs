@@ -1,10 +1,7 @@
-//! Private mode-and-metadata presentation owner: parsing Python render-mode
-//! and vector auto-reset-mode strings into their Rust enums, formatting
-//! render modes back into Python strings, and assembling the Python
-//! `metadata` dict from an [`EnvSpec`]. Lives beside the extension classes in
-//! the crate root (not under `convert`) because both extension classes
-//! present modes and metadata in every build, with and without the `envs`
-//! feature that gates `convert`.
+//! Convert render-mode and vector auto-reset-mode strings, format render modes
+//! for Python, and build Python `metadata` from an [`EnvSpec`]. This module
+//! stays beside the extension classes because they expose modes and metadata
+//! with or without the `envs` feature.
 
 #[cfg(feature = "envs")]
 use gymnasium::VectorAutoResetMode;

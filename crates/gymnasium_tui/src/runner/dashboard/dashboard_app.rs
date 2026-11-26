@@ -74,17 +74,16 @@ pub(super) struct DashboardFrame {
     pub(super) status: TileStatus,
 }
 
-/// Live CartPole telemetry dashboard for the terminal runner.
+/// Seeded CartPole dashboard with random actions.
 ///
-/// [`Self::new`] starts a seeded producer for up to 10,000 steps. Each
-/// [`TerminalApp::service`] drains at most 256 events, retains the latest frame
-/// and progress across drops, and surfaces producer failures.
-/// Closing or dropping the app requests a stop and waits up to five seconds
-/// before detaching a stalled producer. [`TerminalApp::close`] reports the timeout.
+/// Runs for up to 10,000 steps. [`TerminalApp::service`] drains at most 256
+/// events, retains the latest frame and progress, and reports producer errors.
+/// Closing or dropping the app requests a stop and waits up to five seconds.
+/// The dashboard detaches a stalled producer. [`TerminalApp::close`] reports
+/// failures from joining the worker or closing the environment.
 #[derive(Debug)]
 pub struct DashboardApp {
-    // Declared first: dropping the app stops and joins the producer before
-    // the telemetry receiver closes, as an explicit close would.
+    // Drop producer before receiver: shutdown precedes channel teardown.
     pub(super) producer: Producer,
     pub(super) receiver: ViewerReceiver,
     pub(super) frames: FrameSlot<DashboardFrame>,
@@ -103,10 +102,8 @@ pub struct DashboardApp {
 impl DashboardApp {
     /// Spawns the CartPole producer and returns the dashboard draining it.
     ///
-    /// The telemetry queue is overfilled once before the spawn, so the
-    /// permanent `telemetry dropped=N` warning is visible from the first
-    /// frame. Environment construction runs on the producer thread; its
-    /// failure surfaces through [`TerminalApp::service`].
+    /// Startup preloads the queue, so the first frame shows `events dropped=N`.
+    /// [`TerminalApp::service`] reports environment-construction failures.
     ///
     /// # Errors
     ///
@@ -242,10 +239,10 @@ impl DashboardApp {
     }
 
     fn render_environment(&self, state: &RunnerState, area: Rect, buf: &mut Buffer) {
-        let waiting = format!("{}\nwaiting for producer", self.producer_status);
+        let waiting = format!("{}\nwaiting for environment", self.producer_status);
         let tile = self.frame.as_ref().map_or_else(
-            || EnvTile::text("CartPole random policy", &waiting),
-            |frame| EnvTile::scene("CartPole random policy", &frame.scene),
+            || EnvTile::text("CartPole (random actions)", &waiting),
+            |frame| EnvTile::scene("CartPole (random actions)", &frame.scene),
         );
         let tiles = [tile.maybe_status(self.frame.as_ref().map(|frame| frame.status))];
         EnvGrid::new(&tiles)
@@ -285,12 +282,12 @@ impl TerminalApp for DashboardApp {
             self.episodes.entries().next_back(),
         ) {
             (Some(series), Some(episode)) => format!(
-                "telemetry dropped={} metric={} episode={}",
+                "events dropped={} metric={} episode={}",
                 self.dropped,
                 series.label().replace(' ', "_"),
                 episode.outcome.as_str()
             ),
-            _ => format!("telemetry dropped={}", self.dropped),
+            _ => format!("events dropped={}", self.dropped),
         };
         Paragraph::new(telemetry_status)
             .style(Style::default().fg(Color::Yellow))

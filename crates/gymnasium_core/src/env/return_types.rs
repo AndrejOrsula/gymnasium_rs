@@ -2,19 +2,19 @@ use std::fmt;
 
 use super::Env;
 
-/// The return type of [`Env::step()`].
+/// Observation, reward, termination flags, and info from one [`Env::step`] call.
 pub struct StepReturn<E: Env> {
-    /// The observation of the environment after taking an action.
+    /// Observation after the action.
     pub observation: E::TensorLike,
-    /// The reward after taking an action.
+    /// Reward for the action.
     pub reward: E::RewardType,
-    /// Indication that the agent has reached a terminal state after taking an action, as defined by the task formulation.
-    /// If true, [`Env::reset()`] must be called to restart the environment.
+    /// Whether the action ended the task-defined episode. Call [`Env::reset`] before stepping
+    /// again when this is `true`.
     pub terminated: bool,
-    /// Indication that the agent has reached a truncation condition after taking an action, which is outside the scope of the task formulation.
-    /// If true, [`Env::reset()`] must be called to restart the environment.
+    /// Whether the episode ended because of a condition outside the task definition. Call
+    /// [`Env::reset`] before stepping again when this is `true`.
     pub truncated: bool,
-    /// Additional information from the environment after taking an action.
+    /// Additional info from the environment.
     pub info: E::InfoType,
 }
 
@@ -70,11 +70,11 @@ impl<E: Env> From<StepReturnTuple<E>> for StepReturn<E> {
     }
 }
 
-/// The return type of [`Env::reset()`].
+/// Initial observation and info from one [`Env::reset`] call.
 pub struct ResetReturn<E: Env> {
-    /// The initial observation of the environment after the reset.
+    /// Initial observation after reset.
     pub observation: E::TensorLike,
-    /// Additional initial information from the environment after the reset.
+    /// Additional info from the reset.
     pub info: E::InfoType,
 }
 

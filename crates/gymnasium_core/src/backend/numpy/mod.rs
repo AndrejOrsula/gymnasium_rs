@@ -99,10 +99,9 @@ where
     /// repacking `to_vec`). A borrow conflict detected by NumPy's borrow
     /// checker is reported as an error, never silently copied around.
     ///
-    /// Zero-length arrays short-circuit to `f(&[])` without acquiring a guard
-    /// or reading the data pointer, so the tri-state is NOT a reliable
-    /// capability probe on an empty tensor: borrow conflicts and writeability
-    /// are never probed there.
+    /// For zero-length arrays, calls `f(&[])` without acquiring a guard or
+    /// reading the data pointer. Borrow conflicts and writeability are not
+    /// checked for an empty tensor.
     fn with_host_read<R>(&self, f: impl FnOnce(&[T]) -> R) -> Result<Option<R>> {
         Python::attach(|py| {
             let slf = self.bind(py);

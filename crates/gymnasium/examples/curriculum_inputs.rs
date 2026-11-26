@@ -1,10 +1,10 @@
-//! Caller-owned curriculum inputs with independent, reproducible training and evaluation.
+//! Sample training resets from caller-chosen distributions and evaluate fixed levels separately.
 //!
 //! Run: `cargo run --locked -p gymnasium --features envs --example curriculum_inputs`.
-//! The application chooses two easy then two hard reset distributions. It samples drag at each
-//! reset, seeds the training stream once, and evaluates a fixed named level on separate instances.
-//! No policy learns here: actions are fixed, and the output is a deterministic tab-separated trace.
-//! Vector autoreset is disabled so the application can attach each new episode's inputs and tag.
+//! The example uses two easy then two hard reset distributions, samples drag at each reset, and
+//! seeds the training stream once. Evaluation uses a fixed named level on separate instances.
+//! Actions stay fixed, so the output is a deterministic tab-separated trace. Vector autoreset is
+//! disabled so the application can attach each episode's inputs and tag.
 
 use std::collections::BTreeMap;
 

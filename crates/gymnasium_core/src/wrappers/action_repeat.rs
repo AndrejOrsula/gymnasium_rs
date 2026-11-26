@@ -8,14 +8,14 @@ use crate::{
     MutationDisposition, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
 };
 
-/// Time-aggregating [`Env`] adapter that repeats each action for up to `repeat` inner sub-steps
-/// and reports the aggregate as ONE step — the intended emitter of [`ELAPSED_STEPS_KEY`].
+/// Time-aggregating [`Env`] adapter that repeats each action for up to `repeat` inner steps and
+/// returns their aggregate as one step. It emits [`ELAPSED_STEPS_KEY`].
 ///
 /// This is a plain [`Env`] implementation rather than a [`crate::wrappers::Wrapper`], because the
 /// scalar wrapper protocol drives the inner environment exactly once per step and cannot express
 /// action repeat.
 ///
-/// # Step semantics (the elapsed-steps contract)
+/// # Step semantics
 ///
 /// `step(action)` executes the inner environment up to `repeat` times with the SAME action,
 /// stopping EARLY the moment a sub-step reports `terminated || truncated`. The returned
@@ -26,28 +26,24 @@ use crate::{
 ///   the underlying floating-point semantics: finite `f32`/`f64` rewards may produce infinity on
 ///   overflow, and NaN/infinity inputs propagate. There is no adapter-specific reward threshold
 ///   or saturation, matching Gymnasium's `RepeatAction` wrapper.
-/// - `info`: the last executed sub-step's info, with [`ELAPSED_STEPS_KEY`] set (OVERWRITING any
-///   inner value, never adding to it in place) to the TOTAL executed sub-step count. Each inner
-///   sub-step contributes ITS OWN elapsed count: the value of [`ELAPSED_STEPS_KEY`] in that
-///   sub-step's info when present (validated as a nonzero [`InfoValue::U64`]; a zero or non-`U64`
-///   inner value is an error), and exactly `1` when absent — the key's absent-means-1 contract.
-///   This sum rule makes nested time aggregators compose: the outermost emitter always reports
-///   true machine steps, e.g. `ActionRepeat(ActionRepeat(env, 2), 3)` reports `6` for a full
-///   step.
+/// - `info`: info from the last inner step, with [`ELAPSED_STEPS_KEY`] replaced by the sum of the
+///   elapsed counts for all executed steps. A present count must be a nonzero [`InfoValue::U64`].
+///   Zero or another value type is an error. If absent, a step contributes `1`. This sum lets
+///   nested adapters report the underlying step count. For example,
+///   `ActionRepeat(ActionRepeat(env, 2), 3)` reports `6` for a full outer step.
 ///
-/// `repeat = 1` is legal and still emits the key (its value is the single sub-step's own count).
-/// `repeat = 0` is unrepresentable ([`NonZeroU64`]); [`ActionRepeat::try_new`] rejects it at
-/// construction time.
+/// `repeat = 1` is valid and emits the key with the inner step's count. [`NonZeroU64`] cannot
+/// represent `repeat = 0`. [`ActionRepeat::try_new`] rejects zero during construction.
 ///
 /// The elapsed total uses checked `u64` addition. An elapsed-total overflow is a typed value error
 /// with a poisoned disposition: an inner sub-step may already have committed, but no truthful
 /// aggregate can be published, so a reset is required. There is no arbitrary elapsed cap.
-/// A failed inner step/reset or another post-step aggregation error records a mutation disposition
-/// and blocks further steps until a reset completes successfully. Close is attempted at most once;
-/// a failed close is terminal. Recoverable Rust unwinds from synchronous provider calls and
-/// action copies are converted to typed operation errors. A first-copy failure leaves the
-/// environment unchanged; a later-copy failure is partially committed and requires reset.
-/// This does not contain process aborts, foreign faults, or asynchronous failures.
+/// A failed inner step, reset, or post-step aggregation records a mutation disposition and blocks
+/// further steps until reset succeeds. Close runs at most once, and a failed close is terminal.
+/// Recoverable unwinds from synchronous provider calls and action copies become typed operation
+/// errors. If the first action copy fails, the environment stays unchanged. A later copy can fail
+/// after earlier inner steps committed, so reset is then required. Process aborts, foreign faults,
+/// and asynchronous failures are not contained.
 #[derive(Debug)]
 pub struct ActionRepeat<E: Env> {
     /// Inner [`Env`] instance driven `repeat` times per outer step.
@@ -61,7 +57,7 @@ pub struct ActionRepeat<E: Env> {
 }
 
 impl<E: Env> ActionRepeat<E> {
-    /// Creates a new [`ActionRepeat`] around the given [`Env`] instance.
+    /// Wraps `inner`, repeating each action up to `repeat` times per step.
     ///
     /// The [`NonZeroU64`] parameter makes an invalid repeat count of `0` unrepresentable; use
     /// [`ActionRepeat::try_new`] to validate a plain `u64` at construction time instead.

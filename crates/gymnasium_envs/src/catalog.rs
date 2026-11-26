@@ -3,7 +3,7 @@
 //! Use [`NativeEnvCatalog::make_discrete`] or
 //! [`NativeEnvCatalog::make_continuous`] for typed construction, with the
 //! corresponding vector methods for batches. The older `make` and
-//! `make_vector` methods remain discrete compatibility shims. Use
+//! `make_vector` methods remain discrete compatibility methods. Use
 //! [`NativeEnvCatalog::make_family`] when one handle must support either action
 //! family, or [`NativeEnvCatalog::make_family_vector`] for its vector form.
 //!
@@ -50,15 +50,15 @@ pub struct NativeEnvCatalog {
     registry: Registry,
     /// Specs for rows that ship no host implementation.
     ///
-    /// Held beside the registry rather than in it: a resident-only row must be discoverable
-    /// without becoming constructible through the erased doors or exported to Python.
+    /// Kept beside the registry so resident-only rows are discoverable without being
+    /// constructible through erased handles or exported to Python.
     resident_specs: Vec<EnvSpec>,
 }
 
-/// Populate a registry from the catalog's one registration table and verify
-/// that the table and resulting registry still form a closed set. The public
-/// `classic_control::register_all` compatibility door delegates here, so all
-/// callers share the same registration owner and closure check.
+/// Populate a registry from the catalog's registration table and verify that
+/// the table and resulting registry form a closed set. The public
+/// `classic_control::register_all` compatibility function delegates here, so
+/// registration and closure checks have one implementation.
 pub(crate) fn register_all(registry: &mut Registry) -> GymnasiumResult<()> {
     adapters::register_catalog_envs(registry)?;
     descriptors::validate_registration_closure(registry)

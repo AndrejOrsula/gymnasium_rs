@@ -1,8 +1,8 @@
 //! Record native scalar/vector episodes with raw and transformed reward metrics as JSONL.
 //!
 //! Run: `cargo run --locked -p gymnasium --features envs,dataset --example episode_metrics`.
-//! Stdout contains only dataset records. The example deliberately halves the rewards consumed by
-//! the recorder while preserving original rewards in Info; observer placement chooses the source.
+//! Stdout contains only dataset records. The example halves the reward passed to the recorder and
+//! stores the original reward in Info, showing how observer placement selects the measured value.
 
 use std::io;
 

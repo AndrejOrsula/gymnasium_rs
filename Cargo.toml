@@ -31,7 +31,7 @@ panic = "unwind"
 [workspace.package]
 authors = ["Andrej Orsula <orsula.andrej@gmail.com>"]
 categories = ["api-bindings", "science"]
-description = "Gymnasium API for Reinforcement Learning"
+description = "Rust environments for reinforcement learning with Gymnasium"
 edition = "2024"
 keywords = ["gym", "ml", "rl"]
 license = "MIT OR Apache-2.0"

@@ -1,12 +1,9 @@
 //! Drives a Python Gymnasium environment through the Rust [`PythonEnv`] adapter.
 //!
-//! Uses `Pendulum-v1` with [`RenderMode::None`] so the example runs against the plain
-//! `gymnasium` install this repository documents and CI provisions, with no display. Both
-//! choices are deliberate: a Box2D environment such as `LunarLanderContinuous-v3` needs the
-//! `gymnasium[box2d]` extra (and `swig`) that the documented setup does not install, and
-//! [`RenderMode::Human`] needs pygame plus a real display, so either would make this example
-//! compile everywhere and run nowhere. Swap `env_id` for any environment your interpreter can
-//! actually construct.
+//! The example uses `Pendulum-v1` with [`RenderMode::None`], so it runs with the plain `gymnasium`
+//! installation used by this repository and needs no display. `LunarLanderContinuous-v3` needs
+//! the `gymnasium[box2d]` extra and `swig`. [`RenderMode::Human`] needs pygame and a real display.
+//! Set `env_id` to another environment installed in the Python interpreter to try it.
 
 use gymnasium::{Env, GymnasiumResult, PythonEnv, PythonEnvConfig, RenderMode};
 use rand::rngs::StdRng;

@@ -23,6 +23,18 @@ fn f64_param(value: f64) -> InfoValue {
     InfoValue::F64(value)
 }
 
+macro_rules! assert_rejected_writes_preserve_state {
+    ($env:ident, $candidates:expr) => {{
+        let before_state = $env.state();
+        let before_params = *$env.params();
+        for candidate in $candidates {
+            assert!($env.set_params(candidate).is_err(), "{candidate:?}");
+            assert_eq!($env.state(), before_state);
+            assert_eq!(*$env.params(), before_params);
+        }
+    }};
+}
+
 #[test]
 fn continuous_parameter_schemas_accept_endpoints_and_reject_adjacent_or_non_finite_values() {
     let just_above_one = f64::from_bits(1.0_f64.to_bits() + 1);
@@ -115,84 +127,69 @@ fn continuous_parameter_schemas_accept_endpoints_and_reject_adjacent_or_non_fini
 fn invalid_dynamic_parameter_writes_leave_live_state_and_parameters_unchanged() {
     let mut lake = FrozenLakeEnv::new(FrozenLakeConfig::default().with_seed(3)).unwrap();
     lake.reset().unwrap();
-    let lake_state = lake.state();
-    let lake_params = *lake.params();
-    for value in [
-        f64::NAN,
-        f64::NEG_INFINITY,
-        -f64::from_bits(1),
-        1.0 + f64::EPSILON,
-    ] {
-        assert!(
-            lake.set_params(FrozenLakeParams {
-                slippery_rate: value
-            })
-            .is_err()
-        );
-        assert_eq!(lake.state(), lake_state);
-        assert_eq!(*lake.params(), lake_params);
-    }
+    assert_rejected_writes_preserve_state!(
+        lake,
+        [
+            f64::NAN,
+            f64::NEG_INFINITY,
+            -f64::from_bits(1),
+            1.0 + f64::EPSILON,
+        ]
+        .map(|slippery_rate| FrozenLakeParams { slippery_rate })
+    );
 
     let mut cliff = CliffWalkingEnv::new(CliffWalkingConfig::default()).unwrap();
     cliff.reset().unwrap();
-    let cliff_state = cliff.state();
-    let cliff_params = *cliff.params();
-    for candidate in [
-        CliffWalkingParams {
-            step_reward: 0.0_f64.next_up(),
-            cliff_reward: -100.0,
-        },
-        CliffWalkingParams {
-            step_reward: -1.0,
-            cliff_reward: f64::NEG_INFINITY,
-        },
-    ] {
-        assert!(cliff.set_params(candidate).is_err());
-        assert_eq!(cliff.state(), cliff_state);
-        assert_eq!(*cliff.params(), cliff_params);
-    }
+    assert_rejected_writes_preserve_state!(
+        cliff,
+        [
+            CliffWalkingParams {
+                step_reward: 0.0_f64.next_up(),
+                cliff_reward: -100.0,
+            },
+            CliffWalkingParams {
+                step_reward: -1.0,
+                cliff_reward: f64::NEG_INFINITY,
+            },
+        ]
+    );
 
     let mut grid = GridWorldEnv::new(GridWorldConfig::default()).unwrap();
     grid.reset().unwrap();
-    let grid_state = grid.state();
-    let grid_params = *grid.params();
-    for candidate in [
-        GridWorldParams {
-            slipperiness: 0.0,
-            step_cost: f64::NAN,
-        },
-        GridWorldParams {
-            slipperiness: 1.0_f64.next_up(),
-            step_cost: -0.01,
-        },
-    ] {
-        assert!(grid.set_params(candidate).is_err());
-        assert_eq!(grid.state(), grid_state);
-        assert_eq!(*grid.params(), grid_params);
-    }
+    assert_rejected_writes_preserve_state!(
+        grid,
+        [
+            GridWorldParams {
+                slipperiness: 0.0,
+                step_cost: f64::NAN,
+            },
+            GridWorldParams {
+                slipperiness: 1.0_f64.next_up(),
+                step_cost: -0.01,
+            },
+        ]
+    );
 
     let mut taxi = TaxiEnv::new(TaxiConfig::default()).unwrap();
     taxi.reset().unwrap();
-    let taxi_state = taxi.state();
     let taxi_params = *taxi.params();
-    for candidate in [
-        TaxiParams {
-            step_reward: (-10.0_f64).next_down(),
-            ..taxi_params
-        },
-        TaxiParams {
-            illegal_reward: f64::NAN,
-            ..taxi_params
-        },
-        TaxiParams {
-            success_reward: 100.0_f64.next_up(),
-            ..taxi_params
-        },
-    ] {
-        assert!(taxi.set_params(candidate).is_err(), "{candidate:?}");
-        assert_eq!(taxi.state(), taxi_state);
-        assert_eq!(*taxi.params(), taxi_params);
-    }
+    assert_rejected_writes_preserve_state!(
+        taxi,
+        [
+            TaxiParams {
+                step_reward: (-10.0_f64).next_down(),
+                ..taxi_params
+            },
+            TaxiParams {
+                illegal_reward: f64::NAN,
+                ..taxi_params
+            },
+            TaxiParams {
+                success_reward: 100.0_f64.next_up(),
+                ..taxi_params
+            },
+        ]
+    );
 
     let mut blackjack = BlackjackEnv::new(BlackjackConfig::default().with_seed(4)).unwrap();
     blackjack.reset().unwrap();

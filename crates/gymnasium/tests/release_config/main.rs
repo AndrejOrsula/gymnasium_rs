@@ -1,23 +1,5 @@
-//! Repository/release policy verification.
-//!
-//! This suite audits WORKSPACE-level release policy (layout, manifests, toolchain
-//! pins, CI gates, release documents, generated-binding artifacts). It lives in the
-//! `gymnasium` facade crate deliberately: repository policy is a property of the
-//! released workspace product — the facade is its namesake crate — and the suite is
-//! pure `std` (no dev-dependencies), so policy verification builds no adapter stack
-//! and is not coupled to any adapter crate's surface. Cargo has no workspace-level
-//! test target and adding a crate/xtask for this is out of policy, so the facade is
-//! the least-wrong single owner.
-//!
-//! Private seam map (one module per owned policy):
-//! - `packaging` — workspace layout, per-crate manifest/publish metadata, and
-//!   Python package metadata.
-//! - `toolchain` — toolchain floors and dependency/action pin families across
-//!   Cargo/CI/Docker/pre-commit.
-//! - `ci_gates` — CI workflow gate composition (profiles, publish order,
-//!   provenance provisioning, Docker truth table).
-//! - `generated_sys` — generated `gymnasium_sys` artifact directory and pin
-//!   consistency.
+//! Workspace release checks for manifests, toolchains, CI, docs, and generated bindings.
+//! Cargo has no workspace test target, so the facade hosts these `std`-only tests.
 //!
 //! Run with `cargo test -p gymnasium --test release_config`.
 

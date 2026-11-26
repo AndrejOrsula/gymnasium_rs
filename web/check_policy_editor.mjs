@@ -17,6 +17,12 @@ const pauseLab = (page) => page.evaluate(() => {
 });
 const choosePolicy = (page, view, policy) => page.locator(`#${view}-policy button[data-value="${policy === "editable" ? "rl" : policy}"]`).click();
 const chooseEnvironment = (page, view, env) => page.locator(`#${view}-env`).selectOption(env);
+const waitForEnvironment = (page, view, env, { graph = false } = {}) => waitFor(page, ({ view, env, graph }) => {
+  const owner = view === "lab" ? window.__lab : window.__map;
+  const editor = owner?.policyEditor;
+  return owner?.env === env && owner.swarm && editor?.env === env && editor.swarm === owner.swarm
+    && editor.meta?.network?.env === env && (!graph || editor.graph?.info);
+}, { view, env, graph });
 const getState = (page, view = "lab") => page.evaluate((view) => {
   const owner = view === "lab" ? window.__lab : window.__map;
   const editor = owner.policyEditor;
@@ -638,23 +644,17 @@ export async function runPolicyEditorGate({ page, check, capture }) {
     }
     const taxiLastPage = await graphPage().textContent();
     await chooseEnvironment(page, "lab", "pendulum");
-    await waitFor(page, () => window.__lab.policyEditor?.env === "pendulum"
-      && window.__lab.policyEditor.swarm === window.__lab.swarm
-      && window.__lab.policyEditor.meta?.network?.env === "pendulum" && window.__lab.policyEditor.graph?.info);
+    await waitForEnvironment(page, "lab", "pendulum", { graph: true });
     const labClamped = await graphPage().textContent();
     await page.locator("#map-env").selectOption("taxi");
-    await waitFor(page, () => window.__map.env === "taxi" && window.__map.policyEditor?.env === "taxi"
-      && window.__map.policyEditor.swarm === window.__map.swarm
-      && window.__map.policyEditor.meta?.network?.env === "taxi");
+    await waitForEnvironment(page, "map", "taxi");
     await choosePolicy(page, "map", "rl");
     await waitFor(page, () => window.__map.policyEditor?.graph?.info);
     const mapDetailsOpened = await openPolicyDetails(page, "map");
     await page.locator("#map-policy-editor .policy-editor__pager button").nth(1).click();
     const mapTaxi = await graphPage("map").textContent();
     await chooseEnvironment(page, "map", "pendulum");
-    await waitFor(page, () => window.__map.env === "pendulum" && window.__map.policyEditor?.env === "pendulum"
-      && window.__map.policyEditor.swarm === window.__map.swarm
-      && window.__map.policyEditor.meta?.network?.env === "pendulum" && window.__map.policyEditor.graph?.info);
+    await waitForEnvironment(page, "map", "pendulum", { graph: true });
     const mapClamped = await graphPage("map").textContent();
     return { ok: taxiPage.includes("of 500") && taxiPageWeightCount === 16
         && taxiDiagram.inputNodes === 16 && taxiDiagram.biasNodes === 1
@@ -678,18 +678,14 @@ export async function runPolicyEditorGate({ page, check, capture }) {
     await chooseEnvironment(page, "lab", "taxi");
     const taxiRestored = await getState(page);
     await page.locator("#map-env").selectOption("taxi");
-    await waitFor(page, () => window.__map.env === "taxi" && window.__map.policyEditor?.env === "taxi"
-      && window.__map.policyEditor.swarm === window.__map.swarm
-      && window.__map.policyEditor.meta?.network?.env === "taxi");
+    await waitForEnvironment(page, "map", "taxi");
     await choosePolicy(page, "map", "rl");
     await waitFor(page, () => window.__map.policyEditor?.graph?.info);
     const map = await getState(page, "map");
     const envCache = taxiRestored.weights[taxiIndex] === taxiChanged.weights[taxiIndex]
       && map.weights[taxiIndex] !== taxiChanged.weights[taxiIndex];
     await chooseEnvironment(page, "lab", "pendulum");
-    await waitFor(page, () => window.__lab.env === "pendulum" && window.__lab.policyEditor?.env === "pendulum"
-      && window.__lab.policyEditor.swarm === window.__lab.swarm
-      && window.__lab.policyEditor.meta?.network?.env === "pendulum");
+    await waitForEnvironment(page, "lab", "pendulum");
     await choosePolicy(page, "lab", "rl");
     const pendulumInput = page.locator("#lab-policy-editor input[data-network-control=weight]").first();
     await pendulumInput.fill(String(Number(await pendulumInput.inputValue()) + 0.5));
@@ -737,9 +733,7 @@ export async function runPolicyEditorGate({ page, check, capture }) {
         taxiDuringGesture = await getState(page);
       }
       await chooseEnvironment(page, "lab", "pendulum");
-      await waitFor(page, () => window.__lab.env === "pendulum" && window.__lab.policyEditor?.env === "pendulum"
-        && window.__lab.policyEditor.swarm === window.__lab.swarm
-        && window.__lab.policyEditor.meta?.network?.env === "pendulum");
+      await waitForEnvironment(page, "lab", "pendulum");
       switched = true;
     } finally {
       await page.mouse.up();

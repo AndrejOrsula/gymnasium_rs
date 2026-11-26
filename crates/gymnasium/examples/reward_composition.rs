@@ -1,8 +1,8 @@
 //! Compose rewards from real PointMass transitions, retaining native rewards for comparison.
 //!
 //! Run: `cargo run --locked -p gymnasium --features envs --example reward_composition`.
-//! All geometry and the finite episode horizon remain explicit task choices. The environment
-//! retains its default reward; this application chooses the composed reward for its consumer.
+//! The example sets the geometry and finite episode horizon explicitly. The environment keeps its
+//! default reward, while the application selects the composed reward for its consumer.
 
 use gymnasium::envs::{PointMassConfig, PointMassEnv, PointMassState};
 use gymnasium::reward::{

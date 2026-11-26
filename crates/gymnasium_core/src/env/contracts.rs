@@ -11,7 +11,7 @@ use crate::space::Space;
 use crate::utils::error::GymnasiumError;
 use crate::utils::result::Result;
 
-/// The main trait for implementing Reinforcement Learning environments.
+/// Trait implemented by reinforcement-learning environments.
 pub trait Env {
     /// Data type used for observations.
     type DType: DType;
@@ -38,7 +38,7 @@ pub trait Env {
     /// Type containing additional information from the environment.
     type InfoType;
 
-    /// Get the action space of the environment.
+    /// Return the environment's action space.
     ///
     /// The returned space must remain semantically stable for the lifetime of
     /// this environment. Wrappers may cache it to provide authoritative generic
@@ -46,7 +46,7 @@ pub trait Env {
     #[must_use]
     fn action_space(&self) -> &Self::ActionSpace;
 
-    /// Get the observation space of the environment.
+    /// Return the environment's observation space.
     ///
     /// The returned space must remain semantically stable for the lifetime of
     /// this environment. Wrappers may cache it to provide authoritative generic
@@ -54,32 +54,16 @@ pub trait Env {
     #[must_use]
     fn observation_space(&self) -> &Self::ObservationSpace;
 
-    /// Create a new [`Env`] instance with the given configuration.
-    ///
-    /// # Arguments
-    ///
-    /// * `cfg` - The configuration specific to the environment.
-    ///
-    /// # Returns
-    ///
-    /// * The [`Env`] instance encapsulated in a Gymnasium result.
+    /// Create an environment from `cfg`.
     ///
     /// # Errors
     ///
-    /// * `GymnasiumError::InvalidConfigError` - If the provided configuration is invalid.
+    /// Returns [`GymnasiumError::InvalidConfigError`] when `cfg` is invalid.
     fn new(cfg: Self::Config) -> Result<Self>
     where
         Self: Sized;
 
-    /// Take a single time step in the environment using the given action.
-    ///
-    /// # Arguments
-    ///
-    /// * `action` - The action to take in the environment.
-    ///
-    /// # Returns
-    ///
-    /// * The [`StepReturn`] specific to the environment for taking the action.
+    /// Advance the environment by one step using `action`.
     ///
     /// # Errors
     ///
@@ -89,13 +73,9 @@ pub trait Env {
     where
         Self: Sized;
 
-    /// Reset the environment to its initial state. After the initial reset, the environment
-    /// should be reset whenever [`StepReturn`] returned by [`Env::step()`] indicates that
-    /// the episode was either `terminated` or `truncated`.
+    /// Reset the environment and return its initial observation and info.
     ///
-    /// # Returns
-    ///
-    /// * The [`ResetReturn`] specific to the environment after the reset.
+    /// Reset again after [`Env::step`] returns `terminated` or `truncated`.
     ///
     /// # Errors
     ///
@@ -104,11 +84,7 @@ pub trait Env {
     where
         Self: Sized;
 
-    /// Reset the environment using explicit [`ResetOptions`] (e.g. a one-shot reseed).
-    ///
-    /// # Returns
-    ///
-    /// * The [`ResetReturn`] specific to the environment after the reset.
+    /// Reset the environment with per-call [`ResetOptions`], such as a one-shot reseed.
     ///
     /// # Errors
     ///
@@ -118,10 +94,9 @@ pub trait Env {
     ///
     /// # Notes
     ///
-    /// The default implementation forwards empty options to [`Env::reset()`] and rejects
-    /// non-empty options. Types that support reset options, or wrap an environment that may
-    /// support them (e.g. [`super::CheckedEnv`], [`crate::wrappers::WrappedEnv`]), MUST override this
-    /// method.
+    /// The default forwards empty options to [`Env::reset`] and rejects non-empty options.
+    /// Implementations that support options, including wrappers around such environments, must
+    /// override this method. [`super::CheckedEnv`] and [`crate::wrappers::WrappedEnv`] do so.
     fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
@@ -138,76 +113,60 @@ pub trait Env {
 
     /// Validate reset options without changing provider state.
     ///
-    /// The default is a no-op so adding this seam does not narrow an existing
-    /// provider's option vocabulary. Environments that can validate their
-    /// options without mutation should override it alongside
-    /// [`Env::reset_with`]. Randomization wrappers call it before sampling or
-    /// writing a level; an unvalidated provider still owns the final reset
-    /// decision and any later failure is reported at that boundary.
+    /// Override this alongside [`Env::reset_with`] to reject invalid options before mutation.
+    /// Randomization wrappers call it before sampling or writing a level. The provider still owns
+    /// the final reset decision and reports any later failure from [`Env::reset_with`].
     ///
     /// # Errors
     ///
-    /// Overrides return the error the matching [`Env::reset_with`] call would report for these
-    /// options, typically [`GymnasiumError::UnsupportedResetOptions`] or
-    /// [`GymnasiumError::ValueError`], without mutating the environment. The default accepts all
-    /// options.
+    /// Overrides return the error the matching [`Env::reset_with`] call would report, typically
+    /// [`GymnasiumError::UnsupportedResetOptions`] or [`GymnasiumError::ValueError`]. They must
+    /// leave the environment unchanged. The default accepts all options.
     fn preflight_reset_with(&self, options: &ResetOptions) -> Result<()> {
         let _ = options;
         Ok(())
     }
 
-    /// Render the environment into various output formats.
+    /// Render the environment in its configured mode, returning a typed [`RenderOutput`].
     ///
-    /// # Returns
-    ///
-    /// * A typed [`RenderOutput`] for the configured render mode.
+    /// The default assumes [`RenderMode::None`] and returns [`RenderOutput::None`].
     ///
     /// # Errors
     ///
     /// Returns an error if rendering fails.
     ///
-    /// # Notes
-    ///
-    /// The default implementation assumes [`RenderMode::None`] and therefore returns
-    /// [`RenderOutput::None`].
     fn render(&mut self) -> Result<RenderOutput> {
         Ok(RenderOutput::None)
     }
 
-    /// The environment's natural rendering rate in frames per second, mirroring Python
+    /// Return the environment's natural rendering rate in frames per second, matching Python
     /// Gymnasium's `env.metadata["render_fps"]`. A caller driving an interactive render loop
     /// (e.g. [`RenderMode::Human`]) can use this to pace playback to real time.
     ///
-    /// # Notes
-    ///
-    /// The default implementation returns `None` (no known rate). Types that wrap another
-    /// [`Env`] (e.g. [`super::CheckedEnv`], [`crate::wrappers::WrappedEnv`]) MUST override this method
-    /// to forward to the wrapped environment instead of relying on this default, which would
-    /// otherwise silently report `None` regardless of the wrapped environment's rate.
+    /// The default returns `None` when the rate is unknown. Wrappers around an [`Env`] must
+    /// forward this method to the wrapped environment. [`super::CheckedEnv`] and
+    /// [`crate::wrappers::WrappedEnv`] do so.
     #[must_use]
     fn render_fps(&self) -> Option<u32> {
         None
     }
 
-    /// (Optional) Cleanly close external resources used by the environment.
+    /// Close external resources used by the environment. The default does nothing.
     ///
     /// # Errors
     ///
     /// Returns an error if cleanup fails.
     ///
-    /// # Notes
-    ///
-    /// The default implementation does nothing.
     fn close(&mut self) -> Result<()> {
         Ok(())
     }
 }
 
-/// Options accepted by [`Env::reset_with()`] for a single reset call, as opposed to
-/// [`EnvConfig::seed()`] which only seeds the environment once at construction time.
+/// Options for one call to [`Env::reset_with`]. [`EnvConfig::seed`] sets the seed once during
+/// construction.
 ///
-/// Reserved-field builders encode requests without validating an environment's parameter or
-/// state domain. They preserve other keys, whereas [`Self::with_info`] replaces the entire map.
+/// The reserved-field builders encode requests without validating parameter or state domains.
+/// They preserve other info keys. [`Self::with_info`] replaces the whole map.
 ///
 /// ```
 /// use std::collections::BTreeMap;
@@ -304,12 +263,10 @@ impl ResetOptions {
         &self.info
     }
 
-    /// Return the supported seed for a native scalar reset, rejecting ALL info first.
+    /// Return the seed for a native scalar reset when the info map is empty.
     ///
-    /// This is the strict door, for environments that consume nothing but a seed. It rejects the
-    /// reserved parameter keys as well; an environment that understands them calls
-    /// [`ResetOptions::native_scalar_reset`] instead. Keeping both means adding parameter support
-    /// to one environment never silently widens what its siblings accept.
+    /// Use this for environments that accept only a seed. Environments that support the reserved
+    /// parameter keys should call [`ResetOptions::native_scalar_reset`].
     ///
     /// # Errors
     ///
@@ -328,8 +285,8 @@ impl ResetOptions {
 
     /// Decode the seed plus the reserved parameter keys for a native scalar reset.
     ///
-    /// The vocabulary is exactly [`PARAMS_KEY`], [`INITIAL_STATE_KEY`], and [`TAG_KEY`]; any
-    /// other info key is reported as unsupported rather than ignored.
+    /// Accepts [`PARAMS_KEY`], [`INITIAL_STATE_KEY`], and [`TAG_KEY`]. Other info keys produce an
+    /// unsupported-options error.
     ///
     /// # Errors
     ///

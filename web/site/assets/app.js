@@ -133,7 +133,7 @@ function formatPretrainedInfo(info) {
 const VIEW_HINTS = {
   grid: "Every environment in its own tile.",
   ghost: "All environments drawn on top of each other in one frame.",
-  trails: "The overlay with fading trails of the past second.",
+  trails: "Overlay the environments and show the last second of motion.",
 };
 // Who steps the lab: the native Rust environments compiled into this page, or their CubeCL
 // kernels on a WebGPU adapter. CubeCL's own CPU runtime compiles through LLVM and cannot run in a
@@ -1440,7 +1440,7 @@ const lab = {
       // Say why the choice is missing rather than leaving a visitor to look for it.
       const titles = [...PRETRAINED.keys()].map((id) => ENV_INFO[id].title);
       const list = new Intl.ListFormat("en", { type: "conjunction" }).format(titles);
-      policyHint += ` An RL policy ships for ${list}, not this environment.`;
+      policyHint += ` For a built-in RL policy, try ${list}.`;
     }
     if (this.policy === "manual" && KEYMAP[this.env].stepMode) policyHint += " While paused, choose an on-screen action before Step once.";
     document.getElementById("lab-policy-hint").textContent = policyHint;
@@ -1993,7 +1993,7 @@ function drawSpark(canvas, values) {
   if (values.length < 2) {
     ctx.fillStyle = "#bec8e6";
     ctx.font = "12px ui-monospace, monospace";
-    ctx.fillText("episode returns appear here", 8, h / 2 + 4);
+    ctx.fillText("Episode returns appear here.", 8, h / 2 + 4);
     return;
   }
   let lo = Infinity;
@@ -2408,8 +2408,8 @@ const map = {
     this.started = performance.now();
     document.getElementById("map-lo").textContent = "–";
     document.getElementById("map-hi").textContent = "–";
-    setText(document.getElementById("map-progress"), "Policy changed; scoring future complete episodes.");
-    setText(document.getElementById("map-status"), "Map scoring restarted after a policy change.");
+    setText(document.getElementById("map-progress"), "Scores update as episodes finish with the new policy.");
+    setText(document.getElementById("map-status"), "Map scoring restarted with the selected policy.");
     this.draw(this.swarm.laneMeanReturns(), this.swarm.laneEpisodes());
   },
 
@@ -2472,8 +2472,9 @@ const map = {
       this.faces = [];
       document.getElementById("map-lo").textContent = "–";
       document.getElementById("map-hi").textContent = "–";
-      document.getElementById("map-progress").textContent = "Unavailable: this environment has fewer than two dynamic finite-range f64 parameters.";
-      document.getElementById("map-status").textContent = "Robustness unavailable: this environment has fewer than two dynamic finite-range f64 parameters.";
+      const reason = "Map unavailable. Choose a task with two adjustable floating-point parameters with finite ranges.";
+      document.getElementById("map-progress").textContent = reason;
+      document.getElementById("map-status").textContent = reason;
       document.getElementById("map-readout").textContent = "Robustness unavailable for this environment.";
       const [iw, ih, insetCtx] = fitCanvas(document.getElementById("map-inset"));
       insetCtx.clearRect(0, 0, iw, ih);
@@ -2746,7 +2747,7 @@ const map = {
     ctx.fillStyle = "rgba(190,200,230,0.85)";
     ctx.font = "14px ui-monospace, monospace";
     ctx.textAlign = "center";
-    ctx.fillText("Map unavailable: need two dynamic finite-range f64 parameters", w / 2, h / 2);
+    ctx.fillText("Map unavailable for this task", w / 2, h / 2);
   },
 
   // The map as a lit height field: one prism per cell, painted back to front.

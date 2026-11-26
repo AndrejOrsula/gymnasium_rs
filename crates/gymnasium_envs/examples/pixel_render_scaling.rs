@@ -4,16 +4,16 @@
 //!
 //! # What each timed region contains (measurement contract)
 //!
-//! `dev_ms` times `reps` calls of the public `render_packed_buffer` lease door + one final
+//! `dev_ms` times `reps` calls to the public `render_packed_buffer` method plus one final
 //! readback sync. Each call launches the render kernel AND mints the typed lease (host-side
 //! metadata validation: byte-extent check + shape/dtype/device attach — no device work and no
-//! sync); the two are inseparable through the public door. `mint_us` SEPARATES that lease
+//! sync), so the two costs cannot be separated through that method. `mint_us` measures lease
 //! validation from the timed region by timing `reps` standalone typed-lease mints over an
-//! already-produced render handle (`try_from_handle` — the exact validation the door runs,
+//! already-produced render handle (`try_from_handle`, which performs the same validation,
 //! with no kernel launch), so `dev_ms`'s launch cost can be judged with the mint share
 //! quantified rather than silently included. CPU timing rasterizes to a host buffer (where a
 //! CPU conv net would read it). Both sides leave the images where their conv net consumes
-//! them — a fair render comparison.
+//! them, so the render comparison uses the same output location.
 //!
 //! Run: `cargo run -p gymnasium_envs --features cubecl-wgpu,cubecl-cpu --example
 //! pixel_render_scaling --release [-- --runtime cpu|wgpu]`. Without `--runtime`, every enabled
@@ -73,8 +73,8 @@ mod sweep {
     }
 
     /// Time `reps` standalone typed-lease mints over an existing render handle: exactly the
-    /// lease-validation work `render_packed_buffer` performs per call (byte-extent check +
-    /// metadata attach), with NO kernel launch — separating lease validation from the render
+    /// lease-validation work `render_packed_buffer` performs per call (byte-extent check and
+    /// metadata attach), with no kernel launch. This separates lease validation from render
     /// timing. Returns seconds for all `reps` mints.
     fn mint_probe<R: CubeClBackend>(handle: &Handle, n: usize, reps: usize) -> f64 {
         let t = Instant::now();
@@ -125,8 +125,8 @@ mod sweep {
             let mut env = ResidentCartPole::<R>::new(n, 1);
             let init = env.reset(); // Vec<[f32; 4]> — real states to rasterize on the CPU side.
 
-            // Resident: `reps` render-door calls (launch + lease mint) + one small sync (render
-            // stays device-resident).
+            // The resident path makes `reps` render calls (launch + lease mint) and one small sync
+            // (render stays device-resident).
             let t = Instant::now();
             let mut last = render_handle(&env);
             for _ in 1..reps {

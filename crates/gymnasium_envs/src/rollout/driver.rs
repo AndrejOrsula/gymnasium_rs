@@ -1,9 +1,9 @@
-//! The one step loop per execution shape that every rollout door drives.
+//! The shared step loops for each rollout shape.
 //!
-//! A door owns its span, prelude checks, recorder options, and cleanup; the driver owns the
-//! seeded action draws, the reset/step/record order, and the summary construction, and hands
-//! each transition to a [`RolloutSink`]. The materialized doors collect summaries; the streamed
-//! doors forward them to caller observers and publish completed-episode chunks.
+//! Each recorder method owns its setup, validation, recorder options, and cleanup. The driver
+//! draws seeded actions, orders reset, step, and record operations, builds summaries, and passes
+//! each transition to a [`RolloutSink`]. Materialized recording collects summaries. Streamed
+//! recording sends them to observers and writes completed episodes in chunks.
 
 use super::progress::StreamObserverMode;
 use super::{

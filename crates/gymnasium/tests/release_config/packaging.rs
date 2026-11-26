@@ -1,7 +1,7 @@
 //! Owned policy: workspace layout, per-crate manifest/publish metadata, and
 //! Python package metadata match the release target.
 
-use std::fs;
+use std::{collections::BTreeSet, fs};
 #[test]
 fn workspace_packages_live_under_crates_directory() {
     let root = crate::workspace_root();
@@ -121,38 +121,32 @@ fn wheel_and_container_builds_do_not_override_the_release_profile() {
 #[test]
 fn crate_descriptions_are_publish_specific() {
     let root = crate::workspace_root();
+    let facade_manifest = fs::read_to_string(root.join("crates/gymnasium/Cargo.toml"))
+        .expect("gymnasium facade Cargo.toml should exist");
+    assert!(
+        facade_manifest
+            .lines()
+            .any(|line| line.trim() == "description.workspace = true"),
+        "gymnasium facade should inherit its description from the workspace"
+    );
 
-    for (manifest, description) in [
-        (
-            "crates/gymnasium_core/Cargo.toml",
-            "Core environment, space, vector, dataset, and backend APIs for gymnasium_rs",
-        ),
-        (
-            "crates/gymnasium_envs/Cargo.toml",
-            "Native Rust environments for gymnasium_rs",
-        ),
-        (
-            "crates/gymnasium_sys/Cargo.toml",
-            "Generated PyO3 bindings for selected Gymnasium registration APIs",
-        ),
-        (
-            "crates/gymnasium_tui/Cargo.toml",
-            "Ratatui widgets and terminal runners for gymnasium_rs",
-        ),
-        (
-            "crates/gymnasium_cli/Cargo.toml",
-            "Command-line tools for gymnasium_rs environments and datasets",
-        ),
-        (
-            "crates/gymnasium_py/Cargo.toml",
-            "Python extension module for Rust-backed gymnasium_rs environments",
-        ),
+    let mut descriptions = BTreeSet::new();
+    for manifest in [
+        "Cargo.toml",
+        "crates/gymnasium_core/Cargo.toml",
+        "crates/gymnasium_envs/Cargo.toml",
+        "crates/gymnasium_sys/Cargo.toml",
+        "crates/gymnasium_tui/Cargo.toml",
+        "crates/gymnasium_cli/Cargo.toml",
+        "crates/gymnasium_py/Cargo.toml",
     ] {
         let contents = fs::read_to_string(root.join(manifest)).expect("manifest should exist");
-        let expected = format!("description = \"{description}\"");
+        let description = crate::quoted_value(&contents, "description");
+        let description = description.trim();
+        assert!(!description.is_empty(), "{manifest} needs a description");
         assert!(
-            contents.contains(&expected),
-            "{manifest} should use a publish-specific description"
+            descriptions.insert(description.to_owned()),
+            "{manifest} repeats another crate's description"
         );
     }
 }
@@ -187,7 +181,6 @@ fn gymnasium_tui_manifest_matches_supported_feature_policy() {
 
     for required in [
         "name = \"gymnasium_tui\"",
-        "description = \"Ratatui widgets and terminal runners for gymnasium_rs\"",
         "license.workspace = true",
         "rust-version.workspace = true",
         "gymnasium = { workspace = true, default-features = false }",

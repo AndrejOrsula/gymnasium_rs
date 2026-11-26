@@ -1,12 +1,8 @@
-//! Private non-`envs` stand-in owner: the one fallback error plus the stub
-//! handles both extension classes hold when `gymnasium_rs` is built without
-//! the `envs` feature.
-//!
-//! The stubs mirror the method names of the `envs` family-handle wrappers in
-//! `scalar` and `vector`, so the `#[pymethods]` blocks compile unchanged in
-//! both builds and keep the same Python surface. Constructors always fail
-//! first, so these handles exist only in unit tests; every operation answers
-//! with [`envs_unavailable_error`] without inspecting its Python arguments.
+//! Supply stub handles when `gymnasium_rs` is built without `envs`. They keep
+//! the `#[pymethods]` blocks in `scalar` and `vector` compiling with the same
+//! method signatures in both feature profiles. Constructors fail before
+//! inspecting Python arguments, and every operation returns
+//! [`envs_unavailable_error`]. Unit tests instantiate the stubs directly.
 
 // The stubs keep the wrappers' exact signatures, receivers and `PyResult`s
 // included, so neither build needs a per-call-site gate.

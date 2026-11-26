@@ -8,18 +8,16 @@ use gymnasium::envs::NativeEnvCatalog;
 
 #[test]
 fn view_help_describes_live_mode_and_nonzero_fallback_fps() {
-    let output = crate::gymnasium(&["view", "--help"]);
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        crate::stderr(&output)
-    );
-    let help = crate::stdout(&output);
-    assert!(help.contains("live terminal viewer"), "stdout: {help}");
+    let help = crate::command_help("view");
     assert!(help.contains("--fallback-fps"), "stdout: {help}");
     assert!(help.contains("[default: 20]"), "stdout: {help}");
-    for flag in ["--render", "--pixels", "--color", "--runtime"] {
+    for flag in [
+        "--interactive",
+        "--render",
+        "--pixels",
+        "--color",
+        "--runtime",
+    ] {
         assert!(help.contains(flag), "view help missing {flag}: {help}");
     }
 

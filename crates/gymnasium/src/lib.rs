@@ -1,4 +1,4 @@
-//! Gymnasium API for Reinforcement Learning.
+//! Public Rust API for Gymnasium-compatible reinforcement-learning environments.
 
 // The facade's root paths are an explicit, reviewed contract: every re-export is listed by
 // name under the facade's own feature gates, so additions to `gymnasium_core` do not leak in.

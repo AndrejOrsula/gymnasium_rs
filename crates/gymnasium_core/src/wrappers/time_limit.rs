@@ -13,20 +13,13 @@ pub struct TimeLimit {
 }
 
 impl TimeLimit {
-    /// Creates a new [`TimeLimit`].
+    /// Creates a [`TimeLimit`] without validating `max_steps`.
     ///
     /// This legacy constructor retains source compatibility and does not
     /// validate the step budget. Use [`TimeLimit::try_new`] when a zero budget
     /// should be rejected at construction time; a zero budget supplied here is
     /// rejected by the next wrapper operation before the step counter changes.
     ///
-    /// # Arguments
-    ///
-    /// * `max_steps` - The maximum number of steps before truncating the episode.
-    ///
-    /// # Returns
-    ///
-    /// * The newly created [`TimeLimit`] instance.
     #[must_use]
     pub fn new(max_steps: u64) -> Self {
         Self {
@@ -37,8 +30,7 @@ impl TimeLimit {
 
     /// Creates a new [`TimeLimit`], rejecting a zero step budget immediately.
     ///
-    /// `max_steps == 0` would truncate every episode at its first step before
-    /// any transition could count, which is never a meaningful time limit.
+    /// `max_steps == 0` would truncate every episode before a transition is counted.
     ///
     /// # Errors
     ///

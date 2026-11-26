@@ -137,9 +137,9 @@ where
 
 /// Render the environment into an image/text/human output.
 ///
-/// Image-mode output is always a NumPy `uint8` array under Python Gymnasium's
-/// `rgb_array` render contract, regardless of the adapter's observation/action
-/// element type — so this is deliberately *not* generic over the adapter's `T`.
+/// Image-mode output follows Python Gymnasium's `rgb_array` contract and is
+/// always a NumPy `uint8` array, regardless of the adapter's observation or
+/// action element type. It is therefore independent of the adapter's `T`.
 #[cfg(feature = "numpy")]
 pub(crate) fn render_output(
     env: &pyo3::Py<PyAny>,
@@ -319,9 +319,9 @@ where
 
 /// Render the environment into an image/text/human output.
 ///
-/// Image-mode output is always a NumPy `uint8` array under Python Gymnasium's
-/// `rgb_array` render contract, regardless of the adapter's observation/action
-/// element type — so this is deliberately *not* generic over the adapter's `T`.
+/// Image-mode output follows Python Gymnasium's `rgb_array` contract and is
+/// always a NumPy `uint8` array, regardless of the adapter's observation or
+/// action element type. It is therefore independent of the adapter's `T`.
 /// `dtype` is validated *before* the `PyTensor::<u8>::from_py_any` conversion
 /// below, which round-trips pixel values through `tolist()`: without the
 /// upfront check, that conversion would silently coerce e.g. `float32` pixels

@@ -99,9 +99,9 @@ where
     /// Parses one physical record line previously located by
     /// [`JsonlTrajectoryReader::next_record`].
     ///
-    /// This is the re-read seam for lazily-indexed consumers; it validates the
-    /// record payload (including metadata schema versions) but cannot enforce
-    /// stream-order rules for a single line.
+    /// Lazily indexed consumers can use this method to reread a record. It
+    /// validates the payload, including metadata schema versions, but cannot
+    /// check stream-order rules for one line.
     ///
     /// # Errors
     ///

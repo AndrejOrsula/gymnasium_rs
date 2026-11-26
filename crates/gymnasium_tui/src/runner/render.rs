@@ -28,7 +28,7 @@ pub fn render_app<A: TerminalApp>(app: &A, state: &RunnerState, area: Rect, buf:
         .map(|message| format!("  diagnostic={message}"))
         .unwrap_or_default();
     let footer_text = format!(
-        "{} mode={} tiles={} speed={:.2}x{}  [space] pause [.] step [+/-] envs [[/]] speed [q] quit",
+        "{} mode={} tiles={} speed={:.2}x{}  [space] pause [.] step [+/-] scalar tiles [[/]] speed [q] quit",
         if state.is_paused() {
             "paused"
         } else {
@@ -54,9 +54,9 @@ pub fn render_app<A: TerminalApp>(app: &A, state: &RunnerState, area: Rect, buf:
         );
         Clear.render(help, buf);
         Paragraph::new(
-            "q/Esc/Ctrl-C quit\nSpace pause/resume\n. paused single-step\n\
-             arrows/hjkl/Tab focus\nEnter zoom\n+/- scalar env count\n\
-             [/] speed\n? close help",
+            "q/Esc/Ctrl-C quit\nSpace pause/resume\n. step once (paused)\n\
+             arrows/hjkl/Tab move focus\nEnter zoom focused tile\n+/- add/remove scalar tiles\n\
+             [/] slow down/speed up\n? close help",
         )
         .block(Block::default().title("keys").borders(Borders::ALL))
         .render(help, buf);
@@ -112,5 +112,19 @@ mod tests {
         assert!(
             headless::buffer_to_string(&buffer).contains("paused mode=scalar tiles=2 speed=1.00x")
         );
+    }
+
+    #[test]
+    fn help_names_scalar_tile_controls() {
+        let clock = ManualClock::new();
+        let app = FakeApp::new(clock, Duration::from_millis(10));
+        let area = Rect::new(0, 0, 80, 16);
+        let mut buffer = Buffer::empty(area);
+        let mut state = RunnerState::new(app.tile_count(), 0);
+        let _ = state.apply(RunnerAction::ToggleHelp, app.mode(), app.tile_count());
+
+        render_app(&app, &state, area, &mut buffer);
+
+        assert!(headless::buffer_to_string(&buffer).contains("+/- add/remove scalar tiles"));
     }
 }

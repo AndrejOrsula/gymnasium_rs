@@ -4,52 +4,27 @@
 use std::fs;
 
 #[test]
-fn watch_help_lists_deterministic_format_overrides() {
-    let output = crate::gymnasium(&["watch", "--help"]);
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        crate::stderr(&output)
-    );
-    let help = crate::stdout(&output);
-    assert!(help.contains("--format"), "stdout: {help}");
-    for format in ["trajectory", "metrics", "arrow"] {
-        assert!(help.contains(format), "missing {format} in stdout: {help}");
+fn watch_help_lists_supported_formats_and_picture_options() {
+    let help = crate::command_help("watch");
+    for option in [
+        "--format",
+        "trajectory",
+        "metrics",
+        "arrow",
+        "--render <RENDER>",
+        "--pixels <PIXELS>",
+        "--color <COLOR>",
+        "half-block, braille, ascii",
+        "ansi16, mono",
+    ] {
+        assert!(help.contains(option), "missing {option} in stdout: {help}");
     }
     assert!(!help.contains("--follow"), "stdout: {help}");
 }
 
 #[test]
-fn watch_help_lists_the_view_picture_switches() {
-    let output = crate::gymnasium(&["watch", "--help"]);
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        crate::stderr(&output)
-    );
-    let help = crate::stdout(&output);
-    for option in ["--render <RENDER>", "--pixels <PIXELS>", "--color <COLOR>"] {
-        assert!(help.contains(option), "missing {option} in stdout: {help}");
-    }
-    assert!(
-        help.contains("half-block, braille, ascii"),
-        "stdout: {help}"
-    );
-    assert!(help.contains("ansi16, mono"), "stdout: {help}");
-}
-
-#[test]
 fn watch_help_lists_finite_admission_limits_and_defaults() {
-    let output = crate::gymnasium(&["watch", "--help"]);
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        crate::stderr(&output)
-    );
-    let help = crate::stdout(&output);
+    let help = crate::command_help("watch");
     for (option, default) in [
         ("--max-record-bytes", "[default: 1048576]"),
         ("--max-total-bytes", "[default: 268435456]"),
@@ -94,7 +69,6 @@ fn watch_help_lists_finite_admission_limits_and_defaults() {
     ] {
         assert!(help.contains(alias), "missing {alias} in stdout: {help}");
     }
-    assert!(!help.contains("--follow"), "stdout: {help}");
 }
 
 #[test]

@@ -321,11 +321,9 @@ where
 
 /// Build the per-bound sampler described on [`BoxSpace::new`].
 ///
-/// Bound-pair validity (`low <= high`, no NaN) is owned by [`BoxBounds::validate`]
-/// and has already been checked when this runs; this function only decides HOW a
-/// valid pair samples. Every non-primitive-integer `low < high` pair keeps the
-/// exact half-open `Uniform::new(low, high)` draw so external sampling streams
-/// stay byte-identical.
+/// [`BoxBounds::validate`] checks each bound pair (`low <= high`, no NaN). This function selects
+/// how a valid pair samples. For every non-primitive-integer pair with `low < high`, it keeps the
+/// exact half-open `Uniform::new(low, high)` draw so external sampling streams stay byte-identical.
 fn make_bound_sampler<V>(low: V, high: V) -> BoundSampler<V>
 where
     V: DType + SampleUniform + PartialOrd + Debug,
@@ -394,12 +392,9 @@ where
     false
 }
 
-/// Unlike [`has_non_finite_float_bound`], infinite bounds are intentionally
-/// accepted here: unbounded Box spaces (e.g. `-inf..inf`) are valid for
-/// construction/containment (mirrors Python Gymnasium's `Box`), they merely
-/// cannot be uniformly sampled from, which [`make_bound_sampler`] already
-/// rejects separately. Only NaN bounds make no sense at all and must be
-/// rejected.
+/// Construction and membership accept infinite bounds on unbounded Box spaces such as `-inf..inf`,
+/// matching Python Gymnasium's `Box`. [`make_bound_sampler`] rejects them for uniform sampling.
+/// NaN bounds are rejected because they cannot be ordered.
 fn has_nan_float_bound<V>(low: &V, high: &V) -> bool
 where
     V: DType,

@@ -1,9 +1,9 @@
 ---
 source: crates/gymnasium_tui/src/runner/dashboard/tests.rs
-expression: buffer_to_string(&first)
+expression: "crate::buffer_to_string(&first)"
 ---
-telemetry dropped=1 metric=fixture_return episode=terminated
-┌CartPole random policy──────────────────────────────────────────────────┐┌progress────────────────────────────────────┐
+events dropped=1 metric=fixture_return episode=terminated
+┌CartPole (random actions)───────────────────────────────────────────────┐┌progress────────────────────────────────────┐
 │                                                                        ││██████████████40/100 steps 40%              │
 │                                                                        ││elapsed 00:10  eta 00:15  rate 4.00 steps/s │
 │                                    ⢠⡀                                  ││                                            │

@@ -4,7 +4,7 @@ use std::result;
 
 use crate::GymnasiumError;
 
-/// Result wrapper for `GymnasiumError`.
+/// `Result<T, GymnasiumError>` for core operations.
 pub type GymnasiumResult<T> = result::Result<T, GymnasiumError>;
 
 /// Crate-local alias for `GymnasiumResult`.

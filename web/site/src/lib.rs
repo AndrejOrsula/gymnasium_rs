@@ -9,19 +9,24 @@
 //! termination or the registered episode limit, and keeps small episode statistics for the page.
 //! Frames come from each lane's scene, drawn with the parameters the lane simulates.
 //!
-//! The site only needs a handful of numbers per frame, so the JavaScript surface
-//! ([`WebSwarm`]) exchanges flat `f32` buffers rather than structured values.
+//! The JavaScript surface ([`WebSwarm`]) exchanges flat `f32` buffers because the site needs only
+//! a handful of numbers per frame.
 //! Scene packing is documented on [`pack_scene`]. Nothing here is public API of
 //! any `gymnasium_rs` crate.
 //!
-//! Modules: `swarm` holds the simulator, its catalog, its policies, statistics and resident bridge,
-//! one submodule per concern; `host_vector` adapts catalog scalar lanes for rows without host
-//! batches; the adapter applies `SameStep` resets while preserving catalog-registered time limits.
-//! `device` holds the WebGPU connection and the resident batch; `lane` one lane's seed, action
-//! stream and statistics;
-//! `params` the parameter-value rules and all-or-nothing lane writes; `wire` the packed-scene and
-//! schema-JSON encodings; `rng` the seeded generator; `software_adapter` the one software-adapter
-//! test the page and `device` share; `bindings` the wasm-bindgen surface.
+//! The modules cover these parts of the bridge:
+//!
+//! - The `swarm` module owns the simulator, catalog, policies, statistics, and resident bridge. It
+//!   splits these concerns into submodules.
+//! - The `host_vector` module adapts catalog scalar lanes for rows without host batches. Its
+//!   adapter applies `SameStep` resets while preserving catalog episode limits.
+//! - The `device` module owns the WebGPU connection and resident batch.
+//! - The `lane` module holds one lane's seed, action stream, and statistics.
+//! - The `params` module defines parameter-value rules and all-or-nothing lane writes.
+//! - The `wire` module encodes packed scenes and schema JSON.
+//! - The `rng` module provides the seeded generator.
+//! - The `software_adapter` module contains a software-adapter test shared by the page and `device`.
+//! - The `bindings` module defines the wasm-bindgen surface.
 
 pub mod controller;
 

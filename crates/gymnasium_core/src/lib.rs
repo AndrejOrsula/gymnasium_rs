@@ -1,32 +1,29 @@
-//! Gymnasium API for Reinforcement Learning.
+//! Core traits and implementations for reinforcement-learning environments.
 //!
-//! # Designing levels, in one window
+//! # Environment parameters and levels
 //!
-//! An environment here is a world plus the numbers that define it. Those numbers are readable and
-//! writable through [`ParameterizedEnv`], described by [`ParamSchema`], and searchable as a
-//! [`space::BoxSpace`]. That is enough to run an outer loop that chooses what the learner faces
-//! next, and this crate deliberately stops there: it owns the doors, and never the loop.
+//! [`ParameterizedEnv`] exposes an environment's parameters, [`ParamSchema`] describes their
+//! fields, and [`space::BoxSpace`] describes the ranges an outer loop can search. A caller can use
+//! these APIs for domain randomization, learnability filtering, or regret minimization while
+//! keeping the policy that selects each level in its own learner.
 //!
-//! The shape of one window, whether the outer loop is domain randomization, learnability
-//! filtering, or a black-box regret maximiser:
+//! A typical level-search loop works like this:
 //!
-//! 1. Ask the environment what is worth searching. [`ParameterizedEnv::param_space`] is the
-//!    physics surface a randomizer varies; [`ParameterizedEnv::level_space`] is the design
-//!    surface, which adds the initial state, because a level is a world plus where the episode
-//!    starts.
-//! 2. Propose levels. An optimiser samples the box; a randomizer uses [`ParamSampler`], which
-//!    draws each field from its own declared range and scale.
-//! 3. Write each level and score it. [`ParameterizedEnv::set_params_map`] retargets a scalar
-//!    environment; `SyncVectorEnv::set_worker_params_map` retargets one lane of a batch, so lanes
-//!    can hold different levels at once. Pass `tag` in the reset options to stamp the episode with
-//!    the trial identity, and read it back from the reset `Info`.
-//! 4. Replay what you scored. A level's `initial_state` reset key pins the exact start, and
-//!    pinning consumes no random draw, so a replayed episode is the episode you scored.
-//! 5. Feed the scores back and open the next window.
+//! 1. Inspect the search spaces. [`ParameterizedEnv::param_space`] describes the parameters a
+//!    randomizer can vary. [`ParameterizedEnv::level_space`] also includes the initial state.
+//! 2. Propose levels. An optimizer can sample the box space, and [`ParamSampler`] draws each field
+//!    from its declared range and scale.
+//! 3. Apply and score each level. [`ParameterizedEnv::set_params_map`] updates a scalar
+//!    environment. `SyncVectorEnv::set_worker_params_map` updates one vector lane, allowing each
+//!    lane to use a different level. Put a trial identifier in the reset option `tag` and read it
+//!    from the reset `Info`.
+//! 4. Replay a level by setting its `initial_state` reset key. This pins the starting state without
+//!    consuming a random draw.
+//! 5. Use the scores to choose the next levels.
 //!
-//! What is deliberately absent: no regret estimator, no level buffer, no curriculum. Those belong
-//! to the learner, which knows its own value function; building them in would make every consumer
-//! inherit one loop's idea of difficulty.
+//! This crate provides the environment and parameter interfaces. The learner owns the regret
+//! estimator, level buffer, or curriculum policy because each learner defines difficulty in its
+//! own way.
 
 pub mod backend;
 #[cfg(feature = "dataset")]

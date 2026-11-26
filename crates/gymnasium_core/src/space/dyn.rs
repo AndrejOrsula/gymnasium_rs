@@ -8,10 +8,9 @@ use std::sync::Arc;
 
 /// Object-safe extension used to retain [`Space::unbounded_like`] through type erasure.
 ///
-/// The public method is deliberately `Self: Sized` so existing space implementations remain
-/// source-compatible and `Space` stays usable as a trait object. This private supertrait gives
-/// [`DynSpaceSampleUniform`] a second, object-safe dispatch path for concrete values that are
-/// stored behind its `Arc`.
+/// The public method requires `Self: Sized`, which keeps existing space implementations
+/// source-compatible and leaves `Space` usable as a trait object. This private supertrait lets
+/// [`DynSpaceSampleUniform`] dispatch the method on concrete values stored behind its `Arc`.
 trait ErasedSpaceSampleUniform<A: DType, T: TensorLike<A>>: SpaceSampleUniform<A, T> {
     fn unbounded_like_dyn(&self) -> Option<DynSpaceSampleUniform<A, T>>;
 }

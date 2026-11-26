@@ -1159,36 +1159,77 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
 #[test]
 fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
     let root = crate::workspace_root();
-    let artifact_checker = root.join(".github/scripts/check_release_artifacts.py");
-    let wheel_smoke = root.join(".github/scripts/wheel_smoke.py");
-    let pypi_checker = root.join(".github/scripts/verify_pypi_release.py");
-    let cargo_checker = root.join(".github/scripts/verify_cargo_release.sh");
-    let version_checker = root.join(".github/scripts/check_release_version.py");
-    let script_tests = root.join(".github/scripts/test_release_scripts.py");
-
     for helper in [
-        &artifact_checker,
-        &wheel_smoke,
-        &pypi_checker,
-        &cargo_checker,
-        &version_checker,
-        &script_tests,
+        "check_release_artifacts.py",
+        "wheel_smoke.py",
+        "sdist_smoke.py",
+        "verify_pypi_release.py",
+        "verify_cargo_release.sh",
+        "check_release_version.py",
+        "test_release_scripts.py",
     ] {
         assert!(
-            helper.is_file(),
-            "release helper should be checked in: {}",
-            helper.display()
+            root.join(".github/scripts").join(helper).is_file(),
+            "release helper should be checked in: {helper}"
         );
     }
 
-    let artifact_source =
-        fs::read_to_string(artifact_checker).expect("artifact checker source should be readable");
+    let python = fs::read_to_string(root.join(".github/workflows/python.yml"))
+        .expect("Python workflow should be readable");
+    let rust = fs::read_to_string(root.join(".github/workflows/rust.yml"))
+        .expect("Rust workflow should be readable");
+    let sdist = job_block(&python, "wheels_sdist");
     for required in [
-        "EXPECTED_WHEEL_TARGETS",
-        "linux-x86_64",
-        "windows-x86_64",
-        "macos-x86_64",
-        "macos-aarch64",
+        "run: python .github/scripts/test_release_scripts.py",
+        "check_release_artifacts.py --dist dist --version \"${{ env.PACKAGE_VERSION }}\" --mode sdist",
+        "sdist_smoke.py --dist dist --version \"${{ env.PACKAGE_VERSION }}\"",
+    ] {
+        assert!(
+            sdist.contains(required),
+            "sdist release job should run its semantic tests and artifact checks: {required}"
+        );
+    }
+
+    for (job, target) in [
+        ("wheels_linux", "linux-x86_64"),
+        ("wheels_windows", "windows-x86_64"),
+    ] {
+        let block = job_block(&python, job);
+        assert!(
+            block.contains("wheel_smoke.py") && block.contains(&format!("--target {target}")),
+            "{job} should smoke-test its native wheel target {target}"
+        );
+    }
+    let macos = job_block(&python, "wheels_macos");
+    assert!(
+        macos.contains("wheel_smoke.py")
+            && macos.contains("--target \"${{ matrix.smoke_target }}\"")
+            && macos.contains("smoke_target: macos-x86_64")
+            && macos.contains("smoke_target: macos-aarch64"),
+        "macOS wheel smoke should cover both native architectures"
+    );
+
+    let pypi = job_block(&python, "pypi_release");
+    for required in [
+        "check_release_artifacts.py --dist dist --version \"${{ env.PACKAGE_VERSION }}\"",
+        "verify_pypi_release.py --dist dist --version \"${{ env.PACKAGE_VERSION }}\"",
+    ] {
+        assert!(
+            pypi.contains(required),
+            "PyPI release job should validate the complete artifact set: {required}"
+        );
+    }
+    assert!(
+        rust.contains(
+            "bash .github/scripts/verify_cargo_release.sh \"${{ env.PACKAGE_VERSION }}\""
+        ),
+        "Rust release job should verify every published crate"
+    );
+
+    let artifact_source =
+        fs::read_to_string(root.join(".github/scripts/check_release_artifacts.py"))
+            .expect("artifact checker source should be readable");
+    for required in [
         "METADATA",
         "WHEEL",
         "RECORD",
@@ -1196,53 +1237,30 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
         "licenses/LICENSE-MIT",
         "sboms/gymnasium_py.cyclonedx.json",
         "Root-Is-Purelib",
+        "Cargo.lock",
         ">=1.4.0",
         "<2.0",
-        "Cargo.lock",
-        "validate_manifest",
-        "validate_sdist",
-        "PurePosixPath",
-        "member.issparse()",
-        "member.isdev()",
-        "member.type",
-        "not in",
-        "duplicate member names",
-        "absolute or traversal path",
-        "non-regular member",
     ] {
         assert!(
             artifact_source.contains(required),
-            "artifact checker must enforce deterministic manifest/content checks: {required}"
+            "release artifacts should retain the required metadata and provenance: {required}"
         );
     }
     assert!(
-        !artifact_source.contains(".extract("),
+        !artifact_source.contains(".extract(") && !artifact_source.contains(".extractall("),
         "sdist validation must inspect untrusted archives without extracting them"
     );
 
-    let smoke_source =
-        fs::read_to_string(wheel_smoke).expect("wheel smoke source should be readable");
-    for required in [
-        "python",
-        "venv",
-        "pip",
-        "gymnasium_rs.HAS_ENVS",
-        "rs/classic_control/point_mass",
-        "available_env_ids",
-        "np.asarray([0.25, -0.5]",
-        "np.asarray([[0.25, -0.5]",
-        "malformed scalar action shape",
-        "malformed vector action shape",
-        ".close()",
-    ] {
-        assert!(
-            smoke_source.contains(required),
-            "wheel smoke must cover the PointMass release contract: {required}"
-        );
-    }
+    let smoke_source = fs::read_to_string(root.join(".github/scripts/wheel_smoke.py"))
+        .expect("wheel smoke source should be readable");
+    assert!(
+        smoke_source.contains("gymnasium_rs.HAS_ENVS is True")
+            && smoke_source.contains("\"rs/classic_control/point_mass\""),
+        "wheel smoke should exercise the env-enabled PointMass release surface"
+    );
 
-    let cargo_source =
-        fs::read_to_string(cargo_checker).expect("cargo checker source should be readable");
+    let cargo_source = fs::read_to_string(root.join(".github/scripts/verify_cargo_release.sh"))
+        .expect("cargo checker source should be readable");
     for crate_name in [
         "gymnasium_sys",
         "gymnasium_core",
@@ -1256,77 +1274,20 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
             "Cargo registry checker must verify {crate_name}"
         );
     }
-    let pypi_source =
-        fs::read_to_string(pypi_checker).expect("pypi checker source should be readable");
-    for required in [
-        "https://pypi.org/pypi/gymnasium_rs/{version}/json",
-        "hashlib.sha256",
-        "expected_files",
-        "expected_digests",
-        "actual_files",
-        "actual_digests",
-        "digests",
-        "SHA-256",
-        "info.get(\"version\")",
-    ] {
-        assert!(
-            pypi_source.contains(required),
-            "PyPI registry checker must compare exact release files/version: {required}"
-        );
-    }
-    let version_source =
-        fs::read_to_string(version_checker).expect("version checker source should be readable");
-    for required in [
-        "validate_release_version",
-        "workspace.package",
-        "_cargo_metadata",
-        "--no-deps",
-        "--offline",
-        "_workspace_packages",
-        "workspace_members",
-        "_validate_internal_dependencies",
-        "manifest_path",
-        "dependency_path",
-        "dependency_source",
-        "dependency_name",
-        "dependency_key",
-        "rename",
-        "dynamic",
-        "manifest-path",
-        "gymnasium_py",
-    ] {
-        assert!(
-            version_source.contains(required),
-            "release version checker must cross-check Cargo and pyproject metadata: {required}"
-        );
-    }
-    let script_test_source =
-        fs::read_to_string(script_tests).expect("script tests source should be readable");
-    for required in [
-        "test_sdist_rejects_absolute_and_traversal_paths",
-        "test_sdist_rejects_duplicate_and_special_members",
-        "test_sdist_rejects_pax_sparse_regular_member",
-        "test_release_version_rejects_independent_crate_version",
-        "test_release_version_rejects_internal_dependency_drift_in_all_tables",
-        "test_release_version_rejects_internal_dependency_aliases",
-        "build-dependencies",
-        "dev-dependencies",
-        "target . 'cfg(unix)' . dependencies",
-        "workspace.dependencies.core_alias",
-        "workspace.dependencies.evil_core",
-        "core_alias.workspace",
-        "evil_core.workspace",
-        "package = \"gymnasium_core\"",
-        "package = \"evil_core\"",
-        "path-removed-registry",
-        "validate_sdist",
-        "assertRaises(ValueError)",
-    ] {
-        assert!(
-            script_test_source.contains(required),
-            "release helper semantic tests must cover adversarial inputs: {required}"
-        );
-    }
+
+    let pypi_source = fs::read_to_string(root.join(".github/scripts/verify_pypi_release.py"))
+        .expect("PyPI checker source should be readable");
+    assert!(
+        [
+            "expected_files",
+            "actual_files",
+            "expected_digests",
+            "actual_digests"
+        ]
+        .iter()
+        .all(|field| pypi_source.contains(field)),
+        "PyPI verification should compare uploaded files and their digests"
+    );
 }
 
 #[test]

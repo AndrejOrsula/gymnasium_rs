@@ -20,51 +20,48 @@ pub(crate) fn validate_diagnostic_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// The [`Info`] key carrying ELAPSED SUB-STEPS: how many underlying env steps the just-returned
-/// step spanned, as [`InfoValue::U64`].
+/// The [`Info`] key for the number of underlying environment steps covered by the returned step,
+/// stored as [`InfoValue::U64`].
 ///
-/// Semantics, fixed here so every emitter and consumer conforms to one definition:
-/// - **Absent means exactly 1.** An environment or wrapper that never emits the key is already
-///   correct — one call to `step` is one env step — and historical records backfill for free.
-/// - The value is an INTEGER count, never seconds: downstream discounting computes `gamma^dt`
-///   through an integer power, whose `dt = 1` result is exactly `gamma`; a float channel would
-///   carry no such guarantee.
-/// - `0` is invalid (a step that spanned no env step never happened) and consumers refuse it.
-/// - On the vector path the key rides `VectorStepReturn::infos` per lane, and a step that ENDED
-///   its episode reports the pre-reset transition's count in `final_infos` — the same split
-///   `final_observations` draws (the autoreset layer clones the pre-reset `step.info` there).
+/// The key has these semantics:
+///
+/// - If absent, the count is exactly `1`. Ordinary environments need not emit it because one
+///   `step` call covers one environment step. Older records can omit the key.
+/// - The value counts steps, not seconds. Discounting uses the integer exponent `gamma^dt`, so
+///   `dt = 1` produces exactly `gamma`.
+/// - A count of `0` is invalid and consumers reject it.
+/// - Vector steps store the count per worker in `VectorStepReturn::infos`. When a worker's episode
+///   ends, `final_infos` carries the count from the transition before autoreset, alongside the
+///   corresponding `final_observations`.
 ///
 /// The intended emitters are time-aggregating wrappers (action repeat / frame skip), where the
 /// final repeat of an episode that terminates or truncates mid-repeat is genuinely shorter.
 pub const ELAPSED_STEPS_KEY: &str = "elapsed_steps";
 
-/// Deterministic key-value metadata returned by environments.
+/// Deterministically ordered key-value metadata returned by environments.
 ///
-/// `Info` is intentionally separate from observations and rewards. It is meant for diagnostics,
-/// episode metadata, wrapper bookkeeping, and backend-agnostic values that registry/vector/dataset
-/// layers can carry without knowing an environment's concrete `InfoType`.
+/// `Info` stores diagnostics, episode metadata, wrapper bookkeeping, and other backend-neutral
+/// values separately from observations and rewards. Registry, vector, and dataset layers can
+/// carry it without knowing the environment's concrete `InfoType`.
 ///
 /// # Reserved keys
 ///
-/// These keys are shared by every environment and listed in one place so an emitter and a consumer
-/// cannot disagree about them.
+/// Reserved keys are shared across environments. Reset options and returned info use separate
+/// channels:
 ///
-/// Two channels carry reserved keys and they are deliberately separate:
-///
-/// - **Reset options in, via [`crate::ResetOptions`]:** [`crate::PARAMS_KEY`] carries a partial
-///   parameter map, [`crate::INITIAL_STATE_KEY`] pins the exact initial state for one reset, and
-///   [`crate::TAG_KEY`] carries an opaque label. An environment decodes exactly these through
-///   [`crate::ResetOptions::native_scalar_reset`]; anything else is unsupported, never ignored.
-/// - **Info out:** a reset emits [`crate::PARAMS_KEY`] only when the environment's parameters
-///   differ from their schema defaults, so a default run's records stay byte-identical to what
-///   they were before parameters existed. It echoes [`crate::TAG_KEY`] verbatim when one was
-///   supplied. A step emits [`crate::IS_SUCCESS_KEY`] only on the terminating step of a
-///   goal-reaching environment that was constructed with success reporting enabled.
-/// - [`ELAPSED_STEPS_KEY`] is documented on its own constant.
-/// - [`crate::reward::REWARD_BREAKDOWN_KEY`] is emitted only by an explicit reward outcome
-///   diagnostic request. Its versioned map is documented by [`crate::reward::RewardOutcome`].
+/// - In [`crate::ResetOptions`], [`crate::PARAMS_KEY`] carries a partial parameter map,
+///   [`crate::INITIAL_STATE_KEY`] pins the initial state for one reset, and [`crate::TAG_KEY`]
+///   carries an opaque label. [`crate::ResetOptions::native_scalar_reset`] accepts these keys and
+///   rejects others.
+/// - Reset info includes [`crate::PARAMS_KEY`] only when parameters differ from schema defaults,
+///   and echoes [`crate::TAG_KEY`] verbatim when supplied. A step includes
+///   [`crate::IS_SUCCESS_KEY`] only on the terminating step of a goal-reaching environment with
+///   success reporting enabled.
+/// - [`ELAPSED_STEPS_KEY`] is documented with its constant.
+/// - [`crate::reward::REWARD_BREAKDOWN_KEY`] appears after an explicit reward-outcome diagnostic
+///   request. Its versioned map is documented by [`crate::reward::RewardOutcome`].
 /// - [`crate::metrics::EPISODE_METRICS_KEY`] contains an explicitly requested completed-episode
-///   metric summary. Its observer and wire contract are documented in [`crate::metrics`].
+///   summary. Its observer and wire contract are documented in [`crate::metrics`].
 ///
 /// Device-resident environments carry no per-step info, so the tag echo and `is_success` are
 /// host-tier only.

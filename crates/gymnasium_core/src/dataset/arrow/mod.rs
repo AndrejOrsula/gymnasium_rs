@@ -1,19 +1,16 @@
 //! Experimental Arrow IPC interchange for trajectory batches.
 //!
-//! # Opaque-interchange contract (intentional limit)
+//! # Opaque interchange format
 //!
-//! This is an **opaque interchange format**, not an analytical Arrow schema:
-//! tensor payloads (`*_shape`/`*_values` column pairs) and info payloads
-//! (`reset_info`/`info`) are stored as **JSON text in UTF-8 (`Utf8`) columns**,
-//! and composite (Tuple/Dict) values arrive already flattened into homogeneous
-//! tensors by the owning space. Arrow-side consumers get framing, row
-//! lifecycle validation, and metadata; they do not get typed columnar access
-//! into tensor elements. The schema marker
-//! `gymnasium_rs.arrow_schema = "experimental"` names this contract; readers
-//! reject any other marker value (and its absence) explicitly instead of
-//! guessing. Migrating shapes/values/infos to typed Arrow columns is a
-//! deliberate future decision requiring a concrete consumer, a schema-version
-//! transition, and migration tests — not an incremental change here.
+//! Tensor payloads (`*_shape`/`*_values` column pairs) and info payloads
+//! (`reset_info`/`info`) are JSON text in UTF-8 (`Utf8`) columns. Owning spaces
+//! flatten composite (Tuple/Dict) values into homogeneous tensors before
+//! recording them. Arrow consumers can validate framing and row lifecycle and
+//! read metadata. Tensor elements remain opaque JSON payloads, without typed
+//! columnar access. The schema marker `gymnasium_rs.arrow_schema =
+//! "experimental"` identifies this format. Readers reject a missing or
+//! different marker. Moving shapes, values, or info into typed Arrow columns
+//! requires a consumer, a schema-version transition, and migration tests.
 //!
 //! The exact column names, physical types, and nullability are owned by
 //! [`schema::COLUMNS`] and pinned by the

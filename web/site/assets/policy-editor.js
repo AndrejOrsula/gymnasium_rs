@@ -220,7 +220,7 @@ export class PolicyEditor {
       }
       this.queued.delete(env);
       this.swarm = this.meta && this.defaults ? swarm : null;
-      this.setNotice(`Policy editor could not bind: ${error.message}`);
+      this.setNotice(`Could not load the policy editor: ${error.message}`);
     }
     this.render();
   }
@@ -471,7 +471,7 @@ export class PolicyEditor {
         this.graph.updateValues(this.applied.weights);
       }
     } catch (error) {
-      this.setNotice(`Network editor could not bind: ${error.message}`);
+      this.setNotice(`Could not load the network editor: ${error.message}`);
     }
   }
 

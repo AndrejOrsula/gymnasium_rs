@@ -1,9 +1,7 @@
 //! Telemetry event contract for the `gymnasium_rs` workspace.
 //!
-//! This module owns the workspace-wide convention for operational diagnostics
-//! emitted through [`tracing`]. It is a documented, schema-tested contract
-//! over the existing emission sites — not a telemetry runtime: it adds no
-//! subscriber, exporter, metrics layer, or propagation machinery.
+//! This module documents the workspace's [`tracing`] diagnostics and pins their schema with tests.
+//! It adds no subscriber, exporter, metrics layer, or trace propagation machinery.
 //!
 //! # Transport and ownership
 //!

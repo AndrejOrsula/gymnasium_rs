@@ -1,14 +1,10 @@
-//! Private parameter-conversion owner for the Python extension: the one place
-//! that turns a Python mapping into the environment's `name -> InfoValue`
-//! parameter map, turns a map back into a Python dict, and presents a published
+//! Convert Python parameter mappings to the environment's `name -> InfoValue`
+//! map, convert values back to a Python dict, and expose a published
 //! [`gymnasium::ParamSchema`] to Python.
 //!
-//! The conversion is deliberately narrow. A parameter value is a number or a
-//! bool, never a nested structure, so this owner enforces that shape here
-//! rather than letting a nested object reach the schema and be rejected with a
-//! less useful message. Element and string-byte budgets match the rest of the
-//! extension's conversion policy, so a hostile mapping is bounded before any
-//! allocation proportional to its contents.
+//! Values are `bool`, `int`, or `float` scalars. Reject other objects here so
+//! the error can name the offending key. Element and string-byte budgets bound
+//! each mapping before its contents are copied into Rust.
 
 use std::collections::BTreeMap;
 

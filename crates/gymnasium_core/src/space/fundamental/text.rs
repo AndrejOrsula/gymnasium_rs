@@ -18,7 +18,7 @@ use std::{any, result};
 /// A scalar, variable-length space of ASCII-alphanumeric character tensors.
 ///
 /// Samples are rank-1 tensors whose length varies within `min_len..=max_len`;
-/// the space deliberately has no fixed sample shape. [`Space::shape`] reports
+/// this space has no fixed sample shape. [`Space::shape`] reports
 /// the `[max_len]` capacity bound only, and [`Space::fixed_tensor_shape`]
 /// rejects this space so fixed-tensor vector batching cannot silently pad or
 /// truncate text values.
@@ -43,7 +43,7 @@ where
     T: TensorLike<V>,
     V: DType + SampleUniform + Into<u8> + Copy,
 {
-    /// The maximum sample capacity `[max_len]` — NOT a realized sample shape.
+    /// The maximum sample capacity `[max_len]`, not a realized sample shape.
     ///
     /// This space is scalar and variable-length: realized samples are rank-1
     /// tensors whose length varies within `min_len..=max_len`, so no fixed
@@ -270,7 +270,7 @@ where
         *self.len_range.end()
     }
 
-    /// The maximum sample capacity `[max_len]` — NOT a realized sample shape.
+    /// The maximum sample capacity `[max_len]`, not a realized sample shape.
     ///
     /// Realized samples are rank-1 tensors of variable length within
     /// `min_len..=max_len`; see the [`Space::shape`] implementation on this

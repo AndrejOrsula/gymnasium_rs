@@ -1,5 +1,5 @@
-//! Generated PyO3 bindings for selected Gymnasium modules. Higher-level crates
-//! wrap this low-level API before exposing RL-facing ergonomics.
+//! Low-level PyO3 bindings for selected Gymnasium modules. Higher-level crates build the Rust
+//! environment API on these bindings.
 
 #[cfg(feature = "python")]
 use pyo3::prelude::*;

@@ -6,7 +6,7 @@ edition = "2024"
 rust-version = "1.95"
 publish = false
 license = "MIT OR Apache-2.0"
-description = "Browser demo site for gymnasium_rs: native and CubeCL environments stepped and rendered live via WASM and WebGPU."
+description = "Browser demo for Rust Gymnasium environments compiled to WebAssembly, with agent training through Oniro."
 
 [lib]
 crate-type = ["cdylib", "rlib"]
