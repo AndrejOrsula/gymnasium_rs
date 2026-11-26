@@ -13,7 +13,7 @@ use std::path::Path;
 /// Writes human output to stdout. A reader that has gone away (`gymnasium list | head -1`) is
 /// not a command failure: the command still finishes, so a recording is still published, and
 /// its remaining output is discarded. Any other write error panics, as `print!` does.
-#[allow(dead_code, reason = "every caller is feature-gated")]
+#[allow(dead_code, reason = "used only by optional CLI features")]
 pub(super) fn write_stdout(arguments: Arguments<'_>) {
     use std::io::Write as _;
 

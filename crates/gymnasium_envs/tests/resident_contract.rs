@@ -1,4 +1,4 @@
-//! Contract witnesses for checked versus genuinely resident action doors, on every enabled
+//! Contract witnesses for checked versus genuinely resident action APIs, on every enabled
 //! CubeCL runtime.
 //!
 //! The runtime-generic suite lives in `resident/contract.rs`; this target mounts it once per
@@ -27,8 +27,7 @@ mod wgpu {
     mod suite;
 }
 
-// WGPU-only witnesses: the host-state WGPU alias names and the container provider probe the
-// Docker smoke runs by exact name.
+// Docker test jobs select these WGPU witnesses by exact test name.
 
 #[cfg(feature = "cubecl-wgpu")]
 #[test]

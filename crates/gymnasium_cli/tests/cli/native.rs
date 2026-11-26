@@ -1,4 +1,4 @@
-//! Native env command routing: list discovery, check, and the envs-feature gate.
+//! Native environment listing and checks, including builds without native support.
 
 #[cfg(feature = "envs")]
 use ::gymnasium::envs::NativeEnvCatalog;

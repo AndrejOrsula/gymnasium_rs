@@ -169,7 +169,7 @@ pub(crate) trait ClassicConfig: EnvConfig + Default {
     /// Mutable access to the carried parameters.
     ///
     /// Construction-time writes go through here rather than through the
-    /// post-construction `set_params` door, because `Static` fields are only
+    /// post-construction `set_params` method, because `Static` fields are only
     /// writable before the environment exists.
     #[must_use]
     fn params_mut(&mut self) -> &mut Self::Params;
@@ -286,7 +286,7 @@ pub use crate::register_all;
 /// Canonical catalog ID of the Flappy environment, host and resident.
 ///
 /// Declared here rather than in `flappy`, beside the other IDs' modules, because the resident
-/// module is feature-gated and discovery must name the row in every build.
+/// module is optional, but discovery names the row in every build.
 pub const FLAPPY_ID: &str = "rs/classic_control/flappy";
 
 #[cfg(test)]

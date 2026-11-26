@@ -78,7 +78,7 @@ fn cart_pole_rejects_nonfinite_next_state_without_mutating_state() {
     }
 }
 
-/// A velocity the f32 observation cannot carry is refused at every door that sets an initial
+/// A velocity the f32 observation cannot carry is refused by every API that sets an initial
 /// state, rather than published as an infinite observation outside the observation space.
 #[test]
 fn cart_pole_refuses_an_initial_velocity_beyond_the_f32_observation_range() {

@@ -1,4 +1,4 @@
-//! View command surface: help text, headless grid rendering, and envs/ratatui feature gating.
+//! View help and rendering, including builds without environment or terminal support.
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use sha2::{Digest, Sha256};
@@ -459,7 +459,7 @@ fn resident_view_draws_new_discrete_twins() {
     }
 }
 
-/// Without the feature, `--resident` says what to rebuild instead of pretending.
+/// Without CPU or WGPU support, `--resident` reports that the build needs one of them.
 #[test]
 #[cfg(all(
     feature = "envs",

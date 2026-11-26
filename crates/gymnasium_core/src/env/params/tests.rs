@@ -4,7 +4,7 @@ use super::{EnvParams, ParamField, ParamKind, ParamMutability, ParamSchema, Scal
 use crate::env::InfoValue;
 use crate::{GymnasiumError, Result};
 
-/// One field of each kind plus one `Static` field, so every codec rule has a witness.
+/// One field of each kind plus one `Static` field, covering every codec rule.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProbeParams {
     pub gravity: f64,

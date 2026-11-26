@@ -1,6 +1,4 @@
-// Browser-free unit tests for the resident failure gate's own control flow: argument
-// validation, HTTP and unavailable outcomes, and browser-context cleanup. A fake Playwright
-// browser stands in for Chromium; no page script runs here, so this is not WebGPU evidence.
+// Browser-free tests for gate inputs, HTTP/unavailable outcomes, and cleanup. No page code or WebGPU runs.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runResidentFailureGate } from "./check_resident_failure.mjs";
@@ -54,7 +52,7 @@ test("rejects missing or malformed arguments before opening a browser context", 
   assert.equal(browser.contexts.length, 0);
 });
 
-test("an HTTP failure rejects with the probe record and closes its context", async () => {
+test("HTTP failure includes the probe and closes its context", async () => {
   const browser = fakeBrowser({ status: 503, probe: unavailableProbe });
   await assert.rejects(
     runResidentFailureGate({ browser, baseUrl: "http://site", check: () => {} }),
@@ -63,7 +61,7 @@ test("an HTTP failure rejects with the probe record and closes its context", asy
   assert.deepEqual(browser.contexts.map(({ closed }) => closed), [true]);
 });
 
-test("an unavailable adapter is reported once and skips the device-loss probe", async () => {
+test("unavailable adapter skips device-loss probe", async () => {
   const browser = fakeBrowser({ probe: unavailableProbe });
   const reports = [];
   const checks = [];
@@ -80,7 +78,7 @@ test("an unavailable adapter is reported once and skips the device-loss probe", 
   assert.equal(browser.contexts[0].closed, true);
 });
 
-test("page errors during an unavailable probe fail instead of passing as unavailable", async () => {
+test("page errors fail an unavailable probe", async () => {
   const browser = fakeBrowser({ probe: unavailableProbe, pageErrors: ["boom"] });
   await assert.rejects(
     runResidentFailureGate({ browser, baseUrl: "http://site", check: () => {}, unavailable: () => {} }),
@@ -90,7 +88,7 @@ test("page errors during an unavailable probe fail instead of passing as unavail
   assert.equal(browser.contexts[0].closed, true);
 });
 
-test("a context that fails to close turns an unavailable outcome into a failure", async () => {
+test("context cleanup failure rejects unavailable outcome", async () => {
   const browser = fakeBrowser({ probe: unavailableProbe, closeError: "close failed" });
   await assert.rejects(
     runResidentFailureGate({ browser, baseUrl: "http://site", check: () => {}, unavailable: () => {} }),
@@ -101,7 +99,7 @@ test("a context that fails to close turns an unavailable outcome into a failure"
 const consoleError = (text) => ["console", { type: () => "error", text: () => text }];
 const httpResponse = (status, url) => ["response", { status: () => status, url: () => url }];
 
-test("an excused URL's HTTP failure and its URL-less console duplicate are not faults", async () => {
+test("excused HTTP failure and duplicate console error are ignored", async () => {
   // Full Chrome fetches the portfolio favicon outside the Pages path; check_site.mjs excuses it.
   const favicon = "http://site/img/favicon.svg";
   const browser = fakeBrowser({
@@ -114,7 +112,7 @@ test("an excused URL's HTTP failure and its URL-less console duplicate are not f
   assert.equal(outcome.outcome, "unavailable");
 });
 
-test("an HTTP failure on any other URL is recorded by URL and fails the probe", async () => {
+test("other HTTP failures are recorded by URL", async () => {
   const browser = fakeBrowser({ probe: unavailableProbe, events: [httpResponse(404, "http://site/missing.wasm")] });
   await assert.rejects(
     runResidentFailureGate({ browser, baseUrl: "http://site/", check: () => {}, unavailable: () => {}, excusedUrl: () => false }),

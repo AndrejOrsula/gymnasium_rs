@@ -1,6 +1,6 @@
-//! Per-env dynamics contracts: golden traces minted from Gymnasium's reference
-//! equations plus live Python Gymnasium parity smokes (skipped only when the
-//! interpreter is absent and the explicit opt-out is set).
+//! Per-environment dynamics checks: fixed traces from Gymnasium's reference equations and
+//! live Python Gymnasium parity checks. Parity checks skip only when Python is absent and the
+//! explicit opt-out is set.
 
 use std::cmp::Ordering;
 
@@ -141,8 +141,8 @@ fn mountain_car_trace_matches_python_gymnasium() {
 
 #[test]
 fn acrobot_trace_matches_gymnasium_equations() {
-    // Golden values minted from Gymnasium 1.3.0's Acrobot-v1 (float64 state,
-    // initial state set directly and stepped with actions [0, 2, 1, 2]).
+    // Expected values from Gymnasium 1.3.0's Acrobot-v1 (float64 state, initial
+    // state set directly and stepped with actions [0, 2, 1, 2]).
     let mut env = AcrobotEnv::new(
         AcrobotConfig::default()
             .with_initial_state(AcrobotState::new(0.1, -0.2, 0.3, -0.1))
@@ -268,8 +268,8 @@ fn acrobot_trace_matches_python_gymnasium() {
 
 #[test]
 fn pendulum_trace_matches_gymnasium_equations() {
-    // Golden values minted from Gymnasium 1.3.0's Pendulum-v1 (float64 state,
-    // initial state set directly, stepped with f32 action arrays). The reward
+    // Expected values from Gymnasium 1.3.0's Pendulum-v1 (float64 state, initial
+    // state set directly, stepped with f32 action arrays). The reward
     // is asserted via `as f32` equality: the Rust env reproduces the reference
     // float64 cost bit-for-bit (including the f32-squared torque term), so the
     // f32 cast of both sides must agree exactly.
@@ -431,7 +431,7 @@ fn pendulum_trace_matches_python_gymnasium() {
 
 #[test]
 fn mountain_car_continuous_trace_matches_gymnasium_equations() {
-    // Golden f64 values from the reference dynamics (minted independently, cross-
+    // Expected f64 values from the reference dynamics, independently computed and
     // checked against Gymnasium 1.3.0's MountainCarContinuous-v0 at f32 tolerance
     // by the parity test below). The env carries f64 state like the discrete
     // MountainCar, where Gymnasium stores float32 state for this env (see
@@ -558,9 +558,8 @@ fn mountain_car_continuous_trace_matches_python_gymnasium() {
 
 #[test]
 fn point_mass_trace_matches_reference_equations() {
-    // Golden f64 values minted from this env's OWN documented dynamics (PointMass is original
-    // to this repository — there is no Python Gymnasium counterpart, so there is no parity
-    // smoke; these traces plus the config/checker/registry suites are its whole pin).
+    // Fixed f64 values from this environment's documented dynamics. PointMass is original to
+    // this repository and has no Python Gymnasium counterpart.
     //
     // Trace A: mixed in/out-of-bounds thrusts from a pinned state. The dynamics and the
     // `-0.05*|a|^2` penalty both see the per-dimension CLIPPED thrust (dim 0 into [-1, 1],

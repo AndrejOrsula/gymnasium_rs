@@ -14,7 +14,7 @@ use std::io;
 #[cfg(feature = "envs")]
 use std::path::Path;
 
-/// `params <id>` prints the searchable axes as optimiser-DSL lines.
+/// `params <id>` prints searchable parameters as `name=spec` lines.
 #[test]
 #[cfg(feature = "envs")]
 fn params_prints_the_searchable_axes_as_dsl_lines() {
@@ -50,11 +50,11 @@ fn params_prints_the_searchable_axes_as_dsl_lines() {
 #[cfg(feature = "envs")]
 const BLESS_PARAMS_FIXTURES: &str = "GYMNASIUM_BLESS_PARAMS_FIXTURES";
 
-/// The text DSL that `params <id>` and `params <id> --all` print is pinned byte for byte for every
-/// native row, so a structured emitter added beside it cannot change it unnoticed.
+/// The text from `params <id>` and `params <id> --all` is checked against saved output for every
+/// native environment, so adding JSON output does not change it unnoticed.
 ///
-/// Each fixture `tests/fixtures/params/<id with '/' as "__">.dsl.txt` is a transcript: a
-/// `$ gymnasium params <id>[ --all]` header line followed by that command's exact stdout bytes.
+/// Each `tests/fixtures/params/<id with '/' as "__">.dsl.txt` file contains a command line followed
+/// by that command's exact output.
 /// Without the `rapier` and `rapier3d` features the catalog lacks the physics rows, so a fixture
 /// without a catalog row can only be judged stale by a `rapier3d` build.
 #[test]
@@ -94,9 +94,9 @@ fn params_text_output_matches_its_byte_golden_for_every_native_row() {
     }
     assert!(
         mismatched.is_empty(),
-        "the `params` text output differs from its byte golden for: {}\nThe DSL text is a \
+        "the `params` text output differs from the saved output for: {}\nThis output is a \
          published contract. If the change is intentional, rerun with {BLESS_PARAMS_FIXTURES}=1 \
-         and review the fixture diff under tests/fixtures/params/ as a contract change.",
+         and review the changes under tests/fixtures/params/.",
         mismatched.join(", ")
     );
     let present: BTreeSet<String> = fs::read_dir(&directory)

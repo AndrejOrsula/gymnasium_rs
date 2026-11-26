@@ -1,5 +1,5 @@
 //! The fully device-resident [`ResidentCartPole`]: device-held state, the multi-step
-//! [`ResidentCartPole::step_k`] wedge API, and the [`ResidentPixelEnv`] door.
+//! [`ResidentCartPole::step_k`] wedge API, and the [`ResidentPixelEnv`] methods.
 
 use core::num::NonZeroUsize;
 
@@ -202,14 +202,15 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain,
-    /// a `Static` field differs from its schema default, or a value is not finite once narrowed to
-    /// `f32`, and the cross-field [`GymnasiumError::InvalidConfigError`] of
-    /// [`EnvParams::validate`]. Returns [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
-    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
-    /// or with [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which
-    /// gates the environment. On error no lane has changed.
+    /// Returns [`GymnasiumError::ValueError`] for a value outside its schema, a non-default
+    /// `Static` field or a value that is non-finite as `f32`. [`EnvParams::validate`] reports
+    /// invalid field combinations as [`GymnasiumError::InvalidConfigError`].
+    ///
+    /// Provider failures return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`]. An earlier failure gives
+    /// [`GymnasiumError::EnvLifecycleError`] (see [`Self::disposition`]). An upload panic gives
+    /// [`MutationDisposition::ProviderUnknown`] and requires a new environment. An error leaves
+    /// every lane's parameters unchanged.
     ///
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_params(&mut self, params: CartPoleParams) -> GymnasiumResult<()> {
@@ -224,17 +225,9 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below the lane count or if a field
-    /// of `params` is outside its schema domain, a `Static` field differs from its schema default,
-    /// or a value is not finite once narrowed to `f32`, and the cross-field
-    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
-    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::SetParams`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]), or with
-    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
-    /// environment. On error no lane has changed.
+    /// Returns the same errors as [`Self::set_params`], plus [`GymnasiumError::ValueError`] if
+    /// `lane` is out of range. An error leaves every lane's parameters unchanged.
     ///
-    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lane_params(&mut self, lane: usize, params: CartPoleParams) -> GymnasiumResult<()> {
         family::set_lane_params(self, lane, params)
     }
@@ -246,18 +239,11 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
-    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
-    /// before any candidate is checked. Returns [`GymnasiumError::ValueError`] if a lane index is
-    /// out of range or repeated, or if a candidate's field is outside its schema domain, a `Static`
-    /// field differs from its schema default, or a value is not finite once narrowed to `f32`, and
-    /// the cross-field [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`] for a
-    /// candidate that fails it. Returns [`GymnasiumError::EnvironmentOperationError`] with
-    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
-    /// environment. On error no lane has changed.
+    /// Returns the errors described by [`Self::set_params`]. This method checks for previous
+    /// provider failures before validating any entry. Repeated or out-of-range lane indices
+    /// return [`GymnasiumError::ValueError`]. An error leaves every lane's parameters
+    /// unchanged.
     ///
-    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lanes_params(&mut self, updates: &[(usize, CartPoleParams)]) -> GymnasiumResult<()> {
         family::set_lanes_params(self, updates)
     }
@@ -285,9 +271,9 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         self.rollout_chunk_steps = steps;
     }
 
-    /// Last known resident mutation disposition. Provider failures are terminally gated as
-    /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
-    /// This runtime query also observes failed readbacks drained after cancellation.
+    /// Returns the last known disposition, including readback failures observed after
+    /// cancellation. Invalid actions leave it unchanged. Rebuild the environment after
+    /// `ProviderUnknown` or `Poisoned`.
     #[must_use]
     pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
@@ -310,13 +296,12 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]), or with
-    /// [`MutationDisposition::Unchanged`] wrapping a [`GymnasiumError::DependencyError`] if CubeCL
-    /// panics while packing the observation. Returns [`GymnasiumError::ValueError`] if the packed
-    /// buffer's byte extent does not match `[N, OBS_DIM]` `f32`; the producer allocates exactly
-    /// that, so this does not occur in practice.
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Render`] if an earlier provider failure prevents rendering
+    /// ([`GymnasiumError::EnvLifecycleError`], see [`Self::disposition`]) or CubeCL panics
+    /// while packing the observation ([`GymnasiumError::DependencyError`] with
+    /// [`MutationDisposition::Unchanged`]). Returns [`GymnasiumError::ValueError`] if the
+    /// buffer size differs from `[N, OBS_DIM]` floats.
     ///
     /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
     pub fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
@@ -337,17 +322,16 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         )
     }
 
-    /// Reset all lanes without a host observation read. Provider failures are returned with the
-    /// resident reset disposition; after an unknown provider failure reset is terminally gated.
+    /// Resets all lanes on the device without reading observations back to the host.
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]), or if replacing the autoreset
-    /// flags or the reset launch fails; that failure is classified
-    /// [`MutationDisposition::ProviderUnknown`] (or [`MutationDisposition::Poisoned`] once the
-    /// launch has committed state) and gates the environment until it is reconstructed.
+    /// A reset failure returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Reset`]. An earlier provider failure gives
+    /// [`GymnasiumError::EnvLifecycleError`]. A failure replacing the autoreset flags or
+    /// launching reset gives [`MutationDisposition::ProviderUnknown`], or
+    /// [`MutationDisposition::Poisoned`] if state was already committed. Rebuild the
+    /// environment after either disposition.
     ///
     /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
@@ -359,10 +343,10 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Self::try_reset_device`]. If the observation readback then fails,
-    /// returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
-    /// with [`MutationDisposition::Poisoned`] (wrapping the [`GymnasiumError::DependencyError`] of
-    /// the read), which gates the environment until it is reconstructed.
+    /// Returns the errors of [`Self::try_reset_device`]. If observation readback fails after
+    /// reset, [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
+    /// wraps [`GymnasiumError::DependencyError`] with [`MutationDisposition::Poisoned`].
+    /// Rebuild the environment before its next use.
     ///
     /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     pub fn try_reset(&mut self) -> GymnasiumResult<Vec<[f32; 4]>> {
@@ -422,18 +406,17 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Step`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]). Before the first launch, returns
-    /// [`GymnasiumError::ValueError`] if a row does not hold exactly one action per lane and
-    /// [`GymnasiumError::SpaceError`] if an action is outside `0..2`; these leave the environment
-    /// unchanged. If a launch fails, returns [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::Step`] with [`MutationDisposition::ProviderUnknown`] (or
-    /// [`MutationDisposition::Poisoned`] after a state commit), and the rows launched before it
-    /// have already advanced the state. If a chunk's batched readback fails, returns that error
-    /// with [`MutationDisposition::Poisoned`] after every row of that chunk and of the chunks
-    /// before it has advanced the state; later rows are not launched. Provider failures gate the
-    /// environment until it is reconstructed.
+    /// An earlier provider failure returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`] with [`GymnasiumError::EnvLifecycleError`] (see
+    /// [`Self::disposition`]). Before launch, a row with the wrong length returns
+    /// [`GymnasiumError::ValueError`]. An action outside `0..2` returns
+    /// [`GymnasiumError::SpaceError`]. Both leave state unchanged.
+    ///
+    /// If a launch fails, earlier rows have already advanced. The step error carries
+    /// [`MutationDisposition::ProviderUnknown`], or [`MutationDisposition::Poisoned`] if state
+    /// was committed. A failed chunk readback gives [`MutationDisposition::Poisoned`]: all rows
+    /// through that chunk have advanced and later rows have not run. Rebuild after either
+    /// provider failure.
     ///
     /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
@@ -613,8 +596,8 @@ impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentCartPole<R> {
 
 /// The resident CartPole as a generic [`ResidentDiscreteEnv`]: the state-vector view of the same
 /// simulation the pixel impl drives, for a state-space policy. Every method forwards to the
-/// inherent impl, and the step doors to the pixel trait's, so both traits advance the same lanes
-/// through one validation and kernel path.
+/// inherent implementation, except step methods, which forward to the pixel trait methods. Both
+/// traits therefore advance lanes through the same validation and kernel path.
 impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentCartPole<R> {
     const OBS_DIM: usize = Self::OBS_DIM;
     const N_ACTIONS: usize = Self::N_ACTIONS;
@@ -738,22 +721,17 @@ impl<R: CubeClBackend> ResidentFamily for ResidentCartPole<R> {
 impl<R: CubeClBackend> ResidentCartPole<R> {
     /// Run one resident step without validation or flag readback.
     ///
-    /// This is the genuinely resident/deferred-validation door. The action payload, physics,
-    /// termination, reward, and pixel observation remain on the selected device; this method
-    /// performs no host validation or device-to-host readback. Provider output buffers are still
-    /// allocated as fresh transition-owned handles so outstanding [`DeviceStep`] leases remain
-    /// valid after the next step.
+    /// The action, physics, termination, reward and pixel observation stay on the device. Each
+    /// step allocates fresh outputs, so earlier [`DeviceStep`] leases remain valid.
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Step`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]); with
-    /// [`MutationDisposition::ProviderUnknown`] if CubeCL fails while allocating or launching the
-    /// step; or with [`MutationDisposition::Poisoned`] if a failure follows the state commit
-    /// (assembling the transition's end flags or observation). The last two gate the environment
-    /// until it is reconstructed. Action values are not checked, so an invalid action is not
-    /// reported.
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`]. An earlier provider failure gives
+    /// [`GymnasiumError::EnvLifecycleError`] (see [`Self::disposition`]). Allocation or launch
+    /// failures give [`MutationDisposition::ProviderUnknown`]. Failure assembling end flags or
+    /// observations after committing state gives [`MutationDisposition::Poisoned`]. Rebuild
+    /// after either provider failure. This method does not validate action values.
     ///
     /// [`MutationDisposition::Poisoned`]: gymnasium_core::MutationDisposition::Poisoned
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
@@ -780,7 +758,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
     /// does not keep a queued launch's inputs reserved. An action allocated from any other thread
     /// must be kept until a read of this step's output has submitted the step.
     ///
-    /// The checked doors meet the aliasing rule by passing a fresh copy that their validation
+    /// The checked methods meet the aliasing rule by passing a fresh copy that validation
     /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,

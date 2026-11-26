@@ -11,17 +11,17 @@
 //!
 //! # What each timed region contains (measurement contract)
 //!
-//! `dev_ms` times K steps through the checked public resident door, `step_device`, plus one
-//! final obs sync. Every `step_device` call pays the door's safety cost as well as the env
+//! `dev_ms` times K calls to the checked public resident method `step_device`, plus one
+//! final obs sync. Every call pays the validation cost as well as the env
 //! kernel: per step that is the action-lease metadata check (host), the value-validation kernel
 //! launch, and the validation-flag readback — a device→host sync — before the env kernel
-//! launches. `dev_ms` therefore measures the real per-step cost the wedge's consumer (oniro's
-//! collector) pays through this door, NOT a "K launches + one sync" pipeline.
+//! launches. `dev_ms` measures the per-step cost paid by Oniro's collector, including validation
+//! work and syncs before each environment step.
 //!
 //! `val_ms` SEPARATES the validation share from the timed step region: it times K deliberate
 //! invalid-action probes (correct shape/dtype/device, out-of-domain value), which run the exact
 //! same metadata check, validation kernel, and flag readback, then fail BEFORE the env kernel
-//! with resident state unmutated (the door's documented contract). `dev_ms - val_ms` is the
+//! with resident state unmutated, as documented for `step_device`. `dev_ms - val_ms` is the
 //! step-compute estimate with validation separated out; the small residual bias is the probe's
 //! error formatting vs the valid path's env-kernel enqueue overlap.
 //!
@@ -132,7 +132,7 @@ mod sweep {
         t.elapsed().as_secs_f64()
     }
 
-    /// The same K steps through the unchecked door: no validation launch, no readback.
+    /// The same K calls through `step_device_unchecked`: no validation launch or readback.
     fn unchecked_collect<R: CubeClBackend>(
         env: &mut ResidentCartPole<R>,
         action: &CubeClBuffer<R>,
@@ -155,7 +155,7 @@ mod sweep {
     /// K validation-only probes: an out-of-domain action (value 2 for CartPole's 2-action
     /// space) passes the metadata check, runs the validation kernel, reads the flags back (the
     /// same per-step sync a valid step pays), then fails BEFORE the env kernel launch with
-    /// resident state unmutated. This isolates the checked door's validation share of `dev_ms`.
+    /// resident state unmutated. This isolates `step_device`'s validation share of `dev_ms`.
     fn validation_probe<R: CubeClBackend>(
         env: &mut ResidentCartPole<R>,
         invalid: &CubeClBuffer<R>,
@@ -283,7 +283,7 @@ mod sweep {
         }
         print_samples_note(samples);
         println!(
-            "(dev_ms = K validated steps through the checked step_device door — each pays the \
+            "(dev_ms = K validated steps through `step_device`; each pays the \
              action-validation kernel + flag readback sync — plus one final obs sync; val_ms \
              isolates that per-step validation share via the invalid-action Err probe; raw_ms is \
              the same rollout through step_device_unchecked. CPU is single-threaded serial, \

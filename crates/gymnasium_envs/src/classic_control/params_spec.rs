@@ -13,8 +13,8 @@
 //! are ordinary methods so their messages and reporting order stay visible and formatted; the
 //! shared `ensure_below` states the one rule several owners repeat.
 //!
-//! The schemas, defaults, index constants and messages are a published contract; the
-//! `params_golden` integration test pins them byte for byte.
+//! The schemas, defaults, index constants and messages are a published contract, pinned byte for
+//! byte by an integration test.
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, ParamKind};
 

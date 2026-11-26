@@ -1,4 +1,4 @@
-//! Python/Gymnasium environment routing: check/rollout against Python envs and the python-feature gate.
+//! Python environment checks and rollouts, including builds without Python support.
 
 #[cfg(feature = "python")]
 use std::fs;
@@ -8,7 +8,7 @@ use std::fs;
 fn check_runs_against_python_continuous_env_when_python_feature_is_enabled() {
     if !crate::python_gymnasium_available() {
         eprintln!(
-            "Skipping Python CLI check smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+            "Skipping Python CLI check: python3 is unavailable and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }
@@ -34,7 +34,7 @@ fn check_runs_against_python_continuous_env_when_python_feature_is_enabled() {
 fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
     if !crate::python_gymnasium_available() {
         eprintln!(
-            "Skipping Python CLI check smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+            "Skipping Python CLI check: python3 is unavailable and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }
@@ -57,7 +57,7 @@ fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
 fn check_closes_the_constructed_python_environment_once() {
     if !crate::python_gymnasium_available() {
         eprintln!(
-            "Skipping Python CLI cleanup smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+            "Skipping Python CLI cleanup: python3 is unavailable and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }
@@ -128,7 +128,7 @@ gym.register(
 fn check_reports_python_observation_space_errors_without_action_fallback() {
     if !crate::python_gymnasium_available() {
         eprintln!(
-            "Skipping Python CLI diagnostic smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+            "Skipping Python CLI diagnostic: python3 is unavailable and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }
@@ -193,7 +193,7 @@ gym.register(
 fn rollout_runs_against_python_continuous_env_when_python_feature_is_enabled() {
     if !crate::python_gymnasium_available() {
         eprintln!(
-            "Skipping Python CLI rollout smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+            "Skipping Python CLI rollout: python3 is unavailable and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }
@@ -226,7 +226,7 @@ fn rollout_runs_against_python_continuous_env_when_python_feature_is_enabled() {
 fn rollout_runs_against_python_discrete_env_when_python_feature_is_enabled() {
     if !crate::python_gymnasium_available() {
         eprintln!(
-            "Skipping Python CLI rollout smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+            "Skipping Python CLI rollout: python3 is unavailable and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }
@@ -249,7 +249,7 @@ fn rollout_runs_against_python_discrete_env_when_python_feature_is_enabled() {
 fn rollout_escapes_python_render_controls_and_preserves_lf() {
     if !crate::python_gymnasium_available() {
         eprintln!(
-            "Skipping Python CLI hostile-render smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+            "Skipping Python CLI hostile-render check: python3 is unavailable and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
         );
         return;
     }

@@ -1,8 +1,8 @@
 //! Public Rust API for Gymnasium-compatible reinforcement-learning environments.
 
-// The facade's root paths are an explicit, reviewed contract: every re-export is listed by
-// name under the facade's own feature gates, so additions to `gymnasium_core` do not leak in.
-// `tests/public_api/` pins this list; change both together and never glob re-export.
+// The facade's root paths are a reviewed public contract. List every re-export under its
+// feature option so new `gymnasium_core` items cannot leak into this crate. Update
+// `tests/public_api/` with this list. Do not add glob re-exports.
 
 // Subsystem modules.
 #[cfg(feature = "dataset")]

@@ -674,7 +674,7 @@ fn python_gymnasium_available() -> bool {
                  GYMNASIUM_RS_SKIP_PYTHON_PARITY=1 to skip these CLI tests deliberately"
             );
         }
-        Err(error) => panic!("failed to run python3 for the CLI Python smoke: {error}"),
+        Err(error) => panic!("failed to start python3 for the CLI Python checks: {error}"),
     };
 
     assert!(

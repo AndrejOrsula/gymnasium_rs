@@ -37,7 +37,7 @@ test("cards keep the curated nine first and add six catalog rows", async () => {
 });
 
 test("retired row links open their merged row and other names recover to CartPole", async () => {
-  const { recovered } = await metadata();
+  const { recovered, rows: info } = await metadata();
   for (const [id, target, title] of [
     ["mountaincarcontinuous", "mountaincar", "MountainCarContinuous"],
     ["landercontinuous", "lander", "LanderContinuous"],
@@ -46,11 +46,12 @@ test("retired row links open their merged row and other names recover to CartPol
   ]) {
     assert.equal(recovered[id].id, target, id);
     assert.ok(recovered[id].migrated, id);
-    assert.ok(recovered[id].message.startsWith(`Legacy ${title} link opened as `), recovered[id].message);
+    assert.ok(recovered[id].message.includes(`${title} links now open ${info[target].title}`), id);
+    assert.match(recovered[id].message, /settings reset/i, id);
   }
   for (const id of ["suiteswingup", "frozenlake"]) {
     assert.equal(recovered[id].id, "cartpole", id);
-    assert.match(recovered[id].message, /is unavailable in this featured demo; showing CartPole/, id);
+    assert.match(recovered[id].message, /isn't in this demo.*showing CartPole/i, id);
   }
 });
 

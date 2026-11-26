@@ -1,7 +1,7 @@
 //! Threaded Rapier vector steps against serial ones. Every worker owns its world, so
 //! `SyncVectorEnv::step_threaded` must return bit-identical outputs to `VectorEnv::step` for the
 //! same seeds and actions, at 1, 8, 64 and 1,024 lanes and through autoresets in both modes; the
-//! catalog's Rapier-gated rows, which step threaded, must match a serial vector built from the
+//! catalog's Rapier-enabled rows, which step threaded, must match a serial vector built from the
 //! registry: Lander and Pusher, and one articulated row per mechanism (the planar Gymnasium
 //! Hopper, the analytic-chain Gymnasium Swimmer and, with `rapier3d`, the spatial Ant) at 64
 //! lanes in both autoreset modes.

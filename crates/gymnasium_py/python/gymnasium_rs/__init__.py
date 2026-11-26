@@ -1,4 +1,4 @@
-"""Gymnasium-compatible Python wrappers for Rust `gymnasium_rs` environments."""
+"""Gymnasium wrappers for Rust environments."""
 
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ def _validate_reset_options(
 
     Returns the ``reset_mask``, ``params``, ``initial_state`` and ``tag`` values,
     each ``None`` when the option was not supplied. ``params`` is the reserved
-    key of the parameter contract: for a scalar env it is a mapping of
-    parameter name to value, and for a vector env it is either one such mapping
-    applied to every lane or one entry per lane.
+    key for parameters: a scalar env accepts a mapping from parameter names to
+    values. A vector env accepts one mapping for the whole batch or one entry
+    for each environment.
     """
 
     if not isinstance(options, dict):
@@ -156,10 +156,10 @@ def _identity_spec(inner):
 
 
 class RustEnv(gym.Env):
-    """Gymnasium ``Env`` for one Rust-native row.
+    """Gymnasium ``Env`` for one Rust environment.
 
-    Row option keywords select a variant. Other keywords set parameters.
-    ``env_id`` names the public row, and metadata contains resolved options.
+    Options select a variant of ``env_id``. Other keywords set parameters.
+    Metadata lists the resolved options.
     """
 
     def __init__(
@@ -210,17 +210,17 @@ class RustEnv(gym.Env):
 
     @property
     def params(self) -> dict:
-        """Current parameter values, keyed by canonical schema name."""
+        """Current values keyed by canonical parameter name."""
 
         return self._inner.params
 
     @property
     def options(self) -> dict[str, str]:
-        """Complete resolved catalog option values."""
+        """All resolved catalog options."""
         return self._inner.options
 
     def params_schema(self) -> list[dict]:
-        """The published parameter schema, in schema order."""
+        """Parameter definitions in schema order."""
 
         return self._inner.params_schema()
 
@@ -266,10 +266,10 @@ class RustEnv(gym.Env):
 
 
 class RustVectorEnv(gym.vector.VectorEnv):
-    """Gymnasium ``VectorEnv`` for one Rust-native row across all lanes.
+    """A batch of Rust environments with the Gymnasium ``VectorEnv`` interface.
 
-    Option keywords select the variant. Other keywords set parameters across
-    all lanes. Metadata records the resolved options for the public ``env_id``.
+    Options select a variant of ``env_id``. Other keywords set parameters
+    for the whole batch. Metadata lists the resolved options.
     """
 
     def __init__(
@@ -336,24 +336,24 @@ class RustVectorEnv(gym.vector.VectorEnv):
 
     @property
     def params(self) -> list[dict]:
-        """Per-lane parameter values, in lane order."""
+        """Parameter values in lane order."""
 
         return self._inner.params
 
     @property
     def options(self) -> dict[str, str]:
-        """Complete resolved catalog option values."""
+        """All resolved catalog options."""
         return self._inner.options
 
     def params_schema(self) -> list[dict]:
-        """The published parameter schema, in schema order."""
+        """Parameter definitions in schema order."""
 
         return self._inner.params_schema()
 
     def set_params(
         self, params: dict | None = None, *, index: int | None = None, **param_kwargs
     ) -> None:
-        """Write ``Dynamic`` parameters to one lane, or to every lane."""
+        """Set ``Dynamic`` parameters for one environment or all."""
 
         self._inner.set_params(_merge_params(params, param_kwargs), index=index)
 
@@ -398,12 +398,11 @@ class RustVectorEnv(gym.vector.VectorEnv):
 
 
 def _split_options(env_id: str, kwargs: dict) -> tuple[dict | None, dict]:
-    """Separate the row's declared option keyword arguments from parameter ones.
+    """Separate environment option keywords from parameter keywords.
 
     Option names (``action``, ``task``, ``map``) are disjoint from every
-    parameter name, so a keyword argument is an option exactly when the row
-    declares an option of that name. The catalog validates the values and the
-    combination at construction.
+    parameter name, so a keyword is an option when the environment supports
+    that option. The catalog checks values and combinations at construction.
     """
 
     if not kwargs:
@@ -521,14 +520,13 @@ def make(
     disable_env_checker: bool = True,
     **param_kwargs,
 ) -> gym.Env:
-    """Create a native environment with optional Gymnasium API wrappers.
+    """Create an unwrapped ``RustEnv`` by default.
 
-    The direct-construction defaults preserve the unwrapped ``RustEnv``. Set
-    ``order_enforce=True`` to reject stepping or rendering before reset, and
-    ``disable_env_checker=False`` to check the first reset, step and render.
-    Keyword arguments named by the row's options select a combination, e.g.
-    ``make("rs/classic_control/cart_pole", action="discrete")``; the rest are
-    parameters.
+    Use ``order_enforce=True`` to require reset before stepping or rendering.
+    Use ``disable_env_checker=False`` to check the first reset, step and render.
+    Options select a variant, as in
+    ``make("rs/classic_control/cart_pole", action="discrete")``.
+    Other keywords set parameters.
     """
     env = RustEnv(
         env_id,

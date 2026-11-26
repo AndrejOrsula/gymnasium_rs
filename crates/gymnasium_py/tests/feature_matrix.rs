@@ -1,9 +1,8 @@
 //! Declared feature-matrix policy for the `gymnasium_py` extension crate.
 //!
-//! This test target is deliberately not gated on any feature: a broken
-//! feature implication must fail loudly here instead of compiling every
-//! `python`-gated target away and reporting an empty green run, which is
-//! exactly the silent false-green this file guards against.
+//! This test target runs regardless of enabled features. A broken feature
+//! requirement must fail here instead of skipping every target that requires
+//! `python` and passing without testing extension code.
 //!
 //! Declared feature matrix for `gymnasium_py`:
 //!
@@ -21,8 +20,8 @@
 //! Runtime-required CI profiles: `--no-default-features --features python`,
 //! `numpy`, `ndarray`, and `envs`. The runtime import proof for each lives in
 //! `tests/pytest.rs`, which builds the extension with the active backend
-//! features and imports it from Python; that harness is itself `python`-gated,
-//! so it only participates when the implication holds.
+//! features and imports it from Python; that harness requires `python`,
+//! so it runs only when the feature requirements hold.
 
 #[cfg(all(feature = "envs", not(feature = "python")))]
 compile_error!("the `envs` feature must imply `python`");
@@ -90,7 +89,7 @@ fn ndarray_implies_python_so_the_named_feature_compiles_extension_code() {
         assert!(
             feature_enabled("python"),
             "the `ndarray` feature must imply `python`; the extension root is \
-             Python-gated even when ndarray is the selected Rust tensor backend"
+             requires `python` even when ndarray is the selected Rust tensor backend"
         );
     }
 }

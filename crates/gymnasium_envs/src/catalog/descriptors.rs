@@ -418,8 +418,8 @@ impl<'catalog> NativeEnvDescriptor<'catalog> {
 
     /// Parameter schema this row publishes, available before construction.
     ///
-    /// Every row has one, including the resident-only rows the erased `make_*`
-    /// doors refuse: knowing what a device-resident environment can be
+    /// Every row has one, including resident-only rows that the erased `make_*`
+    /// methods refuse: knowing what a device-resident environment can be
     /// configured with is discovery, not construction.
     #[must_use]
     pub const fn params_schema(self) -> ParamSchema {
@@ -449,14 +449,14 @@ impl NativeEnvCatalog {
 
     /// Canonical IDs of rows that ship no host implementation.
     ///
-    /// These are discoverable and carry truthful capabilities, but the erased `make_*` doors
-    /// refuse them; consumers construct the concrete device-aware type directly.
+    /// These rows are discoverable and list their supported capabilities, but erased `make_*`
+    /// methods refuse them. Consumers construct the concrete device-aware type directly.
     #[must_use]
     pub fn resident_only_ids(&self) -> Vec<&str> {
         self.resident_specs.iter().map(EnvSpec::id).collect()
     }
 
-    /// Refuse a resident-only ID at a host construction door.
+    /// Refuse a resident-only ID at a host constructor.
     ///
     /// Called before the registry lookup so the caller gets the truthful reason rather than
     /// "not registered", which would read as a catalog bug instead of a deliberate boundary.

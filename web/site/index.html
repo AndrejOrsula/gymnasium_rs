@@ -97,7 +97,7 @@
     <section id="arcade" class="section">
         <div class="section-head">
             <h2>Environment Catalog</h2>
-            <p>Switch a card's policy or open the task in the lab.</p>
+            <p>Change a card's policy or open its task in the lab.</p>
         </div>
         <div class="cards" id="cards"></div>
     </section>
@@ -105,8 +105,8 @@
     <section id="lab" class="section">
         <div class="section-head">
             <h2>Parallel environment lab</h2>
-            <p>Run up to 16,384 copies at once. Rapier and Shepherd cap at 1,024, Maze and Wildfire at 256. Larger grids run slower.</p>
-            <p>Change the physics or choose <strong>You</strong> to take control.</p>
+            <p>Run up to 16,384 environments. Rapier and Shepherd support 1,024. Maze and Wildfire support 256. Larger grids run slower.</p>
+            <p>Choose <strong>You</strong> to play.</p>
         </div>
         <div class="lab">
             <div class="lab-stage">
@@ -150,7 +150,7 @@
                 <div class="field">
                     <div class="row-between">Physics variation <output id="lab-spread-out">50%</output></div>
                     <input id="lab-spread" type="range" min="0" max="100" step="1" value="50" aria-label="Physics variation" />
-                    <p class="hint">0% uses training or tuning defaults. 100% spans the full physics range.</p>
+                    <p class="hint">0% uses training or tuning defaults. 100% spans the full range.</p>
                     <div class="btn-row">
                         <button class="btn small primary" id="lab-randomize" type="button" title="Draw physics values using the current variation setting.">Randomize physics</button>
                         <button class="btn small ghost" id="lab-defaults" type="button">Restore default physics</button>
@@ -182,7 +182,7 @@
     <section id="map" class="section">
         <div class="section-head">
             <h2>Policy robustness</h2>
-            <p>Compare mean episode returns across two parameters. Brighter cells score higher. The beacon marks the default physics used for training and tuning.</p>
+            <p>Compare average episode returns across two settings. Brighter cells score higher. The beacon marks training and tuning defaults.</p>
             <p>Drag to rotate the map. Select a cell to watch it in the lab.</p>
         </div>
         <div class="map">
@@ -218,7 +218,7 @@
                 </div>
                 <div class="field">Axis ranges
                     <div class="seg" id="map-range" role="radiogroup" aria-label="Axis ranges"></div>
-                    <p class="hint">Default uses the lab's full variation range. Drag an axis end to customize.</p>
+                    <p class="hint">Starts with the lab's full range. Drag an axis end to adjust.</p>
                 </div>
                 <div class="field">
                     <label class="row-between" for="map-cells">Resolution <output id="map-cells-out">64 &times; 64</output></label>
@@ -254,7 +254,7 @@
     <section id="train" class="section">
         <div class="section-head">
             <h2>Train with Oniro</h2>
-            <p>Choose an experiment. Training starts from random weights on your CPU. Watch the status line for <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
+            <p>Choose an experiment to train from random weights on your CPU. Watch for <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
         </div>
         <div class="train">
             <div class="picks" id="train-preset" role="radiogroup" aria-label="Training experiment"></div>

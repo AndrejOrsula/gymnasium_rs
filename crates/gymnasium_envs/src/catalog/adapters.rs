@@ -375,7 +375,7 @@ impl NativeEnvRegistration {
 ///
 /// Resident-only rows are discoverable and carry truthful capabilities, but they are deliberately
 /// absent from the [`Registry`]: registering them would export them to Python and would make the
-/// erased `make_*` doors look constructible. Discovery says the environment exists and what it
+/// erased `make_*` methods look constructible. Discovery says the environment exists and what it
 /// needs; construction stays on the concrete device-aware type.
 pub(super) struct NativeResidentRegistration {
     pub(super) id: &'static str,
@@ -490,7 +490,7 @@ const VECTOR_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupport
 
 /// Whether a device-resident twin of this row can execute here.
 ///
-/// A resident row is discoverable but never constructible through the erased `make_*` doors: its
+/// A resident row is discoverable but never constructible through erased `make_*` methods: its
 /// implementation is a concrete device-aware type with a `(num_envs, seed, device)` constructor
 /// that external consumers hold directly. Discovery says the twin exists and what it needs;
 /// construction stays typed.

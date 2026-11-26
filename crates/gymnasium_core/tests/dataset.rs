@@ -3183,10 +3183,9 @@ mod arrow_ingress {
         }
     }
 
-    /// Writes one golden payload into the reset-info column, the tensor-values
-    /// column, and the complete dataset-metadata schema entry, and records each
-    /// verdict, so the Arrow JSON scanner's error variants, messages, positions,
-    /// and admission order stay pinned across refactors.
+    /// Writes one test payload into the reset-info column, tensor-values column,
+    /// and complete dataset-metadata entry. Checks that the Arrow JSON scanner
+    /// returns the expected errors, messages, positions, and admission order.
     #[test]
     fn arrow_json_scanner_matches_its_golden_error_matrix() {
         use std::fmt::Write as _;
@@ -3371,7 +3370,7 @@ fn pinned_vector_batches() -> [TrajectoryBatch<f32, usize, f32>; 2] {
 }
 
 /// Vector recordings keep their exact JSONL bytes: the recorder's per-worker tensor and info
-/// staging and the writer's single serialization pass are pinned against a golden file.
+/// staging and the writer's single serialization pass match the expected file.
 #[test]
 fn recorded_vector_batches_write_their_pinned_jsonl_bytes() {
     let mut bytes = Vec::new();
@@ -3408,8 +3407,8 @@ fn deserializing_a_batch_refuses_an_unsupported_schema_version() {
     );
 }
 
-/// Malformed and over-budget JSON payloads shared by the JSONL and Arrow golden
-/// scanner matrices. Each case names the budget it runs under; string budgets
+/// Malformed and over-budget JSON payloads shared by the JSONL and Arrow scanner
+/// error cases. Each case names the budget it runs under; string budgets
 /// stay above the Arrow schema's own metadata keys so the payload, not the
 /// header, is what an Arrow summary refuses.
 fn json_scan_golden_cases() -> Vec<(String, String, DatasetLimits)> {
@@ -3551,9 +3550,9 @@ fn json_scan_golden_cases() -> Vec<(String, String, DatasetLimits)> {
         .collect()
 }
 
-/// Records each golden payload's verdict as a single record and as line two
-/// of a stream, so the JSONL preflight scanner's error variants, messages,
-/// positions, and admission order stay pinned across refactors.
+/// Checks each test payload as a single record and as line two of a stream.
+/// Verifies the JSONL preflight scanner's expected errors, messages, positions,
+/// and admission order.
 #[test]
 fn jsonl_json_scanner_matches_its_golden_error_matrix() {
     use std::fmt::Write as _;

@@ -1,8 +1,8 @@
 //! The visual owner: one source for every drawing range, and a picture that follows parameters.
 //!
 //! Two properties are worth pinning and neither is visible from a scene's coordinates alone.
-//! First, the stateless name-and-observation door draws the PUBLISHED environment, because it has
-//! no environment to ask; that door's output must not move when an environment somewhere else is
+//! First, `scene_from_identity` draws the published environment without an environment instance;
+//! its output must not move when another environment is
 //! retargeted. Second, an environment's own `render()` draws ITSELF, so changing a dynamic field
 //! that has a visual meaning must change the picture. A renderer holding its own copy of a
 //! constant would pass the first and fail the second, silently.
@@ -31,9 +31,8 @@ fn text_of(output: RenderOutput) -> String {
     }
 }
 
-/// A default environment's own picture equals the stateless door's picture of the same
-/// observation. This is what "one owner" means: the two doors differ only in where the
-/// parameters come from, and at the defaults they come to the same thing.
+/// An environment's picture equals `scene_from_identity` for the same observation at default
+/// parameters.
 #[test]
 fn a_default_environments_own_scene_equals_the_stateless_door() {
     let mut env = CartPoleEnv::new(
@@ -51,12 +50,12 @@ fn a_default_environments_own_scene_equals_the_stateless_door() {
         &observation,
         None,
     )
-    .expect("the stateless door knows CartPole");
+    .expect("scene_from_identity recognizes CartPole");
     assert_eq!(own, stateless);
 }
 
-/// Changing a dynamic field with a visual meaning changes the environment's own picture, and
-/// leaves the stateless door's picture of the published environment alone.
+/// Changing a visual parameter changes the environment's picture but leaves the published
+/// CartPole scene unchanged.
 #[test]
 fn a_dynamic_field_moves_the_environments_own_picture_and_not_the_published_one() {
     let scene_for = |length: f64| -> (Scene, Scene) {
@@ -80,7 +79,7 @@ fn a_dynamic_field_moves_the_environments_own_picture_and_not_the_published_one(
                 &observation,
                 None,
             )
-            .expect("the stateless door knows CartPole"),
+            .expect("scene_from_identity recognizes CartPole"),
         )
     };
 
@@ -93,7 +92,7 @@ fn a_dynamic_field_moves_the_environments_own_picture_and_not_the_published_one(
     );
     assert_eq!(
         published_default, published_long,
-        "the stateless door draws the published environment and must not move"
+        "the published CartPole scene must not move"
     );
 }
 

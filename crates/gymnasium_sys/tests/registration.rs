@@ -1,4 +1,4 @@
-//! Smoke tests for the generated Gymnasium registration bindings.
+//! Runtime checks for the generated Gymnasium registration bindings.
 #![cfg(feature = "python")]
 
 // The shared module is compiled per target; each target uses a subset.
@@ -19,7 +19,7 @@ use pyo3::exceptions::PyModuleNotFoundError;
 use pyo3::types::PyAnyMethods;
 use pyo3::{PyResult, Python};
 
-/// Only an absent `gymnasium` skips the smoke; a broken install must fail it.
+/// Skip only when `gymnasium` is absent; a broken install must fail the test.
 fn gymnasium_registration_available(py: Python<'_>) -> PyResult<bool> {
     match py.import("gymnasium.envs.registration") {
         Ok(_) => Ok(true),
@@ -42,7 +42,7 @@ fn generated_registration_bindings_run() -> PyResult<()> {
     Python::attach(|py| {
         if !gymnasium_registration_available(py)? {
             eprintln!(
-                "Skipping generated Gymnasium smoke because Python Gymnasium is not installed"
+                "Skipping generated Gymnasium runtime check because Python Gymnasium is not installed"
             );
             return Ok(());
         }
@@ -65,18 +65,17 @@ fn generated_registration_bindings_run() -> PyResult<()> {
     })
 }
 
-/// The requested drift gate delegates to the one provenance implementation
+/// The requested generated-binding check uses the same implementation
 /// shared with `generate_registration --check`. Once requested
 /// via `GYMNASIUM_RS_CHECK_GENERATED_SYS`, every missing input (generator
 /// checkout/binary, revision pin, Python Gymnasium) fails the test; nothing
-/// skips. The environment variable is only the request gate for otherwise
-/// hermetic local `cargo test` runs; CI always sets it with a provisioned
-/// pinned generator.
+/// skips. The environment variable enables this check during local `cargo test`;
+/// CI always sets it and provides the pinned generator.
 #[test]
 fn generated_registration_bindings_are_current_when_requested() {
     if env::var_os("GYMNASIUM_RS_CHECK_GENERATED_SYS").is_none() {
         eprintln!(
-            "Skipping generated binding provenance check; set GYMNASIUM_RS_CHECK_GENERATED_SYS=1 to run"
+            "Skipping generated binding check; set GYMNASIUM_RS_CHECK_GENERATED_SYS=1 to run"
         );
         return;
     }
@@ -85,13 +84,13 @@ fn generated_registration_bindings_are_current_when_requested() {
     match provenance::check(&inputs) {
         Ok(evidence) => {
             println!(
-                "generated Gymnasium registration provenance verified: bytes, warnings, and \
+                "generated Gymnasium registration bindings verified: bytes, warnings, and \
                  normalized report match pyo3_bindgen revision {} against Gymnasium {}",
                 evidence.generator_revision, evidence.gymnasium_version
             );
         }
         Err(error) => panic!(
-            "generated-binding provenance verification failed (missing inputs fail, nothing \
+            "generated-binding check failed (missing inputs fail, nothing \
              skips): {error}"
         ),
     }

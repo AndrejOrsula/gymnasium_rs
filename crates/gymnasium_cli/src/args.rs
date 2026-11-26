@@ -31,11 +31,11 @@ pub(crate) enum Command {
         #[arg(long = "params")]
         params: bool,
     },
-    /// Check a native or Python-hosted environment (`python` feature).
+    /// Check an environment. Python environments require `python`.
     Check {
         /// Environment ID or alias.
         env_id: String,
-        /// Seed for repeatable checks and environment setup.
+        /// Seed used to set up the environment.
         #[arg(long, default_value_t = 0)]
         seed: u64,
         /// Exit nonzero if the checker reports an issue.
@@ -51,16 +51,16 @@ pub(crate) enum Command {
         /// Maximum steps to execute.
         #[arg(long, default_value_t = 5)]
         steps: u64,
-        /// Seed for repeatable action sampling and environment setup.
+        /// Seed used to set up the environment and choose actions.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// Requested environment render mode.
+        /// Render mode to use.
         #[arg(long, default_value = "none", value_parser = parsing::parse_render_mode)]
         render_mode: RenderMode,
-        /// Write a JSONL trajectory dataset (requires the `dataset` feature).
+        /// Write a JSONL dataset (requires `dataset`).
         #[arg(long, value_name = "PATH")]
         record: Option<PathBuf>,
-        /// Write an experimental Arrow IPC dataset (requires the `arrow` feature).
+        /// Write an experimental Arrow IPC dataset (requires `arrow`).
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
         /// When recording, write a chunk after this many episodes finish. [default: 64]
@@ -72,7 +72,8 @@ pub(crate) enum Command {
             alias = "max-episode-transitions"
         )]
         max_active_episode_transitions: Option<usize>,
-        /// Maximum bytes of values and metadata per recorded episode. [default: 67108864]
+        /// Maximum bytes of data and metadata per recorded episode, before JSON encoding.
+        /// [default: 67108864]
         #[arg(long = "max-active-episode-bytes", alias = "max-episode-bytes")]
         max_active_episode_bytes: Option<usize>,
         #[command(flatten)]
@@ -87,10 +88,10 @@ pub(crate) enum Command {
         /// Maximum steps to execute.
         #[arg(long, default_value_t = 5)]
         steps: u64,
-        /// Seed for repeatable action sampling and environment setup.
+        /// Seed used to set up the environment and choose actions.
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// Requested environment render mode.
+        /// Render mode to use.
         #[arg(long, default_value = "none", value_parser = parsing::parse_render_mode)]
         render_mode: RenderMode,
         /// Number of environment copies to run and record.
@@ -99,7 +100,7 @@ pub(crate) enum Command {
         /// Choose when an environment resets after an episode ends.
         #[arg(long = "auto-reset", default_value = "next_step", value_parser = parsing::parse_vector_auto_reset_mode)]
         auto_reset_mode: VectorAutoResetMode,
-        /// Also write an experimental Arrow IPC dataset (requires the `arrow` feature).
+        /// Also write an experimental Arrow IPC dataset (requires `arrow`).
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
         /// Write a chunk after this many episodes finish.
@@ -112,7 +113,7 @@ pub(crate) enum Command {
             default_value_t = 4096
         )]
         max_active_episode_transitions: usize,
-        /// Maximum logical episode size in bytes. Counts record data and metadata, not JSON encoding.
+        /// Maximum bytes of data and metadata per episode, before JSON encoding.
         #[arg(
             long = "max-episode-bytes",
             alias = "max-active-episode-bytes",
@@ -198,8 +199,8 @@ pub(crate) enum Command {
         env_id: String,
         /// Include settings that cannot be searched.
         ///
-        /// Includes construction-only settings and their defaults. Continuous search excludes
-        /// integers and booleans.
+        /// Include settings used only when creating an environment, with their defaults.
+        /// Continuous search omits integer and boolean settings.
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -212,7 +213,7 @@ pub(crate) enum Command {
 pub(crate) struct ParamArgs {
     /// Set an environment parameter as `NAME=VALUE`. Repeat for more overrides.
     ///
-    /// Overrides apply at construction, when `Static` fields can be set. Use a name or alias from
+    /// Overrides apply when creating the environment. Use a name or alias from
     /// `gymnasium params <id>`.
     #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
     pub(crate) param: Vec<ParamAssignment>,
@@ -225,8 +226,7 @@ pub(crate) struct ParamArgs {
 pub(crate) struct OptionArgs {
     /// Choose an environment option, e.g. `--option action=discrete`. Repeat for more options.
     ///
-    /// Omitted options use their defaults. Invalid combinations fail. See `gymnasium params <id>`
-    /// for valid names and values.
+    /// Omitted options use their defaults. See `gymnasium params <id>` for valid names and values.
     #[arg(long = "option", value_name = "NAME=VALUE", value_parser = params::parse_option_assignment)]
     pub(crate) option: Vec<OptionAssignment>,
 }

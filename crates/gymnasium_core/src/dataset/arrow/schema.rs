@@ -623,7 +623,7 @@ mod column_tests {
         for (index, column) in COLUMNS.iter().enumerate() {
             assert!(
                 column.nullable || column.role == ColumnRole::Common,
-                "role-gated column `{}` must be nullable",
+                "column `{}` is specific to reset or transition rows and must be nullable elsewhere",
                 column.name
             );
             assert!(

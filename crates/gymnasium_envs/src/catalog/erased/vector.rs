@@ -89,7 +89,7 @@ impl AnyNativeVectorEnv {
 
     /// Retarget one lane, leaving every other lane's level untouched.
     ///
-    /// This is the door a population-based or level-replay loop needs: lanes hold different
+    /// Population-based or level-replay loops can use this method when lanes hold different
     /// levels at the same time, and a write to one is not a write to the batch.
     ///
     /// # Errors
@@ -284,7 +284,7 @@ impl AnyNativeContinuousVectorEnv {
 
     /// Retarget one lane, leaving every other lane's level untouched.
     ///
-    /// This is the door a population-based or level-replay loop needs: lanes hold different
+    /// Population-based or level-replay loops can use this method when lanes hold different
     /// levels at the same time, and a write to one is not a write to the batch.
     ///
     /// # Errors

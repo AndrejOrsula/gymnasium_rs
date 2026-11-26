@@ -34,7 +34,7 @@ use crate::params;
 #[cfg(not(feature = "envs"))]
 use crate::unavailable::{self, NativeVecEnv};
 
-/// The family-erased catalog vector the `NativeVectorEnv` class delegates to.
+/// Catalog vector used by the `NativeVectorEnv` class for every environment family.
 ///
 /// Every operation goes through the handle except action and action-space
 /// conversion, the places the families genuinely differ. Stepping matches the
@@ -562,7 +562,7 @@ pub(crate) fn make_native_vector_env(
     let catalog = NativeEnvCatalog::new().map_err(convert::gymnasium_error_to_py)?;
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
-    // and surface as Python ValueError.
+    // and become Python ValueError.
     let seeds = seeds.unwrap_or_else(|| vec![None; num_envs]);
     if seeds.len() != num_envs {
         return Err(PyValueError::new_err(format!(
@@ -571,8 +571,8 @@ pub(crate) fn make_native_vector_env(
         )));
     }
 
-    // The family door refuses an unknown or resident-only ID with the same
-    // errors as the typed doors it selects.
+    // This constructor rejects unknown or resident-only IDs with the same
+    // errors as the selected implementation.
     let mode = match vectorization_mode {
         "sync" => VectorizationMode::Sync,
         "async" => VectorizationMode::Async,

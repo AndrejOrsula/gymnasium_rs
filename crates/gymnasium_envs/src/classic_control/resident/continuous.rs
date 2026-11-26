@@ -137,21 +137,17 @@ pub trait ResidentContinuousEnv {
     /// Fallible [`Self::reset`]: the same on-device all-lanes reset, returning the provider
     /// result so a generic caller can stop at the failed reset instead of at its next operation.
     ///
-    /// The bundled implementations override this to return their inherent
-    /// `try_reset_device` result, including the terminal gate after an earlier unknown provider
-    /// failure. The provided default exists so implementors written before this method keep
-    /// compiling; it calls [`Self::reset`] and returns `Ok(())`, so it CANNOT observe a failure
-    /// that `reset` swallows. An implementer that can fail should override it.
+    /// The default calls [`Self::reset`] and returns `Ok(())`. Override it to report reset
+    /// errors. Bundled environments return the result of `try_reset_device`.
     ///
     /// # Errors
     ///
-    /// The provided default never returns an error. The bundled implementations return
-    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`] wrapping a
-    /// [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
-    /// terminally gated, or if replacing the autoreset flags or the reset launch fails; that
-    /// failure is classified [`MutationDisposition::ProviderUnknown`] (or
-    /// [`MutationDisposition::Poisoned`] once the launch has committed state) and gates the
-    /// environment until it is reconstructed.
+    /// The default always succeeds. In bundled environments, a reset failure returns
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]. An
+    /// earlier provider failure gives [`GymnasiumError::EnvLifecycleError`]. A failure
+    /// replacing the autoreset flags or launching reset gives
+    /// [`MutationDisposition::ProviderUnknown`], or [`MutationDisposition::Poisoned`] if state
+    /// was already committed. Rebuild the environment after either disposition.
     ///
     /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
@@ -170,11 +166,11 @@ pub trait ResidentContinuousEnv {
     ///
     /// # Errors
     ///
-    /// Returns an error if the observation cannot be produced. The bundled implementations return
-    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`] wrapping
-    /// a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
-    /// terminally gated, or with [`MutationDisposition::Unchanged`] wrapping a
-    /// [`GymnasiumError::DependencyError`] if CubeCL panics while packing the observation.
+    /// Bundled environments return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Render`]. An earlier provider failure gives
+    /// [`GymnasiumError::EnvLifecycleError`]. If CubeCL panics while packing the observation,
+    /// the error wraps [`GymnasiumError::DependencyError`] with
+    /// [`MutationDisposition::Unchanged`].
     ///
     /// [`EnvironmentOperation::Render`]: gymnasium_core::EnvironmentOperation::Render
     /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
@@ -219,11 +215,11 @@ pub trait ResidentContinuousEnv {
     /// One checked step driven by a HOST action row (`[N, ACT_DIM]`, row-major).
     ///
     /// The host-side counterpart of [`Self::step_device`], for the same reason its pixel sibling
-    /// has one: a viewer or a script holds its actions on the host, and without this door it
+    /// has one: a viewer or a script holds its actions on the host, and without this method it
     /// would have to reach for CubeCL to upload them.
     /// Empty or overflowing lane/action layouts are rejected before upload.
     ///
-    /// The step behind it is the blocking [`Self::step_device`], so this door is native-only; a
+    /// The step behind it is the blocking [`Self::step_device`], so this method is native-only; a
     /// browser caller uploads its row and awaits [`Self::step_device_async`] instead.
     ///
     /// # Errors
@@ -268,17 +264,14 @@ pub trait ResidentContinuousEnv {
     ///
     /// # Errors
     ///
-    /// Returns an error if the action is refused, leaving resident state unchanged. The bundled
-    /// implementations return [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::Step`] in every case: with [`MutationDisposition::Unchanged`]
-    /// wrapping a [`GymnasiumError::ValueError`] (wrong shape or device), a
-    /// [`GymnasiumError::TypeError`] (wrong dtype) or a [`GymnasiumError::SpaceError`] (a
-    /// non-finite value or one outside its dimension's bounds); wrapping a
-    /// [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
-    /// terminally gated; with [`MutationDisposition::ProviderUnknown`] if the validation launch,
-    /// its flag readback or the step launch fails; or with [`MutationDisposition::Poisoned`] if a
-    /// failure follows the state commit. Provider failures gate the environment until it is
-    /// reconstructed.
+    /// Bundled environments return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`]. Invalid actions leave state
+    /// [`MutationDisposition::Unchanged`]: [`GymnasiumError::ValueError`] for shape or device,
+    /// [`GymnasiumError::TypeError`] for dtype, and [`GymnasiumError::SpaceError`] for a
+    /// non-finite value or one outside its dimension's bounds. An earlier provider failure
+    /// gives [`GymnasiumError::EnvLifecycleError`]. Validation, flag readback or step launch
+    /// failures give [`MutationDisposition::ProviderUnknown`]. A failure after committing state
+    /// gives [`MutationDisposition::Poisoned`]. Rebuild after either provider failure.
     ///
     /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
     /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
@@ -288,15 +281,13 @@ pub trait ResidentContinuousEnv {
 
     /// One checked step with asynchronous action-value readback.
     ///
-    /// The bundled implementations validate the same metadata and values as
-    /// [`Self::step_device`] before advancing state. The owned action lease is retained
-    /// throughout validation. Dropping the future before admission leaves simulation
-    /// state and RNG unchanged; already-submitted validation readbacks retain their
-    /// resources until completion. An observed provider validation/readback failure, even
-    /// in a cancelled read's drain, gates later operations as `ProviderUnknown`; invalid
-    /// caller actions and healthy cancellation remain recoverable. Once validation succeeds,
-    /// stepping has no further
-    /// await point and follows the synchronous provider health/error contract.
+    /// Bundled environments hold the action lease while checking the same metadata and values
+    /// as [`Self::step_device`]. Cancelling before the step starts leaves simulation state and
+    /// RNG unchanged. Submitted readbacks keep their resources until they finish. A validation
+    /// or readback failure, including one observed after cancellation, sets `ProviderUnknown`
+    /// and requires a new environment. Invalid actions and cancellation alone allow retries.
+    /// After validation the step runs without another await and reports the same errors as the
+    /// synchronous call.
     ///
     /// Existing third-party implementors default to a typed unsupported-capability
     /// error. There is no synchronous fallback and no `Send` guarantee on the future.

@@ -36,7 +36,7 @@ pub trait CartPolePhysics {
     fn new() -> Self;
     /// Advance every lane one Euler step.
     ///
-    /// This is the legacy infallible door. The built-in CubeCL backends preflight all five inputs
+    /// This is the legacy infallible method. The built-in CubeCL backends preflight all five inputs
     /// before provider acquisition and panic on malformed direct calls; environment orchestration
     /// uses [`Self::try_step`] so those checks become typed errors.
     ///
@@ -54,7 +54,7 @@ pub trait CartPolePhysics {
         in_action: &[u32],
     ) -> CartPolePhysicsOutput;
 
-    /// Fallible physics door used by [`super::CartPoleCubeVectorEnv`]. Existing downstream physics
+    /// Fallible physics method used by [`super::CartPoleCubeVectorEnv`]. Existing downstream physics
     /// implementations remain source-compatible because this method has a default implementation
     /// that preflights the inputs and delegates to the legacy [`Self::step`] method. Recoverable
     /// Rust panics from that legacy provider call are converted to a typed dependency error;
@@ -83,7 +83,7 @@ pub trait CartPolePhysics {
 
     /// Advance every lane one Euler step under an explicit parameter set.
     ///
-    /// This is the door [`super::CartPoleCubeVectorEnv`] uses, because its configuration carries a
+    /// [`super::CartPoleCubeVectorEnv`] uses this method because its configuration carries a
     /// full [`CartPoleParams`].
     /// Both built-in backends override it and upload the parameters alongside the state.
     ///
@@ -264,12 +264,12 @@ impl CartPolePhysics for CpuPhysics {
 
 #[cfg(feature = "cubecl-cpu")]
 impl CpuPhysics {
-    /// The parameter-aware body both trait doors share.
+    /// The parameter-aware body shared by both trait methods.
     ///
     /// # Panics
     ///
     /// Panics on malformed direct input or a CubeCL provider failure (allocation, launch or
-    /// read), matching the legacy infallible door.
+    /// read), matching the legacy infallible method.
     fn step_with_params(
         params: &CartPoleParams,
         in_x: &[f64],
@@ -404,12 +404,12 @@ impl CartPolePhysics for WgpuPhysics {
 
 #[cfg(feature = "cubecl-wgpu")]
 impl WgpuPhysics {
-    /// The parameter-aware body both trait doors share.
+    /// The parameter-aware body shared by both trait methods.
     ///
     /// # Panics
     ///
     /// Panics on malformed direct input or a CubeCL provider failure (allocation, launch or
-    /// read), matching the legacy infallible door.
+    /// read), matching the legacy infallible method.
     fn step_with_params(
         params: &CartPoleParams,
         in_x: &[f64],

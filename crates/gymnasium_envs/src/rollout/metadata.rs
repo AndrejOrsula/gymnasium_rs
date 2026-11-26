@@ -1,5 +1,4 @@
-//! Dataset provenance: the recorded parameter tag, dataset metadata, and recorder policy shared
-//! by every rollout door.
+//! Parameter tags, dataset metadata and recorder policy for all rollouts.
 
 use gymnasium_core::{
     AutoResetMode, DatasetMetadata, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue,

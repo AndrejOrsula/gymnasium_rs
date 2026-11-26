@@ -482,8 +482,8 @@ fn deterministic_tiled_and_invalid_action() {
     );
 }
 
-/// The inherent host-action door steps exactly like the device-lease door and refuses a short
-/// row and an out-of-range action without changing state.
+/// `step_host_actions` matches device stepping and rejects a short row or out-of-range action
+/// without changing state.
 #[test]
 fn host_action_door_matches_the_device_door() {
     let mut host = Env::new(3, 41);

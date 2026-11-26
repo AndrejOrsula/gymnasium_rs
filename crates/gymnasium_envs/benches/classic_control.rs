@@ -150,7 +150,7 @@ where
     (elapsed, hint::black_box(reward_sum))
 }
 
-/// One batch sample: CartPole lanes stepped together through the host batch door, one trace
+/// One batch sample: CartPole lanes stepped together through the host batch API, one trace
 /// slice of `BATCH_LANES` actions per round.
 fn batch_sample(catalog: &NativeEnvCatalog, trace: &[usize]) -> (Duration, f32) {
     let mut batch = catalog

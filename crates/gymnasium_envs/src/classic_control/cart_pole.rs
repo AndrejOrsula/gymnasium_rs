@@ -27,7 +27,7 @@ pub const CART_POLE_MAX_EPISODE_STEPS: u64 = 500;
 // Physics lives in `cart_pole_params`, the single owner shared by this environment, the resident
 // kernels, and the visual owner. Nothing here needs a threshold without an instance any more:
 // the visual owner takes the parameters it draws from, and the stateless name-and-observation
-// scene door asks the schema for its defaults.
+// scene function asks the schema for its defaults.
 
 /// CartPole position and velocity state, in meters and radians.
 #[derive(Clone, Copy, Debug, PartialEq)]

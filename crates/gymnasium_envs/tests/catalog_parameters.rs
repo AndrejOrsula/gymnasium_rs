@@ -1,9 +1,8 @@
 //! Parameters through the erased catalog handles.
 //!
-//! A catalog consumer never names a typed environment: it holds an erased handle and an ID. If
-//! the parameter doors stopped at the typed environments, every randomization or level-design
-//! loop would have to defeat the erasure to use them, which is the same as not having them. These
-//! tests drive the doors through the erased handles only.
+//! A catalog consumer holds an erased handle and an ID rather than naming a typed environment.
+//! These tests configure parameters through erased handles, as randomization and level-design
+//! loops do.
 #![cfg(feature = "ndarray")]
 
 use std::collections::BTreeMap;
@@ -48,7 +47,7 @@ fn every_catalog_id_publishes_a_well_formed_schema_through_its_erased_handle() {
     }
 }
 
-/// The map door writes through the erasure and the read door sees it, for both action families.
+/// Map and text writes through erased handles appear in parameter reads for both action families.
 #[test]
 fn an_erased_write_is_visible_through_the_erased_read() {
     let catalog = catalog();
@@ -91,8 +90,7 @@ fn an_erased_write_is_visible_through_the_erased_read() {
     );
 }
 
-/// An erased write changes the next transition. Without this the doors could be writing into a
-/// copy the environment never reads.
+/// An erased write changes the next transition, proving it updates the live environment.
 #[test]
 fn an_erased_write_changes_the_next_transition() {
     let catalog = catalog();
@@ -120,8 +118,8 @@ fn an_erased_write_changes_the_next_transition() {
     assert_ne!(observe(None), observe(Some(1.0)));
 }
 
-/// Static fields, unknown names, and out-of-domain values are refused through the erasure with
-/// the typed environment's own rules, and a refused write changes nothing.
+/// Erased writes preserve the typed environment's refusal rules for static fields, unknown names,
+/// and out-of-domain values, and a refused write changes nothing.
 #[test]
 fn the_erased_door_keeps_every_refusal_the_typed_door_makes() {
     let catalog = catalog();
@@ -221,7 +219,7 @@ fn an_erased_batch_write_is_all_or_nothing() {
 
 /// Discovery publishes the same schema the constructed environment does, without constructing.
 ///
-/// A resident-only row would matter most here, since the erased `make_*` doors refuse it and a
+/// A resident-only row would matter most here, since erased `make_*` constructors refuse it and a
 /// descriptor is the only place a consumer can learn what it can be configured with.
 #[test]
 fn every_row_publishes_its_schema_through_discovery() {
@@ -331,7 +329,8 @@ fn a_rejected_construction_override_constructs_nothing() {
 
 /// A resident twin is constructible through the catalog with an override map.
 ///
-/// This is the device door; the erased `make_*` doors build the host twin instead.
+/// This catalog method constructs the device environment; erased `make_*` constructors build the
+/// host twin instead.
 #[test]
 #[cfg(feature = "cubecl-wgpu")]
 fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
@@ -346,10 +345,9 @@ fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
         .expect("resident Flappy constructs on this host");
     drop(env);
 
-    // A host row is refused by the resident door, and the resident row stays refused by the host
-    // doors: the two boundaries are named, not merged. The refusal names the row this door
-    // builds, because the door chooses the parameter type and a different row would have its
-    // override map resolved against the wrong schema.
+    // The resident constructor rejects a host row, and host constructors reject a resident row.
+    // The error names the requested resident row because its parameter map is checked against
+    // that row's schema.
     let host = NativeResidentEnvConfig::new("rs/classic_control/cart_pole", 2, 5)
         .with_option("action", "discrete");
     let Err(error) = catalog.make_resident_flappy(&host, WgpuDevice::default()) else {

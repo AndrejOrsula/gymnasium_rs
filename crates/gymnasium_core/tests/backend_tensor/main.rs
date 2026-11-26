@@ -2,7 +2,7 @@
 
 // Seam map: one integration-test binary (`--test backend_tensor`), split per owned contract:
 // - owned_tensor_contract: owned TensorLike/device-buffer contract (ndarray, Burn, CubeCL-wgpu) + cross-backend conversion.
-// - numpy_tensor_contract: NumPy-specific safety gates (C-contiguity, alignment, dtype, zero-length).
+// - numpy_tensor_contract: NumPy-specific checks (C-contiguity, alignment, dtype, zero-length).
 // - numpy_env_adapter: Python env adapters over the NumPy backend, positive behavior.
 // - numpy_env_diagnostics: NumPy-backend adapter rejection/diagnostic contexts.
 // - object_tensor_contract: PyTensor object-backend integrity (shape-metadata drift).

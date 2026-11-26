@@ -1,4 +1,4 @@
-//! Observing and mutable doors: worker borrows, the aggregate disposition, cached-space refresh,
+//! Observation and mutation APIs: worker borrows, the aggregate disposition, cached-space refresh,
 //! and the autoreset bookkeeping a caller can inspect.
 
 use super::super::validation;

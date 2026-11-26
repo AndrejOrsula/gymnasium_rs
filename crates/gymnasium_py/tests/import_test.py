@@ -151,7 +151,7 @@ def test_import_exports_python_wrapper():
 
 
 def test_built_profile_matches_the_expected_envs_feature():
-    # Feature-gated tests skip when `envs` is absent, so a build that silently
+    # Tests requiring `envs` skip when it is absent, so a build that silently
     # dropped the feature would otherwise pass; CI and the Cargo harness pin it.
     expected = os.environ.get("GYMNASIUM_RS_EXPECT_ENVS")
     if expected is None:

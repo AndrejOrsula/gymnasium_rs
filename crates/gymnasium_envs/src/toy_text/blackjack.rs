@@ -640,7 +640,7 @@ fn add_card(sum: &mut u8, usable_ace: &mut bool, card: u8) {
 }
 
 /// Stateless, observation-only Blackjack scene. Dealer's hidden total is unavailable here by
-/// design. `params` is accepted for parity with parameter-aware environment scene doors; this
+/// design. `params` is accepted for parity with parameter-aware environment scene functions; this
 /// task has no visual parameters.
 #[must_use]
 pub(crate) fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {

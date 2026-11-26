@@ -257,7 +257,7 @@ fn render_flappy(in_state: &[f32], params: &[f32], out: &mut [f32]) {
 /// [`Self::step_device`] runs one on-device step (physics + termination + dense reward + on-device
 /// NextStep autoreset via an in-kernel murmur3 PRNG) and [`ResidentPixelEnv::render_packed_buffer`]
 /// renders a
-/// single honest frame without an observation host round-trip. Its checked action door
+/// single honest frame without an observation host round-trip. Its checked step method
 /// synchronously reads reusable validity flags; [`ResidentFlappy::step_device_unchecked`]
 /// omits that readback when the caller proves the action contract. Implements [`ResidentPixelEnv`], so
 /// oniro's generic conv-DQN collector drives it exactly like the resident CartPole.
@@ -364,14 +364,15 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if a field of `params` is outside its schema domain,
-    /// a `Static` field differs from its schema default, or a value is not finite once narrowed to
-    /// `f32`, and the cross-field [`GymnasiumError::InvalidConfigError`] of
-    /// [`EnvParams::validate`]. Returns [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
-    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
-    /// or with [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which
-    /// gates the environment. On error no lane has changed.
+    /// Returns [`GymnasiumError::ValueError`] for a value outside its schema, a non-default
+    /// `Static` field or a value that is non-finite as `f32`. [`EnvParams::validate`] reports
+    /// invalid field combinations as [`GymnasiumError::InvalidConfigError`].
+    ///
+    /// Provider failures return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::SetParams`]. An earlier failure gives
+    /// [`GymnasiumError::EnvLifecycleError`] (see [`Self::disposition`]). An upload panic gives
+    /// [`MutationDisposition::ProviderUnknown`] and requires a new environment. An error leaves
+    /// every lane's parameters unchanged.
     ///
     /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
     /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
@@ -391,22 +392,10 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::ValueError`] if `lane` is not below the lane count or if a field
-    /// of `params` is outside its schema domain, a `Static` field differs from its schema default,
-    /// or a value is not finite once narrowed to `f32`, and the cross-field
-    /// [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`]. Returns
-    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::SetParams`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]), or with
-    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
-    /// environment. On error no lane has changed.
+    /// Returns the same errors as [`Self::set_params`], plus [`GymnasiumError::ValueError`] if
+    /// `lane` is out of range. An error leaves every lane's parameters unchanged.
     ///
-    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
-    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
-    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
-    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
     /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
-    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lane_params(&mut self, lane: usize, params: FlappyParams) -> GymnasiumResult<()> {
         family::set_lane_params(self, lane, params)
     }
@@ -418,30 +407,19 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::SetParams`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
-    /// earlier provider failure left the environment terminally gated (see [`Self::disposition`]),
-    /// before any candidate is checked. Returns [`GymnasiumError::ValueError`] if a lane index is
-    /// out of range or repeated, or if a candidate's field is outside its schema domain, a `Static`
-    /// field differs from its schema default, or a value is not finite once narrowed to `f32`, and
-    /// the cross-field [`GymnasiumError::InvalidConfigError`] of [`EnvParams::validate`] for a
-    /// candidate that fails it. Returns [`GymnasiumError::EnvironmentOperationError`] with
-    /// [`MutationDisposition::ProviderUnknown`] if CubeCL panics during the upload, which gates the
-    /// environment. On error no lane has changed.
+    /// Returns the errors described by [`Self::set_params`]. This method checks for previous
+    /// provider failures before validating any entry. Repeated or out-of-range lane indices
+    /// return [`GymnasiumError::ValueError`]. An error leaves every lane's parameters
+    /// unchanged.
     ///
-    /// [`EnvironmentOperation::SetParams`]: gymnasium_core::EnvironmentOperation::SetParams
-    /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
-    /// [`GymnasiumError::EnvironmentOperationError`]: gymnasium_core::GymnasiumError::EnvironmentOperationError
-    /// [`GymnasiumError::InvalidConfigError`]: gymnasium_core::GymnasiumError::InvalidConfigError
     /// [`GymnasiumError::ValueError`]: gymnasium_core::GymnasiumError::ValueError
-    /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
     pub fn set_lanes_params(&mut self, updates: &[(usize, FlappyParams)]) -> GymnasiumResult<()> {
         family::set_lanes_params(self, updates)
     }
 
-    /// Last known resident mutation disposition. Provider failures are terminally gated as
-    /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
-    /// This runtime query also observes failed readbacks drained after cancellation.
+    /// Returns the last known disposition, including readback failures observed after
+    /// cancellation. Invalid actions leave it unchanged. Rebuild the environment after
+    /// `ProviderUnknown` or `Poisoned`.
     #[must_use]
     pub fn disposition(&self) -> MutationDisposition {
         self.core.disposition()
@@ -477,12 +455,12 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]), or if replacing the autoreset
-    /// flags or the reset launch fails; that failure is classified
-    /// [`MutationDisposition::ProviderUnknown`] (or [`MutationDisposition::Poisoned`] once the
-    /// launch has committed state) and gates the environment until it is reconstructed.
+    /// A reset failure returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Reset`]. An earlier provider failure gives
+    /// [`GymnasiumError::EnvLifecycleError`]. A failure replacing the autoreset flags or
+    /// launching reset gives [`MutationDisposition::ProviderUnknown`], or
+    /// [`MutationDisposition::Poisoned`] if state was already committed. Rebuild the
+    /// environment after either disposition.
     ///
     /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
     /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
@@ -610,21 +588,17 @@ impl<R: CubeClBackend> ResidentFamily for ResidentFlappy<R> {
 impl<R: CubeClBackend> ResidentFlappy<R> {
     /// Run one resident step without validation or flag readback.
     ///
-    /// This is the genuinely resident/deferred-validation door. The action payload, physics,
-    /// termination, reward, and pixel observation remain on the selected device; this method
-    /// performs no host validation or device-to-host readback. Transition outputs remain fresh so
-    /// outstanding [`DeviceStep`] leases survive later steps.
+    /// The action, physics, termination, reward and pixel observation stay on the device. Each
+    /// step allocates fresh outputs, so earlier [`DeviceStep`] leases remain valid.
     ///
     /// # Errors
     ///
-    /// Returns [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Step`]
-    /// wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (see [`Self::disposition`]); with
-    /// [`MutationDisposition::ProviderUnknown`] if CubeCL fails while allocating or launching the
-    /// step; or with [`MutationDisposition::Poisoned`] if a failure follows the state commit
-    /// (assembling the transition's end flags or observation). The last two gate the environment
-    /// until it is reconstructed. Action values are not checked, so an invalid action is not
-    /// reported.
+    /// Returns [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`]. An earlier provider failure gives
+    /// [`GymnasiumError::EnvLifecycleError`] (see [`Self::disposition`]). Allocation or launch
+    /// failures give [`MutationDisposition::ProviderUnknown`]. Failure assembling end flags or
+    /// observations after committing state gives [`MutationDisposition::Poisoned`]. Rebuild
+    /// after either provider failure. This method does not validate action values.
     ///
     /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
     /// [`GymnasiumError::EnvLifecycleError`]: gymnasium_core::GymnasiumError::EnvLifecycleError
@@ -648,7 +622,7 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
     /// does not keep a queued launch's inputs reserved. An action allocated from any other thread
     /// must be kept until a read of this step's output has submitted the step.
     ///
-    /// The checked doors meet the aliasing rule by passing a fresh copy that their validation
+    /// The checked methods meet the aliasing rule by passing a fresh copy that validation
     /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,

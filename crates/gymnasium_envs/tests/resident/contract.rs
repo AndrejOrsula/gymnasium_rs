@@ -1,4 +1,4 @@
-//! Contract witnesses for checked versus genuinely resident action doors.
+//! Contract witnesses for checked versus genuinely resident action APIs.
 
 use super::Rt;
 use cubecl::prelude::*;

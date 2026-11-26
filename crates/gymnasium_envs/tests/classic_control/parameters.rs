@@ -1,4 +1,5 @@
-//! Environment parameters: ownership, the reset-time and between-step doors, and stickiness.
+//! Environment parameters: ownership, construction and reset values, between-step updates, and
+//! stickiness.
 //!
 //! These pin the properties an environment-design or randomization loop depends on. Each one is
 //! written so that it fails for a specific, nameable reason rather than by comparing a whole
@@ -828,8 +829,8 @@ mod acrobot {
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
-    /// Acrobot's state is four numbers while its observation is six, so the pinned-state door has
-    /// to be read in state coordinates. This pins that, and that pinning still costs no draw.
+    /// Acrobot's state has four values while its observation has six, so check pinned states in
+    /// state coordinates and verify pinning consumes no random draw.
     #[test]
     fn a_pinned_initial_state_is_installed_exactly_and_consumes_no_draw() {
         let mut env = env();
@@ -1105,7 +1106,7 @@ mod flappy {
 
     /// No per-field domain can see that `gap_draw_low + gap_draw_span` leaves the frame, so the
     /// cross-field check is the only thing standing between the write and an unsolvable level.
-    /// Both doors must refuse it before touching the parameters or the state.
+    /// `set_params_map` and `reset_with` must reject it before changing parameters or state.
     #[test]
     fn a_gap_draw_leaving_the_frame_is_refused_at_both_doors_without_changing_state() {
         let mut env = env();

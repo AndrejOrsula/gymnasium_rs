@@ -412,7 +412,7 @@ where
         }
     }
 
-    /// Both public read doors share terminal admission, including pending metadata validation.
+    /// Both public read methods share terminal admission, including pending metadata validation.
     fn read_admitted<T>(
         &mut self,
         read: impl FnOnce(&mut Self) -> GymnasiumResult<T>,

@@ -227,7 +227,7 @@ async fn exercise_discrete<E: ResidentPixelEnv>(label: &str, wrong_device: &Wgpu
         "{label}: cancelled step changed state or RNG"
     );
 
-    // Metadata doors reject shape, dtype, and recorded-device mismatches before any mutation.
+    // Metadata checks reject shape, dtype, and recorded-device mismatches before mutation.
     let bad_shape = u32_lease(
         &device,
         &[0, 0],

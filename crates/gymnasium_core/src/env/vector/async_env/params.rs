@@ -1,4 +1,4 @@
-//! Owned parameter queries and preflight-before-write doors for remote providers.
+//! Owned parameter queries and preflight-before-write operations for remote providers.
 
 use super::{
     AsyncVectorEnv, Env, GymnasiumError, Info, MutationDisposition, Result, VectorEnv,

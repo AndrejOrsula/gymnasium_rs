@@ -95,7 +95,7 @@ impl<R: CubeClBackend> DeviceStep<R> {
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
-    /// `[num_envs]` `f32` values. The resident step doors always allocate exactly that extent, so
+    /// `[num_envs]` `f32` values. Resident step methods always allocate exactly that extent, so
     /// this does not occur for the transitions they return.
     pub fn reward_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.reward, DeviceDType::F32)
@@ -106,7 +106,7 @@ impl<R: CubeClBackend> DeviceStep<R> {
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
-    /// `[num_envs]` `u32` values. The resident step doors always allocate exactly that extent, so
+    /// `[num_envs]` `u32` values. Resident step methods always allocate exactly that extent, so
     /// this does not occur for the transitions they return.
     pub fn terminated_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.terminated, DeviceDType::U32)
@@ -117,7 +117,7 @@ impl<R: CubeClBackend> DeviceStep<R> {
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
-    /// `[num_envs]` `u32` values. The resident step doors always allocate exactly that extent, so
+    /// `[num_envs]` `u32` values. Resident step methods always allocate exactly that extent, so
     /// this does not occur for the transitions they return.
     pub fn truncated_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.truncated, DeviceDType::U32)
@@ -128,7 +128,7 @@ impl<R: CubeClBackend> DeviceStep<R> {
     /// # Errors
     ///
     /// Returns [`GymnasiumError::ValueError`] if the retained handle's byte extent does not match
-    /// `[num_envs]` `u32` values. The resident step doors always allocate exactly that extent, so
+    /// `[num_envs]` `u32` values. Resident step methods always allocate exactly that extent, so
     /// this does not occur for the transitions they return.
     pub fn first_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.first, DeviceDType::U32)
@@ -145,7 +145,7 @@ impl<R: CubeClBackend> DeviceStep<R> {
     ///
     /// Returns [`GymnasiumError::EnvLifecycleError`] if the transition carries no observation
     /// attachment, and [`GymnasiumError::ValueError`] if the attached handle's byte extent does not
-    /// match its recorded shape and dtype. Every transition the bundled step doors return carries a
+    /// match its recorded shape and dtype. Every transition bundled step methods return carries a
     /// correctly sized observation, so neither occurs for them.
     pub fn observation_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         let (handle, shape, dtype) = self.observation.as_ref().ok_or_else(|| {

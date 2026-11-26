@@ -12,12 +12,12 @@ pub trait ResidentSceneEnv {
     ///
     /// # Errors
     ///
-    /// Returns an error if the lanes' states cannot be read back. The bundled implementations
-    /// return [`gymnasium_core::GymnasiumError::EnvironmentOperationError`] for [`gymnasium_core::EnvironmentOperation::Render`]
-    /// wrapping a [`gymnasium_core::GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the
-    /// environment terminally gated (with [`gymnasium_core::MutationDisposition::Unchanged`] if CubeCL panics while
-    /// packing the observation), and [`gymnasium_core::GymnasiumError::DependencyError`] if the readback fails or
-    /// CubeCL panics during it.
+    /// Bundled environments return
+    /// [`gymnasium_core::GymnasiumError::EnvironmentOperationError`] for
+    /// [`gymnasium_core::EnvironmentOperation::Render`]. An earlier provider failure gives
+    /// [`gymnasium_core::GymnasiumError::EnvLifecycleError`]. A panic while packing the
+    /// observation leaves state [`gymnasium_core::MutationDisposition::Unchanged`]. A failed or
+    /// panicking readback returns [`gymnasium_core::GymnasiumError::DependencyError`].
     ///
     /// [`gymnasium_core::EnvironmentOperation::Render`]: gymnasium_core::EnvironmentOperation::Render
     /// [`gymnasium_core::MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged

@@ -429,8 +429,8 @@ fn numpy_read_only_array_has_no_borrowed_write_path_but_stays_readable() {
 /// A Fortran-contiguous array is "contiguous" in rust-numpy's loose (C OR F)
 /// sense, so its raw memory IS a valid slice — but that slice is in
 /// column-major order and does NOT match the logical row-major sequence
-/// `with_host_read`/`with_host_write` promise. Loosening the C-contiguity
-/// pre-gate would therefore hand callers silently transposed data instead of
+/// `with_host_read`/`with_host_write` promise. Loosening the C-contiguity check
+/// would therefore hand callers silently transposed data instead of
 /// refusing, which the strided `[:, ::2]` fixture cannot catch (that view is
 /// neither C- nor F-contiguous and would be rejected either way).
 #[cfg(feature = "numpy")]

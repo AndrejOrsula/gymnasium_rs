@@ -3,7 +3,7 @@
 //!
 //! The seven concrete families all route through [`super::super::ResidentCore`]. These
 //! tests inject synthetic and panic failures at each shared commit boundary and then exercise the
-//! public checked door, proving that the concrete wrappers do not invent family-specific recovery
+//! public checked method, proving that the concrete wrappers do not invent family-specific recovery
 //! semantics.
 
 use cubecl::future;
@@ -202,7 +202,7 @@ fn assert_validation_provider_error(result: GymnasiumResult<DeviceStep<Rt>>, pan
 }
 
 fn assert_set_params_error(result: GymnasiumResult<()>, disposition: MutationDisposition) {
-    match result.expect_err("resident parameter mutation must be gated") {
+    match result.expect_err("resident parameter mutation must be rejected") {
         GymnasiumError::EnvironmentOperationError {
             operation: EnvironmentOperation::SetParams,
             disposition: actual,
@@ -232,8 +232,8 @@ macro_rules! resident_failure_matrix {
         env.step_device($action())
             .expect("preflight failure must be recoverable");
 
-        // Middle boundary: provider launch progress is unknowable. Every later stateful door,
-        // including reset, is deterministically gated until reconstruction.
+        // Middle boundary: provider launch progress is unknowable. Every later stateful operation,
+        // including reset, are rejected until reconstruction.
         let mut env: $type = <$type>::new(2, $seed + 1);
         env.$reset();
         env.inject_failure(ResidentFailureStage::Provider);
@@ -335,9 +335,9 @@ macro_rules! validation_provider_failure_matrix {
             (false, ResidentFailureStage::ValidationProvider),
             (true, ResidentFailureStage::ValidationProviderPanic),
         ] {
-            // The synchronous checked door must classify a readback failure as unknown even
+            // The synchronous checked method must classify a readback failure as unknown even
             // though simulation admission has not happened. A lease retained before the failed
-            // validation remains readable, while every stateful door is gated afterwards.
+            // validation remains readable, while later stateful operations are refused.
             let mut sync: $type = <$type>::new(2, $seed);
             sync.$reset();
             let retained = $obs_lease(&sync).expect("retained resident observation lease");
@@ -374,8 +374,8 @@ macro_rules! validation_provider_failure_matrix {
                 MutationDisposition::ProviderUnknown,
             );
 
-            // The asynchronous checked door must classify the same read boundary and retain the
-            // same terminal health. Its subsequent synchronous and asynchronous doors fail closed.
+            // The asynchronous checked method must classify the same read boundary and retain the
+            // same terminal health. Its subsequent synchronous and asynchronous calls fail.
             let mut asynchronous: $type = <$type>::new(2, $seed + 1);
             asynchronous.$reset();
             let retained = $obs_lease(&asynchronous)
@@ -688,7 +688,7 @@ mod trait_doors {
     };
 
     /// Healthy trait reset succeeds; after an injected reset-provider failure the trait reset
-    /// returns it, the infallible door still swallows it, and the gate stays terminal.
+    /// returns it, the infallible reset still swallows it, and the environment still requires reconstruction.
     fn assert_pixel_try_reset_reports<E: ResidentPixelEnv<Rt>>(
         mut env: E,
         inject: impl FnOnce(&mut E),
@@ -951,7 +951,7 @@ mod trait_doors {
                 assert_eq!(capability, "asynchronous resident stepping");
             }
             Err(other) => panic!("expected unsupported capability, got {other:?}"),
-            Ok(_) => panic!("the default async door must not step"),
+            Ok(_) => panic!("the default async method must not step"),
         }
     }
 }

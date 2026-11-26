@@ -1,25 +1,17 @@
 [workspace]
 members = [
-    # Public API
     "crates/gymnasium",
-    # CLI tool
     "crates/gymnasium_cli",
-    # Core library
     "crates/gymnasium_core",
-    # Native environment implementations
     "crates/gymnasium_envs",
-    # Terminal visualization widgets and runners
     "crates/gymnasium_tui",
-    # Python module
     "crates/gymnasium_py",
-    # Rust FFI bindings
     "crates/gymnasium_sys",
 ]
 resolver = "3"
 
-# The CLI, the Python wheels (maturin `--release`) and the container image build
-# with this profile. PyO3 turns Rust panics into Python exceptions, so panics must
-# unwind.
+# The CLI, wheels and container use this profile. PyO3 needs unwinding to turn
+# Rust panics into Python exceptions.
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -73,8 +65,7 @@ arrow-array = { version = "60.2.0" }
 arrow-ipc = { version = "=60.0.0" }
 arrow-schema = { version = "60.2.0" }
 burn = { version = "0.22.1", default-features = false, features = ["std"] }
-# Default features would enable cubecl-runtime's `persistence` in every graph, the browser's
-# included; gymnasium_core re-enables it for native targets.
+# Keep CubeCL persistence out of the browser. gymnasium_core enables it on native targets.
 cubecl = { version = "0.11.4", default-features = false, features = ["std", "stdlib"] }
 cubecl-common = { version = "0.11.4", default-features = false }
 cubecl-environment = { version = "0.11.4", default-features = false }
@@ -87,12 +78,10 @@ portable-pty = { version = "0.9.0" }
 sha2 = { version = "0.11.1" }
 
 [workspace.lints.rust]
-# Rust idiom lints.
 missing_debug_implementations = "warn"
 redundant_imports = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 unused_qualifications = "warn"
-# Further guards under the same decision.
 meta_variable_misuse = "warn"
 missing_docs = "warn"
 redundant_lifetimes = "warn"
@@ -103,10 +92,8 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 
 [workspace.lints.clippy]
-# Preserve broad pedantic coverage outside measured numeric, documentation,
-# size, naming and API-shape exceptions.
 pedantic = { level = "warn", priority = -1 }
-# Google Rust Style Guide: types and traits are imported, functions are called through their module.
+# Import types and traits. Call functions through their module.
 absolute_paths = "warn"
 cast_lossless = "allow"
 cast_possible_truncation = "allow"
@@ -125,13 +112,8 @@ struct_excessive_bools = "allow"
 too_many_lines = "allow"
 unreadable_literal = "allow"
 
-# Panic restrictions need backend/wrapper refactors; unfinished TODO markers
-# are zero-debt and become errors under the existing CI `--deny warnings`.
 todo = "warn"
-# Every unsafe block states the proof of its contract, and no comment claims one
-# where none is needed.
 undocumented_unsafe_blocks = "warn"
 unnecessary_safety_comment = "warn"
-# Suppressions state why; `Self` names the implementing type.
 allow_attributes_without_reason = "warn"
 use_self = "warn"

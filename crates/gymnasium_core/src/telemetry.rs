@@ -116,11 +116,11 @@
 //! deny-list of payload field names; schema tests sweep every captured field
 //! against it and pin the exact field vocabulary of the lifecycle spans.
 //!
-//! # Consumer gate
+//! # Requirements for consumers
 //!
 //! Metrics layers, exporters, and trace propagation are deliberately absent.
-//! They may only be added once a real consumer and a bounded field policy
-//! exist; this module then owns their field budget.
+//! Add one only for a real consumer with a defined, bounded field set. This
+//! module must define and enforce that budget.
 
 use std::fmt::{self, Display};
 

@@ -1,17 +1,16 @@
 //! Public-API snapshot of the `gymnasium` facade.
 //!
-//! The facade's root paths are an explicit contract: `src/lib.rs` names every re-export, and
-//! `snapshot.rs` pins the sorted root paths grouped by the `cfg` gate that exposes them. Three
-//! checks keep the two equal:
+//! The facade's root paths are a public contract. `src/lib.rs` lists every re-export.
+//! `snapshot.rs` lists those paths in sorted order, grouped by their `cfg` conditions. These
+//! checks keep the lists in sync:
 //!
-//! - `snapshot.rs` imports every pinned path, so a removed or re-gated export fails to compile
-//!   under the features that should expose it;
-//! - `src/lib.rs` must not glob re-export, so `gymnasium_core` additions cannot leak in;
-//! - the explicit re-exports of `src/lib.rs` must equal the snapshot gate by gate, whatever
-//!   features this test is built with, so an unpinned addition or a stale pin fails.
+//! - `snapshot.rs` imports every listed path, so removed or newly conditional exports fail to compile
+//!   when their features are enabled;
+//! - `src/lib.rs` cannot use glob re-exports, so new `gymnasium_core` items cannot leak in;
+//! - the re-exports in `src/lib.rs` must match the snapshot for every condition, so added or stale
+//!   paths fail this test.
 //!
-//! Run with `cargo test -p gymnasium --test public_api`, and with `--all-features` so every gated
-//! group also compiles.
+//! Run `cargo test -p gymnasium --test public_api`. Add `--all-features` to compile every group.
 
 mod snapshot;
 
@@ -24,12 +23,12 @@ const LIB_RS: &str = include_str!("../../src/lib.rs");
 const SNAPSHOT_RS: &str = include_str!("snapshot.rs");
 
 const UPDATE_HINT: &str = "\
-The `gymnasium` facade's root paths are an explicit public contract. If this change is intended, update crates/gymnasium/tests/public_api/\
-snapshot.rs in the same change: add or delete one `use gymnasium::Name;` line per path, at the top \
-level for an ungated path or inside the `#[cfg(...)] mod` whose predicate matches the gate in \
-src/lib.rs (add such a module for a new gate), run `cargo fmt`, and review the diff as a public API \
-change. Removing or re-gating a path breaks downstream consumers (Oniro, gymnasium_py): check them \
-first. Never restore a glob re-export.";
+If you meant to change these exports, update crates/gymnasium/tests/public_api/snapshot.rs too. \
+Add or remove one `use gymnasium::Name;` line per path. Put unconditional paths at the top level; \
+put conditional paths in a `#[cfg(...)] mod` with the same predicate as src/lib.rs. Add a module \
+for each new condition, then run `cargo fmt` and review the public API diff. Changing a path or \
+its build conditions can break Oniro and gymnasium_py. Check both before removing or restricting a \
+path. Do not add glob re-exports.";
 
 #[test]
 fn facade_has_no_glob_reexport() {
@@ -49,7 +48,7 @@ fn facade_root_paths_match_snapshot() {
         exported
             .iter()
             .any(|path| path.gate.is_none() && path.name == "Env"),
-        "the src/lib.rs re-export parser found no ungated `Env`; fix the parser in \
+        "the src/lib.rs re-export parser found no unconditional `Env`; fix the parser in \
          tests/public_api/main.rs"
     );
 
@@ -72,7 +71,7 @@ fn facade_root_paths_match_snapshot() {
 }
 
 #[test]
-#[should_panic(expected = "`cfg_attr` can gate an export")]
+#[should_panic(expected = "`cfg_attr` can add a condition to an export")]
 fn facade_parser_rejects_cfg_attr() {
     parse_facade(
         r#"
@@ -192,7 +191,7 @@ fn parse_facade(source: &str) -> Facade {
 }
 
 /// Collects the pinned root paths of `snapshot.rs`: `use gymnasium::Name;` declarations at the
-/// top level for ungated paths, and inside one `#[cfg(...)] mod` per gate.
+/// top level for unconditional paths, and inside one `#[cfg(...)] mod` per condition.
 fn parse_snapshot(source: &str) -> BTreeSet<RootPath> {
     let mut parser = Parser::new("tests/public_api/snapshot.rs", source);
     let mut pinned = BTreeSet::new();
@@ -205,14 +204,14 @@ fn parse_snapshot(source: &str) -> BTreeSet<RootPath> {
         }
         if parser.at_end() {
             if module_gate.is_some() {
-                parser.fail("unclosed gate module");
+                parser.fail("unclosed conditional module");
             }
             return pinned;
         }
         let item_gate = parser.outer_attributes();
         if parser.eat_ident("mod") {
             if module_gate.is_some() || item_gate.is_none() {
-                parser.fail("gate modules must be top-level and carry exactly one `#[cfg(...)]`");
+                parser.fail("conditional modules must be top-level and have one `#[cfg(...)]`");
             }
             parser.ident();
             parser.expect_punct('{');
@@ -223,7 +222,7 @@ fn parse_snapshot(source: &str) -> BTreeSet<RootPath> {
             parser.fail("expected `use gymnasium::Name;` or a `#[cfg(...)] mod` of them");
         }
         if item_gate.is_some() && module_gate.is_some() {
-            parser.fail("a pinned path inside a gate module takes no `cfg` of its own");
+            parser.fail("a pinned path inside a conditional module must not have its own `cfg`");
         }
         let gate = item_gate.or_else(|| module_gate.clone());
         for leaf in parser.use_tree() {
@@ -343,7 +342,7 @@ impl Parser {
     }
 
     /// Consumes inner and outer attributes and returns the canonical predicate of the outer
-    /// `#[cfg(...)]`, if any. An outer `#[cfg_attr(...)]` could expand to a gate, so it is
+    /// `#[cfg(...)]`, if any. An outer `#[cfg_attr(...)]` could add a condition, so it is
     /// rejected; other attributes do not change which paths are exported.
     fn outer_attributes(&mut self) -> Option<String> {
         let mut gate = None;
@@ -361,7 +360,7 @@ impl Parser {
             }
             let body = &self.tokens[start..self.position - 1];
             if !inner && matches!(body.first(), Some(Token::Ident(name)) if name == "cfg_attr") {
-                self.fail("`cfg_attr` can gate an export; use a plain `cfg`");
+                self.fail("`cfg_attr` can add a condition to an export; use plain `cfg`");
             }
             if let [
                 Token::Ident(name),

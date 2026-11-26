@@ -47,8 +47,7 @@ fn read_u32(h: Handle) -> Vec<u32> {
     u32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }
 
-/// Read a typed `f32` device lease back to the host — the leases are the only door onto the
-/// resident observation and transition signals.
+/// Read the resident observation or transition signal from a typed `f32` device lease.
 fn read_lease_f32(lease: GymnasiumResult<Lease>) -> Vec<f32> {
     read_f32(
         lease

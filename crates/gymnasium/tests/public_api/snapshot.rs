@@ -1,8 +1,8 @@
-//! The pinned public root paths of the `gymnasium` facade, one `use` per path: ungated paths at
-//! the top level, gated paths in one `#[cfg(...)] mod` per gate, whose predicate matches the one
-//! in `src/lib.rs`. `cargo fmt` keeps each block sorted. Compiling this module proves that every
-//! pinned path enabled by the current features resolves, and `main.rs` compares the whole list
-//! with `src/lib.rs`. Edit it only together with `src/lib.rs`, as a reviewed public API change.
+//! This file lists every public root path of the `gymnasium` facade, one `use` per path.
+//! Put unconditional paths at the top level and conditional paths in a `#[cfg(...)] mod` whose predicate
+//! matches `src/lib.rs`. `cargo fmt` keeps each group sorted. Compiling this module checks that
+//! every listed path resolves under the enabled features. `main.rs` compares the list with
+//! `src/lib.rs`. Update both files together and review the change as a public API change.
 
 #![expect(
     unused_imports,

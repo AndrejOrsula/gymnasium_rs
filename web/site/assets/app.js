@@ -25,11 +25,11 @@ const featuredEnv = (id) => FEATURED_ENVIRONMENTS.includes(id);
 function recoverEnvironment(id) {
   if (featuredEnv(id)) return { id, migrated: false };
   const alias = Object.hasOwn(LEGACY_ENVIRONMENT_ALIASES, id) ? LEGACY_ENVIRONMENT_ALIASES[id] : null;
-  if (alias) return { id: alias.id, migrated: true, message: `Legacy ${alias.title} link opened as ${ENV_INFO[alias.id].title}; environment-specific settings were reset.` };
+  if (alias) return { id: alias.id, migrated: true, message: `${alias.title} links now open ${ENV_INFO[alias.id].title}. Environment settings reset.` };
   if (typeof id === "string" && id) return {
     id: DEFAULT_FEATURED_ENVIRONMENT,
     migrated: true,
-    message: `${ENV_INFO[id]?.title || id} is unavailable in this featured demo; showing ${ENV_INFO[DEFAULT_FEATURED_ENVIRONMENT].title}. Environment-specific settings were reset.`,
+    message: `${ENV_INFO[id]?.title || id} isn't in this demo. Showing ${ENV_INFO[DEFAULT_FEATURED_ENVIRONMENT].title}. Environment settings reset.`,
   };
   return { id: DEFAULT_FEATURED_ENVIRONMENT, migrated: false };
 }
@@ -2472,10 +2472,10 @@ const map = {
       this.faces = [];
       document.getElementById("map-lo").textContent = "–";
       document.getElementById("map-hi").textContent = "–";
-      const reason = "Map unavailable. Choose a task with two adjustable floating-point parameters with finite ranges.";
+      const reason = "Map unavailable. Choose a task with finite ranges for two adjustable floating-point parameters.";
       document.getElementById("map-progress").textContent = reason;
       document.getElementById("map-status").textContent = reason;
-      document.getElementById("map-readout").textContent = "Robustness unavailable for this environment.";
+      document.getElementById("map-readout").textContent = "Map unavailable for this task.";
       const [iw, ih, insetCtx] = fitCanvas(document.getElementById("map-inset"));
       insetCtx.clearRect(0, 0, iw, ih);
       return;
@@ -3277,7 +3277,7 @@ function fault(message) {
 main().catch((err) => {
   console.error(err);
   const detail = err && err.message ? err.message : err;
-  const message = `The gymnasium_rs demo is unavailable right now. Reload the page, or open it in a current browser with WebAssembly enabled (${detail}).`;
+  const message = `Demo unavailable. Reload, or use a current browser with WebAssembly enabled (${detail}).`;
   const boot = document.getElementById("boot");
   boot.hidden = false;
   boot.textContent = message;

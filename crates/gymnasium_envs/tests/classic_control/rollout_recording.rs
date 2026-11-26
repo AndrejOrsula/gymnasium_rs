@@ -1,7 +1,6 @@
-//! Dataset-gated rollout recording smokes: the native rollout recorder and the
-//! catalog convenience surface capture scalar and vector rollouts (trajectory
-//! batches, worker-step semantics, render-text capture rules) for every
-//! discrete and continuous-action catalog env.
+//! Requires the `dataset` feature. Checks scalar and vector recording through the native
+//! recorder and catalog API, including trajectory batches, worker-step semantics, and
+//! render-text capture for every discrete and continuous-action catalog environment.
 #![cfg(feature = "dataset")]
 
 use gymnasium_core::{
@@ -527,8 +526,8 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
 #[test]
 #[cfg(feature = "dataset")]
 fn typed_recording_doors_reject_the_other_action_family() {
-    // Recording now works for both families, but each typed door still records one of them,
-    // because the recorded action dtype is part of the returned type. Asking the discrete door
+    // Recording works for both families, but each typed method records one action family,
+    // because the recorded action dtype is part of the returned type. Asking the discrete method
     // for a continuous row is a caller error, not a missing capability, and it must say so
     // rather than silently coercing the actions.
     let catalog = NativeEnvCatalog::new().unwrap();
@@ -558,7 +557,7 @@ fn typed_recording_doors_reject_the_other_action_family() {
             } if environment_id == implementation
         ));
 
-        // ...and the continuous door records the same row without complaint.
+        // The continuous method records the same row without complaint.
         let scalar = catalog
             .record_continuous_rollout(NativeRolloutConfig::new(env_id, 2).with_seed(5))
             .unwrap_or_else(|error| panic!("{env_id} continuous scalar recording failed: {error}"));

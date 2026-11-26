@@ -10,7 +10,7 @@
 //! selected `--pixels`/`--color` mode;
 //! `--render` swaps scenes and rasterized frames. The same views feed the headless grid
 //! (`render_headless_resident_view`). This app does not opt into terminal graphics protocols. Actions come from one seeded host RNG per
-//! lane, uploaded through the environment's own checked host-action door, so
+//! lane, uploaded through the environment's own checked host-action method, so
 //! the viewer needs no device vocabulary of its own.
 
 use std::collections::BTreeMap;
@@ -341,7 +341,7 @@ impl<R: CubeClBackend> TerminalApp for ResidentLiveApp<R> {
 
     fn close(&mut self) -> Result<(), Self::Error> {
         // A resident environment owns device buffers and releases them on drop; there is no
-        // separate close door to call, and inventing one here would be a second lifecycle.
+        // separate close method to call, and inventing one here would be a second lifecycle.
         Ok(())
     }
 }

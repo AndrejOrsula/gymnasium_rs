@@ -1,4 +1,4 @@
-//! Byte-level golden for the seven classic-control parameter owners.
+//! Byte-for-byte fixture check for seven classic-control parameter owners.
 //!
 //! The parameter schemas are a published contract: CLI `--param` names and listings, the Python
 //! `params_schema()` dictionaries, catalog descriptors, search spaces and recorded levels all
@@ -9,8 +9,8 @@
 //! validation errors whose first-failure order matters together with the values each accepted
 //! case decodes to, and a digest of a deterministic sweep over field-boundary combinations. The output is compared with `tests/fixtures/classic_control_params.txt`.
 //!
-//! To change the contract on purpose, rerun with `GYMNASIUM_BLESS_PARAMS_GOLDEN=1` to rewrite the
-//! fixture, then review the fixture diff as the contract change it is.
+//! To change the contract intentionally, rerun with `GYMNASIUM_BLESS_PARAMS_GOLDEN=1` to rewrite
+//! the fixture, then review its diff as a contract change.
 
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Write as _};
@@ -613,7 +613,7 @@ fn classic_control_parameter_owners_match_their_byte_golden() {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/classic_control_params.txt"
         );
-        fs::write(path, &actual).expect("rewrite the parameter golden");
+        fs::write(path, &actual).expect("rewrite the parameter fixture");
         return;
     }
     if actual != FIXTURE {

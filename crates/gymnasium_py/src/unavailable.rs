@@ -2,10 +2,10 @@
 //! the `#[pymethods]` blocks in `scalar` and `vector` compiling with the same
 //! method signatures in both feature profiles. Constructors fail before
 //! inspecting Python arguments, and every operation returns
-//! [`envs_unavailable_error`]. Unit tests instantiate the stubs directly.
+//! [`envs_unavailable_error`]. Unit tests construct the stubs directly.
 
 // The stubs keep the wrappers' exact signatures, receivers and `PyResult`s
-// included, so neither build needs a per-call-site gate.
+// included, so both feature builds use the same method signatures.
 #![expect(
     clippy::unused_self,
     clippy::unnecessary_wraps,

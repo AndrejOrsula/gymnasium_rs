@@ -196,7 +196,7 @@ fn discrete_actions_from_numpy(
         .collect()
 }
 
-/// Shape and budget gate of [`discrete_actions_from_numpy`], decided from the
+/// Shape and size check for [`discrete_actions_from_numpy`], decided from the
 /// exported shape alone so a rejected batch is never copied.
 #[cfg(feature = "envs")]
 fn discrete_numpy_shape_accepted(
@@ -365,7 +365,7 @@ fn continuous_actions_from_numpy(
     (!values.iter().any(|value| value.is_nan())).then_some(values)
 }
 
-/// Shape and budget gate of [`continuous_actions_from_numpy`], decided from
+/// Shape and size check for [`continuous_actions_from_numpy`], decided from
 /// the exported shape alone so a rejected batch is never copied. The element
 /// count of a C-contiguous buffer is the product of its shape.
 #[cfg(feature = "envs")]
@@ -668,7 +668,7 @@ mod tests {
         let limits = PythonConversionLimits::default();
         let max = limits.max_elements();
 
-        // Pure gates: shapes far beyond addressable memory are decided without
+        // These checks reject shapes beyond addressable memory without
         // allocating, so no copy can precede the rejection.
         assert!(discrete_numpy_shape_accepted(&[3], 3, limits));
         assert!(discrete_numpy_shape_accepted(&[max / 2], max / 2, limits));
@@ -715,8 +715,8 @@ mod tests {
             limits
         ));
 
-        // The buffer read consults the gate with the exported shape and stops
-        // there when it rejects; an accepting gate then yields the values.
+        // Check the exported shape before reading the buffer. If it fits,
+        // continue and read the values.
         Python::initialize();
         Python::attach(|py| {
             let array = numpy_value(py, "np.array([4, 5, 6], dtype=np.int64)");

@@ -330,8 +330,7 @@ fn the_flappy_renderer_reads_the_gap_half_height_from_the_parameter_buffer() {
     );
 }
 
-/// The host-state accelerated vector environment routes its physics through the parameter-aware
-/// door, so a heavier pole changes the trajectory its GPU kernel produces.
+/// The host-state accelerated vector environment uses the supplied parameters in its GPU kernel.
 #[test]
 fn the_accelerated_cart_pole_vector_env_passes_its_parameters_to_the_kernel() {
     use gymnasium_core::{VectorAutoResetMode, VectorEnv, VectorResetOptions};
@@ -507,8 +506,8 @@ fn a_static_field_is_refused_by_a_resident_environment() {
         .expect("resident step after a refused write");
 }
 
-/// A cross-field violation is refused by the same door, so a level that no environment could
-/// honour never reaches the device.
+/// The resident environment rejects cross-field violations before sending an invalid level to the
+/// device.
 #[test]
 fn a_cross_field_violation_is_refused_by_a_resident_environment() {
     let mut invalid = FlappyParams::defaults();

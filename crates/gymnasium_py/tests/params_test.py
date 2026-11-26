@@ -71,7 +71,7 @@ def test_make_accepts_a_schema_name_and_an_alias() -> None:
         assert env.params["gravity"] == pytest.approx(5.0)
 
     # `g` is Pendulum's declared Gymnasium-spelling alias for `gravity`; an alias is
-    # input-only, so the read door answers with the canonical name.
+    # input-only, so the read method returns the canonical name.
     with gymnasium_rs.make(PENDULUM, seed=0, g=5.0) as env:
         assert env.params["gravity"] == pytest.approx(5.0)
         assert "g" not in env.params

@@ -94,7 +94,7 @@ impl NativeEnvConfig {
     /// Overrides are applied to the environment's parameter set *before*
     /// [`gymnasium_core::Env::new`] runs, which is the only point at which a
     /// `Static` field can be written; `Dynamic` fields accept the same names later
-    /// through the `set_params` doors. An unknown name, an out-of-domain value, or
+    /// through `set_params`. An unknown name, an out-of-domain value, or
     /// a value of the wrong kind is rejected at construction and no environment is
     /// built.
     #[must_use]
@@ -239,7 +239,7 @@ impl NativeVectorEnvConfig {
     /// Overrides are applied to every lane's parameter set *before*
     /// [`gymnasium_core::Env::new`] runs, which is the only point at which a
     /// `Static` field can be written; `Dynamic` fields accept the same names later
-    /// through the `set_params` doors. An unknown name, an out-of-domain value, or
+    /// through `set_params`. An unknown name, an out-of-domain value, or
     /// a value of the wrong kind is rejected at construction and no environment is
     /// built.
     #[must_use]
@@ -318,10 +318,9 @@ impl NativeVectorEnvConfig {
 
 /// Construction config for a device-resident environment named by a catalog row.
 ///
-/// The erased `make_*` doors build host environments only, so a row's device-resident twin is
-/// constructed through a typed door that takes this config: the ID, the lane count, the seed, and
-/// the same parameter override map every host row accepts, so a consumer that already speaks the
-/// catalog's vocabulary does not have to switch to a different one at the device boundary.
+/// The erased `make_*` methods build host environments only. Construct a row's device-resident
+/// twin with its typed constructor and this config. It accepts the ID, lane count, seed, and the
+/// same parameter override map as host rows, using the catalog's parameter names.
 #[derive(Clone, Debug)]
 pub struct NativeResidentEnvConfig {
     env_id: String,
@@ -392,7 +391,7 @@ impl NativeResidentEnvConfig {
 impl NativeEnvCatalog {
     /// Resolve a resident row's parameters from its published schema and an override map.
     ///
-    /// Shared by every resident constructor door so the refusal for an unknown name, a wrong
+    /// Shared by every resident constructor so a refusal for an unknown name, a wrong
     /// kind, or an out-of-domain value reads the same as it does for a host row, and so the
     /// typed constructor still owns the resident-specific `Static` rule.
     #[cfg_attr(
@@ -408,8 +407,7 @@ impl NativeEnvCatalog {
             NativeCapability::Unsupported { .. }
         ) {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "Environment '{}' ships no device-resident implementation; construct it through \
-                 the host `make_*` doors",
+                "Environment '{}' has no device-resident implementation. Use a host `make_*` method.",
                 descriptor.id()
             )));
         }
@@ -439,7 +437,7 @@ impl NativeEnvCatalog {
         device: WgpuDevice,
     ) -> GymnasiumResult<WgpuResidentFlappy> {
         use crate::classic_control::FLAPPY_ID;
-        // Checked against the ONE row this door builds, not merely against "is resident-only":
+        // Check the specific row this constructor builds, not merely whether it is resident-only:
         // the parameter type is chosen here, so a different resident row would have its override
         // map resolved against Flappy's schema and would silently get a Flappy environment.
         let requested = self
@@ -447,8 +445,8 @@ impl NativeEnvCatalog {
             .id();
         if requested != FLAPPY_ID {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "Environment '{requested}' is not '{FLAPPY_ID}'; this door builds only the resident \
-                 Flappy environment"
+                "This method builds only the resident Flappy environment ('{FLAPPY_ID}'). \
+                 Requested '{requested}'."
             )));
         }
         let params = self.resident_params::<FlappyParams>(cfg)?;
@@ -715,9 +713,9 @@ impl NativeEnvCatalog {
     }
 
     /// Resolve the ID and options once to the implementation's registered spec, and record its
-    /// public row ID and complete options on the door's span. The span itself stays at each door so its literal name
-    /// and fields are visible where they are emitted. Everything after this point addresses the
-    /// combination by that spec's public identity.
+    /// public row ID and complete options on the method's span. Each method keeps its own span so
+    /// its literal name and fields are visible where emitted. Later operations use the spec's
+    /// public identity.
     fn traced_spec(
         &self,
         span: &Span,
@@ -734,8 +732,8 @@ impl NativeEnvCatalog {
     }
 }
 
-/// The construction preflight every `make_*` door shares after resolution: find the row's
-/// adapter for the door's action family (a typed capability error naming `capability` when the
+/// Construction preflight shared by every `make_*` method after resolution: find the row's
+/// adapter for that method's action family (a typed capability error naming `capability` when the
 /// row is of the other family), then refuse an undeclared render mode, all before any
 /// environment is constructed.
 fn admit_adapter<A: 'static>(

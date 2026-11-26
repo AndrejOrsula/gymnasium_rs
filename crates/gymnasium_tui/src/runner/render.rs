@@ -1,5 +1,5 @@
 //! Frame composition onto the terminal: the shared footer/help overlay drawn
-//! around the app's own rendering, and the loop's one terminal-draw door.
+//! around the app's own rendering, and the loop's single terminal-draw step.
 
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -55,8 +55,9 @@ pub fn render_app<A: TerminalApp>(app: &A, state: &RunnerState, area: Rect, buf:
         Clear.render(help, buf);
         Paragraph::new(
             "q/Esc/Ctrl-C quit\nSpace pause/resume\n. step once (paused)\n\
-             arrows/hjkl/Tab move focus\nEnter zoom focused tile\n+/- add/remove scalar tiles\n\
-             [/] slow down/speed up\n? close help",
+             arrows/hjkl/Tab move between tiles\n\
+             Enter zooms in on selected tile\n+/- add/remove scalar tiles\n\
+             [/] slow down/speed up\n? close this help",
         )
         .block(Block::default().title("keys").borders(Borders::ALL))
         .render(help, buf);
@@ -125,6 +126,9 @@ mod tests {
 
         render_app(&app, &state, area, &mut buffer);
 
-        assert!(headless::buffer_to_string(&buffer).contains("+/- add/remove scalar tiles"));
+        let help = headless::buffer_to_string(&buffer);
+        assert!(help.contains("+/- add/remove scalar tiles"));
+        assert!(help.contains("move between tiles"));
+        assert!(help.contains("zooms in on selected tile"));
     }
 }

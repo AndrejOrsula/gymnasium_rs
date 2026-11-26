@@ -92,7 +92,7 @@ impl AnyNativeEnv {
 
     /// The parameter schema this environment publishes.
     ///
-    /// An erased handle is the only thing a catalog consumer holds, so without this door a
+    /// A catalog consumer holds only the erased handle, so without this method a
     /// randomization or level-design loop would have to re-derive the schema from the typed
     /// environment it deliberately never names.
     #[must_use]
@@ -109,7 +109,7 @@ impl AnyNativeEnv {
     /// Write the named parameters, leaving the rest alone.
     ///
     /// Static fields, unknown names, and out-of-domain values are refused, and a refused write
-    /// changes nothing. The rules are the typed environment's own; this door only erases the
+    /// changes nothing. The typed environment defines these rules; this method only erases the
     /// type.
     ///
     /// # Errors
@@ -292,7 +292,7 @@ impl AnyNativeContinuousEnv {
 
     /// The parameter schema this environment publishes.
     ///
-    /// An erased handle is the only thing a catalog consumer holds, so without this door a
+    /// A catalog consumer holds only the erased handle, so without this method a
     /// randomization or level-design loop would have to re-derive the schema from the typed
     /// environment it deliberately never names.
     #[must_use]
@@ -309,7 +309,7 @@ impl AnyNativeContinuousEnv {
     /// Write the named parameters, leaving the rest alone.
     ///
     /// Static fields, unknown names, and out-of-domain values are refused, and a refused write
-    /// changes nothing. The rules are the typed environment's own; this door only erases the type.
+    /// changes nothing. The typed environment defines these rules; this method only erases the type.
     ///
     /// # Errors
     ///

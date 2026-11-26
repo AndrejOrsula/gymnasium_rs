@@ -74,14 +74,14 @@ pub enum SpaceSemantics<A: DType> {
         /// Named child spaces in dictionary order.
         entries: Vec<(String, Self)>,
     },
-    /// A fixed-tensor batch, retaining the complete realized layout and one child witness.
+    /// A fixed-tensor batch, retaining the complete realized layout and one child's semantics.
     ///
     /// The leading dimension in `shape` is the worker count. The child is stored once,
     /// independent of that count; its declared capacity may differ from its fixed sample shape.
     Batch {
         /// Realized batch tensor dimensions, including the worker count.
         shape: Vec<usize>,
-        /// Semantic witness for one worker's space.
+        /// Semantic description of one worker's space.
         single: Box<Self>,
     },
 }
@@ -140,9 +140,9 @@ pub enum SpaceCompatibility<A: DType> {
     Compatible,
     /// The spaces differ in shape or another membership-defining semantic.
     Incompatible {
-        /// Semantic witness for the space on which compatibility was called.
+        /// Semantic description of the space on which compatibility was called.
         expected: SpaceSemantics<A>,
-        /// Semantic witness for the compared space.
+        /// Semantic description of the compared space.
         actual: SpaceSemantics<A>,
     },
 }
@@ -287,13 +287,13 @@ pub trait Space<A: DType, T: TensorLike<A>> {
         }
     }
 
-    /// Return whether a semantic witness is compatible with this space.
+    /// Return whether these semantic details are compatible with this space.
     ///
     /// Existing external implementations keep shape-only compatibility by accepting every
-    /// witness after [`Space::compatibility`] has compared shapes. Built-in spaces override this
-    /// hook with their membership-defining values. A shape-only witness is accepted so a built-in
-    /// space remains compatible with an external implementation that has not opted into semantic
-    /// witnesses.
+    /// details after [`Space::compatibility`] has compared shapes. Built-in spaces override this
+    /// hook to compare values that define membership. Shape-only details are accepted so a
+    /// built-in space remains compatible with an external implementation that has not opted into
+    /// semantic comparison.
     #[doc(hidden)]
     fn matches_semantics(&self, _other: &SpaceSemantics<A>) -> bool {
         true
@@ -301,9 +301,9 @@ pub trait Space<A: DType, T: TensorLike<A>> {
 
     /// Compare this space with another space of the same type-level dtype and tensor backend.
     ///
-    /// The result carries typed semantic witnesses for an incompatibility; callers do not need
-    /// to parse a formatted error. Comparison is symmetric: each implementation evaluates the
-    /// other's witness, while defaulted external implementations remain shape-only.
+    /// An incompatibility includes both typed semantic descriptions, so callers do not need to
+    /// parse an error string. Comparison is symmetric: each implementation checks the other's
+    /// description, while defaulted external implementations compare shapes only.
     fn compatibility(&self, other: &dyn Space<A, T>) -> SpaceCompatibility<A> {
         let expected = self.semantics();
         let actual = other.semantics();
@@ -375,7 +375,7 @@ pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {
     /// Uniformly sample a random value from the space using a deterministic seed.
     ///
     /// This is a convenience wrapper around [`SpaceSampleUniform::sample`] for tests, examples,
-    /// and reproducible smoke checks. Code that samples repeatedly should keep an RNG and pass it
+    /// and small, repeatable checks. Code that samples repeatedly should keep an RNG and pass it
     /// to [`SpaceSampleUniform::sample`] instead.
     ///
     /// # Errors

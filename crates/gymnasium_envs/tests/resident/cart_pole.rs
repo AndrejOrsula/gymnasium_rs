@@ -19,8 +19,7 @@ type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
 type CartPole = ResidentCartPole<Rt>;
 
-/// The packed `[N, OBS_DIM]` STATE observation as a raw handle to read back, taken through the
-/// typed lease that is now the only door onto it.
+/// Return the packed `[N, OBS_DIM]` state observation's raw handle through its typed lease.
 fn obs_handle(env: &CartPole) -> Handle {
     env.obs_packed_buffer()
         .expect("resident obs lease metadata must match its allocation")
@@ -244,9 +243,8 @@ fn resident_step_device_advances_from_device_action_lease() {
     println!("CartPole step_device: advanced {n} lanes from a device action lease");
 }
 
-/// The typed action door is the ONLY door: a mis-described action is rejected either when the
-/// lease is minted (byte extent, handle offsets) or by `step_device` (shape/dtype/device), and in
-/// every case the resident state is left untouched.
+/// The typed action API rejects malformed actions when the lease is minted (byte extent, handle
+/// offsets) or by `step_device` (shape/dtype/device), leaving resident state untouched.
 #[test]
 fn resident_typed_pixel_step_rejects_wrong_actions_without_mutation() {
     use cubecl::prelude::*;

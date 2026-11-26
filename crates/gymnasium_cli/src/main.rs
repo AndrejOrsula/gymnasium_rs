@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 /// `print!` for the stdout protocol; see [`formatting::write_stdout`].
-#[allow(unused_macros, reason = "every caller is feature-gated")]
+#[allow(unused_macros, reason = "used only by optional CLI features")]
 macro_rules! out {
     ($($arg:tt)*) => {
         $crate::formatting::write_stdout(format_args!($($arg)*))
@@ -11,7 +11,7 @@ macro_rules! out {
 }
 
 /// `println!` for the stdout protocol; see [`formatting::write_stdout`].
-#[allow(unused_macros, reason = "every caller is feature-gated")]
+#[allow(unused_macros, reason = "used only by optional CLI features")]
 macro_rules! outln {
     ($($arg:tt)*) => {
         $crate::formatting::write_stdout(format_args!("{}\n", format_args!($($arg)*)))

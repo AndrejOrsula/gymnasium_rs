@@ -1,4 +1,4 @@
-//! Per-lane parameter doors.
+//! Per-lane parameter operations.
 
 use super::SyncVectorEnv;
 use crate::env::Env;

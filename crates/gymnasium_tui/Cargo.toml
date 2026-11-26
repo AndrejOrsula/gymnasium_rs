@@ -37,11 +37,10 @@ portable-pty = { workspace = true }
 libc = { workspace = true }
 
 [features]
-# Widgets and headless rendering are backend-independent. Native environment
-# scene snapshots/adapters stay an explicit opt-in, and the dashboard below
-# names both `envs` and `runner` in its required-features gate. The
-# dashboard's random policy is its only `rand` user, so `rand` rides on `envs`,
-# whose environment graph already contains it.
+# Widgets and headless rendering work without a native environment backend.
+# The dashboard example and PTY test below require both `envs` and `runner`.
+# Random actions are the dashboard's only use of `rand`; `envs` already enables
+# it through Gymnasium's environment support.
 default = []
 envs = ["gymnasium/envs", "dep:rand"]
 graphics = ["runner", "dep:ratatui-image"]

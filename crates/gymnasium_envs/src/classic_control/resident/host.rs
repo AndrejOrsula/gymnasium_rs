@@ -1,4 +1,4 @@
-//! PRIVATE host-summary owner for the resident area: the one checked device→host readback door.
+//! PRIVATE host-summary owner for the resident area: the checked device→host readback path.
 //! Every host-side summary of resident device values — rollout observation/signal readbacks
 //! (e.g. `ResidentCartPole::step_k`'s `ResidentRollout`) and the lease validators'
 //! validity-flag reads — routes through [`read_device_values`] or, for many handles in one
@@ -34,7 +34,7 @@ fn record_provider_read() {
     PROVIDER_READS.with(|count| count.set(count.get() + 1));
 }
 
-/// Provider reads requested from this thread through this module's read doors.
+/// Provider reads requested from this thread through this module's read methods.
 #[cfg(test)]
 pub(crate) fn provider_read_count() -> usize {
     PROVIDER_READS.with(cell::Cell::get)

@@ -158,7 +158,7 @@ mod sweep {
             );
         }
         println!(
-            "(dev_ms = per-rep render-door cost: kernel launch + typed-lease mint, with one final \
+            "(dev_ms = per-rep render-method cost: kernel launch + typed-lease mint, with one final \
              readback sync amortized over reps; mint_us separates the lease-validation share \
              (host-side metadata only, no launch, no sync). The resident render stays \
              device-resident for the conv net; CPU rasterizes to host. Combined with the measured \

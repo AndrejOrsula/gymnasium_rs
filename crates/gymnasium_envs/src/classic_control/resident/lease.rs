@@ -61,7 +61,7 @@ pub(crate) unsafe fn resident_lease<R: CubeClBackend>(
 
 /// Device-side action-validation resources selected once when a resident environment is built.
 ///
-/// The checked action door still synchronizes the validity flags to the host, but it does not
+/// The checked action method still synchronizes the validity flags to the host, but it does not
 /// allocate a flag buffer or upload continuous bounds on a hot call. The handles are private so
 /// callers cannot mutate the immutable bounds or accidentally share the scratch buffer across
 /// environments.
@@ -525,7 +525,7 @@ fn checked_action_elements(expected_shape: &[usize], label: &str) -> GymnasiumRe
     Ok(elements)
 }
 
-/// The lease a checked door steps on: this call's fresh snapshot, which its validation launch
+/// The lease a checked method steps on: this call's fresh snapshot, which its validation launch
 /// filled with the values it accepted.
 fn validated_snapshot<R: CubeClBackend>(
     snapshot: Handle,
@@ -644,7 +644,7 @@ pub(crate) fn validate_device_discrete_action_buffer<R: CubeClBackend>(
 }
 
 /// Async counterpart to [`validate_device_discrete_action_buffer`]. Metadata and launch checks
-/// are shared with the synchronous door; only the reusable flag readback is awaited.
+/// are shared with the synchronous method; only the reusable flag readback is awaited.
 pub(crate) async fn validate_device_discrete_action_buffer_async<R: CubeClBackend>(
     action: &CubeClBuffer<R>,
     expected_shape: &[usize],
@@ -893,7 +893,7 @@ mod tests {
         }
     }
 
-    /// A door can run on another thread than the one its environment was built on. Validation and
+    /// A method can run on another thread than the one its environment was built on. Validation and
     /// step both queue on the environment's stream, so the step still reads the values it was
     /// given after a later validation reuses the freed snapshot's memory.
     #[test]
@@ -925,7 +925,7 @@ mod tests {
         let first =
             super::validate_device_discrete_action_buffer(&lease([1, 1]), &[2], &device, &cache)
                 .expect("an in-domain action validates");
-        // The environment's client, as a door driven from another thread uses it.
+        // The environment's client, as a method driven from another thread uses it.
         let owner = cache.client::<Rt>(&device).expect("the owner's client");
         let stepped = thread::scope(|scope| {
             scope

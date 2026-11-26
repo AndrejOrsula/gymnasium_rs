@@ -14,8 +14,7 @@ type Dev = <Rt as Runtime>::Device;
 type Lease = CubeClBuffer<Rt>;
 type Pendulum = ResidentPendulum<Rt>;
 
-/// The packed `[N, OBS_DIM]` observation as a raw handle to read back, taken through the typed
-/// lease that is now the only door onto it.
+/// Return the packed `[N, OBS_DIM]` observation's raw handle through its typed lease.
 fn obs_handle(env: &Pendulum) -> Handle {
     env.obs_packed_buffer()
         .expect("resident obs lease metadata must match its allocation")
@@ -235,8 +234,8 @@ fn resident_pendulum_tiles_beyond_one_workgroup() {
     println!("Pendulum tiled: {n} lanes rendered + stepped across a CubeCount grid");
 }
 
-/// The typed action door is the ONLY door: a mis-sized action is rejected when the lease is minted
-/// (byte extent) and a mis-shaped one by `step_device`, leaving the resident state untouched.
+/// The typed action API rejects a mis-sized action when the lease is minted (byte extent) and a
+/// mis-shaped action in `step_device`, leaving resident state untouched.
 #[test]
 fn resident_typed_continuous_step_rejects_wrong_actions_without_mutation() {
     assert_eq!(

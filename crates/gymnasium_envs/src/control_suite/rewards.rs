@@ -53,10 +53,7 @@ pub(crate) enum Sigmoid {
     )]
     Linear,
     Quadratic,
-    #[allow(
-        dead_code,
-        reason = "only the Rapier-gated swimmer rows use the long tail"
-    )]
+    #[allow(dead_code, reason = "only the Rapier swimmer rows use the long tail")]
     LongTail,
 }
 

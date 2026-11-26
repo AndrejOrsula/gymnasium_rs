@@ -21,7 +21,7 @@ pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 =
     NonZeroU32::new(20).expect("fallback FPS must be nonzero");
 
 /// The environment a live view builds: a public row ID and the full resolved options that select
-/// it at every construction door.
+/// it at every construction point.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ViewEnv {
     pub(super) id: String,

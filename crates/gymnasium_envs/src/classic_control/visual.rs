@@ -7,7 +7,7 @@
 //!
 //! - An environment's own `render()` passes its own parameters, so a picture of a retargeted
 //!   environment shows the world being simulated.
-//! - The stateless [`super::scene::scene_from_obs`] door, which is handed a name and an
+//! - The stateless [`super::scene::scene_from_obs`] function, which takes a name and an
 //!   observation and has no environment to ask, passes the SCHEMA DEFAULTS. At the defaults every
 //!   function below reproduces the literals it replaced, coordinate for coordinate and primitive
 //!   for primitive, so no existing picture moved.

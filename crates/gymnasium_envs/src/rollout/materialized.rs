@@ -1,4 +1,4 @@
-//! The materialized doors: every summary and the whole trajectory batch retained in memory.
+//! Materialized rollouts retain every summary and the full trajectory batch in memory.
 
 use gymnasium_core::space::SpaceSampleUniform;
 use gymnasium_core::telemetry::{RunId, TELEMETRY_SCHEMA_VERSION};

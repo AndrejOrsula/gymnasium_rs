@@ -1534,8 +1534,8 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
             assert!(capabilities.resident_execution().reason().is_some());
         }
 
-        // Text preview drives every family through the sampled-action
-        // catalog door; vector text preview stays unprovided for both.
+        // Text preview drives every family through catalog sampling; vector text preview stays
+        // unprovided for both.
         assert_eq!(capabilities.preview_scalar(), NativeCapability::Supported);
         assert!(capabilities.preview_vector().reason().is_some());
 

@@ -23,7 +23,7 @@ const OBS_DIM: usize = 4;
 
 fn host_step_error(source: GymnasiumError) -> GymnasiumError {
     // The provider may have launched, mutated its own state, or queued device work
-    // before returning an error/panic. This opaque legacy physics door provides no
+    // before returning an error/panic. This opaque legacy physics method provides no
     // rollback proof, so only the host env's own state is known to be unchanged.
     GymnasiumError::provider_unknown(EnvironmentOperation::Step, source)
 }
@@ -31,7 +31,7 @@ fn host_step_error(source: GymnasiumError) -> GymnasiumError {
 fn host_step_postcondition_error(source: GymnasiumError) -> GymnasiumError {
     // A successful return does not prove that an opaque custom provider is pure. It may have
     // advanced interior/device state before returning malformed output, so the host owner must
-    // conservatively classify this postcondition failure as ProviderUnknown and gate retries.
+    // conservatively classify this postcondition failure as ProviderUnknown and reject retries.
     GymnasiumError::DependencyError(format!(
         "CartPole physics provider output postcondition failed: {source}"
     ))
@@ -46,7 +46,7 @@ fn host_step_postcondition_error(source: GymnasiumError) -> GymnasiumError {
 /// the constructor's checked extent and index limits. A physics provider
 /// error, panic, or malformed output is returned as `ProviderUnknown`; a recoverable failure or
 /// panic while assembling results after a successful provider call is returned as `Poisoned`.
-/// Both dispositions gate later `step`/`reset` calls; reconstruct the env after either outcome.
+/// Both dispositions reject later `step`/`reset` calls; reconstruct the env after either outcome.
 #[derive(Debug)]
 pub struct CartPoleCubeVectorEnv<P: CartPolePhysics> {
     physics: P,
@@ -69,7 +69,7 @@ pub struct CartPoleCubeVectorEnv<P: CartPolePhysics> {
     in_theta_dot: Vec<f64>,
     in_action: Vec<u32>,
     /// Health of the opaque host physics provider. A provider error or panic makes the provider
-    /// state unknowable, so later stateful operations stay gated until this env is reconstructed.
+    /// state unknowable, so later stateful operations fail until this env is reconstructed.
     disposition: MutationDisposition,
     #[cfg(test)]
     fail_post_commit_after_worker: Option<usize>,
@@ -214,7 +214,7 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
     ///
     /// Successful validation leaves this `Unchanged`. A provider error, panic, or malformed
     /// output returns `ProviderUnknown`; post-provider assembly failure returns `Poisoned`. Both
-    /// gate later `step`/`reset` calls; call [`Self::close`] for cleanup (which publishes `Closed`),
+    /// reject later `step`/`reset` calls; call [`Self::close`] for cleanup (which publishes `Closed`),
     /// then reconstruct the environment.
     #[must_use]
     pub const fn disposition(&self) -> MutationDisposition {

@@ -412,7 +412,7 @@ mod tests {
 
     use super::*;
 
-    /// Shared with the text-DSL golden in `tests/cli/params.rs`.
+    /// Also used by the parameter text output test in `tests/cli/params.rs`.
     const BLESS_PARAMS_FIXTURES: &str = "GYMNASIUM_BLESS_PARAMS_FIXTURES";
 
     fn fixture_directory() -> PathBuf {

@@ -810,9 +810,9 @@ pub(crate) fn checked_reward_from_f64<R: Float>(
 mod tests {
     use super::*;
 
-    /// Two-pass mean/variance oracle (population variance, matching Welford's `m2 / count`)
-    /// for a single dimension, used to check the online algorithm against a straightforward
-    /// non-incremental computation.
+    /// Compute the expected mean and population variance in two passes for one dimension.
+    /// Tests compare the online algorithm with this direct calculation; variance matches
+    /// Welford's `m2 / count`.
     fn two_pass_mean_variance(samples: &[f64]) -> (f64, f64) {
         let n = samples.len() as f64;
         let mean = samples.iter().sum::<f64>() / n;

@@ -75,7 +75,7 @@ pub(super) fn print_params(env_id: &str, all: bool, options: &OptionArgs) -> Cli
     let catalog = catalog()?;
     // Deliberately not `resolve_env`: that resolves through the registry, and the resident-only
     // rows are absent from it on purpose. A schema is discovery, not construction, so every row
-    // this catalog knows can answer `params`, including the rows the erased `make_*` doors refuse.
+    // this catalog knows can answer `params`, including rows the erased constructors refuse.
     let descriptor = discovered_descriptor(&catalog, env_id, options)?;
     let declared = catalog.options(env_id)?;
     if !declared.is_empty() {
@@ -220,8 +220,8 @@ where
 /// Resolve an ID or alias and its `--option`s through DISCOVERY, including the resident-only
 /// rows, to the selected implementation's descriptor.
 ///
-/// [`resolve_env`] resolves through the registry, which is the right door for anything that then
-/// constructs a host environment. A surface that only needs the row — a schema, a
+/// [`resolve_env`] resolves through the registry, which is used for any later host-environment
+/// construction. A surface that only needs the row — a schema, a
 /// device-resident view — uses this one instead.
 pub(super) fn discovered_descriptor<'catalog>(
     catalog: &'catalog NativeEnvCatalog,
@@ -237,7 +237,7 @@ pub(super) fn discovered_descriptor<'catalog>(
 /// Resolve an ID or alias and its `--option`s, once, to the host implementation they select.
 ///
 /// The variant's public row ID is what a command reports and records; its full option map
-/// selects the same implementation again at every construction door (see [`env_config`]).
+/// selects the same implementation again at every construction point (see [`env_config`]).
 pub(super) fn resolve_env(
     catalog: &NativeEnvCatalog,
     env_id: &str,

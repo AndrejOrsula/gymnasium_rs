@@ -1351,7 +1351,7 @@ where
 /// - the declared schema is well formed, and the defaults round-trip through the flat vector;
 /// - the current values round-trip through the flat, map and text codecs;
 /// - writing the environment's own current parameters back preserves their values;
-/// - writing a `Static` field through the dynamic door is refused;
+/// - the dynamic map and text setters refuse writes to a `Static` field;
 /// - invalid map/text values are refused, and the previous parameters survive;
 /// - parameter writes preserve the published spaces and rendering frame rate.
 ///
@@ -1519,7 +1519,7 @@ where
         ),
     }
 
-    // Space clones may share mutable backing metadata. Keep owned witnesses.
+    // Space clones may share mutable backing metadata. Save owned semantic data.
     let snapshot = ParameterCheckSnapshot::<E> {
         original: &current,
         values: &current_values,
@@ -1561,7 +1561,7 @@ where
                     &mut report,
                     "params_static_write",
                     format!(
-                        "static parameter `{}` was accepted through the map door",
+                        "map setter accepted a write to static parameter `{}`",
                         field.name
                     ),
                 ) {
@@ -1576,7 +1576,7 @@ where
                     &mut report,
                     "params_static_write",
                     format!(
-                        "static parameter `{}` was accepted through the text door",
+                        "text setter accepted a write to static parameter `{}`",
                         field.name
                     ),
                 ) {

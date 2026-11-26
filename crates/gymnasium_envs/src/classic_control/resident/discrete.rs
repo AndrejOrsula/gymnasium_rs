@@ -83,10 +83,8 @@ pub trait ResidentDiscreteEnv {
     /// Device selector used by this environment.
     fn device(&self) -> &R::Device;
 
-    /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step)
-    /// WITHOUT a host read, so it is browser-safe; the next `obs_packed_buffer`/`step_device`
-    /// sees the fresh states. Returns the provider result, including the terminal gate after an
-    /// earlier unknown provider failure.
+    /// Resets every lane on the device in one autoreset step. The browser can read the new
+    /// state through `obs_packed_buffer` or `step_device` without a synchronous host read.
     ///
     /// The draw is keyed on `(seed, lane, episode)` and a reset zeroes the episode counters, so
     /// every reset replays the construction's first-episode starts; later autoresets continue
@@ -94,12 +92,12 @@ pub trait ResidentDiscreteEnv {
     ///
     /// # Errors
     ///
-    /// The bundled implementations return [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::Reset`] wrapping a [`GymnasiumError::EnvLifecycleError`] if an
-    /// earlier provider failure left the environment terminally gated, or if replacing the
-    /// autoreset flags or the reset launch fails; that failure is classified
-    /// [`MutationDisposition::ProviderUnknown`] (or [`MutationDisposition::Poisoned`] once the
-    /// launch has committed state) and gates the environment until it is reconstructed.
+    /// In bundled environments, a reset failure returns
+    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Reset`]. An
+    /// earlier provider failure gives [`GymnasiumError::EnvLifecycleError`]. A failure
+    /// replacing the autoreset flags or launching reset gives
+    /// [`MutationDisposition::ProviderUnknown`], or [`MutationDisposition::Poisoned`] if state
+    /// was already committed. Rebuild the environment after either disposition.
     ///
     /// [`EnvironmentOperation::Reset`]: gymnasium_core::EnvironmentOperation::Reset
     /// [`MutationDisposition::ProviderUnknown`]: gymnasium_core::MutationDisposition::ProviderUnknown
@@ -115,11 +113,11 @@ pub trait ResidentDiscreteEnv {
     ///
     /// # Errors
     ///
-    /// Returns an error if the observation cannot be produced. The bundled implementations return
-    /// [`GymnasiumError::EnvironmentOperationError`] for [`EnvironmentOperation::Render`] wrapping
-    /// a [`GymnasiumError::EnvLifecycleError`] if an earlier provider failure left the environment
-    /// terminally gated, or with [`MutationDisposition::Unchanged`] wrapping a
-    /// [`GymnasiumError::DependencyError`] if CubeCL panics while packing the observation.
+    /// Bundled environments return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Render`]. An earlier provider failure gives
+    /// [`GymnasiumError::EnvLifecycleError`]. If CubeCL panics while packing the observation,
+    /// the error wraps [`GymnasiumError::DependencyError`] with
+    /// [`MutationDisposition::Unchanged`].
     ///
     /// [`EnvironmentOperation::Render`]: gymnasium_core::EnvironmentOperation::Render
     /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged
@@ -137,16 +135,14 @@ pub trait ResidentDiscreteEnv {
     ///
     /// # Errors
     ///
-    /// Returns an error if the action is refused, leaving resident state unchanged. The bundled
-    /// implementations return [`GymnasiumError::EnvironmentOperationError`] for
-    /// [`EnvironmentOperation::Step`] in every case: with [`MutationDisposition::Unchanged`]
-    /// wrapping a [`GymnasiumError::ValueError`] (wrong shape or device), a
-    /// [`GymnasiumError::TypeError`] (wrong dtype) or a [`GymnasiumError::SpaceError`] (an action
-    /// outside `0..N_ACTIONS`); wrapping a [`GymnasiumError::EnvLifecycleError`] if an earlier
-    /// provider failure left the environment terminally gated; with
-    /// [`MutationDisposition::ProviderUnknown`] if the validation launch, its flag readback or the
-    /// step launch fails; or with [`MutationDisposition::Poisoned`] if a failure follows the state
-    /// commit. Provider failures gate the environment until it is reconstructed.
+    /// Bundled environments return [`GymnasiumError::EnvironmentOperationError`] for
+    /// [`EnvironmentOperation::Step`]. Invalid actions leave state
+    /// [`MutationDisposition::Unchanged`]: [`GymnasiumError::ValueError`] for shape or device,
+    /// [`GymnasiumError::TypeError`] for dtype, and [`GymnasiumError::SpaceError`] for an
+    /// action outside `0..N_ACTIONS`. An earlier provider failure gives
+    /// [`GymnasiumError::EnvLifecycleError`]. Validation, flag readback or step launch failures
+    /// give [`MutationDisposition::ProviderUnknown`]. A failure after committing state gives
+    /// [`MutationDisposition::Poisoned`]. Rebuild after either provider failure.
     ///
     /// [`EnvironmentOperation::Step`]: gymnasium_core::EnvironmentOperation::Step
     /// [`MutationDisposition::Unchanged`]: gymnasium_core::MutationDisposition::Unchanged

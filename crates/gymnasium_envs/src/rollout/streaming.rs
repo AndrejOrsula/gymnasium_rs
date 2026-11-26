@@ -1,4 +1,4 @@
-//! The streamed doors: completed-episode chunks written through a caller's writer, summaries
+//! Streamed rollouts write completed-episode chunks through a caller's writer, while summaries
 //! only as transient observer views.
 
 use gymnasium_core::space::SpaceSampleUniform;
@@ -24,7 +24,7 @@ use crate::catalog::{
 };
 use crate::cleanup;
 
-/// Admits a streamed door by its declared capability; `execution` is `scalar` or `vector`.
+/// Checks a streamed rollout against its declared capability; `execution` is `scalar` or `vector`.
 fn require_streaming(
     capability: NativeCapability,
     environment_id: &str,
@@ -554,7 +554,7 @@ impl NativeRolloutRecorder<'_> {
             chunking.max_active_episode_transitions(),
             chunking.max_active_episode_bytes(),
         );
-        // Constructor order, as in the materialized door: host/size admission precedes ID
+        // Constructor order, as in materialized recording: host/size admission precedes ID
         // resolution and parameter provenance.
         self.catalog
             .validate_host_vector_size(cfg.env_id(), cfg.num_envs())

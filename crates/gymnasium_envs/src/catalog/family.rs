@@ -126,7 +126,7 @@ impl AnyNativeFamilyEnv {
 
     /// Step with an action the caller chose, given as host values.
     ///
-    /// The values are encoded through the wrapped family's own door
+    /// The values are encoded through the wrapped family's own action method
     /// ([`AnyNativeEnv::discrete_action`] or
     /// [`AnyNativeContinuousEnv::continuous_action_values`]) before stepping,
     /// so encoding, admission and their errors are exactly those of stepping
@@ -751,8 +751,8 @@ impl NativeEnvCatalog {
         }
     }
 
-    /// The family preflight both `make_family*` doors share: refuse a resident-only row with its
-    /// truthful reason, then resolve which typed door the row's action family needs.
+    /// Shared preflight for `make_family*`: refuse resident-only rows with their stated reason,
+    /// then resolve which typed constructor matches the row's action family.
     fn host_action_kind(
         &self,
         env_id: &str,
@@ -767,8 +767,8 @@ impl NativeEnvCatalog {
 mod tests {
     use super::*;
 
-    /// A host action through the family door replays the typed family's own
-    /// encode-and-step path, for every host row's every variant and both reset doors.
+    /// A host action through the family API follows the typed family's encode-and-step path for
+    /// every host row variant and both reset methods.
     #[test]
     fn step_action_and_reset_with_replay_the_typed_families() {
         let catalog = NativeEnvCatalog::new().unwrap();

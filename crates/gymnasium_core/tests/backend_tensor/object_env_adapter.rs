@@ -12,7 +12,7 @@ fn python_gymnasium_env_runs_without_numpy_rust_feature() {
 
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() {
-            eprintln!("Skipping Python Gymnasium smoke because gymnasium is not installed");
+            eprintln!("Skipping Python Gymnasium check: gymnasium is not installed");
             return;
         }
 
@@ -64,7 +64,7 @@ fn python_object_discrete_action_env_passes_scalar_int_to_python_step() {
     pyo3::Python::attach(|py| {
         if py.import("numpy").is_err() {
             eprintln!(
-                "Skipping Python object Discrete metadata smoke because Python NumPy is not \
+                "Skipping Python object Discrete metadata check: Python NumPy is not \
                  installed"
             );
             return;
@@ -297,7 +297,7 @@ fn python_object_integer_action_envs_accept_real_gymnasium_spaces() {
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
             eprintln!(
-                "Skipping Python object integer action smoke because gymnasium/numpy is not installed"
+                "Skipping Python object integer action check: gymnasium/numpy is not installed"
             );
             return;
         }
@@ -573,7 +573,7 @@ fn python_object_env_render_close_and_unsupported_space_diagnostics() {
 
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
-            eprintln!("Skipping Python object env smoke because gymnasium/numpy is not installed");
+            eprintln!("Skipping Python object env checks: gymnasium/numpy is not installed");
             return;
         }
 
@@ -682,7 +682,7 @@ fn python_object_env_render_image_requires_uint8_dtype() {
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
             eprintln!(
-                "Skipping Python object render dtype smoke because gymnasium/numpy is not \
+                "Skipping Python object render dtype check: gymnasium/numpy is not \
                  installed"
             );
             return;
@@ -787,7 +787,7 @@ fn python_custom_render_mode_returns_the_provider_frames() {
 
     pyo3::Python::attach(|py| {
         if py.import("numpy").is_err() {
-            eprintln!("Skipping custom render smoke because Python NumPy is not installed");
+            eprintln!("Skipping custom render check: Python NumPy is not installed");
             return;
         }
 
@@ -865,7 +865,7 @@ fn python_object_box_actions_reach_python_as_arrays_of_the_space_dtype() {
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() {
-            eprintln!("Skipping Box action smoke because gymnasium is not installed");
+            eprintln!("Skipping Box action check: gymnasium is not installed");
             return;
         }
         let locals = PyDict::new(py);

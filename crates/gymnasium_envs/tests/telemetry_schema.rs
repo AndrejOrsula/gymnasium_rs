@@ -403,8 +403,8 @@ fn materialized_vector_rollouts_preserve_constructor_admission_precedence() {
     }
 }
 
-/// Streamed vector doors admit the host/size check before parameter provenance, exactly like
-/// the materialized doors and the constructors: zero lanes with an invalid parameter map or a
+/// Streamed vector rollouts check host/size eligibility before parameter provenance, matching
+/// materialized rollouts and constructors: zero lanes with an invalid parameter map or a
 /// mismatched `env_params` tag reports the error the zero-lane constructor reports for the same
 /// ID (a size refusal, or the unsupported-capability refusal of a resident-only ID), before any
 /// ID resolution is recorded and with zero chunk writes.

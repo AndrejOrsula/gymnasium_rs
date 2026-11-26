@@ -776,7 +776,7 @@ mod tests {
             let floats = |key: &str| -> Vec<f32> {
                 golden[key]
                     .as_array()
-                    .unwrap_or_else(|| panic!("{name}: golden {key} is not an array"))
+                    .unwrap_or_else(|| panic!("{name}: golden.json field {key} must be an array"))
                     .iter()
                     .map(|value| value.as_f64().unwrap() as f32)
                     .collect()
@@ -841,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_in_cartpole_fixture_solves_its_held_out_seeds() {
+    fn checked_in_cartpole_fixture_solves_its_validation_seeds() {
         use gymnasium::Env;
         use gymnasium::envs::{CartPoleConfig, CartPoleEnv};
 
@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(
             f64::from(held_out_return).to_bits(),
             policy.held_out_return.to_bits(),
-            "held-out return {held_out_return} != {}",
+            "validation return {held_out_return} != {}",
             policy.held_out_return
         );
     }
@@ -954,20 +954,20 @@ mod tests {
         );
         assert!(
             !policy.eval_seeds.is_empty(),
-            "{} has no held-out seeds",
+            "{} has no validation seeds",
             policy.short_name
         );
         if required_completions(policy.short_name, 1).is_some() {
             assert_eq!(
                 policy.eval_seeds.len(),
                 5,
-                "{} must declare five held-out seeds",
+                "{} must declare five validation seeds",
                 policy.short_name
             );
             assert_eq!(
                 policy.eval_seeds.iter().collect::<BTreeSet<_>>().len(),
                 5,
-                "{} held-out seeds must be unique",
+                "{} validation seeds must be unique",
                 policy.short_name
             );
             assert!(
@@ -975,7 +975,7 @@ mod tests {
                     .eval_seeds
                     .iter()
                     .all(|seed| !(0..10).contains(seed) && !(1000..1200).contains(seed)),
-                "{} held-out seeds overlap gate or reserved audit seeds",
+                "{} validation seeds overlap seeds used to accept the policy (0–9) or reserved audit seeds (1,000–1,199)",
                 policy.short_name
             );
         }
@@ -1000,7 +1000,7 @@ mod tests {
                 );
             }
         }
-        for (name, returns) in [("gate", gate_returns), ("held-out", held_out_returns)] {
+        for (name, returns) in [("gate", gate_returns), ("validation", held_out_returns)] {
             assert!(
                 mean(returns) >= bar,
                 "{} {name} mean {} below solve bar {bar}: {returns:?}",
@@ -1126,12 +1126,12 @@ mod tests {
             }
             if required_completions(policy.short_name, gate.len()).is_some() {
                 assert_completion_rate(policy.short_name, "gate", &gate);
-                assert_completion_rate(policy.short_name, "held-out", &held_out);
+                assert_completion_rate(policy.short_name, "validation", &held_out);
                 assert_reserved_audit(policy, bar);
             }
             assert!(
                 policy.held_out_return >= bar,
-                "{} producer held-out return {} below solve bar {}",
+                "{} producer validation return {} below solve bar {}",
                 policy.short_name,
                 policy.held_out_return,
                 bar

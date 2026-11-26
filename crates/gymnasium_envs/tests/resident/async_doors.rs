@@ -30,8 +30,8 @@ type Pendulum = ResidentPendulum<Rt>;
 type MountainCar = ResidentMountainCarContinuous<Rt>;
 type PointMass = ResidentPointMass<Rt>;
 
-/// The discrete families without a pixel or continuous door: one async step matches the sync
-/// door bit for bit, and an out-of-range action refuses through the future without touching state.
+/// For discrete families, async stepping matches sync stepping bit for bit; an out-of-range action
+/// fails through the future without changing state.
 fn new_discrete_async_parity<E: ResidentDiscreteEnv<Rt>>(label: &str) {
     let mut sync = E::new(3, 801);
     let mut asynchronous = E::new(3, 801);

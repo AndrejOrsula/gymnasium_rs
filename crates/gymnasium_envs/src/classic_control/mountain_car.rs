@@ -95,10 +95,9 @@ pub struct MountainCarConfig {
     pub params: MountainCarParams,
     /// Whether the terminating step reports `is_success` in its `Info`.
     ///
-    /// Off by default, and deliberately a config flag rather than a schema field: it changes
-    /// what the environment REPORTS, not what it simulates, and a contract switch in the schema
-    /// would make every randomization loop able to turn it on by accident. Default recordings and
-    /// goldens are therefore unmoved.
+    /// Off by default. This config flag changes reported info, not simulation; keeping it out of
+    /// the parameter schema prevents randomization from enabling it. Default recordings stay
+    /// unchanged.
     pub report_success: bool,
 }
 

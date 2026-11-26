@@ -1,4 +1,4 @@
-//! NumPy-backend TensorLike safety gates: C-contiguity (vs Fortran layout), alignment, zero-length data pointers, dtype identity, and fallible shape errors.
+//! NumPy-backend TensorLike checks: C-contiguity (vs Fortran layout), alignment, zero-length data pointers, dtype identity, and fallible shape errors.
 
 #[cfg(feature = "numpy")]
 use gymnasium_core::{BackendKind, DeviceKind, TensorLike};
@@ -338,7 +338,7 @@ fn numpy_unaligned_contiguous_array_is_rejected_by_owned_export() {
             .unwrap();
         let tensor = view.clone().unbind();
 
-        // The array is contiguous in the C sense, so alignment is the decisive gate.
+        // The array is C-contiguous; its unaligned pointer must still be rejected.
         assert!(<PyArrayF32 as TensorLike<f32>>::is_contiguous(&tensor));
         assert!(tensor.to_vec().is_err());
     });

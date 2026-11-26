@@ -633,7 +633,7 @@ fn host_cartpole_contains_custom_physics_panic_before_state_commit() {
     assert_eq!(
         PANIC_PROVIDER_CALLS.load(Ordering::SeqCst),
         1,
-        "sticky gating must avoid retrying an opaque provider"
+        "do not retry the opaque provider after an unknown failure"
     );
     env.close().expect("close remains available for cleanup");
     assert_eq!(env.disposition(), MutationDisposition::Closed);
@@ -693,7 +693,7 @@ fn host_cartpole_classifies_custom_physics_error_as_provider_unknown() {
     assert_eq!(
         ERROR_PROVIDER_CALLS.load(Ordering::SeqCst),
         1,
-        "sticky gating must avoid retrying an erroring opaque provider"
+        "do not retry the erroring provider after an unknown failure"
     );
     env.close()
         .expect("close remains available after provider error");

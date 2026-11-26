@@ -780,11 +780,11 @@ fn production_overflow_still_delivers_live_metrics_and_episode_rows() {
         }),
         true,
     )
-    .expect("spawn gated producer");
+    .expect("start producer waiting at barrier");
 
     assert!(
         app.service().expect("service telemetry"),
-        "startup overflow state should be observable before producer release"
+        "startup overflow should be visible before releasing the producer"
     );
     assert!(app.dropped > 0, "startup overflow must remain visible");
     producer_gate.wait();
@@ -799,7 +799,7 @@ fn production_overflow_still_delivers_live_metrics_and_episode_rows() {
         !app.episodes.is_empty(),
         "a normal live run must populate the episode log despite prior overflow"
     );
-    app.close().expect("close gated producer");
+    app.close().expect("close producer after barrier release");
     assert!(state.closed.load(Ordering::Acquire));
 }
 
@@ -825,7 +825,7 @@ fn saturated_queue_preserves_metric_and_episode_history() {
         }),
         true,
     )
-    .expect("spawn gated producer");
+    .expect("start producer waiting at barrier");
 
     assert!(app.service().expect("service telemetry"));
     producer_gate.wait();

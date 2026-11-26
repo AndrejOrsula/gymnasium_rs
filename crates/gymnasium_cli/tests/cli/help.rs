@@ -1,4 +1,4 @@
-//! Top-level CLI help surface: the smoke-command listing.
+//! Top-level help: available commands and help output errors.
 
 #[cfg(target_os = "linux")]
 use std::fs::OpenOptions;
@@ -18,6 +18,8 @@ fn help_lists_smoke_commands() {
     assert!(stdout.contains("check"), "stdout: {stdout}");
     assert!(stdout.contains("rollout"), "stdout: {stdout}");
     assert!(stdout.contains("watch"), "stdout: {stdout}");
+    let check = crate::command_help("check");
+    assert!(check.contains("Python environments") && check.contains("`python`"));
 }
 
 #[cfg(target_os = "linux")]
@@ -60,5 +62,9 @@ fn help_documents_active_recording_limits() {
         assert!(help.contains("[default: 4096]"), "stdout: {help}");
         assert!(help.contains("[default: 67108864]"), "stdout: {help}");
         assert!(help.contains(max_transitions), "stdout: {help}");
+        if command == "rollout" {
+            assert!(help.contains("--record") && help.contains("`dataset`"));
+            assert!(help.contains("--arrow") && help.contains("`arrow`"));
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! The episode conventions every native row shares, checked through the catalog's erased doors
+//! The episode conventions every native row shares, checked through erased catalog handles
 //! so a new row is covered the moment it registers:
 //!
 //! - in-space random play stays inside the published reward range;

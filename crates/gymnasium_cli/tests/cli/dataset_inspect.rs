@@ -1,4 +1,4 @@
-//! Dataset inspect command: Arrow IPC summaries, foreign-file rejection, and the arrow-feature gate.
+//! Dataset inspection: Arrow summaries, rejection of other files, and missing Arrow support.
 
 #[cfg(feature = "arrow")]
 use gymnasium::{DatasetMetadata, TrajectoryBatch};

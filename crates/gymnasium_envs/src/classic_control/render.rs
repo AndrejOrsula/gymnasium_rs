@@ -89,7 +89,7 @@ impl RenderSize {
 /// owner from the environment's own parameters. That is why it is a closure over the environment
 /// rather than an observation this function decodes: a retargeted environment must draw the
 /// world it simulates, and only the environment knows its parameters. The stateless
-/// name-and-observation door, [`crate::classic_control::scene_from_obs`], stays available for
+/// name-and-observation function, [`crate::classic_control::scene_from_obs`], stays available for
 /// consumers that have no environment to ask and draws the published defaults instead.
 pub(crate) fn render_frame(
     render_mode: &RenderMode,

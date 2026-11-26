@@ -3,8 +3,8 @@
 //! The conversion arithmetic itself is unit-tested inside
 //! `classic_control::pixels` and runs in every feature profile, including profiles with no GPU.
 //! These tests are the other half: that the resident environments actually produce those views
-//! from their own device state, that each lane gets its own, and that a lane's scene is the same
-//! picture the stateless host door draws from the same observation. They run on every enabled CubeCL
+//! from their own device state, that each lane gets its own, and that a lane's scene matches
+//! `scene_from_obs` for the same observation. They run on every enabled CubeCL
 //! runtime; a WGPU run needs a real device and is recorded as unavailable without one.
 
 use std::{env, fs};
@@ -101,7 +101,7 @@ fn a_resident_pixel_environment_produces_one_rgb_frame_per_lane() {
     );
 }
 
-/// Resident CartPole draws one scene per lane, and the scene matches the stateless host door.
+/// Resident CartPole draws one scene per lane, matching `scene_from_obs` for the same observation.
 ///
 /// This is the parity that matters: the resident tier renders through the SAME visual owner as
 /// the host tier, so a device lane and a host environment in the same state are the same picture.
@@ -115,12 +115,12 @@ fn a_resident_lane_scene_equals_the_host_scene_for_the_same_observation() {
 
     let observations = env.try_reset().expect("resident observation readback");
     for (lane, obs) in observations.iter().enumerate() {
-        let host =
-            classic_control::scene_from_obs("cartpole", obs).expect("the host door draws CartPole");
+        let host = classic_control::scene_from_obs("cartpole", obs)
+            .expect("scene_from_obs draws CartPole");
         let resident = env.lane_scenes().expect("scenes")[lane].clone();
         assert_eq!(
             resident, host,
-            "lane {lane} draws a different picture than the host door for the same observation"
+            "lane {lane} differs from scene_from_obs for the same observation"
         );
         assert!(is_drawn(&resident));
     }
@@ -141,8 +141,8 @@ fn a_continuous_resident_environment_splits_its_observation_lease_per_lane() {
     let scenes = env.lane_scenes().expect("per-lane scenes");
     assert_eq!(scenes.len(), LANES);
     for (lane, obs) in observations.iter().enumerate() {
-        let host =
-            classic_control::scene_from_obs("pendulum", obs).expect("the host door draws Pendulum");
+        let host = classic_control::scene_from_obs("pendulum", obs)
+            .expect("scene_from_obs draws Pendulum");
         assert_eq!(
             scenes[lane], host,
             "lane {lane} scene differs from the host"

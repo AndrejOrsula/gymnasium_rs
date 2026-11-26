@@ -1,4 +1,4 @@
-//! Record command output: JSONL datasets, vector worker-step semantics, and the dataset-feature gate.
+//! Recording output, vector episode lengths, and builds without dataset support.
 
 #[cfg(feature = "dataset")]
 use std::fs;

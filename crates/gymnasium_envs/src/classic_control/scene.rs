@@ -8,12 +8,12 @@
 //! recover via `atan2`). Host Flappy observes a `[1, 16, 16]` pixel frame from which the state
 //! cannot be recovered, so its frame is drawn as pixels rather than decoded.
 //!
-//! This module owns the NAME door and the observation decoding, and nothing else. Every drawing
+//! This module owns name-based scene lookup and observation decoding. Every drawing
 //! decision belongs to [`crate::classic_control::visual`], the one visual owner, which takes a state and that
-//! environment's parameters. Because this door is handed a name and an observation and has no
+//! environment's parameters. Because name-based lookup receives an observation but has no
 //! environment to ask, it passes the SCHEMA DEFAULTS. An environment's own `render()` passes its
 //! own parameters instead, so a retargeted environment draws the world it simulates while this
-//! stateless door keeps drawing the published one.
+//! stateless function keeps drawing the published one.
 //!
 //! Coordinate convention: normalized space with x,y in [-1, 1], origin at the center, +y up.
 //! Colors are straight RGBA bytes.
@@ -50,7 +50,7 @@ pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
 /// [`scene_from_obs`] drawn with explicit parameters: `params` holds one value per field of the
 /// environment's parameter schema, in schema order (the [`EnvParams::to_values`] layout).
 ///
-/// This is the door for a consumer that holds a lane's observation and that lane's parameters
+/// Use this function when a consumer holds a lane's observation and parameters
 /// but no environment to ask, such as a browser reading a resident batch back: a lane retargeted
 /// to a longer pole is drawn with one, as the environment's own `render()` would draw it.
 /// Returns `None` where [`scene_from_obs`] does, and for values the schema or the parameter
@@ -61,7 +61,7 @@ pub fn scene_from_obs_with_params(env: &str, obs: &[f32], params: &[f64]) -> Opt
     scene_from_id(env, obs, Some(params))
 }
 
-/// The shared door of [`scene_from_obs`] and [`scene_from_obs_with_params`]: a public row ID
+/// Shared implementation for [`scene_from_obs`] and [`scene_from_obs_with_params`]. A public row ID
 /// (`rs/...`) draws its default combination, any other name its named scene.
 fn scene_from_id(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
     if env.starts_with("rs/") {
@@ -187,7 +187,7 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         "controlsuitefingerspin" => {
             control_suite::FingerSpinEnv::scene_from_observation(obs, params)
         }
-        // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
+        // Flappy's observation is a pixel frame. This match arm accepts that frame and draws it as
         // pixels because the frame does not determine the state, and the four-value state row
         // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs, which it draws like every
         // other row. The two lengths, 256 and 4, cannot be confused.

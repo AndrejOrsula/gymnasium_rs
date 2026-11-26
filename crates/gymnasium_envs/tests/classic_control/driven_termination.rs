@@ -1,12 +1,7 @@
-//! Scripted-policy solve smokes: each reachable native terminal condition is
-//! DRIVEN to from a real reset, pinning boundary semantics.
+//! Scripted policies drive each reachable native terminal condition from a real reset.
 //!
-//! Unlike the golden traces (which inject crafted near-boundary initial states),
-//! these tests start from a seeded DEFAULT reset and drive a deterministic
-//! scripted policy until the env's own termination predicate fires, asserting
-//! on every step that the predicate did not hold before the motion, that
-//! `terminated` mirrors the post-step predicate exactly, and that flag/reward
-//! semantics at the boundary match the source equations.
+//! Each test uses a seeded default reset and checks that `terminated` matches the
+//! environment's predicate on every step, including reward and flags at the boundary.
 
 use gymnasium_core::Env;
 use gymnasium_envs::{

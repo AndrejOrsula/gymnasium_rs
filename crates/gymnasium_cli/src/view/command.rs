@@ -35,7 +35,7 @@ pub(super) struct ViewOptions {
 pub(super) struct ViewState {
     /// The public row ID naming tiles and routing the selected combination.
     pub(super) env_id: String,
-    /// The full row options selecting that implementation at every host construction door.
+    /// The full row options selecting that implementation at every host construction point.
     pub(super) options: BTreeMap<String, String>,
     pub(super) count: usize,
     pub(super) focus: usize,
@@ -213,7 +213,7 @@ pub(crate) fn view(request: ViewRequest<'_>) -> CliResult<()> {
 
 /// Dispatch the device-resident view, or explain why this build cannot.
 ///
-/// A parameter override is refused here rather than ignored: the resident construction door takes
+/// A parameter override is refused here rather than ignored: resident construction takes
 /// its own override map (the resident `Static` rule is stricter than the host one), and silently
 /// dropping a `--param` would show a world the operator did not ask for.
 #[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]

@@ -102,8 +102,8 @@ const HERO_HOVER_FIELDS = {
 const MAP_UNAVAILABLE = new Set(["blackjack", "acrobot", "tsp"]);
 const RL_ENVS = new Set(["pendulum", "pointmass", "pusher", "taxi"]);
 const HEURISTIC_ENVS = new Set(NATIVE_ENVS);
-// The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
-// rendering (a smoke bound, not a benchmark).
+// The full 16,384-environment grid must render each frame in under 500 ms; this checks
+// responsiveness, not benchmark performance.
 const LAB_MAX_FRAME_MS = 500;
 // Keep the shipped-policy comparison at the pre-expansion 64-lane physics workload.
 const PRETRAINED_MAX_FRAME_RATIO = 1.25;
@@ -803,7 +803,7 @@ try {
     ids: [...NATIVE_RAPIER_ENVS], obsLengths: OBS_LENGTHS, discreteActions: DISCRETE_ACTIONS,
     actionWidths: CONTINUOUS_ACTION_WIDTHS,
   });
-  check("all four Rapier bridge constructors, 1,024-lane steps, finite observations, scenes, and cleanup work", rapierCapacity.length === 4 && rapierCapacity.every((row) =>
+  check("Rapier bridges construct and step 1,024 lanes with finite observations, scenes, and cleanup", rapierCapacity.length === 4 && rapierCapacity.every((row) =>
     row.cap === 1024 && row.lanes === 1024 && row.steps === 1024 && row.initialValid && row.observationsValid && row.transitionsValid && row.scenesValid && row.freed), JSON.stringify(rapierCapacity));
   const bridgeWidths = Object.fromEntries(NATIVE_ENVS.map((id) => [id, actionWidth(id)]));
   const nativeSmoke = await page.evaluate(({ ids, discreteActions, actionWidths }) => ids.map((id) => {
@@ -859,7 +859,7 @@ try {
     row.transitionLength === 4 + bridgeWidths[row.id] && row.transitionFinite && Number.isFinite(row.reward) &&
     row.flags?.length === 2 && row.flags.every((flag) => flag === 0 || flag === 1) && Number.isFinite(row.episodeStep) && row.episodeStep >= 1 &&
     row.actionWidth === bridgeWidths[row.id] && row.validAction && row.boundsValid && row.scenesValid && row.freed);
-  check("all 12 native WASM bridges construct, step Random once, return finite state and scenes, and free", nativeSmokeValid, JSON.stringify(nativeSmoke));
+  check("12 native WASM bridges construct, take one random step, return finite state and scenes, then free", nativeSmokeValid, JSON.stringify(nativeSmoke));
   const nativeSuccessProbe = await page.evaluate(() => {
     const swarm = new window.wasmBindings.Swarm("pusher", 1, 812);
     swarm.step("manual", new Float32Array([0, 0]), 1);
@@ -1036,7 +1036,7 @@ try {
   const policySmokeValid = policySmoke.length === NATIVE_ENVS.length && policySmoke.every((row) =>
     row.heuristicSchema && row.heuristicAccepted && row.heuristicAtomic && row.integerRejected && row.heuristicStepped && row.heuristicReset &&
     row.editableSchema && row.editableAccepted && row.editableAtomic && row.editableStepped && row.editableReset && row.rlParity);
-  check("all 18 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
+  check("18 WASM policies validate defaults, edits, resets, and bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
@@ -1147,13 +1147,13 @@ try {
       for (let seed = 0; seed < 10; seed += 1) gate.push(await episode(env, String(seed)));
       const heldSeeds = manifest.evaluation_seed_strings;
       if (!Array.isArray(heldSeeds) || heldSeeds.length !== 5 || heldSeeds.some((seed) => typeof seed !== "string" || !/^(0|[1-9][0-9]*)$/.test(seed)) || new Set(heldSeeds).size !== 5) {
-        throw new Error(`${env} must declare five held-out seeds`);
+        throw new Error(`${env} must declare five validation seeds`);
       }
       if (heldSeeds.some((seed) => {
         const exact = BigInt(seed);
         return exact <= 9n || exact >= 1000n && exact < 1200n;
       })) {
-        throw new Error(`${env} held-out seeds overlap the gate or reserved audit`);
+        throw new Error(`${env} validation seeds overlap seeds used to accept the policy (0–9) or reserved audit seeds (1,000–1,199)`);
       }
       const heldOut = [];
       for (const seed of heldSeeds) heldOut.push(await episode(env, seed));
@@ -1176,7 +1176,7 @@ try {
     const passes = [result.gate, result.heldOut].every((set) =>
       set.mean >= result.bar && set.completed >= set.required);
     check(
-      `${env} shipped policy meets native completion and mean bars on gate and held-out seeds`,
+      `${env} policy: gate mean episode return ≥${result.bar}, completions ≥${result.gate.required}/10; validation mean episode return ≥${result.bar}, completions ≥${result.heldOut.required}/5; declared bar matches and producer return ≥${result.bar}`,
       passes && result.declaredBar === result.bar && result.producerHeldOutReturn >= result.bar,
       JSON.stringify(result),
     );
@@ -4056,7 +4056,7 @@ try {
     const merged = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice, envId: window.__lab.swarm.envId() }));
     check(
       `legacy ${from} lab links open ${to} and discard stale parameters`,
-      merged.env === env && merged.envId === PUBLIC_ENV_IDS[env] && Object.keys(merged.overrides).length === 0 && merged.notice?.startsWith(`Legacy ${from} link opened as ${to};`),
+      merged.env === env && merged.envId === PUBLIC_ENV_IDS[env] && Object.keys(merged.overrides).length === 0 && merged.notice?.includes(`${from} links now open ${to}`) && /settings reset/i.test(merged.notice),
       JSON.stringify(merged),
     );
   }
@@ -4243,13 +4243,13 @@ try {
     ready: window.__demoReady === true,
   }));
   check(
-    "a failed WebAssembly start says the demo is unavailable and what to try",
-    startupFailure.fault.startsWith("The gymnasium_rs demo is unavailable right now. Reload the page") && startupFailure.boot === startupFailure.fault && !startupFailure.bootHidden && !startupFailure.ready,
+    "failed WebAssembly start explains how to recover",
+    startupFailure.fault.startsWith("Demo unavailable. Reload") && startupFailure.boot === startupFailure.fault && !startupFailure.bootHidden && !startupFailure.ready,
     JSON.stringify(startupFailure),
   );
   await startupFailurePage.close();
   const servedPage = await (await fetch(origin + BASE)).text();
-  check("the loading line uses the kit's words", /id="boot">Loading the gymnasium_rs demo(…|&hellip;)<\/p>/.test(servedPage), servedPage.match(/id="boot">[^<]*/)?.[0] ?? "no boot line");
+  check("loading line is present", /id="boot">Loading the gymnasium_rs demo(…|&hellip;)<\/p>/.test(servedPage), servedPage.match(/id="boot">[^<]*/)?.[0] ?? "no boot line");
 
   // Deterministic desktop captures use the built-in fixed-seed still mode for the hero, then
   // invoke the app's own paused lab renderer and map draw method with seed-42 state.

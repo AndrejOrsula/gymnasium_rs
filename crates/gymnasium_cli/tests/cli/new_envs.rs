@@ -1,4 +1,4 @@
-//! CLI smoke coverage for the newly registered native environment families.
+//! CLI checks for newly registered native environment families.
 
 #[test]
 #[cfg(feature = "envs")]

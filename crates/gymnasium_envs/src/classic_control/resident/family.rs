@@ -5,7 +5,7 @@
 //! (the autoreset step, the observation or render pass, and the optional boundary classification)
 //! and its published provider-boundary labels. Everything else is generic here: construction, the
 //! parameter setters, the all-lanes reset launch, the step launch and its end-flag boundary, the
-//! observation/render output leases, the checked/unchecked step doors and the per-lane scene
+//! observation/render output leases, the checked and unchecked step methods, and the per-lane scene
 //! decode.
 //!
 //! Every kernel argument a family launch binds goes through [`bind`], a thin wrapper over the
@@ -124,7 +124,7 @@ pub(crate) enum Boundary {
     /// with `terminated` all zero.
     TimeLimit,
     /// A second launch after every step (including the reset launch) splits `done` into
-    /// `terminated` and `truncated` and packs the observation, so the step door attaches no
+    /// `terminated` and `truncated` and packs the observation, so the step method attaches no
     /// separate observation pass.
     Classified {
         /// Provider-boundary label of the classification launch.
@@ -154,7 +154,7 @@ pub(crate) trait ResidentFamily {
     const STATE_DIM: usize;
     /// Per-lane `u32` counter slots: 1 (episode only) or 2 (plus the family's second counter).
     const COUNTER_SLOTS: usize;
-    /// The action domain the checked doors validate and the reset launch zero-fills.
+    /// The action domain checked methods validate and the reset launch zero-fills.
     const ACTION: ActionValidationSpec;
     /// Per-lane `f32` output widths the constructor admits, in order, before the runtime is
     /// acquired, each with its published preflight label.
@@ -163,8 +163,8 @@ pub(crate) trait ResidentFamily {
     const STEP: StepKernel;
     /// How the step's `done` flag becomes the transition's end flags.
     const BOUNDARY: Boundary;
-    /// The family's observation: attached to each step-door transition (unless
-    /// [`Boundary::Classified`] packs it already) and leased by the observation/render door.
+    /// The family's observation, attached to each step transition (unless
+    /// [`Boundary::Classified`] packs it already) and leased by the observation/render method.
     const OBSERVATION: OutputPass;
     /// Provider-boundary label of the all-lanes reset launch.
     const RESET_LABEL: &'static str;
@@ -216,7 +216,8 @@ pub(crate) const fn continuous_action(
 /// # Panics
 ///
 /// Panics if `elements` 4-byte values do not fit in `handle`'s in-use bytes. Every caller runs
-/// inside a `runtime::catch_provider_panic` boundary, which turns the panic into a gating provider failure.
+/// inside a `runtime::catch_provider_panic` boundary, which turns the panic into a provider failure
+/// that prevents further stateful use until the environment is reconstructed.
 fn bind(handle: Handle, elements: usize) -> BufferArg {
     runtime::kernel_array::<f32>(handle, elements)
 }
@@ -272,7 +273,7 @@ pub(crate) fn set_lane_params<F: ResidentFamily>(
 }
 
 /// Change selected lanes with one replacement parameter upload. Unlike the single-row setters,
-/// the batch door gates on provider health before validating any candidate.
+/// the batch update checks provider health before validating candidates.
 pub(crate) fn set_lanes_params<F: ResidentFamily>(
     env: &mut F,
     updates: &[(usize, F::Params)],
@@ -424,7 +425,7 @@ pub(crate) fn try_reset_device<F: ResidentFamily>(env: &mut F) -> GymnasiumResul
         .map_err(|source| env.core_mut().reset_failure(source))
 }
 
-/// One step driven by a host `[N]` discrete action row, for a family's host-row doors: the row is
+/// One step driven by a host `[N]` discrete action row for a family's host-row methods. The row is
 /// validated against `n_actions`, uploaded and stepped inside one provider boundary, with no
 /// observation attached (the caller reads the committed state).
 pub(crate) fn launch_host_step<F: ResidentFamily>(
@@ -478,7 +479,7 @@ pub(crate) fn output_handle<F: ResidentFamily>(
     })
 }
 
-/// The typed `[N, pass.row..]` `f32` lease over a fresh [`output_handle`], gated as a render.
+/// The typed `[N, pass.row..]` `f32` lease over a fresh [`output_handle`], after checking render readiness.
 pub(crate) fn output_lease<F: ResidentFamily>(
     env: &F,
     pass: &OutputPass,
@@ -507,7 +508,7 @@ pub(crate) fn observation_lease<F: ResidentFamily>(
     output_lease(env, &F::OBSERVATION)
 }
 
-/// One checked resident step: gate on provider health, validate the lease's metadata and values
+/// One checked resident step: check provider health, validate the lease's metadata and values
 /// with a synchronous flag readback, then run the unchecked step on the validator's fresh copy.
 pub(crate) fn step_device<F: ResidentFamily>(
     env: &mut F,
@@ -572,10 +573,10 @@ pub(crate) async fn step_device_async<F: ResidentFamily>(
 
 /// One checked step driven by a host `[N]` discrete action row.
 ///
-/// The body of the inherent `step_host_actions` door on the discrete state-space families
+/// The body of the inherent `step_host_actions` method on the discrete state-space families
 /// (MountainCar, Acrobot), whose public trait has no host-action method: the same shape
 /// refusals and panic-contained upload as `ResidentPixelEnv::step_host_actions`, then the
-/// checked device door, which refuses an out-of-range action before any state change.
+/// checked device method, which refuses an out-of-range action before any state change.
 pub(crate) fn step_host_discrete_actions<F: ResidentFamily>(
     env: &mut F,
     actions: &[u32],
@@ -628,7 +629,7 @@ pub(crate) unsafe fn step_device_unchecked<F: ResidentFamily>(
     })
 }
 
-/// Read the packed `[N, width]` resident state back for a host view, gated as a render.
+/// Read the packed `[N, width]` resident state back for a host view after checking render readiness.
 pub(crate) fn state_values<R: CubeClBackend>(
     core: &ResidentCore<R>,
     width: usize,
@@ -644,7 +645,7 @@ pub(crate) fn state_values<R: CubeClBackend>(
 }
 
 /// One scene per lane: decode each `width`-value row with the family's shared decoder (the same
-/// one the stateless `scene_from_obs` door uses) and draw it with that lane's OWN parameters, so
+/// one the stateless `scene_from_obs` function uses) and draw it with that lane's OWN parameters, so
 /// a retargeted lane is drawn as the world it simulates.
 ///
 /// The rows are split at the decoder's width, so the decode error is a guard, not a path.

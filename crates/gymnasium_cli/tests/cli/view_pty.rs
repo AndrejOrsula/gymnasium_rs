@@ -1,4 +1,4 @@
-//! Interactive view lifecycle under a real PTY: pause/step/resize, terminal restore, and failure-stage injection (harness included).
+//! Interactive viewing under a real PTY: controls, resizing, terminal restoration, and failures.
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use portable_pty::{Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize};
@@ -833,11 +833,9 @@ fn interactive_continuous_scalar_and_vector_views_run_under_pty() {
 
 /// The device-resident interactive view opens, runs, and shuts the terminal down cleanly.
 ///
-/// This is a smoke test on purpose: it asserts the lifecycle (alternate screen entered, runner
-/// running with the requested lane count, clean exit and terminal restoration), not the pixels.
-/// What is drawn is covered by the host-side conversion and lane-scene tests in
-/// `gymnasium_envs`, which do not need a terminal. Needs a real WGPU device, so it is compiled
-/// only into a `cubecl-wgpu` build.
+/// Checks that the viewer starts with the requested lane count, exits cleanly, and restores the
+/// terminal. Scene output is covered by host-side conversion and lane-scene tests in
+/// `gymnasium_envs`. This test requires a real WGPU device and is compiled with `cubecl-wgpu`.
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
 fn interactive_resident_view_runs_and_restores_the_terminal_under_pty() {

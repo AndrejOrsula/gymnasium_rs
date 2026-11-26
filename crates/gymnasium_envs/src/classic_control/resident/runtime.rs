@@ -30,7 +30,7 @@ pub(crate) fn runtime_client<R: CubeClBackend>(device: &R::Device) -> Client {
 /// Each resident environment queues everything on the stream it was built on, whatever thread
 /// it is driven from. CubeCL 0.11 otherwise queues on one stream per calling thread, each with its
 /// own memory pool, and a queued task does not keep the memory it binds reserved: an environment
-/// moved to another thread (an async door resuming elsewhere, a worker pool) could free a buffer
+/// moved to another thread (an async call resuming elsewhere, a worker pool) could free a buffer
 /// its still-unsubmitted step reads, and work on the buffer's home stream could reuse and rewrite
 /// that memory first. On one stream every free is ordered after the work queued before it.
 pub(crate) fn stream_client<R: CubeClBackend>(device: &R::Device, stream: StreamId) -> Client {

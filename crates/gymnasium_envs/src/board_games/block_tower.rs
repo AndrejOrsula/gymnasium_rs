@@ -1336,7 +1336,7 @@ mod tests {
     }
 
     /// Restacking side blocks until the 36th level is full leaves a standing tower with no legal
-    /// pull: a finished position the scene door draws but no reset may start from.
+    /// pull: `scene_from_observation` draws this finished position, but reset cannot start from it.
     #[test]
     fn a_tower_with_nothing_left_to_pull_is_over() {
         let mut tower = BlockTowerState::aligned(0);

@@ -1,4 +1,4 @@
-//! The text-frame conversion capability policy behind every erased `render_text*` door.
+//! Text-frame conversion capability policy for every erased `render_text*` method.
 
 use gymnasium_core::{GymnasiumResult, RenderOutput};
 

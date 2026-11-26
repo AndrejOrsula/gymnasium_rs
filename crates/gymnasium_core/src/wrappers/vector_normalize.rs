@@ -726,8 +726,8 @@ mod tests {
         assert!(matches!(error, GymnasiumError::ValueError(_)));
     }
 
-    /// The frozen-transform oracle: `(x_f64 - mean) / sqrt(m2/count + epsilon)` narrowed to f32,
-    /// entirely in f64 with an f64 denominator. Matches Oniro's `FrozenObsNorm` bit for bit.
+    /// Expected frozen-transform value: `(x_f64 - mean) / sqrt(m2/count + epsilon)` narrowed to
+    /// f32, entirely in f64 with an f64 denominator. Matches Oniro's `FrozenObsNorm` bit for bit.
     fn frozen_expected(value: f32, state: &NormalizeObservationState, dim: usize) -> f32 {
         let variance = state.m2[dim] / state.count as f64;
         ((f64::from(value) - state.mean[dim]) / (variance + 1e-8).sqrt()) as f32

@@ -325,7 +325,7 @@ impl ParamSchema {
     ///
     /// Unknown names are rejected with the schema listed, because a silently ignored parameter is
     /// the failure mode this contract exists to prevent. [`ParamWritePolicy::DynamicOnly`] refuses
-    /// writes to `Static` fields, as required by the between-step and reset-time doors.
+    /// writes to `Static` fields, as required for writes between steps and during reset.
     /// Any error leaves `values` unchanged. Aliases assigning the same field retain map iteration
     /// order (last assignment wins); cross-field validation still belongs to [`EnvParams`](super::EnvParams).
     ///

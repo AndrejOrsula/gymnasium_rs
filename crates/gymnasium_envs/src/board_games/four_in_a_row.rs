@@ -555,7 +555,7 @@ mod tests {
     }
 
     /// An agent that opened and won holds one stone more: the finished position is drawable
-    /// (the scene door accepts finished games), but no reset can start from it.
+    /// (`scene_from_observation` accepts finished games), but reset cannot start from it.
     #[test]
     fn a_win_on_the_agents_extra_stone_is_a_finished_position() {
         let won = state([

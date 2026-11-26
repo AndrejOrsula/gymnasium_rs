@@ -1,8 +1,8 @@
 //! Every resident parameter row is exercised against its owning field layout.
 //!
 //! Defaults alone cannot distinguish a device read from a baked literal. Dynamic fields use
-//! independent reset or physics probes; static fields are proven by the resident constructor's
-//! default-only gate. These tests run on every enabled CubeCL runtime.
+//! independent reset or physics probes; static fields are checked through the resident
+//! constructor. Runs on every enabled CubeCL runtime.
 
 use super::Rt;
 use cubecl::prelude::*;

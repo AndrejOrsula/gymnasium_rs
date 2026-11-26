@@ -18,8 +18,7 @@ const C: usize = <Flappy as ResidentPixelEnv<Rt>>::RENDER_C;
 const H: usize = <Flappy as ResidentPixelEnv<Rt>>::RENDER_H;
 const W: usize = <Flappy as ResidentPixelEnv<Rt>>::RENDER_W;
 
-/// The `[N, C, H, W]` render as a raw handle to read back, taken through the typed lease that is
-/// now the only door onto it.
+/// Return the `[N, C, H, W]` render's raw handle through its typed lease.
 fn render_handle(env: &Flappy) -> Handle {
     env.render_packed_buffer()
         .expect("resident render lease metadata must match its allocation")

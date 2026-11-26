@@ -345,7 +345,7 @@ fn discrete_forms_construct_through_the_action_option() {
             .unwrap();
         assert_eq!(batch.env_id(), implementation);
     }
-    // The default of every merged row is the continuous form, which the discrete door refuses.
+    // The default of every merged row is continuous, so `make_discrete` rejects it.
     let refused = catalog
         .make_discrete(NativeEnvConfig::new("rs/classic_control/cart_pole"))
         .err()

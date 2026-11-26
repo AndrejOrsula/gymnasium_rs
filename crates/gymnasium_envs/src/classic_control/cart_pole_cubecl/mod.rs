@@ -25,7 +25,7 @@
 //! runs until a physical termination.
 //!
 //! The module also holds the runtime-generic device-state `ResidentCartPole`.
-//! Gated behind `cubecl-cpu` or `cubecl-wgpu` so the default build never
+//! Enabled by `cubecl-cpu` or `cubecl-wgpu` so the default build never
 //! compiles or links cubecl. The launch tiles
 //! a fixed `CubeDim` block across a `CubeCount` grid (indexed by `ABSOLUTE_POS`
 //! with a length guard) so the cubecl-cpu thread count stays bounded regardless

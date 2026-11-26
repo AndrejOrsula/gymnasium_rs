@@ -1,4 +1,4 @@
-//! Watch command policy: deterministic format detection/overrides, pre-terminal validation, and feature gates.
+//! Watch format detection and validation before playback, including builds without required support.
 
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 use std::fs;
@@ -168,9 +168,9 @@ fn watch_rejects_invalid_trajectory_scenes_before_terminal_setup() {
     }
 }
 
-/// Host Flappy observes a `[1, 16, 16]` pixel frame rather than a state row, so every recorded
-/// frame must still reconstruct a scene. Without a terminal, watch indexes and reconstructs the
-/// whole recording and only then stops at the terminal gate, so reaching that gate proves load.
+/// Host Flappy records `[1, 16, 16]` pixel frames, so each frame must reconstruct a scene. Without
+/// a terminal, watch still loads and reconstructs the whole recording before playback fails for
+/// lack of a terminal. Reaching that error confirms the recording loaded successfully.
 #[test]
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
@@ -216,7 +216,7 @@ fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
     );
     assert!(
         error.contains("interactive terminal viewing"),
-        "watch must load the recording and stop only at the terminal gate: {error}"
+        "watch must load the recording before playback fails without a terminal: {error}"
     );
 }
 

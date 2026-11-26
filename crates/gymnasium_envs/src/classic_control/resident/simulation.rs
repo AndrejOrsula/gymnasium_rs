@@ -275,7 +275,7 @@ pub(crate) struct ResidentCore<R: CubeClBackend> {
     /// RNG seed feeding the in-kernel murmur3 reset draws, passed to each step as a scalar.
     pub seed: u32,
     /// Per-environment validation scratch and immutable continuous bounds. The checked action
-    /// door reuses these handles on every call; it never allocates or uploads validation data in
+    /// method reuses these handles on every call; it never allocates or uploads validation data in
     /// the hot path.
     action_validation: ActionValidationCache,
     /// Device selector used for every allocation and launch owned by this environment.
@@ -283,8 +283,7 @@ pub(crate) struct ResidentCore<R: CubeClBackend> {
     /// The CubeCL stream this environment was built on, which queues all of its work (see
     /// [`runtime::stream_client`]).
     stream: StreamId,
-    /// Shared resident provider-health owner. All five families route stateful operation gating
-    /// and failure disposition through this field.
+    /// Tracks provider health for all resident families.
     health: ResidentHealth,
     #[cfg(test)]
     failure_stage: Option<ResidentFailureStage>,
@@ -373,7 +372,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
                 let client = runtime::stream_client::<R>(&device, stream);
                 let zeros_state = vec![0u8; state_bytes];
                 // One lane's parameters, tiled across every lane. A per-lane write is a later
-                // step's door; construction gives every lane the same level.
+                // step's method; construction gives every lane the same level.
                 let mut tiled_params = Vec::with_capacity(param_elements);
                 for _ in 0..num_envs {
                     tiled_params.extend_from_slice(lane_params);
@@ -434,8 +433,7 @@ impl<R: CubeClBackend> ResidentCore<R> {
         &self.action_validation
     }
 
-    /// Last known resident mutation disposition. Caller validation/preflight rejections remain
-    /// [`MutationDisposition::Unchanged`]; provider failures are terminally gated as
+    /// Returns [`MutationDisposition::Unchanged`] for caller validation failures. Rebuild after
     /// `ProviderUnknown` or `Poisoned`.
     pub(crate) fn disposition(&self) -> MutationDisposition {
         match self.health.disposition() {
@@ -446,9 +444,9 @@ impl<R: CubeClBackend> ResidentCore<R> {
         }
     }
 
-    /// Gate a stateful resident operation after a provider failure. A full reset is deliberately
-    /// not accepted after `ProviderUnknown`/`Poisoned`: CubeCL 0.11 exposes neither cancellation
-    /// nor completion proof for a failed launch, so reconstruction is the only sound recovery.
+    /// Refuses stateful operations, including reset, after `ProviderUnknown` or `Poisoned`.
+    /// CubeCL 0.11 cannot confirm whether a failed launch completed or was cancelled. Rebuild
+    /// the environment to recover.
     pub(crate) fn ensure_ready(&self, operation: EnvironmentOperation) -> GymnasiumResult<()> {
         ResidentHealth {
             disposition: self.disposition(),
@@ -607,14 +605,11 @@ impl<R: CubeClBackend> ResidentCore<R> {
         Ok(step)
     }
 
-    /// Reset the shared autoreset flags for an all-lanes reset: `done` and the counter buffer's
-    /// flag block all-1s (so the next launch autoresets every lane) and every counter slot all-0s. Flag-buffer replacement is a synchronous
-    /// provider boundary: a provider error or recoverable panic is classified as
-    /// `ProviderUnknown` and gates the environment because CubeCL exposes no rollback proof.
-    /// The caller then launches one zero-action step (its own kernel) to draw on-device init
-    /// states. Zeroing the episode counter (slot 0) makes that draw repeat the construction's
-    /// first-episode starts for the same seed. Re-zeroing the merged counter buffer covers the continuous envs' `step_count` and
-    /// Flappy's `pipe_serial` as well, because those share this buffer's second slot.
+    /// Sets every autoreset flag to one and every counter to zero. The caller's zero-action
+    /// step then reproduces the first draw for the same seed. This clears the episode counter
+    /// and the slot shared by continuous environments' `step_count` and Flappy's `pipe_serial`.
+    /// A provider error or recoverable panic during flag replacement gives `ProviderUnknown`.
+    /// Rebuild the environment because CubeCL cannot confirm rollback.
     pub(crate) fn reset_flags(&mut self) -> GymnasiumResult<()> {
         self.ensure_ready(EnvironmentOperation::Reset)?;
         #[cfg(test)]
@@ -684,11 +679,10 @@ impl<R: CubeClBackend> ResidentCore<R> {
 
     /// Give several lanes their own parameter rows with one replacement upload.
     ///
-    /// Every row is checked for width, finite values, and an in-range, unique lane index before
-    /// the host mirror is cloned or the provider is touched. On success the replacement handle is
-    /// swapped in only after its upload completes, so handles retained by an earlier step/render
-    /// remain valid and keep their old contents. An empty update is a gated no-op and performs no
-    /// provider work.
+    /// Checks row widths, finite values and unique in-range lane indices before cloning the
+    /// host copy or uploading. Replaces the handle after upload completes. Earlier step and
+    /// render handles keep their contents. An empty update checks provider health and skips the
+    /// upload.
     pub(crate) fn set_lanes_params(
         &mut self,
         updates: &[(usize, Vec<f32>)],

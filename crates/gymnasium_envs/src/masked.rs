@@ -110,7 +110,7 @@ pub trait MaskedTask: Debug + Send + Sync + 'static {
     /// The drawable scene.
     fn scene(params: &Self::Params, state: &Self::State) -> Scene;
 
-    /// Recover the state the features encode, for the stateless scene door; `None` when the
+    /// Recover the state the features encode for stateless scene rendering; `None` when the
     /// features are not a reachable encoding.
     fn state_from_features(params: &Self::Params, features: &[f32]) -> Option<Self::State>;
 }

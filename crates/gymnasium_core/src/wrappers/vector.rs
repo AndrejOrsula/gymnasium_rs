@@ -541,7 +541,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
 
     /// Mutably access the wrapper with lifecycle tracking.
     ///
-    /// Wrapper state may affect output semantics, so this door also requires a successful full
+    /// Wrapper state may affect output semantics, so this method also requires a successful full
     /// reset before ordinary use. Direct access through the legacy public `wrapper` field cannot be
     /// observed by this adapter; use this method when possible.
     ///

@@ -1,8 +1,8 @@
-//! Native CPU environment smoke tests for wasm32-unknown-unknown.
+//! Native CPU environment tests for `wasm32-unknown-unknown`.
 #![cfg(all(feature = "rapier", target_arch = "wasm32", target_os = "unknown"))]
 
-//! Bounded native CPU environment smoke under Node.js; this is neither browser nor WebGPU
-//! evidence. Reproduce with Node 24 and `wasm-bindgen-test-runner 0.2.130`:
+//! Bounded native CPU tests under Node.js; these do not exercise a browser or WebGPU.
+//! Reproduce with Node 24 and `wasm-bindgen-test-runner 0.2.130`:
 //! `env CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=/path/to/wasm-bindgen-test-runner-0.2.130 cargo test --locked --offline -p gymnasium_envs --no-default-features --features ndarray,rapier --target wasm32-unknown-unknown --test native_cpu_wasm`.
 
 use gymnasium_core::{Env, GymnasiumError, InfoValue, ResetOptions, Space};

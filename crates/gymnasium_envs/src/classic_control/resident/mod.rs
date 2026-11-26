@@ -7,9 +7,9 @@
 //! A resident env holds its whole state as device tensors and exposes an on-device observation
 //! (a pixel render for `ResidentPixelEnv`, a packed state vector for `ResidentContinuousEnv`)
 //! plus device-driven transitions (action lease in → reward/terminated/truncated/first leases
-//! out). The checked `step_device` door synchronously reads reusable validation flags;
+//! out). Checked `step_device` calls synchronously read reusable validation flags;
 //! `step_device_async` awaits those flags without blocking the browser event loop. Both keep
-//! the action payload on-device and validate before mutation. The unsafe `step_device_unchecked` doors
+//! the action payload on-device and validate before mutation. The unsafe `step_device_unchecked` methods
 //! provide the no-validation/deferred-validation path for callers that can prove raw-handle and
 //! value invariants. Generic trainers are written once over a trait and monomorphized per env:
 //! pixel envs over `ResidentPixelEnv`
@@ -31,7 +31,7 @@
 //! parameter that defaults to WGPU when `cubecl-wgpu` is enabled; a build without it names the
 //! runtime, so code written there keeps compiling when another crate enables `cubecl-wgpu`.
 //!
-//! The unchecked doors are inherent methods on the seven resident families on purpose: their
+//! The unchecked methods are inherent on the seven resident families because their
 //! exact action domain, shape, and raw-handle provenance preconditions differ by environment.
 //! The generic traits remain checked, so generic resident consumers cannot silently skip the
 //! validation readback and no unsafe precondition is hidden behind trait dispatch.

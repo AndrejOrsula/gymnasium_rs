@@ -84,10 +84,10 @@ fn acrobot_rewards_the_tip_on_target() {
     }
 }
 
-/// A per-row step-cost probe for sizing `LANE_STEP_NS` by hand. It asserts nothing and its
-/// numbers are smoke: run with `--ignored` in a release build.
+/// Per-row step-cost probe for sizing `LANE_STEP_NS` by hand. It asserts nothing; run with
+/// `--ignored` in a release build.
 #[test]
-#[ignore = "timing smoke for sizing LANE_STEP_NS; not a check"]
+#[ignore = "timing probe for sizing LANE_STEP_NS"]
 fn articulated_row_step_cost_smoke() {
     use std::time::Instant;
 

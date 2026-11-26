@@ -26,7 +26,7 @@ fn python_object_tensor_converts_lists_and_numpy_protocol_without_numpy_feature(
             None,
             None,
         ) else {
-            eprintln!("Skipping NumPy protocol smoke because Python NumPy is not installed");
+            eprintln!("Skipping NumPy protocol check: Python NumPy is not installed");
             return;
         };
 

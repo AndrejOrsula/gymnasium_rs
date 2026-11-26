@@ -14,7 +14,7 @@ use crate::catalog::NativeActionKind;
 /// [`NativeEnvCatalog::make_batch`](crate::catalog::NativeEnvCatalog::make_batch).
 ///
 /// Every method forwards to the typed batch; see its documentation for the stepping, autoreset
-/// and failure contracts. The two step doors are the only family-typed calls: each refuses a row
+/// and failure contracts. The two step methods are the only family-typed calls: each refuses a row
 /// of the other action family with
 /// [`GymnasiumError::UnsupportedEnvironmentCapability`] and changes nothing.
 #[derive(Debug)]

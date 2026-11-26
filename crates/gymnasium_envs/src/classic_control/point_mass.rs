@@ -1,7 +1,8 @@
 //! PointMass2D is a planar point-mass task with two continuous thrust actions, `ax ∈ [-1, 1]` and
 //! `ay ∈ [-2, 2]`. It is the classic-control roster's first task with independently bounded
 //! action dimensions. Other continuous tasks in the roster use one-dimensional actions. This task
-//! has no Gymnasium counterpart, so its dynamics are checked against in-repository golden traces.
+//! has no Gymnasium counterpart, so its dynamics are checked against recorded trajectories with
+//! expected values derived from the documented equations.
 
 use std::any;
 use std::f64::consts;

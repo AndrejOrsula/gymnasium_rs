@@ -1,7 +1,7 @@
-//! Failure-injection coverage for the unified provenance gate.
+//! Failure-injection tests for the generated-binding check.
 //!
 //! Every missing or unattributable provenance input must be a hard failure.
-//! These tests pin the fail-instead-of-skip contract without requiring
+//! These tests check that missing inputs fail instead of skipping, without requiring
 //! Python, Gymnasium, or a generator build.
 
 // The shared module is compiled per target; each target uses a subset.
@@ -86,7 +86,7 @@ fn missing_generator_revision_pin_fails_instead_of_skipping() {
     );
 
     let error = provenance::check(&inputs)
-        .expect_err("a missing generator-revision pin must fail the provenance check")
+        .expect_err("a missing generator-revision pin must fail the check")
         .to_string();
     assert!(
         error.contains("missing required provenance input")
@@ -109,7 +109,7 @@ fn unattributed_generator_binary_fails_instead_of_skipping() {
     );
 
     let error = provenance::check(&inputs)
-        .expect_err("an unattributed generator binary must fail the provenance check")
+        .expect_err("an unattributed generator binary must fail the check")
         .to_string();
     assert!(
         error.contains("PYO3_BINDGEN_BIN_REVISION"),
@@ -130,7 +130,7 @@ fn unresolvable_generator_checkout_fails_instead_of_skipping() {
     );
 
     let error = provenance::check(&inputs)
-        .expect_err("an unresolvable generator checkout must fail the provenance check")
+        .expect_err("an unresolvable generator checkout must fail the check")
         .to_string();
     assert!(
         error.contains("could not resolve the pyo3_bindgen generator revision")
@@ -162,7 +162,7 @@ fn generator_revision_mismatch_fails_before_any_generation() {
     );
 
     let error = provenance::check(&inputs)
-        .expect_err("a generator-revision mismatch must fail the provenance check")
+        .expect_err("a generator-revision mismatch must fail the check")
         .to_string();
     assert!(
         error.contains(&"f".repeat(40)) && error.contains("not provenance evidence"),
@@ -211,7 +211,7 @@ fn dirty_generator_checkout_is_not_the_pinned_revision() {
     );
 
     let error = provenance::check(&inputs)
-        .expect_err("a dirty checkout at the pinned commit must fail the provenance check")
+        .expect_err("a dirty checkout at the pinned commit must fail the check")
         .to_string();
     assert!(
         error.contains("-dirty-fnv1a64-"),

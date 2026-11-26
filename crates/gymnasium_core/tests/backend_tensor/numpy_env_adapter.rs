@@ -13,7 +13,7 @@ fn python_gymnasium_env_observations_use_numpy_conversion() {
 
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() {
-            eprintln!("Skipping Python Gymnasium smoke because gymnasium is not installed");
+            eprintln!("Skipping Python Gymnasium check: gymnasium is not installed");
             return;
         }
 
@@ -597,7 +597,7 @@ fn python_numpy_integer_action_envs_accept_real_gymnasium_spaces() {
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
             eprintln!(
-                "Skipping Python NumPy integer action smoke because gymnasium/numpy is not installed"
+                "Skipping Python NumPy integer action check: gymnasium/numpy is not installed"
             );
             return;
         }

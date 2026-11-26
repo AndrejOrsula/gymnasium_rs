@@ -1,6 +1,6 @@
-// Focused actual-WASM regression for resident batch failure ownership.
-// The caller supplies Chromium configured for the target WebGPU adapter and a URL serving the
-// built site. This stays separate from the software-rendered site gate.
+// Actual-WASM regression for resident batch failure ownership.
+// Uses caller-provided Chromium/WebGPU and a URL serving the built site.
+// Runs separately from the software-rendered site check.
 //
 // HTTP failures are recorded with their URL, so Chrome's URL-less "Failed to load resource"
 // console duplicate is skipped, and a URL the caller excuses (`excusedUrl`; check_site.mjs passes

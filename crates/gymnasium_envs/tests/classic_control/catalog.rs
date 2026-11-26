@@ -224,7 +224,7 @@ fn classic_control_register_all_uses_the_catalog_registration_owner() {
     classic_control::register_all(&mut registry).unwrap();
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    // The compatibility registration door must be exactly the catalog's
+    // Compatibility registration must use the catalog's
     // implementation registry, including aliases and every spec field. This
     // catches a future parallel hand-maintained registration list before it can
     // drift from discovery. The public rows each resolve to one registered

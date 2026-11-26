@@ -20,7 +20,7 @@ pub trait RecordableScalarEnv:
     ///
     /// # Errors
     ///
-    /// Returns the errors of this family's catalog door ([`NativeEnvCatalog::make_discrete`] or
+    /// Returns errors from this family's catalog constructor ([`NativeEnvCatalog::make_discrete`] or
     /// [`NativeEnvCatalog::make_continuous`]), including
     /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
     /// for a row of the other action family.
@@ -72,7 +72,7 @@ pub trait RecordableVectorEnv:
     ///
     /// # Errors
     ///
-    /// Returns the errors of this family's catalog door ([`NativeEnvCatalog::make_discrete_vector`]
+    /// Returns errors from this family's catalog constructor ([`NativeEnvCatalog::make_discrete_vector`]
     /// or [`NativeEnvCatalog::make_continuous_vector`]), including
     /// [`GymnasiumError::UnsupportedEnvironmentCapability`](gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability)
     /// for a row of the other action family.

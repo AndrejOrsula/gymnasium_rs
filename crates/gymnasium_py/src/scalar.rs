@@ -27,7 +27,7 @@ use crate::params;
 #[cfg(not(feature = "envs"))]
 use crate::unavailable::{self, NativeEnv};
 
-/// The family-erased catalog handle the `NativeEnv` class delegates to.
+/// Catalog handle used by the `NativeEnv` class for every environment family.
 ///
 /// Every operation goes through the handle except action and action-space
 /// conversion, the two places the families genuinely differ, which match the
@@ -574,8 +574,8 @@ pub(crate) fn make_native_env(
     let catalog = NativeEnvCatalog::new().map_err(convert::gymnasium_error_to_py)?;
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
-    // and surface as Python ValueError. The family door refuses an unknown or
-    // resident-only ID with the same errors as the typed doors it selects.
+    // and become Python ValueError. This constructor rejects unknown or
+    // resident-only IDs with the same errors as the selected implementation.
     let mut cfg = NativeEnvConfig::new(env_id)
         .with_options(options.clone())
         .with_optional_seed(seed)

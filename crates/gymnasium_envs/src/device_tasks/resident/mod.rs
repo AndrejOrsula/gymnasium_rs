@@ -159,8 +159,8 @@ macro_rules! resident_task {
             ///
             /// # Errors
             ///
-            /// As the other resident rows' `set_params`: a parameter outside its domain, a
-            /// terminally gated environment, or a provider failure during the upload.
+            /// Returns an error if the parameters are invalid, an earlier provider failure
+            /// prevents updates, or the upload fails.
             pub fn set_params(
                 &mut self,
                 params: <$task as $crate::device_tasks::DeviceTask>::Params,

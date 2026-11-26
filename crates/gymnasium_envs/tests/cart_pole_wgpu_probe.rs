@@ -5,7 +5,7 @@
 //! `WgpuHostCartPoleVectorEnv`. wgpu/WGSL has no f64,
 //! so a mature GPU env must be f32 with tolerance-based parity (per the tiered-per-
 //! backend determinism contract: GPU is seed-stable + within-tolerance, not bit-exact).
-//! Gated behind the `cubecl-wgpu` feature.
+//! Requires the `cubecl-wgpu` feature.
 
 use cubecl::prelude::*;
 use cubecl::wgpu::{AutoCompiler, WgpuDevice, WgpuRuntime};

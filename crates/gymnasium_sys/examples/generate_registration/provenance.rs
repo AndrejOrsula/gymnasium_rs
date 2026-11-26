@@ -1,4 +1,4 @@
-//! Unified provenance verification for the packaged Gymnasium bindings.
+//! Checks the recorded inputs for the packaged Gymnasium bindings.
 //!
 //! One check verifies every provenance input against the committed pins:
 //! generated Rust bytes, generation-report warnings, normalized report
@@ -14,8 +14,8 @@
 //! package, so this check requires the interpreter's installed `gymnasium`
 //! to equal `generated/gymnasium_package_version.txt` exactly. The packaged
 //! runtime range in `pyproject.toml` (`>=1.4.0,<2.0`) is a separate
-//! runtime-compatibility claim covered by the runtime smoke test, not by
-//! this generation gate.
+//! runtime-compatibility claim covered by the runtime test, not by
+//! this generation check.
 //!
 //! This module is shared between the `generate_registration` example and the
 //! `gymnasium_sys` provenance/drift tests via `#[path]` inclusion, so the
@@ -423,8 +423,7 @@ fn fnv1a64_continue(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-/// The committed artifacts and generator location one provenance check runs
-/// against.
+/// The committed artifacts and generator location to check.
 #[derive(Debug)]
 pub(crate) struct ProvenanceInputs {
     pub committed_bindings: PathBuf,
@@ -449,14 +448,14 @@ impl ProvenanceInputs {
     }
 }
 
-/// What a passing provenance check proved, for reporting.
+/// What a passing check confirmed, for reporting.
 #[derive(Debug)]
 pub(crate) struct ProvenanceEvidence {
     pub generator_revision: String,
     pub gymnasium_version: String,
 }
 
-/// Verifies every provenance input against the committed pins. Order:
+/// Checks every recorded input against the committed pins. Order:
 /// generator revision first (a wrong generator makes byte comparison
 /// meaningless), then the Gymnasium version pins, then a fresh generation
 /// compared for bytes, warnings, and normalized report content. Nothing
@@ -488,7 +487,7 @@ pub(crate) fn check(inputs: &ProvenanceInputs) -> Result<ProvenanceEvidence, Box
     let committed_report_text = fs::read_to_string(&inputs.committed_report).map_err(|error| {
         format!(
             "missing required provenance input: committed generation report '{}' is unreadable \
-             ({error}); the provenance gate fails when a required input is absent",
+             ({error}); this check fails when a required input is absent",
             inputs.committed_report.display()
         )
     })?;
@@ -582,7 +581,7 @@ fn read_required_pin(path: &Path, description: &str) -> Result<String, Box<dyn E
     let contents = fs::read_to_string(path).map_err(|error| {
         format!(
             "missing required provenance input: the committed {description} pin '{}' is \
-             unreadable ({error}); the provenance gate fails when a required input is absent",
+             unreadable ({error}); this check fails when a required input is absent",
             path.display()
         )
     })?;
@@ -696,7 +695,7 @@ pub(crate) fn augment_report_with_package_version(report: &Path) -> Result<Strin
     );
     // Trailing newline keeps the committed artifact invariant under the
     // repository's end-of-file pre-commit hook; the report
-    // comparison is normalized (parsed), so the byte is contract-neutral.
+    // comparison parses the report, so the final newline does not affect it.
     fs::write(report, format!("{}\n", patched.trim_end()))?;
 
     Ok(package_version)
