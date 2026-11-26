@@ -15,7 +15,7 @@ docker-compose.yml
 .gitignore
 
 ## GitHub
-# Keep the runtime-smoke scripts and their validator in the image; exclude every other CI file.
+# Keep the Python package test scripts and validator in the image; exclude other CI files.
 .github/*
 !.github/scripts/
 .github/scripts/*

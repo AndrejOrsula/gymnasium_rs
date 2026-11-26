@@ -17,7 +17,7 @@ targets = [
 unmaintained = "all"
 # This policy is shared by the default and all-feature graphs. Optional
 # advisory exceptions are therefore expected to be unused in the default
-# graph; the all-feature gate proves that they still match their owners.
+# graph; checking all features confirms these exceptions still match their dependencies.
 unused-ignored-advisory = "allow"
 # Burn's disabled tch backend locks zip 0.6.6 and zstd-safe 5.0.2.
 # cargo audit reports them in Cargo.lock. Neither appears in the all-feature
@@ -60,8 +60,8 @@ allow = [
 ]
 # Author-accepted 2026-08-17: narrow per-crate exceptions for the two
 # licenses reached only through the optional cubecl/burn capability graph
-# (visible under `--all-features`); neither license enters the default
-# graph. Revisit if either crate spreads.
+# (visible under `--all-features`); neither license enters the default graph.
+# Revisit if either crate spreads.
 exceptions = [
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["BSL-1.0"], crate = "xxhash-rust" },

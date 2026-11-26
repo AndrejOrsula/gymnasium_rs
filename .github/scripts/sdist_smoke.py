@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and smoke-test a validated source distribution in isolation."""
+"""Build and test a validated source archive in an isolated directory."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def _single_sdist(directory: Path) -> Path:
     sdists = [path for path in files if path.name.endswith(".tar.gz")]
     if len(sdists) != 1:
         raise ValueError(
-            f"sdist smoke needs exactly one .tar.gz artifact, found {len(sdists)}"
+            f"source archive check needs exactly one .tar.gz file, found {len(sdists)}"
         )
     return sdists[0]
 
@@ -51,7 +51,7 @@ def _single_wheel(directory: Path, version: str) -> Path:
     wheels = [path for path in files if path.suffix == ".whl"]
     if len(wheels) != 1 or len(files) != 1:
         raise ValueError(
-            f"sdist smoke needs exactly one wheel output, found "
+            f"source archive check needs exactly one wheel output, found "
             f"{[path.name for path in files]}"
         )
     wheel = wheels[0]
@@ -106,7 +106,7 @@ def run_sdist_smoke(sdist: Path, version: str) -> None:
             env=build_env,
         )
         wheel = _single_wheel(wheel_dist, version)
-        print(f"built native wheel from {sdist.name}: {wheel.name}")
+        print(f"Built native wheel from source archive {sdist.name}: {wheel.name}")
 
         venv = root / "venv"
         _run(
@@ -145,9 +145,9 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.CalledProcessError,
         tarfile.TarError,
     ) as error:
-        print(f"sdist smoke failed: {error}", file=sys.stderr)
+        print(f"Source archive test failed: {error}", file=sys.stderr)
         return 1
-    print(f"sdist smoke passed: {sdist.name}")
+    print(f"Source archive passed build and install tests: {sdist.name}")
     return 0
 
 

@@ -1,5 +1,4 @@
-//! Owned policy: CI workflow gate composition — supported feature profiles,
-//! publish ordering, provenance provisioning, and the Docker truth table.
+//! Checks CI feature profiles, release order, provenance setup, and Docker publishing.
 
 use std::fs;
 
@@ -54,11 +53,11 @@ fn hosted_linux_ci_runs_the_node_resident_harness_once() {
     for required in [
         "runs-on: ubuntu-24.04",
         "      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"26.13.1\"",
-        "      - name: stable | Node resident harness regression\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test .github/scripts/test_resident_webgpu.mjs",
+        "      - name: Node WebGPU browser test\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test .github/scripts/test_resident_webgpu.mjs",
     ] {
         assert!(
             cargo.contains(required),
-            "stable Linux CI must provision the pinned Node version and run the resident harness under the existing PR guard: {required}"
+            "Linux CI must install the pinned Node version and run the browser test only on stable: {required}"
         );
     }
     assert_eq!(
@@ -66,7 +65,7 @@ fn hosted_linux_ci_runs_the_node_resident_harness_once() {
             .matches("node --test .github/scripts/test_resident_webgpu.mjs")
             .count(),
         1,
-        "the non-GPU Node resident harness should run exactly once in the stable matrix lane"
+        "the browser test should run once on stable"
     );
     assert!(
         workflow.contains("\n  pull_request:\n")
@@ -82,21 +81,20 @@ fn stable_linux_ci_runs_the_web_gate_unit_tests_once() {
         .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
 
-    // A bare `node --test web/` resolves the directory as one module path and
-    // fails; the quoted glob lets Node expand it and find every test file.
-    let step = "      - name: stable | Node web gate unit tests\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test 'web/**/*.test.mjs'";
+    // The quoted glob lets Node find each test file under web/.
+    let step = "      - name: Node web tests\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test 'web/**/*.test.mjs'";
     assert!(
         cargo.contains(step),
-        "stable Linux CI must run the web gate's node:test files with the configured Node runtime: {step}"
+        "Linux CI must run the web tests with the configured Node runtime: {step}"
     );
     assert_eq!(
         cargo.matches("node --test 'web/**/*.test.mjs'").count(),
         1,
-        "the web gate unit tests should run exactly once in the stable matrix lane"
+        "the web tests should run once on stable"
     );
     assert!(
         root.join("web/check_resident_failure.test.mjs").is_file(),
-        "the web gate glob must match at least one node:test file"
+        "the web test pattern must match at least one node:test file"
     );
 }
 
@@ -200,16 +198,14 @@ fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
         .expect(".github/workflows/rust.yml should be readable");
     let cargo = job_block(&workflow, "cargo");
     let setup = cargo
-        .find("name: configure software Vulkan adapter (lavapipe)")
-        .expect("CI must select the software adapter, not merely enumerate devices");
+        .find("name: Select the lavapipe software Vulkan device")
+        .expect("CI must select lavapipe before the GPU tests");
     let resident = cargo
-        .find("name: cargo test gymnasium_core (cubecl-wgpu all targets)")
-        .expect(
-            "workflow should contain name: cargo test gymnasium_core (cubecl-wgpu all targets)",
-        );
+        .find("name: Test gymnasium_core with CubeCL WGPU")
+        .expect("workflow should name the CubeCL WGPU test step");
     assert!(
         setup < resident,
-        "software adapter admission must precede resident tests"
+        "lavapipe selection must precede the CubeCL WGPU tests"
     );
     for required in [
         "VK_DRIVER_FILES=",
@@ -439,7 +435,7 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
         assert!(
             workflow.contains(required),
             "rust CI must provision the pinned pyo3_bindgen generator and run the unified \
-             provenance gate against it (missing inputs fail, nothing skips): {required}"
+             required provenance check against it (missing inputs fail, nothing skips): {required}"
         );
     }
 
@@ -447,7 +443,7 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
     // must still wait for it so publishing requires current generated bindings.
     assert!(
         workflow.contains("\n  provenance:"),
-        "the provenance gate should be its own job, not steps inside the toolchain matrix"
+        "the provenance check should be its own job, not steps inside the toolchain matrix"
     );
     let publish = workflow
         .split_once("\n  publish:")
@@ -559,7 +555,7 @@ fn docker_ci_and_release_jobs_have_separate_trust_scopes() {
     let publish = job_block(&workflow, "publish");
     let docker_gate = docker
         .split_once("    steps:")
-        .expect("Docker smoke job should define steps")
+        .expect("Docker test job should define steps")
         .0;
     assert!(
         credentials.contains("if: ${{ github.event_name == 'release' }}"),
@@ -569,17 +565,17 @@ fn docker_ci_and_release_jobs_have_separate_trust_scopes() {
         docker_gate.contains("github.event_name == 'workflow_dispatch'")
             && docker_gate.contains("github.ref == 'refs/heads/main'")
             && !docker_gate.contains("github.event_name == 'release'"),
-        "read-only Docker smoke must run for main pushes and manual verification"
+        "read-only Docker tests must run for main pushes and manual verification"
     );
     assert!(
         publish.contains("github.event_name == 'release'")
             && publish.contains("packages: write")
             && publish.contains("steps: *image_steps"),
-        "only the release publish job may get packages:write and it must repeat the same smoke steps"
+        "only the release publish job may get packages:write and it must repeat the same image tests"
     );
     assert!(
         !workflow.contains("\n  pull_request:\n") && !docker.contains("packages: write"),
-        "Docker must skip PR builds and keep ordinary hosted smoke read-only"
+        "Docker must skip PR builds and keep ordinary hosted tests read-only"
     );
 }
 
@@ -640,7 +636,7 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
     ] {
         assert!(
             dockerignore.lines().any(|line| line.trim() == included),
-            "Docker context must retain the installed-package smoke input: {included}"
+            "Docker context must retain the installed-package test input: {included}"
         );
     }
 
@@ -648,37 +644,37 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
         "Build and load image",
         "load: true",
         "push: false",
-        "Smoke container startup, CLI, installed Python, and WGPU boundary",
+        "Test container startup, CLI, Python and WGPU",
         "docker run --rm \"${image}\" true",
         "gymnasium list | grep -Fx rs/classic_control/point_mass",
         "python3 .github/scripts/container_smoke.py",
         "container_wgpu_runtime_is_operational_or_fails_closed",
-        "Push exact smoked image to GHCR",
+        "Push the tested image to GHCR",
         "docker push \"${image}\"",
-        "does not match smoked image",
+        "does not match tested image",
     ] {
         assert!(
             workflow.contains(required),
-            "Docker CI must smoke the exact image before publication: {required}"
+            "Docker CI must test the exact image before publication: {required}"
         );
     }
-    let smoke_index = workflow
-        .find("Smoke container startup, CLI, installed Python, and WGPU boundary")
-        .expect("workflow should contain Smoke container startup, CLI, installed Python, and WGPU boundary");
+    let test_index = workflow
+        .find("Test container startup, CLI, Python and WGPU")
+        .expect("workflow should test container startup, CLI, Python and WGPU");
     let login_index = workflow
         .find("Login to GitHub container registry")
         .expect("workflow should contain Login to GitHub container registry");
     let push_index = workflow
-        .find("Push exact smoked image to GHCR")
-        .expect("workflow should contain Push exact smoked image to GHCR");
+        .find("Push the tested image to GHCR")
+        .expect("workflow should name the GHCR publish step");
     assert!(
-        smoke_index < login_index && login_index < push_index,
-        "container smoke must complete before registry login and mutation"
+        test_index < login_index && login_index < push_index,
+        "container tests must finish before registry login and publication"
     );
     assert!(
         container_smoke.contains("from wheel_smoke import SMOKE")
             && container_smoke.contains("exec(compile(SMOKE"),
-        "container Python smoke must reuse the exact wheel PointMass contract"
+        "container Python tests must reuse the exact wheel PointMass contract"
     );
 }
 
@@ -802,7 +798,7 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
             < sdist
                 .find("python .github/scripts/sdist_smoke.py --dist dist --version")
                 .expect("workflow should contain python .github/scripts/sdist_smoke.py --dist dist --version"),
-        "wheels_sdist must provision Rust before its source-build smoke test"
+        "wheels_sdist must install Rust before testing the built source archive"
     );
     assert!(
         sdist.contains("run: test \"$(python -m maturin --version)\" = \"maturin 1.16.0\""),
@@ -1008,11 +1004,11 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "merge-multiple: true",
         "args: dist/*",
         "verify_pypi_release.py --dist dist --version",
-        "Install and smoke wheel (native Linux x86_64)",
+        "Install and test wheel (native Linux x86_64)",
         "--target linux-x86_64",
-        "Install and smoke wheel (native Windows x86_64)",
+        "Install and test wheel (native Windows x86_64)",
         "--target windows-x86_64",
-        "Install and smoke wheel (native macOS",
+        "Install and test wheel (native macOS",
         "--target \"${{ matrix.smoke_target }}\"",
         "target: x86_64",
         "runner: macos-15-intel",
@@ -1035,7 +1031,7 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
     ] {
         assert!(
             python_workflow.contains(required),
-            "Python release workflow must build, smoke, and verify exact artifacts: {required}"
+            "Python release workflow must build, test, and verify exact artifacts: {required}"
         );
     }
     for (job, platform) in [
@@ -1197,7 +1193,7 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
         let block = job_block(&python, job);
         assert!(
             block.contains("wheel_smoke.py") && block.contains(&format!("--target {target}")),
-            "{job} should smoke-test its native wheel target {target}"
+            "{job} should test its native wheel target {target}"
         );
     }
     let macos = job_block(&python, "wheels_macos");
@@ -1206,7 +1202,7 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
             && macos.contains("--target \"${{ matrix.smoke_target }}\"")
             && macos.contains("smoke_target: macos-x86_64")
             && macos.contains("smoke_target: macos-aarch64"),
-        "macOS wheel smoke should cover both native architectures"
+        "macOS wheel tests should cover both native architectures"
     );
 
     let pypi = job_block(&python, "pypi_release");
@@ -1252,11 +1248,11 @@ fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
     );
 
     let smoke_source = fs::read_to_string(root.join(".github/scripts/wheel_smoke.py"))
-        .expect("wheel smoke source should be readable");
+        .expect("wheel test source should be readable");
     assert!(
         smoke_source.contains("gymnasium_rs.HAS_ENVS is True")
             && smoke_source.contains("\"rs/classic_control/point_mass\""),
-        "wheel smoke should exercise the env-enabled PointMass release surface"
+        "wheel tests should cover the env-enabled PointMass package"
     );
 
     let cargo_source = fs::read_to_string(root.join(".github/scripts/verify_cargo_release.sh"))
@@ -1298,7 +1294,7 @@ fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
     for required in [
         "Rust, dataset, and PTY evidence is claimed on Linux.",
         "Windows/macOS release\n      # claims remain limited to their native Python wheels in python.yml.",
-        "stable | Linux dataset and PTY release evidence",
+        "Linux dataset and terminal UI tests",
         "--features dataset,ndarray --test dataset",
         "--features envs,runner --test dashboard_pty",
     ] {
@@ -1561,7 +1557,7 @@ fn hosted_workflow_runner_inventory_runs_in_pre_commit() {
         job_block(&docker, "docker").contains("github.event_name == 'workflow_dispatch'")
             && job_block(&docker, "docker").contains("github.ref == 'refs/heads/main'")
             && job_block(&docker, "publish").contains("packages: write"),
-        "Docker smoke must use hosted main/manual jobs and isolate release write permission"
+        "Docker tests must use hosted main/manual jobs and isolate release write permission"
     );
     let pages = fs::read_to_string(workflows_dir.join("pages.yml")).unwrap();
     let pages_build = job_block(&pages, "build");
@@ -1748,8 +1744,8 @@ fn manual_wheel_summaries_and_release_uploads_follow_the_smoke_tests() {
             block.contains("OUTPUT_DIST:") && block.contains("OUTPUT_PATTERN:"),
             "{job} must identify the local outputs it verifies"
         );
-        let smoke = block.find("_smoke.py --dist").unwrap_or_else(|| {
-            panic!("{job} must smoke its outputs before summarizing or uploading")
+        let test = block.find("_smoke.py --dist").unwrap_or_else(|| {
+            panic!("{job} must test its outputs before summarizing or uploading")
         });
         let summary = block.find("summarize-outputs").unwrap_or_else(|| {
             panic!("{job} must summarize outputs in the same job without ordinary storage")
@@ -1758,8 +1754,8 @@ fn manual_wheel_summaries_and_release_uploads_follow_the_smoke_tests() {
             .find("actions/upload-artifact@")
             .unwrap_or_else(|| panic!("{job} must upload release outputs"));
         assert!(
-            smoke < summary && summary < upload,
-            "{job} must smoke and summarize outputs before its release-only upload"
+            test < summary && summary < upload,
+            "{job} must test and summarize outputs before its release-only upload"
         );
     }
     for job in ["wheels_windows", "wheels_macos"] {

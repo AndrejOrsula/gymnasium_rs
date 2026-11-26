@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Check every workspace package against its declared Cargo feature profiles.
+"""Check every workspace package with its declared Cargo feature combinations.
 
-Profiles: no default features, default features, each feature alone, the
-combinations a manifest declares under `[package.metadata.feature-matrix]`, and all
-features. Modes: `check`, `clippy` (warnings denied), `doc` (rustdoc warnings
-denied) and `test`.
+Checks: no default features, default features, each feature alone, combinations
+listed in `[package.metadata.feature-matrix]`, and all features. Modes: `check`,
+`clippy` (warnings denied), `doc` (rustdoc warnings denied), and `test`.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ class Profile:
 def profiles_for(
     features: dict[str, Any], combinations: list[list[str]] | None = None
 ) -> tuple[Profile, ...]:
-    """Return deterministic baseline, single-feature and declared combination profiles.
+    """Return baseline checks, each single feature, and declared combinations.
 
     Combinations come from `[package.metadata.feature-matrix] combinations` and cover
     `cfg(all(...))` code that neither a single feature nor all features compile (an
@@ -99,7 +98,7 @@ def command_for(
 
 
 def environment_for(mode: str) -> dict[str, str]:
-    """Deny rustdoc warnings in doc mode, as the workspace documentation gate does.
+    """Deny rustdoc warnings in doc mode, as the workspace docs check does.
 
     The deny flag is appended last so it overrides any inherited `-A warnings`.
     """
@@ -152,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         KeyError,
     ) as error:
         print(
-            f"feature matrix: cannot read Cargo workspace metadata: {error}",
+            f"feature checks: cannot read Cargo workspace metadata: {error}",
             file=sys.stderr,
         )
         return 2
@@ -162,14 +161,14 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [name for name in requested if name not in by_name]
     if unknown:
         print(
-            f"feature matrix: package is not a workspace member: {', '.join(unknown)}",
+            f"feature checks: package is not a workspace member: {', '.join(unknown)}",
             file=sys.stderr,
         )
         return 2
     selected = list(dict.fromkeys(requested))
     if args.document_private_items and args.mode != "doc":
         print(
-            "feature matrix: --document-private-items needs --mode doc",
+            "feature checks: --document-private-items needs --mode doc",
             file=sys.stderr,
         )
         return 2
@@ -183,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
             for name in selected
         }
     except ValueError as error:
-        print(f"feature matrix: {error}", file=sys.stderr)
+        print(f"feature checks: {error}", file=sys.stderr)
         return 2
 
     if args.profiles:
@@ -195,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         unknown_profiles = [name for name in args.profiles if name not in known]
         if unknown_profiles:
             print(
-                "feature matrix: no selected package has profile "
+                "feature checks: no selected package has feature combination "
                 f"{', '.join(unknown_profiles)}",
                 file=sys.stderr,
             )
@@ -226,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
                     status = "PASS" if completed.returncode == 0 else "FAIL"
                 except OSError as error:
                     print(
-                        f"feature matrix: could not run command: {error}",
+                        f"feature checks: could not run command: {error}",
                         file=sys.stderr,
                     )
                     status = "FAIL"
@@ -234,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
                     stopped = True
             results.append((package_name, profile.name, status))
 
-    print("\nPackage | Profile | Result")
+    print("\nPackage | Feature combination | Result")
     print("--- | --- | ---")
     for package_name, profile_name, status in results:
         print(f"{package_name} | {profile_name} | {status}")

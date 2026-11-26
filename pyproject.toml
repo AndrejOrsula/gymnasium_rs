@@ -22,7 +22,7 @@ test = ["pytest"]
 [tool.maturin]
 # Preserve all workspace members so the committed Cargo.lock stays valid in sdists.
 sdist-generator = "git"
-# Keep the Git sdist to build inputs, runtime tests, and licenses.
+# Keep the source archive to build inputs, runtime tests, and licenses.
 exclude = [
   ".devcontainer/**",
   ".docker/**",

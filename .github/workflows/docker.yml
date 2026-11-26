@@ -100,7 +100,7 @@ jobs:
             type=ref,event=pr
             type=raw,value=${{ env.PACKAGE_VERSION }},enable=${{ github.event_name == 'release' }}
 
-      # The loaded image stays on this fresh hosted runner: smoke it before
+      # The loaded image stays on this fresh hosted runner: test it before
       # release publishing, with no Actions artifact or cache transfer.
       - name: Build and load image
         id: build_image
@@ -114,7 +114,7 @@ jobs:
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
 
-      - name: Smoke container startup, CLI, installed Python, and WGPU boundary
+      - name: Test container startup, CLI, Python and WGPU
         env:
           IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
         shell: bash
@@ -141,7 +141,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push exact smoked image to GHCR
+      - name: Push the tested image to GHCR
         id: publish_image
         if: ${{ github.event_name == 'release' }}
         env:
@@ -164,7 +164,7 @@ jobs:
             docker image inspect --format '{{.Id}}' "${VERSION_IMAGE,,}@${remote_digest}"
           )"
           if [[ "${remote_id}" != "${local_id}" ]]; then
-            echo "::error::GHCR image ${remote_id} does not match smoked image ${local_id}"
+            echo "::error::GHCR image ${remote_id} does not match tested image ${local_id}"
             exit 1
           fi
           echo "digest=${remote_digest}" >> "${GITHUB_OUTPUT}"

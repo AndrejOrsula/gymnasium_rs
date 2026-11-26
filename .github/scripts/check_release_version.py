@@ -250,7 +250,7 @@ def validate_release_version(root: Path, expected_version: str) -> None:
             "pyproject maturin manifest-path must target crates/gymnasium_py/Cargo.toml"
         )
 
-    print(f"release version metadata passed: {expected_version}")
+    print(f"Release version matches workspace manifests: {expected_version}")
 
 
 def validate_publication(root: Path) -> None:

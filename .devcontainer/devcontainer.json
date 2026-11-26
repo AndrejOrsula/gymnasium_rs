@@ -19,7 +19,7 @@
 	// local runs; they are intentionally absent from the default container. For
 	// GPU access, copy the arguments `.docker/run.bash` adds under
 	// `ENABLE_GPU=true` (NVIDIA Container Toolkit, else `/dev/dri` with the
-	// `video` group). Bound gate runs with `--memory` and `--cpus` here.
+	// `video` group). Limit build and test resources with `--memory` and `--cpus` here.
 	"runArgs": [],
 	"mounts": [
 		// Local time

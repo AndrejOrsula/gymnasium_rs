@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the release artifact manifest before publication.
+"""Check release files before publication.
 
 This script intentionally uses only the Python standard library. Release CI
 builds both supported CPython wheel profiles for every release platform and one
@@ -533,7 +533,7 @@ def _single_wheel(directory: Path) -> Path:
     wheels = [path for path in _files_in(directory) if path.suffix == ".whl"]
     if len(wheels) != 1:
         _fail(
-            f"wheel smoke needs exactly one wheel in {directory}, found {len(wheels)}"
+            f"wheel check needs exactly one wheel in {directory}, found {len(wheels)}"
         )
     return wheels[0]
 
@@ -562,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 _fail("wheel arguments are only valid with --mode wheel")
             validate_manifest(args.dist, args.version)
-            print(f"release artifact manifest passed: {args.dist}")
+            print(f"Release files match the expected set: {args.dist}")
         elif args.mode == "sdist":
             if any(
                 value is not None
@@ -571,9 +571,9 @@ def main(argv: list[str] | None = None) -> int:
                 _fail("wheel arguments are not valid with --mode sdist")
             files = _files_in(args.dist)
             if len(files) != 1 or not files[0].name.endswith(".tar.gz"):
-                _fail("sdist check needs exactly one .tar.gz artifact")
+                _fail("source archive check needs exactly one .tar.gz file")
             validate_sdist(files[0], args.version)
-            print(f"sdist artifact passed: {files[0].name}")
+            print(f"Source archive passed checks: {files[0].name}")
         else:
             if args.target not in EXPECTED_WHEEL_TARGETS:
                 _fail(f"--target must be one of {EXPECTED_WHEEL_TARGETS}")
@@ -589,9 +589,9 @@ def main(argv: list[str] | None = None) -> int:
                 args.python_tag,
                 args.abi_tag,
             )
-            print(f"wheel artifact passed: {wheel.name} ({detected})")
+            print(f"Wheel passed checks: {wheel.name} ({detected})")
     except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError) as error:
-        print(f"release artifact check failed: {error}", file=sys.stderr)
+        print(f"Release file check failed: {error}", file=sys.stderr)
         return 1
     return 0
 

@@ -103,10 +103,10 @@ jobs:
         with:
           node-version: "26.13.1"
           package-manager-cache: false
-      - name: stable | Node resident harness regression
+      - name: Node WebGPU browser test
         if: ${{ matrix.toolchain == 'stable' }}
         run: node --test .github/scripts/test_resident_webgpu.mjs
-      - name: stable | Node web gate unit tests
+      - name: Node web tests
         if: ${{ matrix.toolchain == 'stable' }}
         run: node --test 'web/**/*.test.mjs'
 
@@ -126,27 +126,27 @@ jobs:
 
       ## [stable] The detached site is its own lock domain over this workspace's
       ## path crates; the pre-commit hook of the same name runs this locally.
-      - name: stable | Detached site lock resolves
+      - name: Check web demo dependencies
         if: ${{ matrix.toolchain == 'stable' }}
         run: cargo metadata --locked --format-version 1 --manifest-path web/site/Cargo.toml > /dev/null
 
-      - name: stable | Feature matrix script tests
+      - name: Test feature combination checks
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/test_feature_matrix.py
 
-      - name: stable | Workspace feature matrix
+      - name: Check supported Cargo feature combinations
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/check_feature_matrix.py --mode check --keep-going
       # Per-profile rustdoc with warnings denied: an intra-doc link to an item that exists only
       # under another feature breaks just the profiles that lack it, which the workspace
       # all-features doc steps below cannot see.
-      - name: stable | Workspace feature matrix rustdoc (public)
+      - name: Build public docs for supported feature combinations
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/check_feature_matrix.py --mode doc --keep-going
-      - name: stable | Workspace feature matrix rustdoc (private items)
+      - name: Build docs for supported feature combinations, including private items
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/check_feature_matrix.py --mode doc --document-private-items --keep-going
-      - name: Clean feature-matrix target artifacts
+      - name: Remove feature combination build files
         if: ${{ matrix.toolchain == 'stable' }}
         run: cargo clean
 
@@ -170,7 +170,7 @@ jobs:
       - name: Clean check-profile target artifacts
         run: cargo clean
 
-      ## persisted-artifact reader and watch profiles
+      ## Saved-data reader and CLI watch options
       - name: cargo test gymnasium_core (JSONL reader)
         run: cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset --lib jsonl_reader --verbose
       - name: cargo test gymnasium_cli (watch without Arrow)
@@ -199,16 +199,16 @@ jobs:
 
       # Rust, dataset, and PTY evidence is claimed on Linux. Windows/macOS release
       # claims remain limited to their native Python wheels in python.yml.
-      - name: stable | Linux dataset and PTY release evidence
+      - name: Linux dataset and terminal UI tests
         if: ${{ matrix.toolchain == 'stable' }}
         run: |
           cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset,ndarray --test dataset --verbose
           cargo test --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features envs,runner --test dashboard_pty -- --nocapture
 
-      ## isolated core feature profiles
+      ## Core tests with selected features
       # This is software Vulkan evidence. Physical GPU/browser qualification
       # is separate; never let an arbitrary host driver select this CI backend.
-      - name: configure software Vulkan adapter (lavapipe)
+      - name: Select the lavapipe software Vulkan device
         id: vulkan
         run: |
           set -euo pipefail
@@ -253,14 +253,14 @@ jobs:
           if not devices or set(devices) != {"PHYSICAL_DEVICE_TYPE_CPU"} or "llvmpipe" not in summary.lower():
               raise SystemExit("Expected only the selected lavapipe CPU Vulkan adapter")
           PY
-      - name: cargo test gymnasium_core (cubecl-wgpu all targets)
+      - name: Test gymnasium_core with CubeCL WGPU
         run: |
           set -e
           printf '%s\n' "CUBECL_WGPU_DEFAULT_DEVICE=${CUBECL_WGPU_DEFAULT_DEVICE-<unset>}" \
             "VK_DRIVER_FILES=${VK_DRIVER_FILES-<unset>}" "VK_ICD_FILENAMES=${VK_ICD_FILENAMES-<unset>}"
           cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features cubecl-wgpu --lib --bins --tests
 
-      - name: stable | cargo test gymnasium_envs (cubecl-cpu)
+      - name: Test gymnasium_envs with CubeCL CPU
         if: ${{ matrix.toolchain == 'stable' }}
         run: cargo test --locked -p ${{ env.ENVS_LIB_PACKAGE_NAME }} --features cubecl-cpu --lib --tests
 
@@ -434,7 +434,7 @@ jobs:
           cargo clippy --locked --no-deps -p gymnasium_envs --no-default-features --features ndarray,rapier --target wasm32-unknown-unknown --test native_cpu_wasm -- --deny warnings
           cargo clippy --locked --no-deps -p gymnasium --no-default-features --features dataset,envs --target wasm32-unknown-unknown -- --deny warnings
 
-  ## Generated gymnasium_sys provenance gate (see crates/gymnasium_sys/README.md).
+  ## Check generated gymnasium_sys bindings against their source generator (see crates/gymnasium_sys/README.md).
   ## CI provisions a checkout of the exact pinned pyo3_bindgen revision; a missing pin,
   ## inaccessible generator repository, or absent Gymnasium fails these steps rather than
   ## skipping.
@@ -443,8 +443,9 @@ jobs:
   ## those jobs stay eligible as required status checks; `publish` requires this job.
   provenance:
     needs: rustfmt
-    # Runs only on trusted push, dispatch, or release events. Fork and
-    # Dependabot checks remain secretless and skip this gate.
+    # The private generator is available only in the owning repository and only
+    # on trusted push, dispatch, or release events. Fork and Dependabot checks
+    # remain secretless and skip this private code check.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     if: >-
@@ -512,7 +513,7 @@ jobs:
 
       ## cargo clippy
       # The workspace Clippy job excludes this crate. Keep every named feature profile
-      # explicit here so code gated by `numpy`, `ndarray`, or standalone `envs` cannot
+      # explicit here so code enabled by `numpy`, `ndarray`, or standalone `envs` cannot
       # remain linted by nothing; all profiles deny warnings.
       - name: cargo clippy (python)
         run: cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features python --all-targets --no-deps --verbose -- --deny warnings

@@ -149,7 +149,7 @@ jobs:
       - name: pytest
         shell: bash
         env:
-          # pyproject builds the wheel with `envs`; feature-gated tests skip without it.
+          # pyproject builds the wheel with `envs`; tests that need it skip without it.
           GYMNASIUM_RS_EXPECT_ENVS: "1"
           TEST_PYTHONS: ${{ matrix.python-version }}
         run: |
@@ -233,13 +233,13 @@ jobs:
           args: --out dist
       - name: Check sdist manifest
         run: python .github/scripts/check_release_artifacts.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --mode sdist
-      - name: Build and smoke-test sdist
+      - name: Build and test source archive
         run: python .github/scripts/sdist_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}"
       - &summarize-outputs
         name: Summarize and verify manual outputs
         if: ${{ github.event_name == 'workflow_dispatch' }}
         # Manual runs keep outputs in this ephemeral job and publish their
-        # checksums in the run summary. Release runs use the artifact handoff.
+        # checksums in the run summary. Release runs upload the files to the next job.
         shell: python
         run: |
           import glob, hashlib, os, sys
@@ -284,7 +284,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux aarch64 is not built until a native or emulated smoke runner is
+        # Linux aarch64 is not built until a native or emulated test runner is
         # provisioned; a built-but-unexecuted wheel cannot count as support.
         include:
           - target: x86_64
@@ -322,7 +322,7 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
           manylinux: "2_28"
-      - name: Install and smoke wheel (native Linux x86_64)
+      - name: Install and test wheel (native Linux x86_64)
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target linux-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
       - *summarize-outputs
       - name: Upload wheels
@@ -382,7 +382,7 @@ jobs:
           maturin-version: v1.16.0
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
-      - name: Install and smoke wheel (native Windows x86_64)
+      - name: Install and test wheel (native Windows x86_64)
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target windows-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
       - *summarize-outputs
 
@@ -466,7 +466,7 @@ jobs:
           maturin-version: v1.16.0
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
-      - name: Install and smoke wheel (native macOS ${{ matrix.smoke_target }})
+      - name: Install and test wheel (native macOS ${{ matrix.smoke_target }})
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target "${{ matrix.smoke_target }}" --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
       - *summarize-outputs
 
@@ -492,7 +492,7 @@ jobs:
           pattern: release-artifacts-*
           merge-multiple: true
           path: dist
-      - name: Check complete release artifact manifest
+      - name: Check all release files
         run: python .github/scripts/check_release_artifacts.py --dist dist --version "${{ env.PACKAGE_VERSION }}"
       - name: Publish exact release artifacts to PyPI
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0

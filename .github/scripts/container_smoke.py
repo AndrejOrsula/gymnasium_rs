@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the installed container package with the release wheel smoke."""
+"""Test the installed Python package inside the container."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from wheel_smoke import SMOKE
 
 def main() -> int:
     exec(compile(SMOKE, "<container-smoke>", "exec"), {})
-    print("container Python PointMass scalar/vector smoke passed")
+    print("Container Python package passed PointMass scalar and vector tests")
     return 0
 
 

@@ -7,7 +7,7 @@ use std::fs;
 fn assert_workflow_runs_on_default_branch(name: &str, workflow: &str) {
     assert!(
         workflow.contains("push:") && workflow.contains("branches:"),
-        "{name} workflow should define an explicit push branch gate"
+        "{name} workflow should list its push branches explicitly"
     );
     assert!(
         workflow.lines().any(|line| line.trim() == "- dev"),
@@ -51,7 +51,7 @@ fn docker_defaults_follow_workspace_release_policy() {
     assert_eq!(
         crate::docker_arg(&dockerfile, "GYMNASIUM_VERSION"),
         ci_gymnasium,
-        "Docker Gymnasium default should match the GitHub Actions Python smoke"
+        "Docker Gymnasium default should match the GitHub Actions Python package test"
     );
 }
 
@@ -79,7 +79,7 @@ fn github_action_pins_track_current_release_gate_lines() {
         .sum::<usize>();
     assert_eq!(
         setup_python_pins, 9,
-        "all Python setup steps should use the current release-gate major"
+        "all Python setup steps should use the current major version"
     );
 
     for workflow in [&rust_workflow, &python_workflow, &pre_commit_workflow] {
@@ -339,7 +339,7 @@ fn python_bridge_dependencies_track_current_pair() {
 
     assert!(
         cargo_toml.contains("pyo3 = { version = \"0.30.1\""),
-        "workspace PyO3 dependency should track the current release-gate line"
+        "workspace PyO3 dependency should track the current compatible version"
     );
     assert!(
         cargo_toml.contains("numpy = { version = \"0.30.0\""),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install one release wheel profile in a clean venv and exercise PointMass."""
+"""Install one release wheel in a clean environment and test PointMass."""
 
 from __future__ import annotations
 
@@ -97,16 +97,16 @@ def _check_interpreter_profile(python_tag: str, abi_tag: str) -> None:
             f"got {python_tag}-{abi_tag}"
         )
     if sys.implementation.name != "cpython":
-        raise ValueError("wheel smoke requires a CPython interpreter")
+        raise ValueError("wheel check requires a CPython interpreter")
     gil_disabled = sysconfig.get_config_var("Py_GIL_DISABLED")
     if gil_disabled not in (None, 0, False, "", "0"):
-        raise ValueError("wheel smoke does not support free-threaded CPython")
+        raise ValueError("wheel check does not support free-threaded CPython")
     version = sys.version_info[:2]
     if (python_tag, abi_tag) == ("cp310", "cp310") and version != (3, 10):
-        raise ValueError(f"cp310-cp310 smoke requires CPython 3.10, got {version}")
+        raise ValueError(f"cp310-cp310 wheel requires CPython 3.10, got {version}")
     if (python_tag, abi_tag) == ("cp311", "abi3") and version < (3, 11):
         raise ValueError(
-            f"cp311-abi3 smoke requires CPython 3.11 or newer, got {version}"
+            f"cp311-abi3 wheel requires CPython 3.11 or newer, got {version}"
         )
 
 
@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         wheels = sorted(path for path in args.dist.iterdir() if path.suffix == ".whl")
         if len(wheels) != 1:
             raise ValueError(
-                f"wheel smoke needs exactly one wheel, found {len(wheels)}"
+                f"wheel check needs exactly one wheel, found {len(wheels)}"
             )
         wheel = wheels[0].resolve()
         detected = validate_wheel(
@@ -134,9 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             args.python_tag,
             args.abi_tag,
         )
-        print(
-            f"validated {wheel.name} for {detected} ({args.python_tag}-{args.abi_tag})"
-        )
+        print(f"Wheel checks passed for {wheel.name} ({detected})")
 
         with tempfile.TemporaryDirectory(prefix="gymnasium_rs_wheel_smoke_") as temp:
             root = Path(temp)
@@ -165,9 +163,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             _run([str(python), "-c", SMOKE], cwd=root, env=env)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"wheel smoke failed: {error}", file=sys.stderr)
+        print(f"Wheel install or test failed: {error}", file=sys.stderr)
         return 1
-    print(f"wheel smoke passed: {wheel.name}")
+    print(f"Wheel installed and passed PointMass tests: {wheel.name}")
     return 0
 
 
