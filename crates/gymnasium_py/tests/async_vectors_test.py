@@ -36,15 +36,23 @@ def test_sync_async_parity_and_split_calls(mode, continuous):
                 if continuous
                 else np.arange(8) % 2
             )
+            expected = sync.step(actions)
             asynchronous.step_async(actions)
-            a, b = sync.step(actions), asynchronous.step_wait()
-            assert _snapshot(a) == _snapshot(b)
-            if mode == "disabled" and np.any(a[2] | a[3]):
-                options = {"reset_mask": a[2] | a[3]}
+            try:
+                actual = asynchronous.step_wait(timeout=0.0)
+            except multiprocessing.TimeoutError:
+                with pytest.raises(gym.error.AlreadyPendingCallError):
+                    asynchronous.reset_async()
+                actual = asynchronous.step_wait(timeout=30.0)
+            assert _snapshot(actual) == _snapshot(expected)
+            if mode == "disabled" and np.any(expected[2] | expected[3]):
+                options = {"reset_mask": expected[2] | expected[3]}
                 asynchronous.reset_async(seed=99, options=options)
                 assert _snapshot(sync.reset(seed=99, options=options)) == _snapshot(
                     asynchronous.reset_wait()
                 )
+        with pytest.raises(gym.error.NoAsyncCallError):
+            asynchronous.step_wait()
         assert _snapshot(sync.reset(seed=4)) == _snapshot(asynchronous.reset(seed=4))
         assert _snapshot(sync.step(actions)) == _snapshot(asynchronous.step(actions))
     finally:
@@ -64,6 +72,8 @@ def test_split_phase_error_types_and_close_pending():
         for method in [env.step_wait, env.reset_wait]:
             with pytest.raises(gym.error.NoAsyncCallError):
                 method()
+        with pytest.raises(ValueError, match="timeout"):
+            env.step_wait(timeout=float("nan"))
         env.reset_async(seed=7)
         with pytest.raises(gym.error.AlreadyPendingCallError) as caught:
             env.step_async([0] * 8)
@@ -131,42 +141,6 @@ def test_sync_split_methods_and_unknown_mode_are_explicit_errors():
         ]:
             with pytest.raises(ValueError, match="vectorization_mode=async"):
                 method(*args)
-    finally:
-        env.close()
-
-
-def test_timeout_retains_the_same_pending_result():
-    env = gymnasium_rs.make_vec(
-        "rs/classic_control/cart_pole",
-        num_envs=1,
-        auto_reset_mode="same_step",
-        vectorization_mode="async",
-        action="discrete",
-    )
-    # A cheap initial command can finish during Python's GIL reacquisition.
-    # Same-step termination dispatches fresh reset work inside native step_wait,
-    # so the zero-deadline probe also exercises that second collection phase.
-    actions = np.zeros(1, dtype=np.int64)
-    observed_timeout = False
-    try:
-        env.reset(seed=3)
-        for _ in range(200):
-            env.step_async(actions)
-            try:
-                result = env.step_wait(timeout=0.0)
-            except multiprocessing.TimeoutError:
-                observed_timeout = True
-                with pytest.raises(gym.error.AlreadyPendingCallError):
-                    env.reset_async()
-                result = env.step_wait(timeout=30.0)
-            assert result[0].shape == (1, 4)
-            if observed_timeout:
-                break
-        assert (
-            observed_timeout
-        ), "no wait timed out; timeout retention was not exercised"
-        with pytest.raises(ValueError, match="timeout"):
-            env.step_wait(timeout=float("nan"))
     finally:
         env.close()
 

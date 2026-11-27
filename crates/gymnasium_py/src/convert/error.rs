@@ -141,6 +141,17 @@ mod tests {
     }
 
     #[test]
+    fn async_timeout_uses_multiprocessing_timeout_error() -> PyResult<()> {
+        Python::initialize();
+        Python::attach(|py| {
+            let expected = py.import("multiprocessing")?.getattr("TimeoutError")?;
+            let error = gymnasium_error_to_py(GymnasiumError::AsyncTimeout("step"));
+            assert!(error.value(py).get_type().is(&expected));
+            Ok(())
+        })
+    }
+
+    #[test]
     fn plain_and_io_errors_keep_their_class_and_bare_message() {
         Python::initialize();
         Python::attach(|py| {
