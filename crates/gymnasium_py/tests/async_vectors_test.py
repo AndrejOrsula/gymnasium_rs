@@ -68,6 +68,7 @@ def test_split_phase_error_types_and_close_pending():
         with pytest.raises(gym.error.AlreadyPendingCallError) as caught:
             env.step_async([0] * 8)
         assert caught.value.name == "reset"
+        del caught  # Its traceback retains this thread's environment.
         with pytest.raises(gym.error.NoAsyncCallError):
             env.step_wait()
         env.reset_wait()
