@@ -22,8 +22,6 @@ cargo run --locked -p gymnasium_sys --example generate_registration --features p
 env GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test --locked -p gymnasium_sys --features python
 ```
 
-Both commands check the generated inputs and output.
-
 1. Exact generator revision and installed Gymnasium package/report version.
 1. Byte-identical generated Rust, error-free reports and the exact reviewed warning set.
 1. Reports match after removing documented machine-specific fields only.

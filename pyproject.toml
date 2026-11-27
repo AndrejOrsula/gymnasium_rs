@@ -4,7 +4,7 @@ requires = ["maturin>=1.16.0,<2.0"]
 
 [project]
 name = "gymnasium_rs"
-readme = "README.md"
+readme = "crates/gymnasium/README.md"
 dynamic = ["version"]
 classifiers = [
   "Programming Language :: Python",

@@ -39,8 +39,15 @@ cargo run --locked -p gymnasium_cli -- list
 cargo run --locked -p gymnasium_cli -- rollout rs/classic_control/cart_pole --steps 10
 ```
 
-Add a path dependency on `crates/gymnasium` with `envs`; after publication, use
-`gymnasium = "0.1"`. [Rust examples](crates/gymnasium/examples/)
+Use `crates/gymnasium` as a path dependency until publication.
+`gymnasium = "0.1"` provides the core API and `ndarray`. Enable `envs` for
+native environments.
+
+```toml
+gymnasium = { version = "0.1", features = ["envs"] }
+```
+
+[Rust examples](crates/gymnasium/examples/)
 
 List options and parameters with `params <id>`. Set options with
 `--option NAME=VALUE` and `--param NAME=VALUE`.
