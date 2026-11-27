@@ -16,6 +16,10 @@ RUNNERS = (
 MATRIX_RUNNER = "${{ matrix.runner }}"
 
 
+def normalized_expression(value: str) -> str:
+    return " ".join(value.split())
+
+
 def has_valid_runner_matrix(job: dict) -> bool:
     strategy = job.get("strategy")
     matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
@@ -112,6 +116,35 @@ class RunnerInventoryTests(unittest.TestCase):
                 parsed = yaml.safe_load(path.read_text())
                 jobs += validate_workflow(path.name, parsed)
         self.assertGreater(jobs, 0, "inventory must inspect actual jobs")
+
+    def test_pages_workflow_requires_boolean_publish_opt_in(self) -> None:
+        workflow = yaml.safe_load((WORKFLOWS / "pages.yml").read_text())
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertIsInstance(triggers, dict)
+        dispatch = triggers.get("workflow_dispatch")
+        self.assertEqual(dispatch["inputs"]["publish"]["type"], "boolean")
+        self.assertIs(dispatch["inputs"]["publish"]["default"], False)
+
+        jobs = workflow["jobs"]
+        trusted_ref = (
+            "github.ref == format('refs/heads/{0}', "
+            "github.event.repository.default_branch)"
+        )
+        source_actor = (
+            "github.repository_id == '1241024826' && "
+            "github.actor != 'dependabot[bot]' && "
+        )
+        self.assertEqual(
+            normalized_expression(jobs["build"]["if"]),
+            "${{ " + source_actor + trusted_ref + " && "
+            "(github.event_name == 'push' || "
+            "(github.event_name == 'workflow_dispatch' && inputs.publish != true)) }}",
+        )
+        self.assertEqual(
+            normalized_expression(jobs["publish"]["if"]),
+            "${{ " + source_actor + "github.event_name == 'workflow_dispatch' && "
+            "inputs.publish == true && " + trusted_ref + " }}",
+        )
 
 
 if __name__ == "__main__":

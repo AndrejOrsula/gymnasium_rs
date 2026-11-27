@@ -3,8 +3,12 @@
 use std::fs;
 
 fn job_block(workflow: &str, name: &str) -> String {
-    let marker = format!("  {name}:\n");
-    let (_, rest) = workflow
+    let start = workflow
+        .find("\njobs:\n")
+        .expect("workflow should define jobs");
+    let jobs = &workflow[start..];
+    let marker = format!("\n  {name}:\n");
+    let (_, rest) = jobs
         .split_once(&marker)
         .unwrap_or_else(|| panic!("workflow should define the {name} job"));
     let mut block = String::new();
