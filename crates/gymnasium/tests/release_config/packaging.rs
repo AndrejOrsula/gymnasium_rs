@@ -336,6 +336,7 @@ fn source_artifacts_exclude_repository_policy_tests() {
     for excluded in [
         "\".devcontainer/**\"",
         "\".docker/**\"",
+        "\".github/assets/**\"",
         "\".github/workflows/**\"",
         "\"web/**\"",
     ] {

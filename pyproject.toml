@@ -27,6 +27,7 @@ exclude = [
   ".devcontainer/**",
   ".docker/**",
   ".dockerignore",
+  ".github/assets/**",
   ".github/dependabot.yml",
   ".github/scripts/cargo_test_hook.py",
   ".github/scripts/check_feature_matrix.py",
