@@ -160,8 +160,8 @@ impl<'tile> EnvTile<'tile> {
     ///
     /// Images and frames use the [`ImageWidget`] mode directly. Scenes map
     /// `HalfBlock` and `Braille` to the matching [`crate::SceneMarker`],
-    /// rasterize to an image for `Ascii`, and keep their Braille default for
-    /// `Auto`.
+    /// rasterize to an image for `Ascii` and `Octant`, and keep their Braille
+    /// default for `Auto`.
     #[must_use]
     pub const fn pixel_mode(mut self, mode: PixelMode) -> Self {
         self.pixel_mode = mode;

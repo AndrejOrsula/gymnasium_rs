@@ -5,6 +5,7 @@ use std::array;
 use gymnasium::RenderFrame;
 use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
+use ratatui_core::symbols::pixel::OCTANTS;
 use ratatui_core::widgets::Widget;
 use thiserror::Error;
 
@@ -202,6 +203,9 @@ pub enum PixelMode {
     HalfBlock,
     /// Encodes pixels as Braille dots.
     Braille,
+    /// Renders 2×4 pixels in each terminal cell with Unicode 16 octant blocks,
+    /// splitting each cell's pixels between a foreground and a background color.
+    Octant,
     /// Renders luminance using ASCII characters.
     Ascii,
 }
@@ -280,6 +284,9 @@ impl Widget for &ImageWidget<'_> {
             PixelMode::Braille => {
                 render_braille(self.image, draw, visible_draw, buf, self.color_mode);
             }
+            PixelMode::Octant => {
+                render_octant(self.image, draw, visible_draw, buf, self.color_mode);
+            }
             PixelMode::Ascii => {
                 render_ascii(self.image, draw, visible_draw, buf, self.color_mode);
             }
@@ -294,7 +301,7 @@ fn image_area(area: Rect, image: ImageView<'_>, mode: PixelMode) -> Rect {
     let (xs, ys) = match mode {
         // ASCII takes one sample per cell; a terminal cell is about twice as tall as wide.
         PixelMode::HalfBlock | PixelMode::Auto | PixelMode::Ascii => (1.0_f64, 2.0),
-        PixelMode::Braille => (2.0, 4.0),
+        PixelMode::Braille | PixelMode::Octant => (2.0, 4.0),
     };
     // Width-to-height ratio in cells: each cell spans `xs` by `ys` source pixels.
     let aspect = f64::from(image.width) * ys / (f64::from(image.height) * xs);
@@ -406,6 +413,79 @@ fn render_braille(
                     colors,
                 ));
             }
+        }
+    }
+}
+
+fn squared_distance(a: [u8; 3], b: [u8; 3]) -> u32 {
+    a.iter()
+        .zip(b)
+        .map(|(&a, b)| u32::from(a.abs_diff(b)).pow(2))
+        .sum()
+}
+
+/// Splits a cell's 2×4 samples into two colors: the bits of the pixels nearer the first
+/// of the two most distant samples, and the mean color of each group.
+fn octant_cell(samples: &[[u8; 3]; 8]) -> (u8, [u8; 3], [u8; 3]) {
+    let (mut first, mut second, mut spread) = (0, 0, 0);
+    for i in 0..samples.len() {
+        for j in i + 1..samples.len() {
+            let distance = squared_distance(samples[i], samples[j]);
+            if distance > spread {
+                (first, second, spread) = (i, j, distance);
+            }
+        }
+    }
+    let (mut bits, mut sums, mut counts) = (0_u8, [[0_u32; 3]; 2], [0_u32; 2]);
+    for (index, &rgb) in samples.iter().enumerate() {
+        let group = usize::from(
+            squared_distance(rgb, samples[second]) < squared_distance(rgb, samples[first]),
+        );
+        if group == 0 {
+            bits |= 1 << index;
+        }
+        counts[group] += 1;
+        for channel in 0..3 {
+            sums[group][channel] += u32::from(rgb[channel]);
+        }
+    }
+    // A uniform cell has no second group; its background repeats the foreground.
+    let mean = |group: usize| -> [u8; 3] {
+        let group = if counts[group] == 0 { 0 } else { group };
+        sums[group].map(|sum| (sum / counts[group]) as u8)
+    };
+    (bits, mean(0), mean(1))
+}
+
+fn render_octant(
+    image: ImageView<'_>,
+    area: Rect,
+    visible: Rect,
+    buf: &mut Buffer,
+    colors: ColorMode,
+) {
+    for y in visible.top()..visible.bottom() {
+        for x in visible.left()..visible.right() {
+            // Row-major sample order matches the bit order of `OCTANTS`.
+            let samples: [[u8; 3]; 8] = array::from_fn(|i| {
+                sample(image, area, x, y, ((i % 2) as u32, (i / 2) as u32), (2, 4))
+            });
+            let cell = &mut buf[(x, y)];
+            if colors == ColorMode::Monochrome {
+                let bits = samples
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, rgb)| luminance(**rgb) >= 128.0)
+                    .fold(0_u8, |bits, (index, _)| bits | 1 << index);
+                let symbol = OCTANTS[usize::from(bits)];
+                cell.set_symbol(symbol.encode_utf8(&mut [0; 4]));
+                continue;
+            }
+            let (bits, foreground, background) = octant_cell(&samples);
+            let symbol = OCTANTS[usize::from(bits)];
+            cell.set_symbol(symbol.encode_utf8(&mut [0; 4]))
+                .set_fg(scene::terminal_color(foreground, colors))
+                .set_bg(scene::terminal_color(background, colors));
         }
     }
 }
@@ -570,6 +650,7 @@ mod tests {
             (PixelMode::HalfBlock, 20),
             (PixelMode::Braille, 20),
             (PixelMode::Ascii, 20),
+            (PixelMode::Octant, 20),
         ] {
             let b = render(
                 &ImageWidget::new(v).pixel_mode(mode),
@@ -604,6 +685,70 @@ mod tests {
         );
         assert_eq!(b[(0, 0)].symbol(), "⠀");
         assert_eq!(b[(0, 0)].fg, Color::Reset);
+    }
+    #[test]
+    fn octant_cells_split_pixels_between_two_colors() {
+        // Left column red, right column blue: a left half block, red on blue.
+        let bytes = [[255, 0, 0], [0, 0, 255]].repeat(4).concat();
+        let v = ImageView::rgb8(&bytes, 2, 4)
+            .expect("packed RGB bytes should match the declared 2x4 image dimensions");
+        let b = render(
+            &ImageWidget::new(v)
+                .pixel_mode(PixelMode::Octant)
+                .color_mode(ColorMode::TrueColor)
+                .preserve_aspect(false),
+            Rect::new(0, 0, 1, 1),
+        );
+        assert_eq!(
+            (b[(0, 0)].symbol(), b[(0, 0)].fg, b[(0, 0)].bg),
+            ("▌", Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 255))
+        );
+
+        // One bright pixel in the bottom-right corner; the rest average to one color.
+        let mut gray = [10_u8, 20, 30, 40, 50, 60, 70, 255];
+        let v = ImageView::gray8(&gray, 2, 4)
+            .expect("grayscale bytes should match the declared 2x4 image dimensions");
+        let b = render(
+            &ImageWidget::new(v)
+                .pixel_mode(PixelMode::Octant)
+                .color_mode(ColorMode::TrueColor)
+                .preserve_aspect(false),
+            Rect::new(0, 0, 1, 1),
+        );
+        assert_eq!(b[(0, 0)].symbol(), OCTANTS[0b0111_1111].to_string());
+        assert_eq!(
+            (b[(0, 0)].fg, b[(0, 0)].bg),
+            (Color::Rgb(40, 40, 40), Color::Rgb(255, 255, 255))
+        );
+
+        // A uniform cell is a full block whose background matches.
+        gray = [90; 8];
+        let v = ImageView::gray8(&gray, 2, 4)
+            .expect("grayscale bytes should match the declared 2x4 image dimensions");
+        let b = render(
+            &ImageWidget::new(v)
+                .pixel_mode(PixelMode::Octant)
+                .preserve_aspect(false),
+            Rect::new(0, 0, 1, 1),
+        );
+        assert_eq!(
+            (b[(0, 0)].symbol(), b[(0, 0)].fg, b[(0, 0)].bg),
+            ("█", Color::Rgb(90, 90, 90), Color::Rgb(90, 90, 90))
+        );
+    }
+    #[test]
+    fn monochrome_octants_threshold_each_pixel() {
+        let v = ImageView::gray8(&[255, 0, 0, 255, 255, 255, 0, 0], 2, 4)
+            .expect("grayscale bytes should match the declared 2x4 image dimensions");
+        let b = render(
+            &ImageWidget::new(v)
+                .pixel_mode(PixelMode::Octant)
+                .color_mode(ColorMode::Monochrome)
+                .preserve_aspect(false),
+            Rect::new(0, 0, 1, 1),
+        );
+        assert_eq!(b[(0, 0)].symbol(), OCTANTS[0b0011_1001].to_string());
+        assert_eq!((b[(0, 0)].fg, b[(0, 0)].bg), (Color::Reset, Color::Reset));
     }
     #[test]
     fn ascii_mono_has_grayscale_ramp_without_color() {

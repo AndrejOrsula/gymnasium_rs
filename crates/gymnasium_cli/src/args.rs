@@ -257,6 +257,7 @@ pub(crate) enum ViewPixels {
     HalfBlock,
     Braille,
     Ascii,
+    Octant,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]

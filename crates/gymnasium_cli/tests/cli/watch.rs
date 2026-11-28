@@ -14,7 +14,7 @@ fn watch_help_lists_supported_formats_and_picture_options() {
         "--render <RENDER>",
         "--pixels <PIXELS>",
         "--color <COLOR>",
-        "half-block, braille, ascii",
+        "half-block, braille, ascii, octant",
         "ansi16, mono",
     ] {
         assert!(help.contains(option), "missing {option} in stdout: {help}");

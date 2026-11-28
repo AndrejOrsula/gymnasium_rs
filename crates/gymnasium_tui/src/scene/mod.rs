@@ -161,6 +161,25 @@ mod tests {
             symbols.trim().len() > 1,
             "ASCII mode drew nothing: {symbols:?}"
         );
+
+        // Octants rasterize 2×4 pixels per cell: the circle's edge cells carry the
+        // circle as foreground over the black background.
+        let octant = draw(SceneWidget::new(&scene).pixel_mode(PixelMode::Octant));
+        let white = Color::Rgb(255, 255, 255);
+        let black = Color::Rgb(0, 0, 0);
+        assert!(
+            octant
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == "█" && cell.fg == white),
+            "octant mode drew no interior cells"
+        );
+        assert!(
+            octant.content().iter().any(|cell| {
+                cell.symbol() != "█" && cell.symbol() != " " && cell.fg == white && cell.bg == black
+            }),
+            "octant mode drew no partial edge cells"
+        );
     }
 
     #[test]

@@ -207,26 +207,31 @@ impl<'scene> SceneWidget<'scene> {
 
     /// Selects how the scene becomes terminal pixels, as [`ImageWidget`] does for images.
     ///
-    /// `HalfBlock` and `Braille` choose the marker; `Ascii` rasterizes the scene with
-    /// [`Scene::rasterize`] (two raster rows per cell, so the aspect ratio stays square) and
-    /// draws it with [`ImageWidget`]'s ASCII ramp; `Auto`, the default, keeps the configured
-    /// [`SceneMarker`].
+    /// `HalfBlock` and `Braille` choose the marker; `Ascii` and `Octant` rasterize the scene
+    /// with [`Scene::rasterize`] (two raster rows per cell for `Ascii`, 2×4 pixels per cell for
+    /// `Octant`, so the aspect ratio stays square) and draw it with [`ImageWidget`]; `Auto`,
+    /// the default, keeps the configured [`SceneMarker`].
     #[must_use]
     pub const fn pixel_mode(mut self, mode: PixelMode) -> Self {
         self.pixel_mode = mode;
         self
     }
 
-    fn render_ascii(&self, area: Rect, buf: &mut Buffer) {
+    fn render_raster(&self, area: Rect, buf: &mut Buffer, mode: PixelMode) {
         // The raster covers the whole requested area so a partial overlap keeps the full
         // letterbox; nothing is rasterized when no cell is visible.
         let visible = area.intersection(*buf.area());
         if visible.is_empty() {
             return;
         }
+        let (columns, rows) = if mode == PixelMode::Octant {
+            (2, 4)
+        } else {
+            (1, 2)
+        };
         let raster = self.scene.rasterize(
-            usize::from(area.width),
-            usize::from(area.height).saturating_mul(2),
+            usize::from(area.width).saturating_mul(columns),
+            usize::from(area.height).saturating_mul(rows),
             self.options.background,
         );
         if let Some(image) = raster
@@ -235,7 +240,7 @@ impl<'scene> SceneWidget<'scene> {
             .and_then(|frame| ImageView::try_from_render_frame(frame).ok())
         {
             ImageWidget::new(image)
-                .pixel_mode(PixelMode::Ascii)
+                .pixel_mode(mode)
                 .color_mode(self.options.color_mode)
                 .preserve_aspect(false)
                 .render(area, buf);
@@ -255,7 +260,9 @@ impl Widget for &SceneWidget<'_> {
         match self.pixel_mode {
             PixelMode::HalfBlock => options.marker = SceneMarker::HalfBlock,
             PixelMode::Braille => options.marker = SceneMarker::Braille,
-            PixelMode::Ascii => return self.render_ascii(area, buf),
+            PixelMode::Ascii | PixelMode::Octant => {
+                return self.render_raster(area, buf, self.pixel_mode);
+            }
             PixelMode::Auto => {}
         }
         let visible = area.intersection(*buf.area());

@@ -22,6 +22,7 @@ pub(crate) const fn pixel_mode(value: Option<ViewPixels>) -> PixelMode {
         ViewPixels::HalfBlock => PixelMode::HalfBlock,
         ViewPixels::Braille => PixelMode::Braille,
         ViewPixels::Ascii => PixelMode::Ascii,
+        ViewPixels::Octant => PixelMode::Octant,
     }
 }
 
@@ -73,6 +74,7 @@ mod tests {
         );
         assert_eq!(pixel_mode(Some(ViewPixels::Braille)), PixelMode::Braille);
         assert_eq!(pixel_mode(Some(ViewPixels::Ascii)), PixelMode::Ascii);
+        assert_eq!(pixel_mode(Some(ViewPixels::Octant)), PixelMode::Octant);
         assert_eq!(color_mode(None, false), ColorMode::TrueColor);
         assert_eq!(
             color_mode(Some(ViewColor::Auto), false),

@@ -206,7 +206,7 @@ fn view_pixel_modes_are_deterministic_and_change_rendering() {
     assert_eq!(crate::stdout(&default_a), crate::stdout(&default_b));
 
     let mut rendered_modes = Vec::new();
-    for mode in ["auto", "half-block", "braille", "ascii"] {
+    for mode in ["auto", "half-block", "braille", "ascii", "octant"] {
         let mode_args = [
             "view",
             "rs/classic_control/cart_pole",
@@ -242,6 +242,8 @@ fn view_pixel_modes_are_deterministic_and_change_rendering() {
     assert_eq!(rendered_modes[0].1, rendered_modes[1].1);
     assert_ne!(rendered_modes[1].1, rendered_modes[2].1);
     assert_ne!(rendered_modes[2].1, rendered_modes[3].1);
+    assert_ne!(rendered_modes[1].1, rendered_modes[4].1);
+    assert_ne!(rendered_modes[3].1, rendered_modes[4].1);
 
     let ascii = crate::gymnasium(&[
         "view",
