@@ -17,7 +17,7 @@ pub mod gymnasium {
     #[doc(hidden)]
     pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium";
     #[doc(hidden)]
-    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:033922a1b9fad290";
+    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:7eda6f0c152df3c5";
     /// Registers the internal gym envs then loads the env plugins for module using the entry point.
     pub mod envs {
         #[doc(hidden)]
@@ -25,7 +25,7 @@ pub mod gymnasium {
         #[doc(hidden)]
         pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs";
         #[doc(hidden)]
-        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:7d4f2634ecf3d7f3";
+        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:c376dbe473155a38";
         /// Functions for registering environments within gymnasium using public functions `make`, `register` and `spec`.
         pub mod registration {
             #[doc(hidden)]
@@ -33,7 +33,7 @@ pub mod gymnasium {
             #[doc(hidden)]
             pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs.registration";
             #[doc(hidden)]
-            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:c7c80afb75e761dd";
+            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:5dfc64ca93e659d8";
             pub use super::super::super::gymnasium as gym;
             pub type EnvCreator = ::pyo3::types::PyAny;
             pub type VectorEnvCreator = ::pyo3::types::PyAny;
