@@ -428,8 +428,7 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
 
     for required in [
         "crates/gymnasium_sys/generated/pyo3_bindgen_commit.txt",
-        "vars.PYO3_BINDGEN_REPOSITORY || 'AndrejOrsula/pyo3_bindgen'",
-        "token: ${{ secrets.PYO3_BINDGEN_CHECKOUT_TOKEN || secrets.GH_PAT || github.token }}",
+        "repository: AndrejOrsula/pyo3_bindgen\n",
         "persist-credentials: false",
         "ref: ${{ steps.generator_pin.outputs.revision }}",
         "PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml",
@@ -1511,16 +1510,13 @@ fn hosted_workflow_runner_inventory_runs_in_pre_commit() {
     }
     let provenance = job_block(&rust, "provenance");
     assert!(
-        provenance.contains("vars.PYO3_BINDGEN_REPOSITORY || 'AndrejOrsula/pyo3_bindgen'")
+        provenance.contains("repository: AndrejOrsula/pyo3_bindgen\n")
             && provenance.contains("persist-credentials: false")
-            && provenance.contains("github.repository_id == '1241024826'")
-            && provenance.contains("github.actor != 'dependabot[bot]'")
-            && provenance.contains("github.event_name == 'push'")
-            && provenance.contains("github.event_name == 'release'")
-            && provenance.contains("github.event_name == 'workflow_dispatch'")
-            && provenance.contains("github.event.repository.default_branch")
-            && !provenance.contains("github.event_name == 'pull_request'"),
-        "private generator fetch must be scoped to the provenance job without persisted credentials"
+            && !provenance.contains("secrets.")
+            && !provenance.contains("token:")
+            && !provenance.lines().any(|line| line.starts_with("    if:")),
+        "the provenance job must fetch the public generator without credentials and run for \
+         every event, including forks and pull requests"
     );
     let rust_cargo = job_block(&rust, "cargo");
     let codecov = rust_cargo

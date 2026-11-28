@@ -653,29 +653,6 @@ class ReleaseScriptTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unapproved source path"):
                     validate_sdist(path, VERSION)
 
-    def test_sdist_rejects_private_route_identifiers_in_allowed_source(self) -> None:
-        path_name = f"{ROOT_NAME}/crates/gymnasium_core/src/lib.rs"
-        for identifier in (b"PYO3_BINDGEN_CHECKOUT_TOKEN",):
-            with self.subTest(identifier=identifier), _release_dir() as root:
-                path = root / f"{ROOT_NAME}.tar.gz"
-                _write_sdist(path, _regular(path_name, b"source " + identifier))
-                with self.assertRaisesRegex(
-                    ValueError, "private repository or credential identifier"
-                ):
-                    validate_sdist(path, VERSION)
-
-    def test_sdist_allows_unrelated_private_word_in_source(self) -> None:
-        with _release_dir() as root:
-            path = root / f"{ROOT_NAME}.tar.gz"
-            _write_sdist(
-                path,
-                _regular(
-                    f"{ROOT_NAME}/crates/gymnasium_core/src/lib.rs",
-                    b"fn _private_copy() {} // private helper\n",
-                ),
-            )
-            validate_sdist(path, VERSION)
-
     def test_sdist_rejects_absolute_and_traversal_paths(self) -> None:
         malicious = (
             _regular("/absolute"),

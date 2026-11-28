@@ -81,8 +81,6 @@ _SDIST_CRATE_ROOT_FILES = frozenset(
     {"Cargo.toml", "build.rs", "README.md", "LICENSE-APACHE", "LICENSE-MIT"}
 )
 _SDIST_CRATE_SOURCE_DIRS = frozenset({"src", "examples", "tests", "benches", "python"})
-_SDIST_PRIVATE_IDENTIFIERS = (b"PYO3_BINDGEN_CHECKOUT_TOKEN",)
-_SDIST_SCAN_SIZE = 1024 * 1024
 
 
 def _fail(message: str) -> None:
@@ -427,7 +425,6 @@ def validate_sdist(path: Path, version: str) -> None:
         ) as error:
             _fail(f"sdist PKG-INFO is not valid UTF-8: {error}")
         _validate_description_metadata(pkg_info, "sdist PKG-INFO")
-        _validate_sdist_private_identifiers(archive, members)
 
 
 def _sdist_path_is_allowed(path: PurePosixPath) -> bool:
@@ -454,32 +451,6 @@ def _sdist_path_is_allowed(path: PurePosixPath) -> bool:
             return parts[2] in _SDIST_CRATE_ROOT_FILES | _SDIST_CRATE_SOURCE_DIRS
         return parts[2] in _SDIST_CRATE_SOURCE_DIRS
     return False
-
-
-def _validate_sdist_private_identifiers(
-    archive: tarfile.TarFile, members: list[tarfile.TarInfo]
-) -> None:
-    overlap_size = max(len(identifier) for identifier in _SDIST_PRIVATE_IDENTIFIERS) - 1
-    for member in members:
-        if not member.isfile():
-            continue
-        try:
-            contents = archive.extractfile(member)
-            if contents is None:
-                _fail(f"cannot read sdist member for identifier scan: {member.name}")
-            with contents:
-                overlap = b""
-                while chunk := contents.read(_SDIST_SCAN_SIZE):
-                    data = overlap + chunk
-                    if any(
-                        identifier in data for identifier in _SDIST_PRIVATE_IDENTIFIERS
-                    ):
-                        _fail(
-                            "sdist contains a private repository or credential identifier"
-                        )
-                    overlap = data[-overlap_size:]
-        except (EOFError, OSError, tarfile.TarError, zlib.error) as error:
-            _fail(f"cannot read sdist member for identifier scan: {error}")
 
 
 def _files_in(directory: Path) -> list[Path]:
