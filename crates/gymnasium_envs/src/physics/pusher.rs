@@ -776,6 +776,8 @@ fn validate_state_goal(state: PusherState, params: &PusherParams) -> GymnasiumRe
 }
 
 fn scene_for_state(state: PusherState, params: &PusherParams) -> Scene {
+    use crate::classic_control::visual::{ACCENT_ORANGE, BODY_BLUE, GOAL_GREEN, TRACK_GREY};
+
     let norm = |value: f64| (value / ARENA_HALF) as f32;
     let circle = |x, y, radius, color| Primitive::Circle {
         x: norm(x),
@@ -783,58 +785,36 @@ fn scene_for_state(state: PusherState, params: &PusherParams) -> Scene {
         radius: (radius / ARENA_HALF) as f32,
         color,
     };
+    // Thin lines on the walls' inner faces, where the bodies' edges stop.
+    let face = norm(ARENA_HALF - WALL_HALF_THICKNESS);
+    let border = [
+        (-face, -face, face, -face),
+        (face, -face, face, face),
+        (face, face, -face, face),
+        (-face, face, -face, -face),
+    ];
+    let mut primitives = Vec::with_capacity(border.len() + 3);
+    primitives.extend(border.map(|(x1, y1, x2, y2)| Primitive::Line {
+        x1,
+        y1,
+        x2,
+        y2,
+        width: 0.012,
+        color: TRACK_GREY,
+    }));
+    let [red, green, blue, _] = GOAL_GREEN;
+    primitives.extend([
+        circle(
+            state.target_x,
+            state.target_y,
+            params.success_radius,
+            [red, green, blue, 130],
+        ),
+        circle(state.puck_x, state.puck_y, BODY_RADIUS, ACCENT_ORANGE),
+        circle(state.pusher_x, state.pusher_y, BODY_RADIUS, BODY_BLUE),
+    ]);
     Scene {
-        primitives: vec![
-            Primitive::Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 2.0,
-                height: 2.0,
-                color: [24, 30, 42, 255],
-            },
-            Primitive::Rect {
-                x: 0.0,
-                y: norm(-ARENA_HALF),
-                width: 2.0 * norm(ARENA_HALF),
-                height: 2.0 * norm(WALL_HALF_THICKNESS),
-                color: [112, 124, 144, 255],
-            },
-            Primitive::Rect {
-                x: 0.0,
-                y: norm(ARENA_HALF),
-                width: 2.0 * norm(ARENA_HALF),
-                height: 2.0 * norm(WALL_HALF_THICKNESS),
-                color: [112, 124, 144, 255],
-            },
-            Primitive::Rect {
-                x: norm(-ARENA_HALF),
-                y: 0.0,
-                width: 2.0 * norm(WALL_HALF_THICKNESS),
-                height: 2.0 * norm(ARENA_HALF),
-                color: [112, 124, 144, 255],
-            },
-            Primitive::Rect {
-                x: norm(ARENA_HALF),
-                y: 0.0,
-                width: 2.0 * norm(WALL_HALF_THICKNESS),
-                height: 2.0 * norm(ARENA_HALF),
-                color: [112, 124, 144, 255],
-            },
-            circle(
-                state.target_x,
-                state.target_y,
-                params.success_radius,
-                [65, 190, 110, 120],
-            ),
-            circle(state.target_x, state.target_y, 0.1, [65, 190, 110, 255]),
-            circle(state.puck_x, state.puck_y, BODY_RADIUS, [238, 180, 65, 255]),
-            circle(
-                state.pusher_x,
-                state.pusher_y,
-                BODY_RADIUS,
-                [70, 145, 230, 255],
-            ),
-        ],
+        primitives,
         aspect_ratio: 1.0,
     }
 }
@@ -1020,11 +1000,15 @@ mod tests {
             let start = (y * width + x) * 3;
             &data[start..start + 3]
         };
-        // Pixel centers at x=4.95 and x=4.85 straddle the collider's x=4.88 inner face.
-        assert_eq!(pixel(497, 250), &[112, 124, 144]);
-        assert_eq!(pixel(492, 250), &[24, 30, 42]);
-        // The lower wall likewise starts at its true inner face y=-4.88.
-        assert_eq!(pixel(250, 497), &[112, 124, 144]);
-        assert_eq!(pixel(250, 492), &[24, 30, 42]);
+        let lit = |x: usize, y: usize| pixel(x, y) != [0, 0, 0];
+        // The border line is centered on the collider's x=4.88 inner face (pixel column 494):
+        // the strip beyond it and the arena inside it stay empty.
+        assert!(lit(494, 250));
+        assert!(!lit(498, 250));
+        assert!(!lit(489, 250));
+        // The lower wall's line likewise lies on its true inner face y=-4.88.
+        assert!(lit(250, 494));
+        assert!(!lit(250, 498));
+        assert!(!lit(250, 489));
     }
 }

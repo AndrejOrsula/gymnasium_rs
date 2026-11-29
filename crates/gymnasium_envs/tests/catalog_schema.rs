@@ -429,7 +429,6 @@ fn assert_vector_render_conformance(
 /// no fixed background.
 fn expected_render_background(id: &str, options: &BTreeMap<String, String>) -> Option<[u8; 3]> {
     match id {
-        "rs/physics/pusher" => Some([24, 30, 42]),
         "rs/arcade/volleyball" => Some([22, 30, 48]),
         "rs/arcade/air_hockey" => Some([236, 242, 248]),
         "rs/arcade/paddle_ball" => Some([16, 20, 26]),
