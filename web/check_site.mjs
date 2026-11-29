@@ -880,7 +880,7 @@ try {
     row.transitionLength === 4 + bridgeWidths[row.id] && row.transitionFinite && Number.isFinite(row.reward) &&
     row.flags?.length === 2 && row.flags.every((flag) => flag === 0 || flag === 1) && Number.isFinite(row.episodeStep) && row.episodeStep >= 1 &&
     row.actionWidth === bridgeWidths[row.id] && row.validAction && row.boundsValid && row.scenesValid && row.freed);
-  check("12 native WASM bridges construct, take one random step, return finite state and scenes, then free", nativeSmokeValid, JSON.stringify(nativeSmoke));
+  check(`${NATIVE_ENVS.length} native WASM bridges construct, take one random step, return finite state and scenes, then free`, nativeSmokeValid, JSON.stringify(nativeSmoke));
   const nativeSuccessProbe = await page.evaluate(() => {
     const swarm = new window.wasmBindings.Swarm("pusher", 1, 812);
     swarm.step("manual", new Float32Array([0, 0]), 1);
@@ -1449,7 +1449,7 @@ try {
     return `${EXPECTED_ENVS[i]} ${min}..${max}px (${visible}/${samples.length} above 500; ${samples.join(",")})`;
   });
   check(
-    "all 9 catalog cards paint above 500 pixels within 24 visible frames",
+    `all ${EXPECTED_ENVS.length} catalog cards paint above 500 pixels within ${CARD_PAINT_SAMPLES} visible frames`,
     cardPixels.length === EXPECTED_ENVS.length && cardPixels.every((samples) => samples.length === CARD_PAINT_SAMPLES) && cardPixelPeaks.every((n) => n > 500),
     cardPixelEvidence.join("; "),
   );

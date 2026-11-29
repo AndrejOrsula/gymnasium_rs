@@ -28,7 +28,7 @@ pub fn summarize_arrow_ipc(path: impl AsRef<Path>) -> GymnasiumResult<ArrowIpcSu
 /// budgets before typed domain values are materialized. Arrow's decoder still
 /// allocates its encoded block buffer and physical arrays before this row-level
 /// scan. The immutable snapshot and decoder temporaries are part of this
-/// Structural checks validate admission, and Arrow receives only validated
+/// contract. Structural checks validate admission, and Arrow receives only validated
 /// file and body spans. Peak memory depends on Arrow's allocations. This contract
 /// sets no fixed peak magnitude or dependency allocation limit.
 ///

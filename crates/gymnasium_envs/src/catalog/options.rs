@@ -420,7 +420,7 @@ impl NativeEnvCatalog {
     /// Resolve a row (or ordinary registered alias) and requested option values to one variant.
     ///
     /// Omitted options take the row's defaults. Resolution happens here once; every
-    /// construction methods and descriptor lookups use it.
+    /// construction method and descriptor lookup uses it.
     ///
     /// # Errors
     ///

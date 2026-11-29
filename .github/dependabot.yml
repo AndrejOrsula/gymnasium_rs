@@ -1,6 +1,6 @@
 version: 2
 updates:
-  # Remove the zero limits to resume version updates when CI is enabled.
+  # Version-update pull requests are off (zero limits); security updates still open.
   - package-ecosystem: "github-actions"
     directory: "/"
     open-pull-requests-limit: 0

@@ -433,7 +433,7 @@ fn pendulum_trace_matches_python_gymnasium() {
 fn mountain_car_continuous_trace_matches_gymnasium_equations() {
     // Expected f64 values from the reference dynamics, independently computed and
     // checked against Gymnasium 1.3.0's MountainCarContinuous-v0 at f32 tolerance
-    // by the parity test below). The env carries f64 state like the discrete
+    // by the parity test below. The env carries f64 state like the discrete
     // MountainCar, where Gymnasium stores float32 state for this env (see
     // `MountainCarContinuousState`); the observation is the f32 cast.
 

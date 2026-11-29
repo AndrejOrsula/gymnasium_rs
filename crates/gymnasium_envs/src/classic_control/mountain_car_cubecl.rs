@@ -312,7 +312,7 @@ impl<R: CubeClBackend> ResidentMountainCar<R> {
         family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
-    /// device selector used by this environment.
+    /// Device selector used by this environment.
     #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()

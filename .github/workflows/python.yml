@@ -26,7 +26,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # No Actions caches; rust-cache used to set this.
+  # No Actions caches, so incremental artifacts would never be reused.
   CARGO_INCREMENTAL: "0"
   PYTHON_VERSION: "3.10"
   PACKAGE_NAME: gymnasium_rs

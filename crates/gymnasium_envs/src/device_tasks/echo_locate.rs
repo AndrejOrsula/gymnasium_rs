@@ -360,7 +360,7 @@ impl DeviceTask for EchoLocate {
     }
 }
 
-/// Draw the scene of a EchoLocate observation, or `None` for a malformed one.
+/// Draw the scene of an EchoLocate observation, or `None` for a malformed one.
 #[must_use]
 pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
     EchoLocateEnv::scene_from_observation(observation, params)

@@ -95,9 +95,10 @@ pub struct PointMassConfig {
     pub render_mode: RenderMode,
     /// Optional state used by every reset instead of sampling a new state.
     pub initial_state: Option<PointMassState>,
-    /// Reset draws the initial distance-from-origin uniformly from
-    /// `[reset_radius_low, reset_radius_high)` (velocity starts at 0); defaults `1.5`/`2.5`.
-    /// Physics, reset distribution, and declared bounds, owned by [`PointMassParams`].
+    /// Physics, reset distribution, and declared bounds, owned by [`PointMassParams`]. Reset draws
+    /// the initial distance from the origin uniformly from
+    /// `[reset_radius_low, reset_radius_high)` (velocity starts at 0); the defaults are `1.5` and
+    /// `2.5`.
     pub params: PointMassParams,
 }
 

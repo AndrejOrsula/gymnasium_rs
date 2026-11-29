@@ -188,7 +188,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         family::try_new_with_params_on(num_envs, seed, &params, device)
     }
 
-    /// device selector used by this environment.
+    /// Device selector used by this environment.
     #[must_use]
     pub const fn device(&self) -> &R::Device {
         self.core.device()
@@ -649,8 +649,8 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
 }
 
 /// Draw `render_pixels`. CubeCL CPU pays a per-unit cost, so it draws one image row per unit
-/// (`N·C·H` units); a GPU keeps one pixel per unit for coalesced stores. Both shapes are bit
-/// identical (see `render_pixels`). The constructor checked that the pixel count fits the u32
+/// (`N·C·H` units); a GPU keeps one pixel per unit for coalesced stores. Both shapes are
+/// bit-identical (see `render_pixels`). The constructor checked that the pixel count fits the u32
 /// index limit, so the smaller row count does too.
 fn launch_render<R: CubeClBackend>(
     client: &Client,

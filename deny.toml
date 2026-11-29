@@ -1,6 +1,6 @@
 # `cargo deny` is only intended to run these targets for this project. The
-# native release-wheel targets are Linux x86_64, Windows x86_64, macOS x86_64,
-# and macOS arm64; the existing Linux Rust graph targets remain explicit too.
+# wheel targets are Linux x86_64 (released) and Windows x86_64, macOS x86_64
+# and macOS arm64 (manual builds); the Linux Rust graph targets stay explicit too.
 [graph]
 targets = [
     { triple = "aarch64-apple-darwin" },

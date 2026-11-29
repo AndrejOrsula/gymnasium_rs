@@ -224,9 +224,9 @@ jobs:
             exit 1
           fi
           # CubeCL 0.11's `Auto` graphics API passes over an API whose only
-          # adapter is a software rasterizer for a later one with a GPU, so the
-          # host's NVIDIA EGL would put `Auto` on OpenGL, which has no CPU
-          # adapter. Confine EGL to Mesa (llvmpipe here) so every API is
+          # adapter is a software rasterizer for a later one with a GPU, so a
+          # GPU vendor's EGL on the runner would put `Auto` on OpenGL, which has
+          # no CPU adapter. Confine EGL to Mesa (llvmpipe here) so every API is
           # software and `Auto` keeps lavapipe's Vulkan.
           egl=/usr/share/glvnd/egl_vendor.d/50_mesa.json
           if [[ ! -f "$egl" ]]; then

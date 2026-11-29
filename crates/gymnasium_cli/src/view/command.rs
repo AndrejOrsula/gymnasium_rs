@@ -164,8 +164,8 @@ pub(crate) fn view(request: ViewRequest<'_>) -> CliResult<()> {
         ));
     }
     // Refused rather than ignored: a resident view is already one fixed-width device environment
-    // of N lanes, so `--vec` asks for something it is, and accepting the flag silently would
-    // leave the operator believing it selected a different model.
+    // of N lanes, so `--vec` asks for something it already is, and accepting the flag silently
+    // would leave the operator believing it selected a different model.
     if vector && resident {
         return Err(CliError::unsupported(
             "view --resident is already a fixed-width device environment; --vec does not apply",

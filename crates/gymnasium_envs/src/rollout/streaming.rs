@@ -1,5 +1,5 @@
 //! Streamed rollouts write completed-episode chunks through a caller's writer, while summaries
-//! only as transient observer views.
+//! exist only as transient observer views.
 
 use gymnasium_core::space::SpaceSampleUniform;
 use gymnasium_core::telemetry::{RunId, TELEMETRY_SCHEMA_VERSION};

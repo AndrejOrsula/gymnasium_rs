@@ -430,7 +430,7 @@ fn headless_resident_view_renders_one_tile_per_device_lane() {
     assert!(crate::stdout(&resident_only).contains("rs/classic_control/flappy"));
 }
 
-/// Both new discrete resident twins draw state-space scenes.
+/// Both discrete resident twins draw state-space scenes.
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
 fn resident_view_draws_new_discrete_twins() {

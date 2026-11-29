@@ -88,7 +88,7 @@ fn ndarray_implies_python_so_the_named_feature_compiles_extension_code() {
     if feature_enabled("ndarray") {
         assert!(
             feature_enabled("python"),
-            "the `ndarray` feature must imply `python`; the extension root is \
+            "the `ndarray` feature must imply `python`; the extension root \
              requires `python` even when ndarray is the selected Rust tensor backend"
         );
     }

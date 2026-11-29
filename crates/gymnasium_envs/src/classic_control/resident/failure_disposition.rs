@@ -233,7 +233,7 @@ macro_rules! resident_failure_matrix {
             .expect("preflight failure must be recoverable");
 
         // Middle boundary: provider launch progress is unknowable. Every later stateful operation,
-        // including reset, are rejected until reconstruction.
+        // including reset, is rejected until reconstruction.
         let mut env: $type = <$type>::new(2, $seed + 1);
         env.$reset();
         env.inject_failure(ResidentFailureStage::Provider);

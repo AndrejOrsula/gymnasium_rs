@@ -383,12 +383,11 @@ pub enum Primitive {
         color: [u8; 4],
     }, // (x,y)=center
     /// A filled polygon given as an ordered list of `(x, y)` vertices. **Point lists are not
-    /// guaranteed convex** — for example, the classic-control MountainCar hill (see
-    /// `gymnasium_envs::classic_control::scene::mountain_car_scene`) is a sine-shaped valley
-    /// emitted as a single concave `Polygon`. Consumers must fill with a rule that supports
-    /// concave polygons (e.g. even-odd or nonzero winding), which any standard 2D vector
-    /// renderer (canvas, SVG, most GUI toolkits) supports out of the box; assuming convex-only
-    /// fill (e.g. a naive triangle fan) will render these shapes incorrectly.
+    /// guaranteed convex** — for example, the classic-control MountainCar hill is a sine-shaped
+    /// valley emitted as a single concave `Polygon`. Consumers must fill with a rule that supports
+    /// concave polygons (e.g. even-odd or nonzero winding), which any standard 2D vector renderer
+    /// (canvas, SVG, most GUI toolkits) supports out of the box; assuming convex-only fill (e.g. a
+    /// naive triangle fan) will render these shapes incorrectly.
     Polygon {
         /// Ordered vertices in normalized scene coordinates.
         points: Vec<(f32, f32)>,

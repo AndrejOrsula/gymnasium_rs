@@ -28,7 +28,7 @@ python = ["dep:pyo3", "gymnasium/python"]
 # Rust-side NumPy tensor backend for the `gymnasium` facade. This is distinct
 # from the Python `numpy` package imported by native-env conversion below.
 numpy = ["python", "gymnasium/numpy"]
-# Rust-side ndarray backend for the facade. The Python extension root is
+# Rust-side ndarray backend for the facade. The Python extension root
 # requires `python`, so this implication keeps the named profile active.
 ndarray = ["python", "gymnasium/ndarray"]
 # Native wrappers convert observations, rewards, masks, spaces, and renders

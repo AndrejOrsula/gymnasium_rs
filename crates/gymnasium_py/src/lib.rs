@@ -1,7 +1,8 @@
 //! Native Gymnasium bindings for Python. Use `available_env_ids` to list
 //! environments and `HAS_ENVS` to check whether native environments are enabled.
 //! `NativeEnv` and `NativeVectorEnv` expose scalar and batched operations.
-//! The module exports the `PYTHON_CONVERSION_*` limits for values crossing the boundary.
+//! The module exports the `PYTHON_CONVERSION_MAX_ELEMENTS` and
+//! `PYTHON_CONVERSION_MAX_STRING_BYTES` limits for values crossing the boundary.
 //! A synchronous vector call releases the GIL when the previous call of that kind
 //! on the same vector ran natively for at least the interpreter's switch interval.
 #![cfg(feature = "python")]

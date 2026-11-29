@@ -124,7 +124,7 @@ impl<A: DType> SpaceSemantics<A> {
 }
 
 /// Element count implied by `shape`: the product of its dimensions, or `None`
-/// once that product overflows `usize`. An empty (scalar) shape counts one.
+/// once that product overflows `usize`. An empty (scalar) shape counts as one.
 /// Callers attach their own error.
 pub(crate) fn checked_element_count(shape: &[usize]) -> Option<usize> {
     shape
@@ -289,7 +289,7 @@ pub trait Space<A: DType, T: TensorLike<A>> {
 
     /// Return whether these semantic details are compatible with this space.
     ///
-    /// Existing external implementations keep shape-only compatibility by accepting every
+    /// Existing external implementations keep shape-only compatibility by accepting all
     /// details after [`Space::compatibility`] has compared shapes. Built-in spaces override this
     /// hook to compare values that define membership. Shape-only details are accepted so a
     /// built-in space remains compatible with an external implementation that has not opted into
