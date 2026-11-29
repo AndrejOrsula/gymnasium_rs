@@ -121,6 +121,14 @@ jobs:
           DEMO_TARGET_DIR: ${{ runner.temp }}/pages-target
         run: gymnasium_rs/web/build_site.sh --output "$RUNNER_TEMP/pages-site"
 
+      # Uploaded before the browser check so a failed check leaves the site to inspect; the deploy
+      # job needs this whole job, browser check included, to succeed.
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/pages-site
+          retention-days: 1
+
       # Two containers from one pinned image: fetch and integrity-check
       # playwright-core with network access, then test the built site offline.
       - name: Check the site in headless Chromium
@@ -145,7 +153,7 @@ jobs:
             --volume "$RUNNER_TEMP/pages-site:/site:ro" --volume "$PWD/gymnasium_rs/web:/web:ro" \
             --volume "$playwright:/pw:ro" --volume "$evidence:/evidence" "$BROWSER_IMAGE" \
             node /web/check_site.mjs /site --playwright /pw/node_modules/playwright-core/index.mjs \
-              --evidence /evidence; then
+              --evidence /evidence --time-scale 4; then
             browser_status=0
           else
             browser_status=$?
@@ -165,12 +173,6 @@ jobs:
             echo '::error::Missing, incomplete or failing browser report' >&2
             exit 1
           }
-
-      - name: Upload the checked site
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: ${{ runner.temp }}/pages-site
-          retention-days: 1
 
   deploy:
     needs: build

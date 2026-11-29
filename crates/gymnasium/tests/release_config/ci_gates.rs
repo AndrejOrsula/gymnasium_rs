@@ -298,9 +298,14 @@ fn pages_deploys_only_the_checked_default_branch_site() {
             .unwrap_or_else(|| panic!("Pages build should run the step {name:?}"))
     };
     assert!(
-        step("Build the site") < step("Check the site in headless Chromium")
-            && step("Check the site in headless Chromium") < step("Upload the checked site"),
-        "Pages should upload only the site that passed the browser checks"
+        step("Build the site") < step("Upload the site")
+            && step("Build the site") < step("Check the site in headless Chromium"),
+        "Pages should build, upload and browser-check the site in one job"
+    );
+    let deploy = job_block(&workflow, "deploy");
+    assert!(
+        deploy.contains("needs: build") && !deploy.contains("if:"),
+        "Pages should deploy only after the whole build job, browser check included, succeeds"
     );
 }
 

@@ -1,7 +1,7 @@
 // Headless browser check for a built demo site (web/build_site.sh output).
 //
 //   node web/check_site.mjs SITE_DIR [--evidence DIR] [--playwright MODULE] [--browser PATH]
-//                                    [--social-card OUT.png] [--hardware-webgpu]
+//                                    [--social-card OUT.png] [--hardware-webgpu] [--time-scale N]
 //
 // Serves SITE_DIR under /gymnasium_rs/ (the Pages project path, so absolute-path
 // mistakes fail here), then drives Chromium through the landing page, the swarm
@@ -15,6 +15,9 @@
 // second browser the machine's Vulkan GPU instead (a local run on a GPU host, for
 // physical-adapter evidence; the fallback adapter stays SwiftShader). Without them the check
 // confirms the page offers only Rust.
+//
+// --time-scale N multiplies every wait and the lab's frame-time bound by N (default 1, tuned on a
+// desktop workstation) for slower hosts such as shared CI runners; the checks stay the same.
 //
 // --social-card captures the hero at 1200x630 in the page's deterministic `?still=` mode and
 // writes OUT.png (web/site/assets/social-card.png is produced this way); no checks run.
@@ -37,6 +40,10 @@ const playwrightModule = opt("--playwright", "playwright-core");
 const browserPath = opt("--browser", undefined);
 const socialCard = opt("--social-card", undefined);
 const hardwareWebgpu = args.includes("--hardware-webgpu");
+const TIME_SCALE = Number(opt("--time-scale", "1"));
+if (!(TIME_SCALE >= 1)) throw new Error(`--time-scale must be a number of at least 1, got ${opt("--time-scale")}`);
+// A wait or time bound of `ms` on the reference host.
+const scaled = (ms) => ms * TIME_SCALE;
 const BASE = "/gymnasium_rs/";
 const CURATED_ENVS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
@@ -104,13 +111,14 @@ const RL_ENVS = new Set(["pendulum", "pointmass", "pusher", "taxi"]);
 const HEURISTIC_ENVS = new Set(NATIVE_ENVS);
 // The full 16,384-environment grid must render each frame in under 500 ms; this checks
 // responsiveness, not benchmark performance.
-const LAB_MAX_FRAME_MS = 500;
+const LAB_MAX_FRAME_MS = scaled(500);
 // Keep the shipped-policy comparison at the pre-expansion 64-lane physics workload.
 const PRETRAINED_MAX_FRAME_RATIO = 1.25;
 // RL samples per shipped policy, each between two Heuristic samples (frame_ratio.mjs).
 const PRETRAINED_TIMING_ROUNDS = 3;
-// A failed ratio after those rounds earns more, up to this many (frame_ratio.mjs).
-const PRETRAINED_TIMING_MAX_ROUNDS = 5;
+// A failed ratio after those rounds earns more, up to this many (frame_ratio.mjs); a scaled,
+// shared hosted runner gets more, so one load spike cannot outweigh the median.
+const PRETRAINED_TIMING_MAX_ROUNDS = TIME_SCALE > 1 ? 9 : 5;
 // Large software-rendered labs need this operational timeout for startup and capture work;
 // their frames can take several seconds on a loaded shared runner.
 const BIG_LAB_OPERATIONAL_TIMEOUT_MS = 120000;
@@ -268,7 +276,20 @@ function watch(page, label) {
   report.console[label] = log;
   page.on("console", (m) => log.push(`${m.type()}: ${m.text()}`));
   page.on("pageerror", (e) => log.push(`pageerror: ${e.stack ?? e.message}`));
-  page.on("requestfailed", (r) => log.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`));
+  // A request that a later main-frame navigation cancels (the footer's build-info fetch when a
+  // check moves on before a slow host answers) is logged, not counted: the page it served is gone.
+  // Main-frame navigation requests mark new documents; hash changes issue none.
+  let navigations = 0;
+  const startedAt = new WeakMap();
+  page.on("request", (r) => {
+    if (r.isNavigationRequest() && r.frame() === page.mainFrame()) navigations++;
+    startedAt.set(r, navigations);
+  });
+  page.on("requestfailed", (r) => {
+    const error = r.failure()?.errorText;
+    const superseded = error === "net::ERR_ABORTED" && startedAt.has(r) && startedAt.get(r) < navigations;
+    log.push(`${superseded ? "superseded" : "requestfailed"}: ${r.url()} ${error}`);
+  });
   page.on("response", (r) => {
     if (r.status() >= 400) log.push(`http ${r.status()}: ${r.url()}`);
   });
@@ -300,7 +321,7 @@ async function waitPolicyVectors(page, expected) {
     window.__lab.swarm.heuristicValues().length === heuristic.length &&
     window.__lab.swarm.heuristicValues().every((value, index) => value === heuristic[index]) &&
     window.__lab.swarm.editableWeights().length === weights.length &&
-    window.__lab.swarm.editableWeights().every((value, index) => value === weights[index]), expected, { timeout: 10000 });
+    window.__lab.swarm.editableWeights().every((value, index) => value === weights[index]), expected, { timeout: scaled(10000) });
 }
 async function assertImmediateHeuristicValue(page, expected, locator) {
   // The input handler commits synchronously. Check the completed fill action,
@@ -397,7 +418,7 @@ async function labSnapshot(page) {
 async function stepLabOnce(page) {
   const before = await page.evaluate(() => window.__lab.swarm.totalSteps());
   await page.click("#lab-once");
-  await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, before, { timeout: 15000 });
+  await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, before, { timeout: scaled(15000) });
   return labSnapshot(page);
 }
 // Predicate waits, not fixed sleeps: each resolves once the state its caller reads next holds. A
@@ -408,7 +429,7 @@ const waitState = (page, predicate, arg = null, timeout = 10000) =>
   page.waitForFunction(predicate, arg, { timeout, polling: 50 }).then(() => true, () => false);
 // The same for a Node-side condition (painted pixels, the console log).
 async function until(condition, timeout, interval = 100) {
-  const deadline = Date.now() + timeout;
+  const deadline = Date.now() + scaled(timeout);
   while (!(await condition())) {
     if (Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, interval));
@@ -531,8 +552,8 @@ async function checkCubeclSimulators(page, log) {
     const wpage = await webgpu.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const wlog = watch(wpage, "lab-webgpu");
     await wpage.goto(origin + BASE + "#lab?env=pendulum&lanes=64&policy=heuristic&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
-    await wpage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-    await wpage.waitForFunction(() => window.__lab.resident || (window.__lab.adapters && window.__lab.swarm), null, { timeout: 30000 }).catch(() => {});
+    await wpage.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
+    await wpage.waitForFunction(() => window.__lab.resident || (window.__lab.adapters && window.__lab.swarm), null, { timeout: scaled(30000) }).catch(() => {});
     const linked = await wpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, adapters: window.__lab.adapters, status: document.getElementById("lab-status").textContent }));
     if (linked.adapters && !linked.adapters.cpu.reason) {
       check("a share link opens the lab on its CubeCL simulator", linked.sim === "cubecl-cpu" && linked.resident, JSON.stringify(linked));
@@ -577,14 +598,14 @@ async function checkSimulators(page, log, label) {
     }
     await page.click(`#lab-sim button[data-value="${sim}"]`);
     const settled = await page
-      .waitForFunction(() => window.__lab.resident || window.__lab.sim === "rust", null, { timeout: 30000 })
+      .waitForFunction(() => window.__lab.resident || window.__lab.sim === "rust", null, { timeout: scaled(30000) })
       .then(() => true, () => false);
     // Predicate waits, not fixed sleeps: the resident swarm must advance past `from` within the
     // timeout, then two animation frames let the canvas draw that state before it is sampled.
     const from = await page.evaluate(() => window.__lab.swarm?.totalSteps() ?? 0);
     const advanceStarted = Date.now();
     const advanced = await page
-      .waitForFunction((steps) => (window.__lab.swarm?.totalSteps() ?? 0) > steps, from, { timeout: 15000 })
+      .waitForFunction((steps) => (window.__lab.swarm?.totalSteps() ?? 0) > steps, from, { timeout: scaled(15000) })
       .then(() => true, () => false);
     const advanceMs = Date.now() - advanceStarted;
     await page.evaluate(
@@ -632,7 +653,7 @@ async function checkSimulators(page, log, label) {
   for (const env of ["mountaincar", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page
-      .waitForFunction((env) => window.__lab.env === env && (window.__lab.resident || window.__lab.error !== null || window.__lab.sim === "rust"), env, { timeout: 30000 })
+      .waitForFunction((env) => window.__lab.env === env && (window.__lab.resident || window.__lab.error !== null || window.__lab.sim === "rust"), env, { timeout: scaled(30000) })
       .catch(() => {});
     const from = await page.evaluate(() => window.__lab.swarm?.totalSteps() ?? 0);
     const advanceStarted = Date.now();
@@ -663,7 +684,7 @@ if (socialCard) {
   const card = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
   // Social cards keep the kit's light scheme.
   await card.goto(origin + BASE + "?still=240#light", { waitUntil: "load" });
-  await card.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await card.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   await card.evaluate(() => document.fonts.ready);
   await card.screenshot({ path: resolve(socialCard), animations: "disabled", caret: "hide" });
   await browser.close();
@@ -703,7 +724,7 @@ try {
   await page.addInitScript(countAdapterRequests);
   const response = await page.goto(origin + BASE, { waitUntil: "load" });
   check("landing page responds 200", response?.status() === 200, String(response?.status()));
-  await page.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await page.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   // The lists and catalog cards the next checks read are built, and the wall has drawn.
   await waitState(page, () => document.querySelectorAll(".card .toggle").length > 0 &&
     document.querySelectorAll("#lab-env option").length > 0 && document.querySelectorAll("#map-env option").length > 0 &&
@@ -1219,7 +1240,7 @@ try {
   const availabilityPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const availabilityLog = watch(availabilityPage, "featured-policy-availability");
   await availabilityPage.goto(origin + BASE, { waitUntil: "load" });
-  await availabilityPage.waitForFunction(() => window.__demoReady && window.__lab?.swarm && window.__map?.swarm, null, { timeout: 30000 });
+  await availabilityPage.waitForFunction(() => window.__demoReady && window.__lab?.swarm && window.__map?.swarm, null, { timeout: scaled(30000) });
   const featuredPolicyAvailability = await availabilityPage.evaluate(({ featured, shipped }) => {
     const priorLab = document.querySelector("#lab-env").value;
     const priorMap = document.querySelector("#map-env").value;
@@ -1301,7 +1322,7 @@ try {
   const hoverPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const hlog = watch(hoverPage, "hero-hover-18");
   await hoverPage.goto(origin + BASE + "?still=1", { waitUntil: "load" });
-  await hoverPage.waitForFunction(() => window.__demoReady === true && window.__wall.grid().cols > 0, null, { timeout: 30000 });
+  await hoverPage.waitForFunction(() => window.__demoReady === true && window.__wall.grid().cols > 0, null, { timeout: scaled(30000) });
   // Keep the deterministic seed, but restore the normal hint and outline layer hidden for still captures.
   await hoverPage.evaluate(() => document.body.classList.remove("still"));
   await hoverPage.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
@@ -1314,7 +1335,7 @@ try {
     const fxBox = fx.getBoundingClientRect();
     return hintStyle.display !== "none" && hintStyle.visibility === "visible" && hintBox.width > 0 && hintBox.height > 0 &&
       fxStyle.display !== "none" && fxStyle.visibility === "visible" && fxBox.width > 0 && fxBox.height > 0 && fx.width > 0 && fx.height > 0;
-  }, null, { timeout: 5000 });
+  }, null, { timeout: scaled(5000) });
   const hoverChrome = await hoverPage.evaluate(() => {
     const hint = document.getElementById("hero-hint");
     const fx = document.getElementById("wall-fx");
@@ -1373,7 +1394,7 @@ try {
     if (target) await hoverPage.mouse.move(target.x, target.y);
     const title = HERO_TITLES[env];
     const want = `${title}, environment ${target ? target.lane + 1 : 0} of ${target ? perEnv[envIndex] : 0}`;
-    await hoverPage.waitForFunction((prefix) => document.getElementById("hero-hint").textContent.startsWith(prefix), want, { timeout: 5000 }).catch(() => {});
+    await hoverPage.waitForFunction((prefix) => document.getElementById("hero-hint").textContent.startsWith(prefix), want, { timeout: scaled(5000) }).catch(() => {});
     const hint = await hoverPage.textContent("#hero-hint");
     const values = hint.split(" · ").slice(1);
     const fields = HERO_HOVER_FIELDS[env] ?? [];
@@ -1394,7 +1415,7 @@ try {
   for (const query of ["", "", "?still=1", "?still=1"]) {
     const visit = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
     await visit.goto(origin + BASE + query, { waitUntil: "load" });
-    await visit.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await visit.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
     walls.push(await visit.evaluate(() => ({ seed: window.__wall.seed, layout: window.__wall.layout() })));
     await visit.close();
   }
@@ -1439,7 +1460,7 @@ try {
     await page.setViewportSize({ width, height: 900 });
     // A hovered card lifts visually; clear hover before counting grid rows from card rectangles.
     await page.mouse.move(0, 0);
-    await page.waitForFunction(() => [...document.querySelectorAll(".card")].every((card) => getComputedStyle(card).transform === "none"), null, { timeout: 5000 });
+    await page.waitForFunction(() => [...document.querySelectorAll(".card")].every((card) => getComputedStyle(card).transform === "none"), null, { timeout: scaled(5000) });
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     return page.evaluate(() => {
       const cards = [...document.querySelectorAll(".card")];
@@ -1524,7 +1545,8 @@ try {
     };
     requestAnimationFrame(probe);
   }));
-  check("the default lab moves on every frame under a steady readout", motion.changed >= motion.frames * 0.8 && motion.texts.length === 1, `${motion.changed}/${motion.frames} frames changed; ${motion.texts.join(" | ")}`);
+  // A slower host misses more display frames between simulator steps; it must still redraw most.
+  check("the default lab moves on every frame under a steady readout", motion.changed >= motion.frames * (TIME_SCALE > 1 ? 0.6 : 0.8) && motion.texts.length === 1, `${motion.changed}/${motion.frames} frames changed; ${motion.texts.join(" | ")}`);
   await page.click(`#lab-policy button[data-value="${labExpected}"]`);
   for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     // The observation panel is rebuilt for the new environment on its next stats render, which
@@ -1550,12 +1572,12 @@ try {
   // bounded, deterministic transition even for the slower Rapier rows. Replaying the generated
   // share link rebuilds the lab through its public UI state path.
   await page.click("#lab-pause");
-  await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: scaled(10000) });
   for (const env of EXPECTED_ENVS) {
     await page.selectOption("#lab-env", env);
     await setLanes(page, 1);
     await page.click('#lab-policy button[data-value="heuristic"]');
-    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.swarm?.heuristicValues().length > 0, env, { timeout: 10000 });
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.swarm?.heuristicValues().length > 0, env, { timeout: scaled(10000) });
     const editorOpenedForFirstEdit = env === EXPECTED_ENVS[0] ? await openPolicyDetails(page, "lab") : null;
     const edit = await page.evaluate(() => {
       const info = JSON.parse(window.__lab.swarm.heuristicInfo());
@@ -1564,19 +1586,19 @@ try {
     });
     const input = page.locator(`#lab-policy-editor [data-policy-parameter="${edit.info.parameters[0].name}"] .policy-editor__number`);
     await input.fill(String(edit.next));
-    await page.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, edit.next, { timeout: 5000 });
+    await page.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, edit.next, { timeout: scaled(5000) });
     const edited = await page.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
     await page.selectOption("#lab-env", EXPECTED_ENVS[(EXPECTED_ENVS.indexOf(env) + 1) % EXPECTED_ENVS.length]);
     await page.selectOption("#lab-env", env);
     await page.click('#lab-policy button[data-value="heuristic"]');
-    await page.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, edit.next, { timeout: 10000 });
+    await page.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, edit.next, { timeout: scaled(10000) });
     const restored = await page.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
     await page.locator("#lab-policy-editor .policy-editor__restore").click();
     const detailsStayedOpen = await page.locator("#lab-policy-details").evaluate((element) => element.open);
     if (env === EXPECTED_ENVS[0]) check("Lab summary opens controls for an immediate heuristic edit",
       editorOpenedForFirstEdit && detailsStayedOpen && edited[0] === edit.next,
       `opened=${editorOpenedForFirstEdit}; remained open through env/controller changes=${detailsStayedOpen}; applied=${edited[0]}`);
-    await page.waitForFunction((defaults) => window.__lab.swarm.heuristicValues().every((value, i) => value === defaults[i]), edit.values, { timeout: 5000 });
+    await page.waitForFunction((defaults) => window.__lab.swarm.heuristicValues().every((value, i) => value === defaults[i]), edit.values, { timeout: scaled(5000) });
     check(
       `Lab heuristic settings edit, persist, and restore defaults for ${env}`,
       edited[0] === edit.next && edited.length === edit.values.length && restored.length === edited.length && restored[0] === edit.next &&
@@ -1589,7 +1611,7 @@ try {
   const pendulumCapture = await page.evaluate(() => JSON.parse(window.__lab.swarm.heuristicInfo()).parameters.find((parameter) => parameter.name === "capture_cosine"));
   const pendulumMaxInput = page.locator('#lab-policy-editor [data-policy-parameter="capture_cosine"] .policy-editor__number');
   await pendulumMaxInput.fill("0.99");
-  await page.waitForFunction(() => window.__lab.swarm.heuristicValues()[0] === Math.fround(0.99), null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__lab.swarm.heuristicValues()[0] === Math.fround(0.99), null, { timeout: scaled(5000) });
   const pendulumMaxDownloadReady = page.waitForEvent("download");
   await page.locator("#lab-policy-editor .policy-editor__export").click();
   const pendulumMaxDownload = await pendulumMaxDownloadReady;
@@ -1601,15 +1623,15 @@ try {
   await waitPolicyVectors(page, { heuristic: pendulumMaxExport.heuristic, weights: pendulumMaxExport.network.weights });
   await page.selectOption("#lab-env", "cartpole");
   await page.selectOption("#lab-env", "pendulum");
-  await page.waitForFunction(() => window.__lab.env === "pendulum" && window.__lab.swarm.heuristicValues()[0] === Math.fround(0.99), null, { timeout: 10000 });
+  await page.waitForFunction(() => window.__lab.env === "pendulum" && window.__lab.swarm.heuristicValues()[0] === Math.fround(0.99), null, { timeout: scaled(10000) });
   const pendulumRestoredValue = await page.evaluate(() => ({ env: window.__lab.env, value: window.__lab.swarm.heuristicValues()[0] }));
   check("Pendulum accepts exact 0.99 at the advertised maximum through immediate edit, export, import, and rebuild", Math.fround(pendulumCapture.max) === Math.fround(0.99) && pendulumMaxExport.heuristic[0] === Math.fround(0.99) && pendulumRestoredValue.env === "pendulum" && pendulumRestoredValue.value === Math.fround(0.99), JSON.stringify({ schemaMax: pendulumCapture.max, exported: pendulumMaxExport.heuristic[0], ...pendulumRestoredValue }));
   const policyPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const policyLog = watch(policyPage, "policy-editor");
   await policyPage.goto(origin + BASE + "#lab?env=pointmass&lanes=1&policy=heuristic", { waitUntil: "load" });
-  await policyPage.waitForFunction(() => window.__demoReady && window.__lab.env === "pointmass" && window.__lab.swarm, null, { timeout: 30000 });
+  await policyPage.waitForFunction(() => window.__demoReady && window.__lab.env === "pointmass" && window.__lab.swarm, null, { timeout: scaled(30000) });
   if (!(await policyPage.evaluate(() => window.__lab.held))) await policyPage.click("#lab-pause");
-  await policyPage.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+  await policyPage.waitForFunction(() => window.__lab.held, null, { timeout: scaled(10000) });
   const policyStart = await policyPage.evaluate(() => ({
     heuristic: Array.from(window.__lab.swarm.heuristicValues()),
     info: JSON.parse(window.__lab.swarm.heuristicInfo()),
@@ -1620,7 +1642,7 @@ try {
   const policyField = policyPage.locator(`#lab-policy-editor [data-policy-parameter="${policyStart.info.parameters[0].name}"] .policy-editor__number`);
   const policyChanged = Math.fround(policyStart.heuristic[0] < Math.fround(policyStart.info.parameters[0].max) ? policyStart.info.parameters[0].max : policyStart.info.parameters[0].min);
   await policyField.fill(String(policyChanged));
-  await policyPage.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, policyChanged, { timeout: 5000 });
+  await policyPage.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, policyChanged, { timeout: scaled(5000) });
   const invalidHeuristicCases = [];
   for (const invalidValue of [String(Math.fround(policyStart.info.parameters[0].max) + 1), ""]) {
     await policyField.fill(invalidValue);
@@ -1658,7 +1680,7 @@ try {
   const policyLinkPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const policyLinkLog = watch(policyLinkPage, "policy-editor-link");
   await policyLinkPage.goto(origin + BASE + policyLink, { waitUntil: "load" });
-  await policyLinkPage.waitForFunction((value) => window.__demoReady && window.__lab.env === "pointmass" && window.__lab.swarm?.heuristicValues()[0] === value, policyChanged, { timeout: 30000 });
+  await policyLinkPage.waitForFunction((value) => window.__demoReady && window.__lab.env === "pointmass" && window.__lab.swarm?.heuristicValues()[0] === value, policyChanged, { timeout: scaled(30000) });
   check("a custom policy link round-trips the applied settings", await policyLinkPage.evaluate((value) =>
     window.__lab.policy === "heuristic" && window.__lab.swarm.heuristicValues()[0] === value && window.__lab.state().pc?.startsWith("pc1."), policyChanged),
   JSON.stringify({ hash: policyLink, value: policyChanged }));
@@ -1703,7 +1725,7 @@ try {
     await policyPage.waitForFunction((previous) => {
       const notice = document.querySelector("#lab-policy-notice").textContent;
       return notice !== previous && /Import rejected/.test(notice);
-    }, previousNotice, { timeout: 5000 });
+    }, previousNotice, { timeout: scaled(5000) });
     rejectedImports.push(await policyPage.evaluate((state) => ({
       unchanged: window.__lab.state().pc === state.state &&
         JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(state.heuristic) &&
@@ -1714,7 +1736,7 @@ try {
   check("malformed, oversized, wrong-model, and invalid policy imports preserve applied settings", rejectedImports.length === rejectedFiles.length && rejectedImports.every(({ unchanged, notice }) => unchanged && /Import rejected/.test(notice)), JSON.stringify(rejectedImports));
   const preservedHeuristic = await policyPage.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
   await policyPage.click('#lab-policy button[data-value="rl"]');
-  await policyPage.waitForFunction(() => window.__lab.policy === "rl", null, { timeout: 5000 });
+  await policyPage.waitForFunction(() => window.__lab.policy === "rl", null, { timeout: scaled(5000) });
   const rlToEditable = await policyPage.evaluate((values) => ({
     policy: window.__lab.policy,
     heuristic: Array.from(window.__lab.swarm.heuristicValues()),
@@ -1742,7 +1764,7 @@ try {
   }), invalidNetworkBefore);
   check("invalid network input preserves applied WASM weights and share state", !invalidNetworkBefore.valid && invalidNetworkAfter.unchanged, JSON.stringify({ ...invalidNetworkBefore, ...invalidNetworkAfter }));
   await policyPage.locator("#lab-policy-editor .policy-editor__restore").click();
-  await policyPage.waitForFunction((defaults) => window.__lab.swarm.editableWeights().every((value, i) => value === defaults[i]), policyStart.network, { timeout: 5000 });
+  await policyPage.waitForFunction((defaults) => window.__lab.swarm.editableWeights().every((value, i) => value === defaults[i]), policyStart.network, { timeout: scaled(5000) });
 
   // A validated import commits both vectors atomically to the active WASM swarm.
   const networkJsonStart = await policyPage.evaluate(() => ({
@@ -1777,7 +1799,7 @@ try {
   await policyPage.selectOption("#lab-env", "pendulum");
   await policyPage.selectOption("#lab-env", "pointmass");
   await policyPage.waitForFunction((expected) => window.__lab.env === "pointmass" && window.__lab.policy === "rl" &&
-    window.__lab.swarm.editableWeights().length === expected.length && window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: 10000 });
+    window.__lab.swarm.editableWeights().length === expected.length && window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: scaled(10000) });
   const editedNetworkLink = await policyPage.evaluate(() => {
     const values = Object.entries(window.__lab.state()).map(([key, value]) => [key, String(value)]);
     return `#lab?${new URLSearchParams(values)}`;
@@ -1787,7 +1809,7 @@ try {
   await editedNetworkLinkPage.goto(origin + BASE + editedNetworkLink, { waitUntil: "load" });
   await editedNetworkLinkPage.waitForFunction((expected) => window.__demoReady && window.__lab.env === "pointmass" &&
     window.__lab.policy === "rl" && window.__lab.swarm?.editableWeights().length === expected.length &&
-    window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: 30000 });
+    window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: scaled(30000) });
   const editedNetworkLinkState = await editedNetworkLinkPage.evaluate(() => ({
     state: window.__lab.state().pc,
     policy: window.__lab.policy,
@@ -1807,7 +1829,7 @@ try {
   await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "pointmass" && !window.__lab.busy &&
     window.__lab.swarm?.heuristicValues().length === heuristic.length && window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
     window.__lab.swarm.editableWeights().length === weights.length && window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
-  { heuristic: policyStart.heuristic, weights: networkJsonExpected }, { timeout: 10000 });
+  { heuristic: policyStart.heuristic, weights: networkJsonExpected }, { timeout: scaled(10000) });
   const networkOnlyStateExact = await policyPage.evaluate(({ heuristic, weights }) =>
     window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
     window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
@@ -1819,7 +1841,7 @@ try {
   await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "pointmass" && !window.__lab.busy &&
     window.__lab.swarm?.heuristicValues().length === heuristic.length && window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
     window.__lab.swarm.editableWeights().length === weights.length && window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
-  { heuristic: networkJsonStart.heuristic, weights: policyStart.network }, { timeout: 10000 });
+  { heuristic: networkJsonStart.heuristic, weights: policyStart.network }, { timeout: scaled(10000) });
   const heuristicOnlyStateExact = await policyPage.evaluate(({ heuristic, weights }) =>
     window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
     window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
@@ -1835,7 +1857,7 @@ try {
   check("network controls receive keyboard focus with an accessible numeric label", keyboardEditor.focused && Boolean(keyboardEditor.label) && keyboardEditor.valid, JSON.stringify(keyboardEditor));
   await policyPage.selectOption("#lab-env", "pendulum");
   await policyPage.click('#lab-policy button[data-value="rl"]');
-  await policyPage.waitForFunction(() => window.__lab.env === "pendulum" && window.__lab.swarm && window.__lab.policy === "rl", null, { timeout: 10000 });
+  await policyPage.waitForFunction(() => window.__lab.env === "pendulum" && window.__lab.swarm && window.__lab.policy === "rl", null, { timeout: scaled(10000) });
   const pendulumModel = await policyPage.evaluate(() => ({
     info: JSON.parse(window.__lab.swarm.editablePolicyInfo()),
     heuristic: Array.from(window.__lab.swarm.heuristicValues()),
@@ -1877,7 +1899,7 @@ try {
   check("editing a network incoming weight and bias changes real WASM inference", changedInference.incoming === 2 && changedInference.bias === 1 && changedInference.changed && changedInference.a.every(Number.isFinite) && changedInference.b.every(Number.isFinite), JSON.stringify(changedInference));
   await policyPage.selectOption("#lab-env", "cartpole");
   await policyPage.click('#lab-policy button[data-value="heuristic"]');
-  await policyPage.waitForFunction(() => window.__lab.env === "cartpole" && window.__lab.policy === "heuristic", null, { timeout: 10000 });
+  await policyPage.waitForFunction(() => window.__lab.env === "cartpole" && window.__lab.policy === "heuristic", null, { timeout: scaled(10000) });
   const startLateImport = async () => policyPage.evaluate(() => {
     const swarm = window.__lab.swarm;
     const payload = {
@@ -1931,7 +1953,7 @@ try {
   await policyPage.click('#lab-policy button[data-value="random"]');
   await policyPage.evaluate(() => window.__resolveLatePolicy());
   await policyPage.click('#lab-policy button[data-value="heuristic"]');
-  await policyPage.waitForFunction(() => window.__lab.policy === "heuristic", null, { timeout: 5000 });
+  await policyPage.waitForFunction(() => window.__lab.policy === "heuristic", null, { timeout: scaled(5000) });
   const latePolicySwitch = await policyPage.evaluate((before) => ({
     unchanged: window.__lab.state().pc === before.state &&
       JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(before.value) &&
@@ -1946,7 +1968,7 @@ try {
   check("random and manual policy changes keep the policy editor safely hidden", randomEditorHidden && manualEditorHidden && await policyPage.evaluate(() => window.__lab.policy === "heuristic" && window.__lab.error === null), JSON.stringify({ randomEditorHidden, manualEditorHidden }));
   for (const theme of ["dark", "light"]) {
     await policyPage.evaluate((value) => { location.hash = `#${value}`; }, theme);
-    await policyPage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    await policyPage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: scaled(5000) });
     if (await policyPage.evaluate(() => window.__lab.policy !== "rl")) await policyPage.click('#lab-policy button[data-value="rl"]');
     await policyPage.locator("#lab").screenshot({ path: join(evidence, `13-policy-editor-${theme}-desktop.png`), animations: "disabled" });
   }
@@ -1965,9 +1987,9 @@ try {
     const taxiPolicyLog = watch(taxiPolicyPage, "taxi-policy-controls");
     await taxiPolicyPage.goto(origin + BASE + "#lab?env=taxi&lanes=1&policy=editable", { waitUntil: "load" });
     await taxiPolicyPage.waitForFunction(() => window.__demoReady && window.__lab.env === "taxi" &&
-      window.__lab.swarm && JSON.parse(window.__lab.swarm.editablePolicyInfo()).source === "trained", null, { timeout: 30000 });
+      window.__lab.swarm && JSON.parse(window.__lab.swarm.editablePolicyInfo()).source === "trained", null, { timeout: scaled(30000) });
     if (!(await taxiPolicyPage.evaluate(() => window.__lab.held))) await taxiPolicyPage.click("#lab-pause");
-    await taxiPolicyPage.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+    await taxiPolicyPage.waitForFunction(() => window.__lab.held, null, { timeout: scaled(10000) });
     const taxiModel = await taxiPolicyPage.evaluate(() => ({
       info: JSON.parse(window.__lab.swarm.editablePolicyInfo()),
       weights: Array.from(window.__lab.swarm.editableWeights()),
@@ -2003,7 +2025,7 @@ try {
     const taxiAfterFirst = taxiModel.weights.slice();
     taxiAfterFirst[taxiLastIndex] = taxiLastValue;
     await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
-      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiAfterFirst, { timeout: 5000 });
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiAfterFirst, { timeout: scaled(5000) });
 
     await layerSelect.selectOption("1");
     const secondLayerField = taxiPolicyPage.locator("#lab-policy-editor .policy-editor__number").first();
@@ -2016,7 +2038,7 @@ try {
     const taxiEditedWeights = taxiAfterFirst.slice();
     taxiEditedWeights[secondLayerIndex] = secondLayerValue;
     await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
-      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiEditedWeights, { timeout: 5000 });
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiEditedWeights, { timeout: scaled(5000) });
     const legacyEditableReplay = await taxiPolicyPage.evaluate(() => {
       const state = window.__lab.state();
       const params = new URLSearchParams(Object.entries(state).map(([key, value]) => [key, String(value)]));
@@ -2024,7 +2046,7 @@ try {
       return { hash: `#lab?${params}`, pc: state.pc };
     });
     await taxiPolicyPage.goto(origin + BASE + legacyEditableReplay.hash, { waitUntil: "load" });
-    await taxiPolicyPage.waitForFunction((pc) => window.__demoReady && window.__lab.env === "taxi" && window.__lab.policy === "rl" && window.__lab.state().pc === pc, legacyEditableReplay.pc, { timeout: 30000 });
+    await taxiPolicyPage.waitForFunction((pc) => window.__demoReady && window.__lab.env === "taxi" && window.__lab.policy === "rl" && window.__lab.state().pc === pc, legacyEditableReplay.pc, { timeout: scaled(30000) });
     const migratedEditableReplay = await taxiPolicyPage.evaluate(() => ({
       policy: window.__lab.policy,
       runtime: window.__lab.runtimePolicy(),
@@ -2054,7 +2076,7 @@ try {
     const taxiInterveningWeights = taxiEditedWeights.slice();
     taxiInterveningWeights[secondLayerIndex] = interveningValue;
     await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
-      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiInterveningWeights, { timeout: 5000 });
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiInterveningWeights, { timeout: scaled(5000) });
     check("Taxi UI edit after export applies before import", interveningValue !== secondLayerValue &&
       taxiInterveningWeights[secondLayerIndex] === interveningValue,
       JSON.stringify({ index: secondLayerIndex, before: secondLayerValue, applied: interveningValue }));
@@ -2097,7 +2119,7 @@ try {
     const taxiPartialShareUrlBefore = await taxiPolicyPage.evaluate(() => location.href);
     await taxiPolicyPage.locator('[data-share="lab"]').click();
     await taxiPolicyPage.waitForFunction(() => document.querySelector("#lab-policy-notice").textContent ===
-      "Setup link exceeds 24 KiB. Export policy JSON instead.", null, { timeout: 5000 });
+      "Setup link exceeds 24 KiB. Export policy JSON instead.", null, { timeout: scaled(5000) });
     const taxiPartialShareOutcome = await taxiPolicyPage.evaluate((weights) => ({
       url: location.href,
       notice: document.querySelector("#lab-policy-notice").textContent,
@@ -2135,7 +2157,7 @@ try {
     const taxiFullUrlBeforeShare = await taxiPolicyPage.evaluate(() => location.href);
     await taxiPolicyPage.locator('[data-share="lab"]').click();
     await taxiPolicyPage.waitForFunction(() => document.querySelector("#lab-policy-notice").textContent ===
-      "Policy settings exceed the setup-link limit. Export policy JSON instead.", null, { timeout: 5000 });
+      "Policy settings exceed the setup-link limit. Export policy JSON instead.", null, { timeout: scaled(5000) });
     const taxiFullShareOutcome = await taxiPolicyPage.evaluate((weights) => ({
       url: location.href,
       notice: document.querySelector("#lab-policy-notice").textContent,
@@ -2157,16 +2179,16 @@ try {
   const navigationPage = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
   const navigationLog = watch(navigationPage, "policy-navigation-guard");
   await navigationPage.goto(origin + BASE + "#lab?env=flappy&lanes=1&policy=editable", { waitUntil: "load" });
-  await navigationPage.waitForFunction(() => window.__demoReady && window.__lab?.swarm && window.__lab.policy === "rl", null, { timeout: 30000 });
+  await navigationPage.waitForFunction(() => window.__demoReady && window.__lab?.swarm && window.__lab.policy === "rl", null, { timeout: scaled(30000) });
   if (!(await navigationPage.evaluate(() => window.__lab.held))) await navigationPage.click("#lab-pause");
-  await navigationPage.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+  await navigationPage.waitForFunction(() => window.__lab.held, null, { timeout: scaled(10000) });
   const navigationDetailsOpened = await openPolicyDetails(navigationPage, "lab");
   const navigationDefaults = await navigationPage.evaluate(() => Array.from(window.__lab.swarm.editableWeights()));
   const resetNavigationEditor = async () => {
     const restore = navigationPage.locator("#lab-policy-editor .policy-editor__restore");
     if (await restore.isEnabled()) await restore.click();
     await navigationPage.waitForFunction((defaults) => window.__lab.swarm.editableWeights().length === defaults.length &&
-      window.__lab.swarm.editableWeights().every((value, index) => value === defaults[index]), navigationDefaults, { timeout: 5000 });
+      window.__lab.swarm.editableWeights().every((value, index) => value === defaults[index]), navigationDefaults, { timeout: scaled(5000) });
     const layer = navigationPage.locator("#lab-policy-editor .policy-editor__layer");
     if (await layer.inputValue() !== "0") await layer.selectOption("0");
     const neuron = navigationPage.locator("#lab-policy-editor .policy-editor__neuron");
@@ -2238,7 +2260,7 @@ try {
         : document.querySelector("#lab-policy-editor .policy-editor__page").textContent.startsWith("Incoming weights 1–16");
     }, kind);
     await navigationPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
-      window.__lab.swarm.editableWeights().every((value, index) => value === weights[index]), expected, { timeout: 5000 });
+      window.__lab.swarm.editableWeights().every((value, index) => value === weights[index]), expected, { timeout: scaled(5000) });
     check(`valid input recovery enables ${kind} navigation and applies the edited WASM weight`, corrected.valid && corrected.value === candidate &&
       movedAfterCorrection && JSON.stringify(await navigationPage.evaluate(() => Array.from(window.__lab.swarm.editableWeights()))) === JSON.stringify(expected),
     JSON.stringify({ corrected, movedAfterCorrection, weightIndex, candidate }));
@@ -2289,14 +2311,14 @@ try {
     await page.locator(".lab").screenshot({ path: join(evidence, `10-env-${env}.png`) });
 
     const expectedHash = await expectedLabShareHash(page);
-    await page.waitForFunction((hash) => location.hash === hash, expectedHash, { timeout: 5000 });
+    await page.waitForFunction((hash) => location.hash === hash, expectedHash, { timeout: scaled(5000) });
     const shareHash = await page.evaluate(() => location.hash);
     const other = env === EXPECTED_ENVS[0] ? EXPECTED_ENVS[1] : EXPECTED_ENVS[0];
     await page.selectOption("#lab-env", other);
     const otherHash = await expectedLabShareHash(page);
-    await page.waitForFunction((hash) => location.hash === hash, otherHash, { timeout: 5000 });
+    await page.waitForFunction((hash) => location.hash === hash, otherHash, { timeout: scaled(5000) });
     await page.evaluate((hash) => (location.hash = hash), shareHash);
-    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.swarm.lanes() === 1 && window.__lab.policy === "random", env, { timeout: 10000 });
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.swarm.lanes() === 1 && window.__lab.policy === "random", env, { timeout: scaled(10000) });
     const replay = await stepLabOnce(page);
     check(
       `${env} share link restores state and replays the seeded transition`,
@@ -2320,7 +2342,7 @@ try {
     await page.click('#lab-policy button[data-value="random"]');
     const before = await page.evaluate(() => window.__lab.swarm.totalSteps());
     await page.click("#lab-once");
-    await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1024, before, { timeout: 30000 });
+    await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1024, before, { timeout: scaled(30000) });
     const batch = await page.evaluate(() => {
       const swarm = window.__lab.swarm;
       return {
@@ -2389,9 +2411,9 @@ try {
     await page.selectOption("#lab-env", env);
     await setLanes(page, 1);
     await page.click('#lab-policy button[data-value="manual"]');
-    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm?.lanes() === 1 && !window.__lab.busy, env, { timeout: 10000 });
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm?.lanes() === 1 && !window.__lab.busy, env, { timeout: scaled(10000) });
     if (!(await page.evaluate(() => window.__lab.held))) await page.click("#lab-pause");
-    await page.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+    await page.waitForFunction(() => window.__lab.held, null, { timeout: scaled(10000) });
     return page.evaluate(() => {
       const swarm = window.__lab.swarm;
       swarm.reset();
@@ -2507,12 +2529,12 @@ try {
   // exactly one step, including Taxi's pickup/drop-off and Blackjack's stick/hit, while idle stays still.
   const toyActions = { taxi: 6 };
   if (await page.evaluate(() => window.__lab.held)) await page.click("#lab-pause");
-  await page.waitForFunction(() => !window.__lab.held, null, { timeout: 10000 });
+  await page.waitForFunction(() => !window.__lab.held, null, { timeout: scaled(10000) });
   for (const [env, count] of Object.entries(toyActions)) {
     await page.selectOption("#lab-env", env);
     await setLanes(page, 1);
     await page.click('#lab-policy button[data-value="manual"]');
-    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm.lanes() === 1, env, { timeout: 10000 });
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm.lanes() === 1, env, { timeout: scaled(10000) });
     let idleBefore = await page.evaluate(() => window.__lab.swarm.totalSteps());
     // Fixed: an idle manual toy must NOT step during this interval.
     await page.waitForTimeout(300);
@@ -2525,7 +2547,7 @@ try {
     for (const control of controls) {
       const before = await page.evaluate(() => window.__lab.swarm.totalSteps());
       await page.locator(`#lab-keys button[data-action="${control.action}"]`).click();
-      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, before, { timeout: 10000 });
+      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, before, { timeout: scaled(10000) });
       const state = await labSnapshot(page);
       requested.push(control.action);
       actionResults.push({ action: state.transition[4], reward: state.transition[0], label: control.label });
@@ -2546,7 +2568,7 @@ try {
         await page.locator("#lab-canvas").click();
         const beforeCanvasKey = await page.evaluate(() => window.__lab.swarm.totalSteps());
         await page.keyboard.press(keyName);
-        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeCanvasKey, { timeout: 10000 });
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeCanvasKey, { timeout: scaled(10000) });
         const canvasKeyState = await labSnapshot(page);
         // Fixed: no further step may follow during this interval (exactly one action, no idle move).
         await page.waitForTimeout(100);
@@ -2557,7 +2579,7 @@ try {
         const button = page.locator(`#lab-keys button[data-action="${control.action}"]`);
         const beforeClick = await page.evaluate(() => window.__lab.swarm.totalSteps());
         await button.click();
-        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeClick, { timeout: 10000 });
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeClick, { timeout: scaled(10000) });
         const clickState = await labSnapshot(page);
         // Fixed: no further step may follow during this interval (exactly one action, no idle move).
         await page.waitForTimeout(100);
@@ -2565,7 +2587,7 @@ try {
         const clickOnce = clickState.steps === beforeClick + 1 && afterClickIdle === clickState.steps && clickState.transition[4] === control.action;
         const beforeKey = clickState.steps;
         await page.keyboard.press(keyName);
-        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: 10000 });
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: scaled(10000) });
         const keyState = await labSnapshot(page);
         // Fixed: no further step may follow during this interval (exactly one action, no idle move).
         await page.waitForTimeout(100);
@@ -2578,7 +2600,7 @@ try {
       const beforeKey = await page.evaluate(() => window.__lab.swarm.totalSteps());
       const keyName = ({ KeyP: "p", KeyD: "d", Space: "Space" })[control.key] ?? control.key;
       await page.keyboard.press(keyName);
-      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: 10000 });
+      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: scaled(10000) });
       const keyState = await labSnapshot(page);
       // Fixed: no further step may follow during this interval (exactly one action, no idle move).
       await page.waitForTimeout(100);
@@ -2594,7 +2616,7 @@ try {
     // While paused, a toy step requires one selected action; an empty queue cannot trigger an
     // implicit idle move. This covers the explicit Step once path as well as live key handling.
     await page.click("#lab-pause");
-    await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+    await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: scaled(10000) });
     const beforeQueue = await page.evaluate(() => window.__lab.swarm.totalSteps());
     const emptyQueueDisabled = await page.locator("#lab-once").isDisabled();
     // Fixed: no further step may follow during this interval (exactly one action, no idle move).
@@ -2604,7 +2626,7 @@ try {
     await page.locator(`#lab-keys button[data-action="${chosen.action}"]`).click();
     const queuedButtonEnabled = !(await page.locator("#lab-once").isDisabled());
     await page.click("#lab-once");
-    await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeQueue, { timeout: 10000 });
+    await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeQueue, { timeout: scaled(10000) });
     const queuedState = await labSnapshot(page);
     // Fixed: no further step may follow during this interval (exactly one action, no idle move).
     await page.waitForTimeout(100);
@@ -2642,7 +2664,7 @@ try {
         const releasedOnce = afterRelease.queued === 1 && afterRelease.clicks === 1 && afterRelease.steps === beforeActivation && keyEvents.length === 2 && keyEvents.every((event, index) => event.code === code && event.repeat === (index === 1));
         check(`focused Blackjack ${keyName} repeats once and activates natively once`, firstPhaseCorrect && repeatIgnored && releasedOnce, JSON.stringify({ action, beforeActivation, afterFirstDown, afterRepeatDown, afterRelease }));
         await page.click("#lab-once");
-        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeActivation, { timeout: 10000 });
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeActivation, { timeout: scaled(10000) });
         const activationState = await labSnapshot(page);
         const activationQueue = await page.evaluate(() => window.__lab.manualQueue.length);
         check(`focused Blackjack ${keyName} consumes one matching action`, activationState.steps === beforeActivation + 1 && activationState.transition[4] === action && activationQueue === 0 && await page.locator("#lab-once").isDisabled(), JSON.stringify({ action, transition: activationState.transition, steps: activationState.steps, queued: activationQueue }));
@@ -2652,7 +2674,7 @@ try {
       await page.locator('#lab-keys button[data-action="1"]').click();
       await page.locator("#lab-once").focus();
       await page.keyboard.press("Enter");
-      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeEnter, { timeout: 10000 });
+      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeEnter, { timeout: scaled(10000) });
       const enterState = await labSnapshot(page);
       // Fixed: no further step may follow during this interval (exactly one action, no idle move).
       await page.waitForTimeout(100);
@@ -2661,12 +2683,12 @@ try {
 
       await page.locator("#lab-pause").focus();
       await page.keyboard.press("Space");
-      await page.waitForFunction(() => !window.__lab.held, null, { timeout: 10000 });
+      await page.waitForFunction(() => !window.__lab.held, null, { timeout: scaled(10000) });
       // Fixed: no further step may follow during this interval (exactly one action, no idle move).
       await page.waitForTimeout(100);
       const afterSpace = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length, held: window.__lab.held }));
       await page.keyboard.press("Enter");
-      await page.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+      await page.waitForFunction(() => window.__lab.held, null, { timeout: scaled(10000) });
       const afterPauseEnter = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length, held: window.__lab.held }));
       check("focused Space and Enter toggle Pause without queueing Blackjack actions", afterSpace.held === false && afterPauseEnter.held && afterSpace.queued === 0 && afterPauseEnter.queued === 0 && afterPauseEnter.steps === afterSpace.steps && await page.locator("#lab-once").isDisabled(), JSON.stringify({ afterSpace, afterPauseEnter }));
     }
@@ -2682,7 +2704,7 @@ try {
     const expected = MANUAL_DISCRETE_KEYS[env];
     if (expected) {
       await page.click("#lab-pause");
-      await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+      await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: scaled(10000) });
       for (const [key, action] of expected) {
         // Space drives the court only when the canvas owns focus; on a button it activates UI.
         await page.locator("#lab-canvas").focus();
@@ -2694,7 +2716,7 @@ try {
       await page.click("#lab-pause");
     } else {
       await page.click("#lab-pause");
-      await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+      await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: scaled(10000) });
       const bounds = await page.evaluate(() => Array.from(window.__lab.swarm.actionBounds()));
       if (env === "pendulum") {
         const button = page.locator('#lab-keys button[aria-label="Apply positive pendulum torque"]');
@@ -2782,7 +2804,7 @@ try {
   await setLanes(page, 1);
   await page.click('#lab-policy button[data-value="random"]');
   await page.click("#lab-pause");
-  await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: scaled(10000) });
   await page.evaluate(() => {
     const swarm = window.__lab.swarm;
     for (let i = 0; i < 400 && swarm.lastTransition(0)?.[2] !== 1; i++) swarm.step("random", new Float32Array(0), 1);
@@ -2831,12 +2853,13 @@ try {
   await page.locator(".lab").screenshot({ path: join(evidence, "04b-lab-exposure.png") });
   await page.locator("#lab-speed").fill("17");
   await waitState(page, () => {
-    const m = /· ([\d.]+)[kMB]? steps\/s/.exec(document.getElementById("lab-rate").textContent);
-    return Boolean(m) && Number(m[1]) > 0;
+    const m = /· ([\d.,]+)[kMB]? steps\/s/.exec(document.getElementById("lab-rate").textContent);
+    return Boolean(m) && Number(m[1].replaceAll(",", "")) > 0;
   }, null, 15000);
   const turbo = await page.textContent("#lab-rate");
-  const turboRate = /· ([\d.]+)[kMB]? steps\/s/.exec(turbo);
-  check("max speed reports a live step rate", Boolean(turboRate) && Number(turboRate[1]) > 0, turbo);
+  // Rates below 10k are printed in full ("9,505 steps/s").
+  const turboRate = /· ([\d.,]+)[kMB]? steps\/s/.exec(turbo);
+  check("max speed reports a live step rate", Boolean(turboRate) && Number(turboRate[1].replaceAll(",", "")) > 0, turbo);
   await page.locator("#lab-speed").fill("1");
   // Acrobot is a Rapier row (1,024-lane cap); the 16,384-copy grid needs a native host row.
   await page.selectOption("#lab-env", "cartpole");
@@ -2862,7 +2885,7 @@ try {
       }),
   );
   check("16,384 environments run in a full grid", gridMax.tiles === 16384 && bigPixels > 20000 && frameMs < LAB_MAX_FRAME_MS, `${gridMax.text}; ${bigPixels} px; ${frameMs.toFixed(0)} ms/frame`);
-  await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-16384.png"), timeout: BIG_LAB_OPERATIONAL_TIMEOUT_MS });
+  await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-16384.png"), timeout: scaled(BIG_LAB_OPERATIONAL_TIMEOUT_MS) });
   await setLanes(page, 16);
   await page.click("#lab-view >> text=Grid");
   await page.selectOption("#lab-env", "pendulum");
@@ -2872,7 +2895,7 @@ try {
   // Keys act on the next frame, and one software-rendered frame after the 16,384-copy grid can
   // outlast a fixed wait; keep the key held until the copies move.
   await page
-    .waitForFunction((before) => Array.from(window.__lab.swarm.observation(0)).join() !== before, manualBefore, { timeout: 10000 })
+    .waitForFunction((before) => Array.from(window.__lab.swarm.observation(0)).join() !== before, manualBefore, { timeout: scaled(10000) })
     .catch(() => {});
   const manualHeld = await page.evaluate(() => window.__lab.keys.has("ArrowRight"));
   await page.keyboard.up("ArrowRight");
@@ -2931,7 +2954,7 @@ try {
   // Paused, the lab holds still; "Step once" advances every copy by exactly one step and copy 1's
   // last transition says what that step was. Pause and Step once act on the next frame, which
   // software rendering can delay past any fixed wait, so each waits for its effect.
-  const frameEffect = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 10000 }).catch(() => {});
+  const frameEffect = (fn, arg) => page.waitForFunction(fn, arg, { timeout: scaled(10000) }).catch(() => {});
   await page.click("#lab-pause");
   await frameEffect(() => / · paused$/.test(document.getElementById("lab-rate").textContent));
   const pausedFrom = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), t: Array.from(window.__lab.swarm.lastTransition(0)) }));
@@ -2990,7 +3013,7 @@ try {
     const rpage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const rlog = watch(rpage, "lab-cubecl-link");
     await rpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=heuristic&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
-    await rpage.waitForFunction(() => window.__demoReady === true && window.__lab.swarm, null, { timeout: 30000 });
+    await rpage.waitForFunction(() => window.__demoReady === true && window.__lab.swarm, null, { timeout: scaled(30000) });
     const linked = await rpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, env: window.__lab.env, lanes: window.__lab.lanes, id: document.getElementById("lab-id").textContent, status: document.getElementById("lab-status").textContent }));
     check(
       "a share link naming a CubeCL simulator opens the lab on Rust and says so",
@@ -3037,7 +3060,7 @@ try {
     );
     if (!unavailableRow) {
       await setCells(page, 2);
-      await page.waitForFunction((id) => window.__map.env === id && window.__map.done === true, env, { timeout: 60000 });
+      await page.waitForFunction((id) => window.__map.env === id && window.__map.done === true, env, { timeout: scaled(60000) });
       const pixels = await painted(page, "#map-canvas");
       check(`the ${env} map scores its smallest grid`, pixels > 500 && /every cell scored/.test(await page.textContent("#map-progress")), `${state.axes.join(" x ")}; ${pixels} px`);
     }
@@ -3049,10 +3072,11 @@ try {
   });
   // The switch rebuilds the map at once, but the progress line keeps the previous environment's
   // text until the next frame; `done` is reset by the rebuild and set by the frame that writes it.
+  // Scoring 64 cells takes seconds here but 40 s to over 4 min on a shared hosted runner.
   await page.waitForFunction(
     () => window.__map.env === "mountaincar" && window.__map.done === true && /every cell scored/.test(document.getElementById("map-progress").textContent),
     null,
-    { timeout: 60000 },
+    { timeout: scaled(150000) },
   );
   const box = await page.locator("#map-canvas").boundingBox();
   check("mountain car map scores every cell", /episodes each\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
@@ -3126,7 +3150,7 @@ try {
   check("map and inset paint", mapPixels > 50000 && insetPixels > 500, `${mapPixels} / ${insetPixels} px`);
   await page.locator(".map").screenshot({ path: join(evidence, "05-map.png") });
   await page.selectOption("#map-y", "goal_position");
-  await page.waitForFunction(() => /y=goal_position/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => /y=goal_position/.test(location.hash), null, { timeout: scaled(5000) }).catch(() => {});
   const mapLink = await page.evaluate(() => location.href);
   check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=power&y=goal_position&range=default&policy=heuristic&view=flat&cells=64$/.test(mapLink), mapLink);
   // "Watch in the lab" puts every lab copy on the shown cell's physics.
@@ -3158,7 +3182,7 @@ try {
       watched.uniform && watched.error === null && watched.notice === null && /^#lab\?env=mountaincar&/.test(watched.link),
     JSON.stringify({ cell, watched }),
   );
-  await page.waitForFunction(() => window.__map.swarm?.heuristicValues().length > 0, null, { timeout: 10000 });
+  await page.waitForFunction(() => window.__map.swarm?.heuristicValues().length > 0, null, { timeout: scaled(10000) });
   const mapPolicyBefore = await page.evaluate(() => ({
     info: JSON.parse(window.__map.swarm.heuristicInfo()),
     values: Array.from(window.__map.swarm.heuristicValues()),
@@ -3170,7 +3194,7 @@ try {
   let mapPolicyChanged;
   try {
     await mapPolicyInput.fill(String(mapPolicyValue));
-    await page.waitForFunction((value) => window.__map.swarm.heuristicValues()[0] === value, mapPolicyValue, { timeout: 5000 });
+    await page.waitForFunction((value) => window.__map.swarm.heuristicValues()[0] === value, mapPolicyValue, { timeout: scaled(5000) });
     mapPolicyChanged = await page.evaluate(() => {
       const observer = window.__mapResetObserver;
       const { swarm: _inputSwarm, ...beforeInput } = observer?.beforeInput ?? {};
@@ -3186,7 +3210,7 @@ try {
   await page.selectOption("#map-env", "cartpole");
   await page.selectOption("#map-env", "mountaincar");
   try {
-    await page.waitForFunction((value) => window.__map.env === "mountaincar" && window.__map.swarm.heuristicValues()[0] === value, mapPolicyValue, { timeout: 10000 });
+    await page.waitForFunction((value) => window.__map.env === "mountaincar" && window.__map.swarm.heuristicValues()[0] === value, mapPolicyValue, { timeout: scaled(10000) });
   } catch (error) {
     const mapPolicyDiagnostic = await page.evaluate((expected) => ({
       expected,
@@ -3206,9 +3230,9 @@ try {
   }));
   await page.evaluate(() => { window.__map.pinned = 3 * window.__map.cells + 27; });
   await page.click("#map-watch");
-  await page.waitForFunction((state) => window.__lab.env === "mountaincar" && window.__lab.state().pc === state, mapPolicyState.custom, { timeout: 10000 });
+  await page.waitForFunction((state) => window.__lab.env === "mountaincar" && window.__lab.state().pc === state, mapPolicyState.custom, { timeout: scaled(10000) });
   await page.locator("#map-policy-editor .policy-editor__restore").click();
-  await page.waitForFunction((defaults) => window.__map.swarm.heuristicValues().every((value, i) => value === defaults[i]), mapPolicyBefore.values, { timeout: 5000 });
+  await page.waitForFunction((defaults) => window.__map.swarm.heuristicValues().every((value, i) => value === defaults[i]), mapPolicyBefore.values, { timeout: scaled(5000) });
   const mapPolicyInputBefore = mapPolicyChanged.beforeInput;
   const mapPolicyCallback = mapPolicyChanged.calls[0];
   const mapPolicyChangeValid = mapPolicyChanged.inputEvents === 1 && mapPolicyChanged.calls.length === 1 && mapPolicyInputBefore && !mapPolicyInputBefore.captureError && mapPolicyInputBefore.sameSwarm && mapPolicyInputBefore.sameEditorRoot &&
@@ -3218,7 +3242,7 @@ try {
     JSON.stringify(mapPolicyCallback.observation) === JSON.stringify(mapPolicyInputBefore.observation) && mapPolicyCallback.state?.startsWith("pc1.");
   check("Robustness edits clear completed scores without rebuilding or resetting physics, then persist across environments and Lab watch", mapDetailsOpened && mapPolicyChangeValid && mapPolicyState.value === mapPolicyValue && Boolean(mapPolicyState.custom?.startsWith("pc1.")) && await page.evaluate((defaults) => window.__map.swarm.heuristicValues().every((value, i) => value === defaults[i]), mapPolicyBefore.values) && (await page.evaluate(() => window.__lab.state().pc)) === mapPolicyState.custom, JSON.stringify({ changed: mapPolicyChanged, state: mapPolicyState, detailsOpened: mapDetailsOpened }));
   await page.click('#map-policy button[data-value="rl"]');
-  await page.waitForFunction(() => window.__map.policy === "rl" && window.__map.swarm?.editableWeights().length > 0, null, { timeout: 10000 });
+  await page.waitForFunction(() => window.__map.policy === "rl" && window.__map.swarm?.editableWeights().length > 0, null, { timeout: scaled(10000) });
   const mapNetworkBefore = await page.evaluate(() => ({
     values: Array.from(window.__map.swarm.editableWeights()),
     info: JSON.parse(window.__map.swarm.editablePolicyInfo()),
@@ -3227,14 +3251,14 @@ try {
   const mapNetworkOriginal = Number(await mapNetworkInput.inputValue());
   const mapNetworkValue = Math.fround(mapNetworkOriginal < 98 ? mapNetworkOriginal + 1.25 : mapNetworkOriginal - 1.25);
   await mapNetworkInput.fill(String(mapNetworkValue));
-  await page.waitForFunction((value) => window.__map.swarm.editableWeights()[0] === value, mapNetworkValue, { timeout: 5000 });
+  await page.waitForFunction((value) => window.__map.swarm.editableWeights()[0] === value, mapNetworkValue, { timeout: scaled(5000) });
   const mapNetworkExpected = await page.evaluate(() => Array.from(window.__map.swarm.editableWeights()));
   const mapNetworkCustom = await page.evaluate(() => window.__map.state().pc);
   await page.evaluate(() => { window.__map.pinned = 3 * window.__map.cells + 27; });
   await page.click("#map-watch");
   await page.waitForFunction((payload) => window.__lab.env === "mountaincar" && window.__lab.state().pc === payload.state && window.__lab.policy === "rl" &&
     window.__lab.swarm.editableWeights().length === payload.expected.length && window.__lab.swarm.editableWeights().every((value, i) => value === payload.expected[i]),
-  { state: mapNetworkCustom, expected: mapNetworkExpected }, { timeout: 10000 });
+  { state: mapNetworkCustom, expected: mapNetworkExpected }, { timeout: scaled(10000) });
   const mapNetworkTransfer = await page.evaluate(() => ({
     state: window.__lab.state().pc,
     policy: window.__lab.policy,
@@ -3244,7 +3268,7 @@ try {
     JSON.stringify(mapNetworkTransfer.weights) === JSON.stringify(mapNetworkExpected) && mapNetworkTransfer.weights.some((value, index) => value !== mapNetworkBefore.values[index]),
   JSON.stringify({ model: mapNetworkBefore.info.model, count: mapNetworkExpected.length, state: mapNetworkCustom?.slice(0, 12), transferred: mapNetworkTransfer.weights.length }));
   await page.locator("#map-policy-editor .policy-editor__restore").click();
-  await page.waitForFunction((defaults) => window.__map.swarm.editableWeights().every((value, i) => value === defaults[i]), mapNetworkBefore.values, { timeout: 5000 });
+  await page.waitForFunction((defaults) => window.__map.swarm.editableWeights().every((value, i) => value === defaults[i]), mapNetworkBefore.values, { timeout: scaled(5000) });
   await page.click('#map-policy button[data-value="heuristic"]');
   // One slider sets the cells along both axes, from 2 to 128 for ordinary environments; the map rebuilds when it is released.
   await reveal(page, "#map");
@@ -3258,10 +3282,10 @@ try {
   // frame to pick from, so wait for both rather than for a fixed time.
   await page.click("#map-view >> text=3D terrain");
   await reveal(page, "#map-canvas");
-  await page.waitForFunction(() => window.__map.faces.length > 0, null, { timeout: 10000 }).catch(() => {});
+  await page.waitForFunction(() => window.__map.faces.length > 0, null, { timeout: scaled(10000) }).catch(() => {});
   const restBox = await page.locator("#map-canvas").boundingBox();
   await page.mouse.move(restBox.x + restBox.width * 0.6, restBox.y + restBox.height * 0.5);
-  await page.waitForFunction(() => window.__map.hover >= 4, null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => window.__map.hover >= 4, null, { timeout: scaled(5000) }).catch(() => {});
   const restHover = await page.evaluate(() => window.__map.hover);
   await page.focus("#map-cells");
   await page.keyboard.press("Home");
@@ -3294,7 +3318,7 @@ try {
       colStep: s.laneParam(2, m.y) > s.laneParam(0, m.y) && s.laneParam(1, m.y) === s.laneParam(0, m.y),
     };
   });
-  await page.waitForFunction(() => /cells=2$/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => /cells=2$/.test(location.hash), null, { timeout: scaled(5000) }).catch(() => {});
   const tinyLink = await page.evaluate(() => location.hash);
   check(
     "a 2 × 2 map sweeps both axes",
@@ -3370,7 +3394,7 @@ try {
       note: m.note,
     };
   });
-  await page.waitForFunction(() => /range=custom&.*xlo=.*&xhi=.*&ylo=.*&yhi=/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => /range=custom&.*xlo=.*&xhi=.*&ylo=.*&yhi=/.test(location.hash), null, { timeout: scaled(5000) }).catch(() => {});
   const customLink = await page.evaluate(() => location.hash);
   check(
     "moving a range slider makes a custom range",
@@ -3412,7 +3436,7 @@ try {
   await setSlider(page, "map-y-hi", 1000);
   // The progress line and status are written by the map's tick, which runs only on screen.
   await reveal(page, "#map-canvas");
-  await page.waitForFunction(() => /^Custom range refused/.test(document.getElementById("map-status").textContent), null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => /^Custom range refused/.test(document.getElementById("map-status").textContent), null, { timeout: scaled(5000) }).catch(() => {});
   const fallback = await page.evaluate(() => ({
     range: window.__map.range,
     note: window.__map.note,
@@ -3526,7 +3550,7 @@ try {
   const restored = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const rlog = watch(restored, "share-links");
   await restored.goto(origin + BASE + "?visit=1#lab?env=cartpole&lanes=256&policy=random&view=ghost&speed=4&spread=50&roll=3&p.gravity=12", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   // The linked lab is built and its parameter rows are drawn.
   await waitState(restored, () => window.__lab.env === "cartpole" && window.__lab.swarm?.lanes() === 256 &&
     document.querySelectorAll("#lab-params .param output").length > 0, null, 15000);
@@ -3548,11 +3572,11 @@ try {
   // The same (spread, roll) pair must reproduce the same lanes.
   const lanesA = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "pole_length")));
   await restored.goto(origin + BASE + "?visit=2#lab?env=cartpole&lanes=256&spread=50&roll=3", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   const lanesB = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "pole_length")));
   check("a lab link reproduces its randomized lanes", JSON.stringify(lanesA) === JSON.stringify(lanesB) && new Set(lanesA).size === 3, `${lanesA} / ${lanesB}`);
   await restored.goto(origin + BASE + "?visit=3#map?env=pendulum&x=length&y=gravity&range=default&policy=random&view=flat", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   await waitState(restored, () => window.__map.env === "pendulum" && window.__map.swarm?.lanes() === window.__map.cells ** 2, null, 15000);
   const mapState = await restored.evaluate(() => [
     document.getElementById("map-env").value,
@@ -3566,7 +3590,7 @@ try {
   check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Default|Random|Flat" && oldGrid.join() === "32,1024", `${mapState.join("|")}; grid ${oldGrid}`);
   // A map link that names no policy opens on the environment's default.
   await restored.goto(origin + BASE + "?visit=19#map?env=pendulum&x=length&y=gravity&cells=8&view=flat", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__map.swarm, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.swarm, null, { timeout: scaled(30000) });
   const mapWho = await restored.evaluate(() => ({
     policy: window.__map.policy,
     offered: [...document.querySelectorAll("#map-policy [role=radio]")].map((b) => b.dataset.value),
@@ -3578,7 +3602,7 @@ try {
     JSON.stringify(mapWho),
   );
   await restored.goto(origin + BASE + "?visit=8#map?env=pendulum&x=length&y=gravity&range=custom&xlo=0.5&xhi=1.5&ylo=5&yhi=15&cells=7&view=flat", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   const linked = await restored.evaluate(() => ({
     grid: [window.__map.cells, window.__map.swarm.lanes(), document.getElementById("map-cells").value],
     range: window.__map.range,
@@ -3595,7 +3619,7 @@ try {
   );
   // A link may name ends beyond the sliders' reach: they apply, and the axis says so.
   await restored.goto(origin + BASE + "?visit=13#map?env=pendulum&x=length&y=gravity&range=custom&xlo=0.02&xhi=1.5&ylo=5&yhi=15&view=flat", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   const beyond = await restored.evaluate(() => ({ range: window.__map.range, xb: window.__map.xb, out: document.getElementById("map-x-out").textContent, lo: document.getElementById("map-x-lo").value }));
   check("a link's range beyond the sliders applies and says so", beyond.range === "custom" && beyond.xb.join() === "0.02,1.5" && beyond.out === "0.02 to 1.5 · beyond slider" && beyond.lo === "0", JSON.stringify(beyond));
   // A reversed span is refused by the bridge, and the map falls back to the default range; a link
@@ -3605,7 +3629,7 @@ try {
     ["15", "range=wide", null],
   ]) {
     await restored.goto(origin + BASE + `?visit=${visit}#map?env=pendulum&x=length&y=gravity&${query}&view=flat`, { waitUntil: "load" });
-    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
     const refused = await restored.evaluate(() => ({ range: window.__map.range, error: window.__map.error, note: window.__map.note, checked: document.querySelector("#map-range [aria-checked=true]").textContent }));
     check(
       `a map link with ${query} opens at the default range`,
@@ -3616,12 +3640,12 @@ try {
   // Older per-axis links still resolve to a square grid; invalid counts use the environment's default.
   for (const [visit, query, grid] of [["9", "cols=16&rows=64", "32,1024,"], ["10", "cells=1", "64,4096,"], ["11", "cells=129", "64,4096,"], ["12", "cells=2.5", "64,4096,"]]) {
     await restored.goto(origin + BASE + `?visit=${visit}#map?env=cartpole&${query}`, { waitUntil: "load" });
-    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
     const badGrid = await restored.evaluate(() => [window.__map.cells, window.__map.swarm.lanes(), window.__map.error]);
     check(`a map link with ${query} opens at ${grid.split(",")[0]} × ${grid.split(",")[0]}`, badGrid.join() === grid, badGrid.join());
   }
   await restored.goto(origin + BASE + "?visit=16#map?env=lander&cells=8", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander" && window.__map.cells === 8, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander" && window.__map.cells === 8, null, { timeout: scaled(30000) });
   const rapierMapValid = await restored.evaluate(() => ({
     cells: window.__map.cells,
     lanes: window.__map.swarm.lanes(),
@@ -3630,11 +3654,11 @@ try {
   }));
   check("a valid 8 × 8 Rapier map link restores all 64 lanes and keeps the 32 × 32 maximum", rapierMapValid.cells === 8 && rapierMapValid.lanes === 64 && rapierMapValid.max === 32 && rapierMapValid.error === null, JSON.stringify(rapierMapValid));
   await restored.goto(origin + BASE + "?visit=21#map?env=lander", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander" && window.__map.cells === 8, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander" && window.__map.cells === 8, null, { timeout: scaled(30000) });
   const rapierMapDefault = await restored.evaluate(() => ({ cells: window.__map.cells, max: Number(document.getElementById("map-cells").max) }));
   check("Rapier map resolution defaults to 8 × 8 and allows 32 × 32", rapierMapDefault.cells === 8 && rapierMapDefault.max === 32, JSON.stringify(rapierMapDefault));
   await restored.goto(origin + BASE + "?visit=20#map?env=lander&cells=32&view=flat", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander" && window.__map.cells === 32 && window.__map.swarm?.lanes() === 1024, null, { timeout: BIG_LAB_OPERATIONAL_TIMEOUT_MS });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander" && window.__map.cells === 32 && window.__map.swarm?.lanes() === 1024, null, { timeout: scaled(BIG_LAB_OPERATIONAL_TIMEOUT_MS) });
   const rapierMapMax = await restored.evaluate(() => ({
     cells: window.__map.cells,
     lanes: window.__map.swarm.lanes(),
@@ -3643,7 +3667,7 @@ try {
   }));
   check("the Rapier map permits 32 × 32 at its 8 × 8 default and constructs 1,024 lanes", rapierMapMax.cells === 32 && rapierMapMax.lanes === 1024 && rapierMapMax.max === 32 && rapierMapMax.error === null, JSON.stringify(rapierMapMax));
   await restored.goto(origin + BASE + "?visit=17#map?env=lander&cells=129", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander", null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander", null, { timeout: scaled(30000) });
   const rapierMapInvalid = await restored.evaluate(() => ({
     cells: window.__map.cells,
     lanes: window.__map.swarm.lanes(),
@@ -3659,7 +3683,7 @@ try {
   // Without a shipped CartPole actor, an explicit RL choice uses its untrained network.
   if (!("cartpole" in (pretrainedPolicies ?? {}))) {
     await restored.goto(origin + BASE + "?visit=8#lab?env=cartpole&lanes=64&policy=rl", { waitUntil: "load" });
-    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
     await waitState(restored, () => window.__lab.policy === "rl" && window.__lab.swarm != null &&
       document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value === "rl", null, 10000);
     const unavailablePretrained = await restored.evaluate(() => ({
@@ -3694,9 +3718,9 @@ try {
     const token = `${visit}-${++timingDocumentSequence}`;
     const faultCountBefore = faults(rlog).length;
     await restored.goto(origin + BASE + `?visit=${visit}&frame_timing=${token}#lab?env=${env}&lanes=${lanes}&policy=${policy}&view=grid`, { waitUntil: "load" });
-    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
     const startupTimeout = lanes === 16384 ? BIG_LAB_OPERATIONAL_TIMEOUT_MS : 30000;
-    await restored.waitForFunction(() => window.__lab?.swarm?.totalSteps() > 0, null, { timeout: startupTimeout });
+    await restored.waitForFunction(() => window.__lab?.swarm?.totalSteps() > 0, null, { timeout: scaled(startupTimeout) });
     // Fixed by design: a warm-up interval before the frame-timing window, the same for every run.
     await restored.waitForTimeout(1500);
     const timing = await restored.evaluate(
@@ -3807,7 +3831,7 @@ try {
       needsAnotherRound(verdict, rlRuns.length, PRETRAINED_TIMING_MAX_ROUNDS)) {
       rlRuns.push(await linkedSwarm(env, "rl", 16, cap));
       if (rlRuns.length === 1) {
-        await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: BIG_LAB_OPERATIONAL_TIMEOUT_MS });
+        await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: scaled(BIG_LAB_OPERATIONAL_TIMEOUT_MS) });
       }
       heuristicRuns.push(await linkedSwarm(env, "heuristic", 16, cap));
       verdict = judge();
@@ -3832,7 +3856,7 @@ try {
   const firstShipped = Object.keys(pretrainedPolicies ?? {}).find((id) => EXPECTED_ENVS.includes(id));
   if (firstShipped) {
     await restored.goto(origin + BASE + `?visit=18#lab?env=${firstShipped}&lanes=16&policy=pretrained`, { waitUntil: "load" });
-    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
     const legacy = await restored.evaluate(() => ({
       policy: window.__lab.policy,
       selected: document.querySelector("#lab-policy [aria-checked=true]")?.textContent,
@@ -3844,7 +3868,7 @@ try {
   if (Object.keys(pretrainedPolicies ?? {}).length && unshipped) {
     // A link from before the rename names the heuristic `controller`.
     await restored.goto(origin + BASE + `?visit=17#lab?env=${unshipped}&lanes=16&policy=controller`, { waitUntil: "load" });
-    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
     const missing = await restored.evaluate(() => ({
       env: window.__lab.env,
       policy: window.__lab.policy,
@@ -3859,10 +3883,10 @@ try {
   }
   // An unfeatured prototype-shaped environment recovers to CartPole and discards its settings.
   await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.reset_theta_bound=1.5", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  await restored.waitForFunction(() => window.__lab.env === "cartpole" && !window.__lab.busy && window.__lab.swarm && Boolean(window.__lab.recoveryNotice), null, { timeout: 10000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
+  await restored.waitForFunction(() => window.__lab.env === "cartpole" && !window.__lab.busy && window.__lab.swarm && Boolean(window.__lab.recoveryNotice), null, { timeout: scaled(10000) });
   if (!(await restored.evaluate(() => window.__lab.held))) await restored.click("#lab-pause");
-  await restored.waitForFunction(() => window.__lab.held, null, { timeout: 5000 });
+  await restored.waitForFunction(() => window.__lab.held, null, { timeout: scaled(5000) });
   const recoveredStart = await restored.evaluate(() => ({
     env: window.__lab.env,
     lanes: window.__lab.lanes,
@@ -3882,16 +3906,16 @@ try {
     JSON.stringify(recoveredStart),
   );
   await restored.click("#lab-once");
-  await restored.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, recoveredStart.steps, { timeout: 10000 });
+  await restored.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, recoveredStart.steps, { timeout: scaled(10000) });
   const recoveredStep = await restored.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), obs: Array.from(window.__lab.swarm.observation(0)) }));
   check("the recovered CartPole lab makes a real random step", recoveredStep.steps === recoveredStart.steps + 16 && recoveredStep.obs.length === OBS_LENGTHS.cartpole && recoveredStep.obs.every(Number.isFinite) && recoveredStep.obs.join() !== recoveredStart.obs.join(), JSON.stringify(recoveredStep));
 
   // On a recognized environment, invalid fields are reported while a valid field still applies.
   await restored.goto(origin + BASE + "?visit=4#lab?env=pendulum&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.reset_theta_bound=1.5", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "pendulum" && !window.__lab.busy && window.__lab.swarm &&
-    /gravity: .*; nope: /.test(window.__lab.notice ?? "") && window.__lab.overrides.reset_theta_bound === 1.5, null, { timeout: 30000 });
+    /gravity: .*; nope: /.test(window.__lab.notice ?? "") && window.__lab.overrides.reset_theta_bound === 1.5, null, { timeout: scaled(30000) });
   if (!(await restored.evaluate(() => window.__lab.held))) await restored.click("#lab-pause");
-  await restored.waitForFunction(() => window.__lab.held, null, { timeout: 5000 });
+  await restored.waitForFunction(() => window.__lab.held, null, { timeout: scaled(5000) });
   const refusedStart = await restored.evaluate(() => ({
     env: window.__lab.env,
     lanes: window.__lab.lanes,
@@ -3914,11 +3938,11 @@ try {
     JSON.stringify(refusedStart),
   );
   await restored.click("#lab-once");
-  await restored.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, refusedStart.steps, { timeout: 10000 });
+  await restored.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, refusedStart.steps, { timeout: scaled(10000) });
   const refusedStep = await restored.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), obs: Array.from(window.__lab.swarm.observation(0)) }));
   check("the Pendulum still steps after refused link fields", refusedStep.steps === refusedStart.steps + 16 && refusedStep.obs.length === OBS_LENGTHS.pendulum && refusedStep.obs.every(Number.isFinite) && refusedStep.obs.join() !== refusedStart.obs.join(), JSON.stringify(refusedStep));
   await restored.goto(origin + BASE + "?visit=6#lab?env=flappy&lanes=16&policy=random&p.gravity=0.7&p.g=0.6&p.flap_velocity=", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   const alias = await restored.evaluate(() => ({ overrides: window.__lab.overrides, notice: window.__lab.notice, error: window.__lab.error, gravity: window.__lab.swarm.param("gravity") }));
   check(
     "a link's alias writes its field once and a blank value is refused",
@@ -3926,7 +3950,7 @@ try {
     JSON.stringify(alias),
   );
   await restored.goto(origin + BASE + "?visit=7#lab?env=cartpole&lanes=256&policy=random&spread=100&p.gravity=12", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   const rows = await restored.evaluate(() =>
     Object.fromEntries([...document.querySelectorAll("#lab-params .param")].map((row) => [row.querySelector(".pname").textContent, row.querySelector("output").textContent])),
   );
@@ -3937,7 +3961,7 @@ try {
   );
   await restored.goto(origin + BASE + "?visit=5#map?env=__proto__&x=constructor&y=__proto__&range=custom&xlo=-7&xhi=9&ylo=-4&yhi=8", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) && window.__map.swarm &&
-    document.getElementById("map-status").textContent.includes("Environment recovered:"), null, { timeout: 30000 });
+    document.getElementById("map-status").textContent.includes("Environment recovered:"), null, { timeout: scaled(30000) });
   const mapBad = await restored.evaluate(() => {
     const state = window.__map.state();
     return {
@@ -3964,7 +3988,7 @@ try {
     JSON.stringify(mapBad),
   );
   await restored.goto(origin + BASE + "#lab?env=mountaincarcontinuous&lanes=64&policy=random&p.gravity=1.75&p.force=0.009", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "mountaincar" && Boolean(window.__lab.recoveryNotice) && /Environment recovered:/.test(document.getElementById("lab-status").textContent), null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "mountaincar" && Boolean(window.__lab.recoveryNotice) && /Environment recovered:/.test(document.getElementById("lab-status").textContent), null, { timeout: scaled(30000) });
   const legacyLab = await restored.evaluate(() => ({
     env: window.__lab.env,
     overrides: window.__lab.overrides,
@@ -3973,13 +3997,13 @@ try {
   }));
   check("legacy continuous lab links migrate to the shorter featured name and drop stale parameters", legacyLab.env === "mountaincar" && Object.keys(legacyLab.overrides).length === 0 && /MountainCarContinuous.*MountainCar/.test(legacyLab.notice ?? "") && /Environment recovered:/.test(legacyLab.spoken), JSON.stringify(legacyLab));
   await restored.goto(origin + BASE + "#lab?env=landercontinuous&lanes=64&p.gravity=0.7", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "lander" && Boolean(window.__lab.recoveryNotice), null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "lander" && Boolean(window.__lab.recoveryNotice), null, { timeout: scaled(30000) });
   const legacyLander = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice }));
   check("legacy LanderContinuous lab links migrate to Lander and discard stale parameters", legacyLander.env === "lander" && Object.keys(legacyLander.overrides).length === 0 && /LanderContinuous.*Lander/.test(legacyLander.notice ?? ""), JSON.stringify(legacyLander));
   // Retired rows of the merged families open their continuous row under its public name.
   for (const [legacy, env, from, to, param] of [["cartpolebalance", "cartpole", "Balance", "CartPole", "gear"], ["acrobotswingup", "acrobot", "Acrobot Swingup", "Acrobot", "reward_margin"]]) {
     await restored.goto(origin + BASE + `#lab?env=${legacy}&lanes=16&p.${param}=0.6`, { waitUntil: "load" });
-    await restored.waitForFunction((id) => window.__demoReady === true && window.__lab.env === id && Boolean(window.__lab.recoveryNotice) && window.__lab.swarm, env, { timeout: 30000 });
+    await restored.waitForFunction((id) => window.__demoReady === true && window.__lab.env === id && Boolean(window.__lab.recoveryNotice) && window.__lab.swarm, env, { timeout: scaled(30000) });
     const merged = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice, envId: window.__lab.swarm.envId() }));
     check(
       `legacy ${from} lab links open ${to} and discard stale parameters`,
@@ -3988,12 +4012,12 @@ try {
     );
   }
   await restored.goto(origin + BASE + "#lab?env=blackjack&lanes=16&p.step_reward=-2", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "cartpole" && Boolean(window.__lab.recoveryNotice) && /Environment recovered:/.test(document.getElementById("lab-status").textContent), null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "cartpole" && Boolean(window.__lab.recoveryNotice) && /Environment recovered:/.test(document.getElementById("lab-status").textContent), null, { timeout: scaled(30000) });
   const omittedLab = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice }));
   check("other omitted lab links recover to CartPole with a spoken notice", omittedLab.env === "cartpole" && Object.keys(omittedLab.overrides).length === 0 && /Blackjack.*CartPole/.test(omittedLab.notice ?? ""), JSON.stringify(omittedLab));
   await restored.goto(origin + BASE + "#lab?env=reacher&lanes=16&policy=manual&spread=0&p.goal_radius=0.4&p.max_torque=3", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "cartpole" && Boolean(window.__lab.recoveryNotice) &&
-    document.getElementById("lab-status").textContent.includes("Environment recovered:") && document.getElementById("lab-status").textContent.includes("CartPole"), null, { timeout: 30000 });
+    document.getElementById("lab-status").textContent.includes("Environment recovered:") && document.getElementById("lab-status").textContent.includes("CartPole"), null, { timeout: scaled(30000) });
   const legacyReacherLab = await restored.evaluate(() => ({
     env: window.__lab.env,
     overrides: window.__lab.overrides,
@@ -4007,7 +4031,7 @@ try {
     JSON.stringify(legacyReacherLab),
   );
   await restored.goto(origin + BASE + "#map?env=frozenlake&x=ice&y=slipperiness&range=custom&xlo=-7&xhi=9&ylo=-4&yhi=8", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) && document.getElementById("map-status").textContent.includes("Environment recovered:"), null, { timeout: 30000 });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) && document.getElementById("map-status").textContent.includes("Environment recovered:"), null, { timeout: scaled(30000) });
   const legacyMap = await restored.evaluate(() => ({
     state: window.__map.state(),
     notice: window.__map.recoveryNotice,
@@ -4016,7 +4040,7 @@ try {
   check("omitted map links recover to CartPole and discard old axes and custom bounds", legacyMap.state.env === "cartpole" && legacyMap.state.range === "default" && legacyMap.state.x !== "ice" && legacyMap.state.y !== "slipperiness" && !["xlo", "xhi", "ylo", "yhi"].some((key) => key in legacyMap.state) && /frozenlake.*CartPole/.test(legacyMap.notice ?? "") && legacyMap.status.includes("CartPole"), JSON.stringify(legacyMap));
   await restored.goto(origin + BASE + "#map?env=reacher&x=goal_radius&y=max_torque&range=custom&xlo=0.1&xhi=0.5&ylo=0.5&yhi=5&cells=8", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) &&
-    document.getElementById("map-status").textContent.includes("Environment recovered:") && document.getElementById("map-status").textContent.includes("CartPole"), null, { timeout: 30000 });
+    document.getElementById("map-status").textContent.includes("Environment recovered:") && document.getElementById("map-status").textContent.includes("CartPole"), null, { timeout: scaled(30000) });
   const legacyReacherMap = await restored.evaluate(() => ({
     state: window.__map.state(),
     notice: window.__map.recoveryNotice,
@@ -4037,7 +4061,7 @@ try {
   const thlog = watch(themePage, "theme");
   await themePage.emulateMedia({ colorScheme: "light" });
   await themePage.goto(origin + BASE, { waitUntil: "load" });
-  await themePage.waitForFunction(() => window.__demoReady === true && typeof window.demoTheme === "function", null, { timeout: 30000 });
+  await themePage.waitForFunction(() => window.__demoReady === true && typeof window.demoTheme === "function", null, { timeout: scaled(30000) });
   const kitAssets = await themePage.evaluate(async () => {
     const hex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     const assets = await Promise.all([
@@ -4071,30 +4095,30 @@ try {
   }));
   check("demo-kit defaults to dark under a light system preference, with dark tokens and background", systemTheme.theme === "dark" && systemTheme.attr === "dark" && systemTheme.scheme === "dark" && systemTheme.kit.join() === "#1f1f1f,#d4d4d4,#7c91d9" && systemTheme.background === "rgb(31, 31, 31)" && /^['"]?Inter Site['"]?(?:,|$)/.test(systemTheme.font), JSON.stringify(systemTheme));
   await themePage.evaluate(() => { location.hash = "#dark"; });
-  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: scaled(5000) });
   const fragmentDark = await themePage.evaluate(() => ({ theme: window.demoTheme(), attr: document.documentElement.dataset.theme, scheme: getComputedStyle(document.documentElement).colorScheme, kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()), background: getComputedStyle(document.body).backgroundColor }));
   check("the #dark fragment applies dark tokens", fragmentDark.theme === "dark" && fragmentDark.attr === "dark" && fragmentDark.scheme === "dark" && fragmentDark.kit.join() === "#1f1f1f,#d4d4d4,#7c91d9" && fragmentDark.background === "rgb(31, 31, 31)", JSON.stringify(fragmentDark));
   await themePage.evaluate(() => { location.hash = "#light"; });
-  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: scaled(5000) });
   const fragmentLight = await themePage.evaluate(() => ({ theme: window.demoTheme(), attr: document.documentElement.dataset.theme, scheme: getComputedStyle(document.documentElement).colorScheme, kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()) }));
   check("the #light fragment selects light tokens", fragmentLight.theme === "light" && fragmentLight.attr === "light" && fragmentLight.scheme === "light" && fragmentLight.kit.join() === "#ffffff,#222226,#5369c1", JSON.stringify(fragmentLight));
   await themePage.evaluate(() => { location.hash = ""; });
-  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: scaled(5000) });
   check("without a fragment or saved choice the demo-kit returns to dark", await themePage.evaluate(() => window.demoTheme()) === "dark");
   // The header toggle flips the scheme, saves it as the portfolio's switcher does, and drops a fragment.
   const toggle = themePage.locator(".nav [data-demo-theme-toggle]");
   const toggleShown = await toggle.isVisible();
   await toggle.click();
-  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: scaled(5000) });
   const toggled = await themePage.evaluate(() => ({ theme: window.demoTheme(), saved: localStorage.getItem("theme"), pressed: document.querySelector("[data-demo-theme-toggle]").getAttribute("aria-pressed"), background: getComputedStyle(document.body).backgroundColor }));
   check("the header toggle switches to light and saves the choice", toggleShown && toggled.theme === "light" && toggled.saved === "light" && toggled.pressed === "false" && toggled.background === "rgb(255, 255, 255)", JSON.stringify({ toggleShown, ...toggled }));
   await themePage.reload({ waitUntil: "load" });
-  await themePage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await themePage.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   check("a saved light choice survives a reload", await themePage.evaluate(() => window.demoTheme()) === "light");
   await themePage.evaluate(() => { location.hash = "#dark"; });
-  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: scaled(5000) });
   await toggle.click();
-  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: scaled(5000) });
   const fragmentToggled = await themePage.evaluate(() => ({ theme: window.demoTheme(), hash: location.hash, saved: localStorage.getItem("theme") }));
   check("a #dark fragment overrides the saved choice, and the toggle then drops it", fragmentToggled.theme === "light" && fragmentToggled.hash === "" && fragmentToggled.saved === "light", JSON.stringify(fragmentToggled));
   await themePage.evaluate(() => localStorage.removeItem("theme"));
@@ -4108,11 +4132,11 @@ try {
   await themePage.waitForFunction(() => {
     const frame = document.getElementById("theme-child");
     return frame?.contentWindow?.__demoReady === true && frame.contentWindow.demoTheme?.() === "dark";
-  }, null, { timeout: 30000 });
+  }, null, { timeout: scaled(30000) });
   const embeddedDark = await themePage.evaluate(() => document.getElementById("theme-child").contentWindow.demoTheme());
   check("same-origin host theme overrides the embedded #light fragment", embeddedDark === "dark", embeddedDark);
   await themePage.evaluate(() => { document.documentElement.dataset.theme = "light"; });
-  await themePage.waitForFunction(() => document.getElementById("theme-child")?.contentWindow?.demoTheme?.() === "light", null, { timeout: 5000 });
+  await themePage.waitForFunction(() => document.getElementById("theme-child")?.contentWindow?.demoTheme?.() === "light", null, { timeout: scaled(5000) });
   const embeddedLight = await themePage.evaluate(() => document.getElementById("theme-child").contentWindow.demoTheme());
   check("an embedded page follows host theme changes", embeddedLight === "light", embeddedLight);
   const embeddedToggle = await themePage.evaluate(() => {
@@ -4139,7 +4163,7 @@ try {
   });
   await fontDelayPage.emulateMedia({ colorScheme: "dark" });
   await fontDelayPage.goto(origin + BASE, { waitUntil: "load" });
-  await fontDelayPage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await fontDelayPage.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   await fontDelayPage.evaluate(async () => {
     await document.fonts.load('16px "Inter Site"');
     await document.fonts.ready;
@@ -4162,7 +4186,7 @@ try {
   const startupFailurePage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await startupFailurePage.route(/\.wasm(?:\?.*)?$/, (route) => route.abort());
   await startupFailurePage.goto(origin + BASE, { waitUntil: "load" });
-  await startupFailurePage.waitForFunction(() => !document.getElementById("demo-fault").hidden, null, { timeout: 30000 });
+  await startupFailurePage.waitForFunction(() => !document.getElementById("demo-fault").hidden, null, { timeout: scaled(30000) });
   const startupFailure = await startupFailurePage.evaluate(() => ({
     fault: document.getElementById("demo-fault").textContent,
     boot: document.getElementById("boot").textContent,
@@ -4184,7 +4208,7 @@ try {
   const caplog = watch(capturePage, "theme-captures");
   await capturePage.emulateMedia({ colorScheme: "light" });
   await capturePage.goto(origin + BASE + "?still=240#light", { waitUntil: "load" });
-  await capturePage.waitForFunction(() => window.__demoReady === true && window.__wall.seed === 0, null, { timeout: 30000 });
+  await capturePage.waitForFunction(() => window.__demoReady === true && window.__wall.seed === 0, null, { timeout: scaled(30000) });
   await capturePage.evaluate(async () => {
     await document.fonts.load('16px "Inter Site"');
     await document.fonts.ready;
@@ -4202,7 +4226,7 @@ try {
   check("fixed light desktop hero is ready for capture", heroLight.theme === "light" && heroLight.seed === 0 && !heroLight.still && /^['"]?Inter Site['"]?(?:,|$)/.test(heroLight.font) && heroLightPixels > 20000 && Boolean(heroLight.title), `${JSON.stringify(heroLight)}; ${heroLightPixels} painted pixels`);
   await capturePage.locator(".hero").screenshot({ path: join(evidence, "12-theme-light-hero.png"), animations: "disabled" });
   await capturePage.evaluate(() => { location.hash = "#dark"; });
-  await capturePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  await capturePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: scaled(5000) });
   await drawn(capturePage);
   const heroDark = await capturePage.evaluate(() => ({ theme: window.demoTheme(), seed: window.__wall.seed, still: document.body.classList.contains("still"), font: getComputedStyle(document.body).fontFamily, title: document.querySelector(".hero h1")?.textContent.trim() }));
   const heroDarkPixels = await painted(capturePage, "#wall");
@@ -4213,15 +4237,15 @@ try {
   await capturePage.selectOption("#lab-env", "cartpole");
   await setLanes(capturePage, 1);
   await capturePage.click('#lab-policy button[data-value="manual"]');
-  await capturePage.waitForFunction(() => window.__lab.env === "cartpole" && window.__lab.swarm?.lanes() === 1 && !window.__lab.busy, null, { timeout: 10000 });
+  await capturePage.waitForFunction(() => window.__lab.env === "cartpole" && window.__lab.swarm?.lanes() === 1 && !window.__lab.busy, null, { timeout: scaled(10000) });
   if (!(await capturePage.evaluate(() => window.__lab.held))) await capturePage.click("#lab-pause");
-  await capturePage.waitForFunction(() => window.__lab.held && window.__lab.visible, null, { timeout: 10000 });
+  await capturePage.waitForFunction(() => window.__lab.held && window.__lab.visible, null, { timeout: scaled(10000) });
   await capturePage.evaluate(() => { window.__lab.swarm.reset(); window.__lab.tick(0); });
   await capturePage.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   for (const theme of ["light", "dark"]) {
     await transitionsSettled(capturePage);
     await capturePage.evaluate((value) => { location.hash = `#${value}`; }, theme);
-    await capturePage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    await capturePage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: scaled(5000) });
     await capturePage.evaluate(() => window.__lab.tick(0));
     await capturePage.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     const layout = await labLayout(capturePage);
@@ -4243,8 +4267,8 @@ try {
   await capturePage.selectOption("#map-env", "cartpole");
   await setCells(capturePage, 2);
   await capturePage.click('#map-view button[data-value="flat"]');
-  await capturePage.waitForFunction(() => window.__map.env === "cartpole" && window.__map.cells === 2 && window.__map.swarm?.lanes() === 4, null, { timeout: 10000 });
-  await capturePage.waitForFunction(() => window.__map.visible, null, { timeout: 10000 });
+  await capturePage.waitForFunction(() => window.__map.env === "cartpole" && window.__map.cells === 2 && window.__map.swarm?.lanes() === 4, null, { timeout: scaled(10000) });
+  await capturePage.waitForFunction(() => window.__map.visible, null, { timeout: scaled(10000) });
   const seededMap = await capturePage.evaluate(() => {
     const map = window.__map;
     map.swarm.free();
@@ -4262,7 +4286,7 @@ try {
   });
   for (const theme of ["light", "dark"]) {
     await capturePage.evaluate((value) => { location.hash = `#${value}`; }, theme);
-    await capturePage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    await capturePage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: scaled(5000) });
     const mapLayout = await capturePage.evaluate(() => {
       const stage = document.querySelector(".map-stage").getBoundingClientRect();
       const canvas = document.getElementById("map-canvas").getBoundingClientRect();
@@ -4304,7 +4328,7 @@ try {
   // This page also stands in for a browser without WebGPU.
   await mobile.addInitScript(() => delete Navigator.prototype.gpu);
   await mobile.goto(origin + BASE, { waitUntil: "load" });
-  await mobile.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await mobile.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   // Layout is final once the web font has loaded and a frame has been laid out with it.
   await mobile.evaluate(() => document.fonts.ready);
   await drawn(mobile);
@@ -4324,7 +4348,7 @@ try {
   await mobile.click("#lab-pause");
   // The HUD updates only while its stage is visible, independently of the pause button.
   await reveal(mobile, ".lab-stage");
-  await mobile.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  await mobile.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: scaled(10000) });
   for (const env of EXPECTED_ENVS) {
     await mobile.selectOption("#lab-env", env);
     await setLanes(mobile, 1);
@@ -4341,7 +4365,7 @@ try {
   }
   for (const theme of ["light", "dark"]) {
     await mobile.evaluate((value) => { location.hash = `#${value}`; }, theme);
-    await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: scaled(5000) });
     for (const width of [320, 390]) {
       await mobile.setViewportSize({ width, height: width === 320 ? 640 : 844 });
       await resized(mobile, width);
@@ -4352,16 +4376,16 @@ try {
       check(`${theme} theme has no horizontal overflow at ${width}px`, pageLayout.theme === theme && pageLayout.overflow <= 1, JSON.stringify(pageLayout));
       await reveal(mobile, "#lab");
       if (!(await mobile.evaluate(() => window.__lab.held))) await mobile.click("#lab-pause");
-      await mobile.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+      await mobile.waitForFunction(() => window.__lab.held, null, { timeout: scaled(10000) });
       for (const env of EXPECTED_ENVS) {
         await mobile.selectOption("#lab-env", env);
         await setLanes(mobile, 1);
         const manual = env !== "tsp";
         await mobile.click(`#lab-policy button[data-value="${manual ? "manual" : "random"}"]`);
-        await mobile.waitForFunction(({ id, policy }) => window.__lab.env === id && window.__lab.policy === policy && window.__lab.swarm?.lanes() === 1, { id: env, policy: manual ? "manual" : "random" }, { timeout: 10000 });
+        await mobile.waitForFunction(({ id, policy }) => window.__lab.env === id && window.__lab.policy === policy && window.__lab.swarm?.lanes() === 1, { id: env, policy: manual ? "manual" : "random" }, { timeout: scaled(10000) });
         await transitionsSettled(mobile);
         await mobile.evaluate((value) => { location.hash = `#${value}`; }, theme);
-        await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+        await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: scaled(5000) });
         await reveal(mobile, ".lab-stage");
         const layout = await labLayout(mobile);
         const state = await mobile.evaluate(() => ({
@@ -4387,7 +4411,7 @@ try {
           check(`${theme} ${width}px Wildfire keeps the complete Space · stay label inside its button`, label.text === "Space · stay" && label.fits, JSON.stringify(label));
         }
         if (env === "fourinarow") {
-          await mobile.waitForFunction(() => document.getElementById("lab-obs").dataset.env === "fourinarow", null, { timeout: 10000 });
+          await mobile.waitForFunction(() => document.getElementById("lab-obs").dataset.env === "fourinarow", null, { timeout: scaled(10000) });
           const observation = await mobile.evaluate(() => {
             const panel = document.getElementById("lab-obs");
             panel.scrollTop = panel.scrollHeight;
@@ -4419,11 +4443,11 @@ try {
   const mtlog = watch(mobileToy, "mobile-toy-controls");
   await mobileToy.addInitScript(() => delete Navigator.prototype.gpu);
   await mobileToy.goto(origin + BASE, { waitUntil: "load" });
-  await mobileToy.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await mobileToy.waitForFunction(() => window.__demoReady === true, null, { timeout: scaled(30000) });
   await reveal(mobileToy, "#lab");
   await mobileToy.click("#lab-pause");
   await reveal(mobileToy, ".lab-stage");
-  await mobileToy.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  await mobileToy.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: scaled(10000) });
   const mobileToyActions = [["taxi", [0, 1, 2, 3, 4, 5]]];
   for (const width of [390, 320]) {
     await mobileToy.setViewportSize({ width, height: width === 320 ? 640 : 844 });
@@ -4434,7 +4458,7 @@ try {
       await mobileToy.waitForFunction(
         ([id, count]) => window.__lab.env === id && window.__lab.swarm.lanes() === count && window.__lab.policy === "manual" && window.__lab.held,
         [env, 1],
-        { timeout: 10000 },
+        { timeout: scaled(10000) },
       );
       await reveal(mobileToy, ".lab-stage");
       const controlsLayout = await labLayout(mobileToy);
@@ -4488,7 +4512,7 @@ try {
         const actionBefore = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
         let tapError = null;
         try {
-          await actionButton.tap({ timeout: 5000 });
+          await actionButton.tap({ timeout: scaled(5000) });
         } catch (error) {
           tapError = error.message;
         }
@@ -4506,7 +4530,7 @@ try {
         if (queued.length !== 1 || queued.key === null) continue;
         await mobileToy.locator("#lab-once").tap();
         await reveal(mobileToy, ".lab-stage");
-        await mobileToy.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, actionBefore, { timeout: 10000 });
+        await mobileToy.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, actionBefore, { timeout: scaled(10000) });
         const stepped = await mobileToy.evaluate(() => ({
           steps: window.__lab.swarm.totalSteps(),
           transition: Array.from(window.__lab.swarm.lastTransition(0) ?? []),
@@ -4537,14 +4561,14 @@ try {
   const mobilePolicyLog = watch(mobilePolicy, "mobile-policy-editor");
   await mobilePolicy.addInitScript(() => delete Navigator.prototype.gpu);
   await mobilePolicy.goto(origin + BASE + "#lab?env=cartpole&lanes=1&policy=heuristic", { waitUntil: "load" });
-  await mobilePolicy.waitForFunction(() => window.__demoReady && window.__lab.swarm, null, { timeout: 30000 });
+  await mobilePolicy.waitForFunction(() => window.__demoReady && window.__lab.swarm, null, { timeout: scaled(30000) });
   if (!(await mobilePolicy.evaluate(() => window.__lab.held))) await mobilePolicy.click("#lab-pause");
-  await mobilePolicy.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+  await mobilePolicy.waitForFunction(() => window.__lab.held, null, { timeout: scaled(10000) });
   const mobileDetailsOpened = await openPolicyDetails(mobilePolicy, "lab");
   await reveal(mobilePolicy, "#lab-policy-editor");
   for (const theme of ["dark", "light"]) {
     await mobilePolicy.evaluate((value) => { location.hash = `#${value}`; }, theme);
-    await mobilePolicy.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    await mobilePolicy.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: scaled(5000) });
     for (const width of [320, 390]) {
       await mobilePolicy.setViewportSize({ width, height: width === 320 ? 640 : 844 });
       await resized(mobilePolicy, width);
@@ -4562,7 +4586,7 @@ try {
       check(`${width}px phone policy input remains keyboard reachable`, Boolean(phoneFocus), String(phoneFocus));
       await mobilePolicy.locator("#lab").screenshot({ path: join(evidence, `13-policy-editor-${theme}-${width}.png`), animations: "disabled" });
       await mobilePolicy.click('#lab-policy button[data-value="rl"]');
-      await mobilePolicy.waitForFunction(() => window.__lab.policy === "rl", null, { timeout: 5000 });
+      await mobilePolicy.waitForFunction(() => window.__lab.policy === "rl", null, { timeout: scaled(5000) });
       const mobileNetworkLayout = await mobilePolicy.evaluate(() => {
         const inputs = [...document.querySelectorAll("#lab-policy-editor .policy-editor__number")];
         const rects = inputs.map((input) => {
@@ -4579,7 +4603,7 @@ try {
       check(`${theme} ${width}px phone exposes keyboard focus on a network weight`, networkPhoneFocus === "Input 1 → neuron 1 exact value", String(networkPhoneFocus));
       await mobilePolicy.locator("#lab").screenshot({ path: join(evidence, `13-policy-network-${theme}-${width}.png`), animations: "disabled" });
       await mobilePolicy.click('#lab-policy button[data-value="heuristic"]');
-      await mobilePolicy.waitForFunction(() => window.__lab.policy === "heuristic", null, { timeout: 5000 });
+      await mobilePolicy.waitForFunction(() => window.__lab.policy === "heuristic", null, { timeout: scaled(5000) });
     }
   }
   check("phone policy editor has no browser errors", faults(mobilePolicyLog).length === 0, faults(mobilePolicyLog).join(" | "));
@@ -4593,7 +4617,7 @@ try {
   const touchPage = await touchContext.newPage();
   const tlog = watch(touchPage, "touch");
   await touchPage.goto(origin + BASE + "#map", { waitUntil: "load" });
-  await touchPage.waitForFunction(() => window.__demoReady === true && window.__map.view === "flat", null, { timeout: 30000 });
+  await touchPage.waitForFunction(() => window.__demoReady === true && window.__map.view === "flat", null, { timeout: scaled(30000) });
   const touchHint = await touchPage.textContent("#hero-hint");
   check("a touch screen gets the environment physics hint without mouse-only directions",
     describesHero(touchHint) && !/\bpoint at one to read it\./i.test(touchHint), touchHint);
@@ -4632,7 +4656,7 @@ try {
   check("on the flat map a tap pins a cell", flatTap.scroll === 0 && flatTap.pinned >= 0, JSON.stringify(flatTap));
   // A link opens the terrain on a phone too.
   await touchPage.evaluate(() => (location.hash = "#map?view=terrain"));
-  await touchPage.waitForFunction(() => window.__map.view === "terrain", null, { timeout: 5000 });
+  await touchPage.waitForFunction(() => window.__map.view === "terrain", null, { timeout: scaled(5000) });
   const swipe = await gesture([[-80, 0]], [[80, 0]]);
   check("a sideways touch drag orbits the terrain without scrolling", swipe.yaw > 0.5 && swipe.scroll === 0 && swipe.pinned === -1, JSON.stringify(swipe));
   const scroll = await gesture([[0, 60]], [[0, -120]]);
