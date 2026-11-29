@@ -99,6 +99,9 @@ jobs:
             type=ref,event=branch
             type=ref,event=pr
             type=raw,value=${{ env.PACKAGE_VERSION }},enable=${{ github.event_name == 'release' }}
+          # GitHub reports one detected license; the project is dual-licensed.
+          labels: |
+            org.opencontainers.image.licenses=MIT OR Apache-2.0
 
       # The loaded image stays on this fresh hosted runner: test it before
       # release publishing, with no Actions artifact or cache transfer.
