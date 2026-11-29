@@ -2776,14 +2776,19 @@ try {
     }
   }
   // Pendulum has no terminal state; its registered 200-step limit must surface as truncation.
+  // The held lab is stepped directly: at real time a slow runner can draw several steps per
+  // frame and skip past the one truncating transition.
   await page.selectOption("#lab-env", "pendulum");
   await setLanes(page, 1);
   await page.click('#lab-policy button[data-value="random"]');
-  await page.waitForFunction(() => {
-    const transition = Array.from(window.__lab.swarm.lastTransition(0) ?? []);
-    return transition[2] === 1;
-  }, null, { timeout: 30000 });
+  await page.click("#lab-pause");
+  await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  await page.evaluate(() => {
+    const swarm = window.__lab.swarm;
+    for (let i = 0; i < 400 && swarm.lastTransition(0)?.[2] !== 1; i++) swarm.step("random", new Float32Array(0), 1);
+  });
   const truncated = await labSnapshot(page);
+  await page.click("#lab-pause");
   check("Pendulum reports time-limit truncation at its registered episode limit", truncated.transition[1] === 0 && truncated.transition[2] === 1 && truncated.transition[3] === 200, truncated.transition.join(","));
   await page.selectOption("#lab-env", "cartpole");
   await page.click('#lab-policy button[data-value="random"]');
