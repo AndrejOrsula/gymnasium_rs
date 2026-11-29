@@ -352,7 +352,7 @@ jobs:
       ## [stable] Upload coverage only from the owning repository's trusted events.
       - name: stable | Upload coverage
         if: >-
-          matrix.toolchain == 'stable' && github.repository_id == '1241024826' && github.actor != 'dependabot[bot]' &&
+          matrix.toolchain == 'stable' && github.repository == 'AndrejOrsula/gymnasium_rs' && github.actor != 'dependabot[bot]' &&
           (github.event_name == 'push' || github.event_name == 'release' ||
           (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7

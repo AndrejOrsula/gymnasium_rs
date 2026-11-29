@@ -237,7 +237,6 @@ const paramSlider = {
 const isEnv = (id) => typeof id === "string" && Object.hasOwn(ENV_INFO, id);
 
 let wasm = null;
-let paused = false;
 const counters = { steps: 0, lastSteps: 0, lastTime: performance.now(), sps: 0 };
 
 // ---------------------------------------------------------------- painting
@@ -659,7 +658,7 @@ function makeWall() {
 
   let frame = 0;
   function tick() {
-    if (!visible || paused) return;
+    if (!visible) return;
     frame++;
     if (reducedMotion && frame % 6 !== 0) return;
     const [w, h, ctx] = fitCanvas(canvas, 1.5);
@@ -765,7 +764,6 @@ function makeCards() {
   });
 
   return function tick(dt) {
-    if (paused) return;
     for (const card of cards) {
       if (!card.visible) continue;
       card.acc += dt * card.fps;
@@ -1652,7 +1650,7 @@ const lab = {
   },
 
   tick(dt) {
-    if (paused || !this.visible || !this.swarm) return;
+    if (!this.visible || !this.swarm) return;
     // A paused lab reads the keys only for a step it takes.
     const stepping = !this.held || this.pending > 0;
     const stepMode = this.policy === "manual" && KEYMAP[this.env].stepMode;
@@ -2630,7 +2628,7 @@ const map = {
   },
 
   tick() {
-    if (paused || !this.visible || !this.swarm) return;
+    if (!this.visible || !this.swarm) return;
     if (this.unavailable) {
       this.drawUnavailable();
       return;
@@ -3009,141 +3007,6 @@ const share = {
   },
 };
 
-// ---------------------------------------------------------------- Oniro
-
-// One-click CPU runs. Each reaches Oniro's SOLVED bar with seed 1 and keeps the playground
-// responsive (headless check, October 1). SAC, TD-MPC2 and Dreamer are left to the full playground
-// because they need a minute or more per update on a browser CPU; REINFORCE on CartPole stalls
-// frames for seconds while training, and PPO on Acrobot shows four lanes because its 16-lane
-// display slows down after the run ends.
-const CPU_PRESETS = [
-  {
-    id: "ppo-cartpole",
-    label: "PPO · CartPole",
-    query: "algo=ppo&env=cartpole&seed=1&iters=400&envs=16&lanes=16&go=1",
-    note: "Balance 16 poles over 400 updates.",
-  },
-  {
-    id: "ppo-acrobot",
-    label: "PPO · Acrobot",
-    query: "algo=ppo&env=acrobot&seed=1&iters=400&envs=16&lanes=4&go=1",
-    note: "Swing above the bar. Watch 4 of 16 environments.",
-  },
-  {
-    id: "reinforce-acrobot",
-    label: "REINFORCE · Acrobot",
-    query: "algo=reinforce&env=acrobot&seed=1&envs=16&lanes=16&go=1",
-    note: "Simple policy gradient. 200 updates.",
-  },
-];
-function makeOniro() {
-  const frame = document.getElementById("oniro-frame");
-  const iframe = document.getElementById("oniro-iframe");
-  const poster = document.getElementById("oniro-poster");
-  const restart = document.getElementById("oniro-restart");
-  let preset = CPU_PRESETS[0];
-  let running = false;
-  // An idle stage shows only the poster, which phones draw compact.
-  frame.classList.add("idle");
-  let onScreen = false;
-  // The page's own simulations pause only while a running trainer is on screen.
-  const syncPause = () => {
-    paused = running && onScreen;
-    document.body.classList.toggle("paused", paused);
-  };
-  let last = null;
-  // The title says the trainer is loading until its document has (a 10 MB download on a slow link).
-  iframe.addEventListener("load", () => {
-    if (last && iframe.getAttribute("src")) document.getElementById("oniro-title").textContent = last.title;
-    hold(iframe.contentWindow);
-  });
-  // Off screen, the trainer stops: the same-origin playground shares this page's main thread. Its
-  // eframe loop keeps one animation frame requested at a time and trains inside it, so parking that
-  // request while no part of the stage shows pauses drawing and CPU training, without a hook in
-  // Oniro. This reach into the frame is one reason its sandbox keeps allow-same-origin; see the
-  // trust boundary noted at the iframe in index.html.
-  let shown = false;
-  let parked = new Map();
-  let forwarded = 0;
-  let wake = () => {};
-  function hold(win) {
-    parked = new Map();
-    const request = win.requestAnimationFrame.bind(win);
-    const cancel = win.cancelAnimationFrame.bind(win);
-    // A parked request is released under a new browser id; cancelling the old id must still work.
-    const released = new Map();
-    let next = -1;
-    const forward = (callback) => {
-      forwarded++;
-      return request(callback);
-    };
-    win.requestAnimationFrame = (callback) => {
-      if (shown) return forward(callback);
-      parked.set(next, callback);
-      return next--;
-    };
-    win.cancelAnimationFrame = (id) => {
-      if (parked.delete(id)) return;
-      cancel(released.has(id) ? released.get(id) : id);
-      released.delete(id);
-    };
-    wake = () => {
-      // eframe keeps one request in flight, so an older release has already run.
-      released.clear();
-      for (const [id, callback] of parked) released.set(id, forward(callback));
-      parked.clear();
-    };
-  }
-  new IntersectionObserver((entries) => {
-    shown = entries.some((e) => e.isIntersecting);
-    if (shown) wake();
-  }).observe(frame);
-  const open = (src, title) => {
-    last = { src, title };
-    iframe.src = src;
-    iframe.hidden = false;
-    poster.hidden = true;
-    restart.hidden = false;
-    document.getElementById("oniro-title").textContent = `${title} · loading…`;
-    document.getElementById("oniro-open").href = src;
-    running = true;
-    frame.classList.remove("idle");
-    syncPause();
-  };
-  const startPreset = () => open(`oniro/?${preset.query}`, `Oniro CPU playground — ${preset.label}`);
-  const showPreset = () => {
-    document.getElementById("oniro-start-label").textContent = `Train ${preset.label}`;
-    if (!running) {
-      document.getElementById("oniro-title").textContent = `Oniro CPU playground — ${preset.label}`;
-      document.getElementById("oniro-open").href = `oniro/?${preset.query}`;
-    }
-  };
-  segmented(
-    "train-preset",
-    CPU_PRESETS.map((p) => [p.id, p.label, p.note]),
-    preset.id,
-    (id) => {
-      preset = CPU_PRESETS.find((p) => p.id === id);
-      showPreset();
-      startPreset();
-    },
-  );
-  showPreset();
-  document.getElementById("oniro-start").addEventListener("click", startPreset);
-  restart.addEventListener("click", () => open(last.src, last.title));
-  new IntersectionObserver((entries) => {
-    onScreen = entries[entries.length - 1].isIntersecting;
-    syncPause();
-  }).observe(frame);
-  // Read-only handle for the headless site check.
-  window.__oniro = {
-    running: () => running,
-    src: () => iframe.getAttribute("src"),
-    presets: CPU_PRESETS.map((p) => p.query),
-    frames: () => ({ forwarded, parked: parked.size }),
-  };
-}
-
 // ---------------------------------------------------------------- misc
 
 // The code tabs: one Tab stop, the selected tab, and the arrow keys move between them.
@@ -3177,7 +3040,6 @@ async function showBuildInfo() {
     const info = await (await fetch("build-info.json", { cache: "no-store" })).json();
     const parts = [];
     if (info.gymnasium_rs) parts.push(`gymnasium_rs ${info.gymnasium_rs.slice(0, 7)}`);
-    if (info.oniro) parts.push(`Oniro ${info.oniro.slice(0, 7)}`);
     if (info.built) parts.push(`built ${info.built}`);
     document.getElementById("build-info").textContent = parts.length ? `Built from ${parts.join(" · ")}` : "Local build";
   } catch {
@@ -3190,7 +3052,7 @@ function updateCounters(now) {
     counters.sps = ((counters.steps - counters.lastSteps) * 1000) / (now - counters.lastTime);
     counters.lastSteps = counters.steps;
     counters.lastTime = now;
-    setText(document.getElementById("stat-sps"), paused ? "paused" : formatCount(counters.sps));
+    setText(document.getElementById("stat-sps"), formatCount(counters.sps));
   }
   setText(document.getElementById("stat-steps"), formatCount(counters.steps));
 }
@@ -3221,7 +3083,6 @@ async function main() {
   const cards = makeCards();
   lab.init();
   map.init();
-  makeOniro();
   share.init();
   // Read-only handle for the headless site check.
   window.__lab = lab;

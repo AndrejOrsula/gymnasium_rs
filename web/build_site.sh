@@ -3,16 +3,9 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-web/build_site.sh --output DIR [--oniro-dir DIR] [--allow-oniro-mismatch]
-web/build_site.sh --check-pins [--oniro-dir DIR]
+web/build_site.sh --output DIR
 
-Build the gymnasium_rs demo in DIR and Oniro's CPU playground in DIR/oniro.
-Place the Oniro checkout beside this checkout, which must be named gymnasium_rs.
-Use --check-pins to verify both revisions without compiling.
-
-Oniro must be clean at web/oniro.revision. Cargo.toml and crates/
-must match Oniro's gymnasium-rs.revision and have no uncommitted changes.
-For local experiments, --allow-oniro-mismatch reports pin mismatches as warnings.
+Build the gymnasium_rs demo into DIR, ready to serve under /gymnasium_rs/.
 EOF
 }
 
@@ -20,10 +13,7 @@ TRUNK_BIN=${TRUNK_BIN:-trunk}
 TRUNK_VERSION=0.22.2
 WEB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_DIR=$(cd "$WEB_DIR/.." && pwd -P)
-ONIRO_DIR=$(cd "$REPO_DIR/.." && pwd -P)/oniro
 OUTPUT_DIR=
-ALLOW_MISMATCH=0
-CHECK_PINS=0
 
 fail() {
     printf 'build_site: error: %s\n' "$*" >&2
@@ -33,65 +23,16 @@ fail() {
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --output) OUTPUT_DIR=${2:?--output needs a directory}; shift 2 ;;
-        --oniro-dir) ONIRO_DIR=${2:?--oniro-dir needs a directory}; shift 2 ;;
-        --allow-oniro-mismatch) ALLOW_MISMATCH=1; shift ;;
-        --check-pins) CHECK_PINS=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) fail "unknown argument: $1" ;;
     esac
 done
-if [ "$CHECK_PINS" -eq 1 ]; then
-    [ -z "$OUTPUT_DIR" ] && [ "$ALLOW_MISMATCH" -eq 0 ] ||
-    fail "--check-pins takes neither --output nor --allow-oniro-mismatch"
-else
-    [ -n "$OUTPUT_DIR" ] || fail "--output is required"
-    command -v "$TRUNK_BIN" >/dev/null 2>&1 || fail "Trunk $TRUNK_VERSION is required; not found: $TRUNK_BIN"
-    actual=$("$TRUNK_BIN" --version 2>&1 || true)
-    [ "$actual" = "trunk $TRUNK_VERSION" ] || fail "expected trunk $TRUNK_VERSION, got: $actual"
-fi
+[ -n "$OUTPUT_DIR" ] || fail "--output is required"
+command -v "$TRUNK_BIN" >/dev/null 2>&1 || fail "Trunk $TRUNK_VERSION is required; not found: $TRUNK_BIN"
+actual=$("$TRUNK_BIN" --version 2>&1 || true)
+[ "$actual" = "trunk $TRUNK_VERSION" ] || fail "expected trunk $TRUNK_VERSION, got: $actual"
 
-ONIRO_DIR=$(cd "$ONIRO_DIR" 2>/dev/null && pwd -P) || fail "Oniro checkout not found: $ONIRO_DIR"
-[ "$(cd "$ONIRO_DIR/crates/oniro_web/../../../gymnasium_rs" 2>/dev/null && pwd -P)" = "$REPO_DIR" ] ||
-fail "Oniro at $ONIRO_DIR does not resolve ../gymnasium_rs to this checkout ($REPO_DIR)"
-
-pinned=$(tr -d '[:space:]' < "$WEB_DIR/oniro.revision")
-[[ "$pinned" =~ ^[0-9a-f]{40}$ ]] || fail "web/oniro.revision is not a 40-hex commit: $pinned"
-oniro_rev=$(git -C "$ONIRO_DIR" rev-parse HEAD)
-# Captured by assignment, so a failing `git status` stops the build instead of reading as clean.
-oniro_status=$(git -C "$ONIRO_DIR" status --porcelain)
-if [ "$oniro_rev" != "$pinned" ] || [ -n "$oniro_status" ]; then
-    [ "$ALLOW_MISMATCH" -eq 1 ] ||
-    fail "Oniro checkout is $oniro_rev (clean=$([ -z "$oniro_status" ] && echo yes || echo no)), pinned $pinned"
-    printf 'build_site: warning: building unpinned Oniro %s\n' "$oniro_rev" >&2
-fi
 gym_rev=$(git -C "$REPO_DIR" rev-parse HEAD)
-# Reverse pin: what Oniro's graph takes from this checkout (path dependencies, workspace
-# inheritance) must be what Oniro verified at its pinned commit. The commits
-# themselves differ: this repository's pin bump always lands after Oniro's.
-gym_pin=$(tr -d '[:space:]' < "$ONIRO_DIR/gymnasium-rs.revision") ||
-fail "Oniro at $ONIRO_DIR has no readable gymnasium-rs.revision"
-[[ "$gym_pin" =~ ^[0-9a-f]{40}$ ]] || fail "Oniro's gymnasium-rs.revision is not a 40-hex commit: $gym_pin"
-git -C "$REPO_DIR" cat-file -e "$gym_pin^{commit}" 2>/dev/null ||
-fail "Oniro pins gymnasium_rs $gym_pin, which this clone lacks; fetch it first"
-consumed_drift=
-for path in Cargo.toml crates; do
-    pinned_tree=$(git -C "$REPO_DIR" rev-parse --verify --quiet "$gym_pin:$path") || pinned_tree=missing
-    [ "$pinned_tree" = "$(git -C "$REPO_DIR" rev-parse --verify "HEAD:$path")" ] ||
-    consumed_drift="$consumed_drift $path"
-done
-# Captured by assignment, so a failing `git status` stops the build instead of reading as clean.
-consumed_status=$(git -C "$REPO_DIR" status --porcelain -- Cargo.toml crates)
-[ -z "$consumed_status" ] || consumed_drift="$consumed_drift (uncommitted changes)"
-if [ -n "$consumed_drift" ]; then
-    [ "$ALLOW_MISMATCH" -eq 1 ] ||
-    fail "Oniro pins gymnasium_rs $gym_pin, whose consumed trees differ from this checkout:$consumed_drift"
-    printf 'build_site: warning: Oniro pins gymnasium_rs %s; consumed trees differ:%s\n' \
-        "$gym_pin" "$consumed_drift" >&2
-fi
-if [ "$CHECK_PINS" -eq 1 ]; then
-    printf 'build_site: pins agree: Oniro %s, gymnasium_rs %s\n' "$oniro_rev" "$gym_pin"
-    exit 0
-fi
 gym_status=$(git -C "$REPO_DIR" status --porcelain -- crates web Cargo.lock Cargo.toml)
 gym_dirty=false
 [ -z "$gym_status" ] || gym_dirty=true
@@ -129,8 +70,6 @@ add_remap() {
 add_remap "${HOME:-}" /home
 add_remap "${RUSTUP_HOME:-${HOME:+$HOME/.rustup}}" /rustup
 add_remap "${CARGO_HOME:-${HOME:+$HOME/.cargo}}" /cargo
-add_remap "$ONIRO_DIR" /oniro
-add_remap "$(dirname "$ONIRO_DIR")/world_model" /world_model
 add_remap "$REPO_DIR" /gymnasium_rs
 add_remap "$TARGET_BASE" /target
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$remap
@@ -139,7 +78,7 @@ out_parent=$(dirname "$OUTPUT_DIR")
 mkdir -p "$out_parent"
 OUTPUT_DIR="$(cd "$out_parent" && pwd -P)/$(basename "$OUTPUT_DIR")"
 case "$OUTPUT_DIR" in
-    /|"$HOME"|"$REPO_DIR"|"$REPO_DIR"/web|"$REPO_DIR"/web/*|"$REPO_DIR"/crates*|"$ONIRO_DIR"|"$ONIRO_DIR"/*)
+    /|"$HOME"|"$REPO_DIR"|"$REPO_DIR"/web|"$REPO_DIR"/web/*|"$REPO_DIR"/crates*)
         fail "refusing output inside a source tree: $OUTPUT_DIR" ;;
 esac
 # Only ever replace an empty directory or a previous output of this script.
@@ -203,10 +142,9 @@ fill_csp_hashes() {
 
 build_bundle "$WEB_DIR/site" "$staging/site" site
 fill_csp_hashes "$staging/site/index.html"
-build_bundle "$ONIRO_DIR/crates/oniro_web" "$staging/site/oniro" oniro_web
 
-printf '{"gymnasium_rs": "%s", "gymnasium_rs_dirty": %s, "oniro": "%s", "built": %s}\n' \
-    "$gym_rev" "$gym_dirty" "$oniro_rev" "$built" > "$staging/site/build-info.json"
+printf '{"gymnasium_rs": "%s", "gymnasium_rs_dirty": %s, "built": %s}\n' \
+    "$gym_rev" "$gym_dirty" "$built" > "$staging/site/build-info.json"
 
 # grep exits 1 for no match; any other failure means the scan did not happen.
 for needle in "${leak_needles[@]}"; do
@@ -222,4 +160,4 @@ done
 rm -rf "$OUTPUT_DIR"
 mv "$staging/site" "$OUTPUT_DIR"
 files=$(find "$OUTPUT_DIR" -type f | wc -l)
-printf 'build_site: wrote %s files to %s (gymnasium_rs %s, Oniro %s)\n' "$files" "$OUTPUT_DIR" "$gym_rev" "$oniro_rev" >&2
+printf 'build_site: wrote %s files to %s (gymnasium_rs %s)\n' "$files" "$OUTPUT_DIR" "$gym_rev" >&2

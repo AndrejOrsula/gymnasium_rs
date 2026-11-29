@@ -3,7 +3,7 @@
 //! These are small textbook heuristics (a linear balance law, energy pumping, a PD law, a short
 //! lookahead search) tuned for the default parameters so the page has something purposeful to
 //! show before anyone trains anything. They are not learned policies and make no optimality
-//! claim; learning belongs to Oniro, whose playground the site embeds separately.
+//! claim; learning belongs to a trainer such as Oniro.
 
 mod catalog;
 mod config;

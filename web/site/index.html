@@ -3,20 +3,19 @@
 <head>
     <meta charset="utf-8" />
     <!-- Trust boundary: everything this page runs or frames is first-party and same-origin (this
-         bundle, the demo kit copies, and Oniro's playground under oniro/); nothing comes from
-         another origin. Inline code is allowed only by hash: web/build_site.sh replaces the two
+         bundle and the demo kit copies); nothing comes from another origin. Inline code is allowed only by hash: web/build_site.sh replaces the two
          INLINE_..._HASHES markers with the SHA-256 hashes of the built page's inline script
          (Trunk's WebAssembly loader) and style elements. 'wasm-unsafe-eval' compiles the
          WebAssembly. A meta policy cannot set frame-ancestors; Pages sends no CSP header. -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' INLINE_SCRIPT_HASHES; style-src 'self' INLINE_STYLE_HASHES; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>gymnasium_rs: Reinforcement learning in your browser</title>
-    <meta name="description" content="Run 15 Rust Gymnasium tasks or train an agent with Oniro in your browser." />
+    <meta name="description" content="Run 15 Rust Gymnasium tasks with live agents in your browser." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="gymnasium_rs" />
     <meta property="og:url" content="https://andrejorsula.github.io/gymnasium_rs/" />
     <meta property="og:title" content="gymnasium_rs: RL in your browser" />
-    <meta property="og:description" content="Run 15 Rust Gymnasium tasks or train an agent with Oniro in your browser." />
+    <meta property="og:description" content="Run 15 Rust Gymnasium tasks with live agents in your browser." />
     <meta property="og:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
@@ -24,7 +23,7 @@
     <meta property="og:image:alt" content="Live classic-control environments behind the gymnasium_rs title" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="gymnasium_rs: RL in your browser" />
-    <meta name="twitter:description" content="Run 15 Rust Gymnasium tasks or train an agent with Oniro in your browser." />
+    <meta name="twitter:description" content="Run 15 Rust Gymnasium tasks with live agents in your browser." />
     <meta name="twitter:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
     <link rel="canonical" href="https://andrejorsula.github.io/gymnasium_rs/" />
     <link data-trunk rel="copy-file" href="assets/demo-kit/theme.js" data-target-path="demo-kit" />
@@ -60,7 +59,6 @@
         <a href="#arcade">Catalog</a>
         <a href="#lab">Lab</a>
         <a href="#map">Robustness</a>
-        <a href="#train">Train</a>
         <a href="#code">Code</a>
         <a class="demo-home" href="/">Andrej Orsula</a>
         <button type="button" class="demo-theme-toggle" data-demo-theme-toggle aria-label="Toggle dark mode" title="Toggle dark/light mode"></button>
@@ -78,10 +76,10 @@
         <div class="hero-copy">
             <p class="kicker"><span class="dot"></span> Rust Gymnasium &middot; WebAssembly</p>
             <h1>RL environments, <span class="grad">live.</span></h1>
-            <p class="lede">Run 15 tasks or train an agent with Oniro in your browser.</p>
+            <p class="lede">Run 15 tasks with live agents in your browser.</p>
             <div class="cta-row">
                 <a class="btn primary" href="#lab">Open the lab</a>
-                <a class="btn ghost" href="#train">Train with Oniro &rarr;</a>
+                <a class="btn ghost" href="https://github.com/AndrejOrsula/gymnasium_rs" target="_blank" rel="noopener">Source on GitHub &#8599;</a>
             </div>
             <p class="still-url" aria-hidden="true">andrejorsula.github.io/gymnasium_rs</p>
             <dl class="stats" aria-live="off">
@@ -249,35 +247,6 @@
             <summary>Policy controls</summary>
             <div id="map-policy-editor"></div>
         </details>
-    </section>
-
-    <section id="train" class="section">
-        <div class="section-head">
-            <h2>Train with Oniro</h2>
-            <p>Choose an experiment to train from random weights on your CPU. Watch for <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
-        </div>
-        <div class="train">
-            <div class="picks" id="train-preset" role="radiogroup" aria-label="Training experiment"></div>
-            <div class="oniro-frame" id="oniro-frame">
-                <div class="frame-bar">
-                    <span id="oniro-title">Oniro playground</span>
-                    <span class="frame-actions">
-                        <button class="btn small ghost" id="oniro-restart" type="button" hidden>Restart</button>
-                        <a id="oniro-open" href="oniro/" target="_blank" rel="noopener" aria-label="Open full screen">Open<span class="wide"> full screen</span> &#8599;</a>
-                    </span>
-                </div>
-                <div class="frame-body">
-                    <!-- Fetch, storage and theme sync need same-origin access. The pinned Oniro
-                         script can reach its parent, so the frame requires trusted code. -->
-                    <iframe id="oniro-iframe" title="Oniro training playground" sandbox="allow-scripts allow-same-origin" allow="fullscreen" hidden></iframe>
-                    <div class="frame-poster" id="oniro-poster">
-                        <button class="btn primary play" id="oniro-start" type="button"><span aria-hidden="true">&#9654;</span> <span id="oniro-start-label">Start training</span></button>
-                        <p class="muted">10&nbsp;MB download. Other simulations pause while the trainer is visible.</p>
-                    </div>
-                </div>
-            </div>
-            <p class="train-note">Runs use a fixed seed. The full playground adds SAC, TD-MPC2, Dreamer-style world models and custom settings.</p>
-        </div>
     </section>
 
     <section id="code" class="section">

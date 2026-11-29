@@ -117,34 +117,27 @@ class RunnerInventoryTests(unittest.TestCase):
                 jobs += validate_workflow(path.name, parsed)
         self.assertGreater(jobs, 0, "inventory must inspect actual jobs")
 
-    def test_pages_workflow_requires_boolean_publish_opt_in(self) -> None:
+    def test_pages_workflow_deploys_only_default_branch_builds(self) -> None:
         workflow = yaml.safe_load((WORKFLOWS / "pages.yml").read_text())
         triggers = workflow.get("on", workflow.get(True))
         self.assertIsInstance(triggers, dict)
-        dispatch = triggers.get("workflow_dispatch")
-        self.assertEqual(dispatch["inputs"]["publish"]["type"], "boolean")
-        self.assertIs(dispatch["inputs"]["publish"]["default"], False)
+        self.assertEqual(set(triggers), {"push", "workflow_dispatch"})
 
         jobs = workflow["jobs"]
-        trusted_ref = (
-            "github.ref == format('refs/heads/{0}', "
-            "github.event.repository.default_branch)"
-        )
-        source_actor = (
-            "github.repository_id == '1241024826' && "
-            "github.actor != 'dependabot[bot]' && "
-        )
         self.assertEqual(
             normalized_expression(jobs["build"]["if"]),
-            "${{ " + source_actor + trusted_ref + " && "
+            "${{ github.repository == 'AndrejOrsula/gymnasium_rs' && "
+            "github.actor != 'dependabot[bot]' && "
+            "github.ref == format('refs/heads/{0}', "
+            "github.event.repository.default_branch) && "
             "(github.event_name == 'push' || "
-            "(github.event_name == 'workflow_dispatch' && inputs.publish != true)) }}",
+            "github.event_name == 'workflow_dispatch') }}",
         )
-        self.assertEqual(
-            normalized_expression(jobs["publish"]["if"]),
-            "${{ " + source_actor + "github.event_name == 'workflow_dispatch' && "
-            "inputs.publish == true && " + trusted_ref + " }}",
-        )
+        deploy = jobs["deploy"]
+        self.assertEqual(deploy["needs"], "build")
+        self.assertNotIn("if", deploy)
+        self.assertEqual(deploy["permissions"], {"pages": "write", "id-token": "write"})
+        self.assertEqual(deploy["environment"]["name"], "github-pages")
 
 
 if __name__ == "__main__":

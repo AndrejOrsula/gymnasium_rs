@@ -1,7 +1,7 @@
 name: Pages
 
-# Build only trusted dev revisions. Normal pull-request CI remains in the
-# secretless workflows; this workflow checks out sibling sources.
+# Builds the demo from default-branch revisions, checks it in headless Chromium and deploys it
+# to GitHub Pages.
 on:
   push:
     paths:
@@ -12,12 +12,6 @@ on:
       - "Cargo.toml"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the checked site to the public Pages branch
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -29,7 +23,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_VERSION: "1.95.0"
-  ONIRO_RUST_VERSION: "1.95.0"
   TRUNK_VERSION: "0.22.2"
   PLAYWRIGHT_VERSION: "1.65.1"
   # npm dist.integrity for playwright-core 1.65.1, which has no dependencies.
@@ -44,104 +37,36 @@ env:
 jobs:
   build:
     if: >-
-      ${{ github.repository_id == '1241024826' &&
+      ${{ github.repository == 'AndrejOrsula/gymnasium_rs' &&
           github.actor != 'dependabot[bot]' &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-          (github.event_name == 'push' ||
-           (github.event_name == 'workflow_dispatch' && inputs.publish != true)) }}
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - &checkout_gymnasium
-        name: Checkout gymnasium_rs
+      - name: Checkout gymnasium_rs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: gymnasium_rs
-          fetch-depth: 0
           persist-credentials: false
 
-      - &prepare_hosted_build_space
-        name: Reclaim hosted build disk space
+      - name: Reclaim hosted build disk space
         run: bash gymnasium_rs/.github/scripts/prepare_hosted_build_space.sh
 
-      - &resolve_oniro
-        name: Resolve the pinned Oniro revision
-        id: oniro_pin
-        working-directory: gymnasium_rs
-        run: |
-          set -euo pipefail
-          revision="$(tr -d '[:space:]' < web/oniro.revision)"
-          if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::web/oniro.revision '$revision' is not a 40-hex commit"
-            exit 1
-          fi
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - &checkout_oniro
-        name: Checkout pinned Oniro
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ vars.ONIRO_REPOSITORY || 'AndrejOrsula/oniro' }}
-          ref: ${{ steps.oniro_pin.outputs.revision }}
-          token: ${{ secrets.ONIRO_CHECKOUT_TOKEN || secrets.GH_PAT || github.token }}
-          path: oniro
-          persist-credentials: false
-
-      - &resolve_world_model
-        name: Resolve Oniro's world_model revision
-        id: world_model_pin
-        run: |
-          set -euo pipefail
-          revision="$(tr -d '[:space:]' < oniro/world_model.revision)"
-          if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::oniro/world_model.revision '$revision' is not a 40-hex commit"
-            exit 1
-          fi
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - &checkout_world_model
-        name: Checkout Oniro's world_model
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ vars.WORLD_MODEL_REPOSITORY || 'AndrejOrsula/world_model' }}
-          ref: ${{ steps.world_model_pin.outputs.revision }}
-          token: ${{ secrets.ONIRO_CHECKOUT_TOKEN || secrets.GH_PAT || github.token }}
-          path: world_model
-          persist-credentials: false
-
-      - &check_pins
-        name: Check the Oniro pin cycle
-        run: gymnasium_rs/web/build_site.sh --check-pins
-
-      - &install_rust
-        name: Install pinned Rust and WASM target
+      - name: Install pinned Rust and WASM target
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-25
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
 
-      - &install_oniro_rust
-        name: Install Oniro's pinned Rust for its bundle
-        run: |
-          set -euo pipefail
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' oniro/rust-toolchain.toml)"
-          if [ "$channel" != "$ONIRO_RUST_VERSION" ]; then
-            echo "::error::oniro/rust-toolchain.toml pins '$channel'; ONIRO_RUST_VERSION is $ONIRO_RUST_VERSION"
-            exit 1
-          fi
-          rustup toolchain install "$ONIRO_RUST_VERSION" --profile minimal \
-            --target wasm32-unknown-unknown --component clippy,rustfmt --no-self-update
-
-      - &install_trunk
-        name: Install pinned Trunk
+      - name: Install pinned Trunk
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: trunk@${{ env.TRUNK_VERSION }}
 
-      - &install_wasm_tools
-        name: Install pinned wasm-bindgen and wasm-opt
+      - name: Install pinned wasm-bindgen and wasm-opt
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/pages-tools"
@@ -167,8 +92,7 @@ jobs:
           echo "TRUNK_OFFLINE=true" >> "$GITHUB_ENV"
           echo "TRUNK_TOOLS_WASM_OPT=$WASM_OPT_VERSION" >> "$GITHUB_ENV"
 
-      - &lint_bridge
-        name: Check the WASM bridge's formatting and lints
+      - name: Check the WASM bridge's formatting and lints
         working-directory: gymnasium_rs/web/site
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/pages-target
@@ -178,22 +102,19 @@ jobs:
           cargo clippy --locked --release --lib --tests -- -D warnings
           cargo clippy --locked --release --target wasm32-unknown-unknown -- -D warnings
 
-      - &test_bridge
-        name: Test the WASM bridge natively
+      - name: Test the WASM bridge natively
         working-directory: gymnasium_rs/web/site
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/pages-target
         run: cargo test --locked --release
 
-      - &clear_bridge_target
-        name: Reclaim bridge build space
+      - name: Reclaim bridge build space
         working-directory: gymnasium_rs/web/site
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/pages-target
         run: cargo clean
 
-      - &build_site
-        name: Build the site
+      - name: Build the site
         env:
           RUST_MIN_STACK: "16777216"
           RUSTUP_AUTO_INSTALL: "0"
@@ -202,8 +123,7 @@ jobs:
 
       # Two containers from one pinned image: fetch and integrity-check
       # playwright-core with network access, then test the built site offline.
-      - &check_site
-        name: Check the site in headless Chromium
+      - name: Check the site in headless Chromium
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/browser-evidence"
@@ -246,124 +166,27 @@ jobs:
             exit 1
           }
 
-  publish:
-    if: >-
-      ${{ github.repository_id == '1241024826' &&
-          github.actor != 'dependabot[bot]' &&
-          github.event_name == 'workflow_dispatch' &&
-          inputs.publish == true &&
-          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - name: Upload the checked site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/pages-site
+          retention-days: 1
+
+  deploy:
+    needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 15
+    # One deployment at a time; a newer revision waits instead of cancelling a live deploy.
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
     environment:
-      name: public-pages
-      url: https://andrejorsula.github.io/gymnasium_rs/
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - *checkout_gymnasium
-      - *prepare_hosted_build_space
-      - *resolve_oniro
-      - *checkout_oniro
-      - *resolve_world_model
-      - *checkout_world_model
-      - *check_pins
-      - *install_rust
-      - *install_oniro_rust
-      - *install_trunk
-      - *install_wasm_tools
-      - *lint_bridge
-      - *test_bridge
-      - *clear_bridge_target
-      - *build_site
-      - *check_site
-
-      - name: Push the checked site to the public Pages branch
-        if: ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1241024826' && github.actor != 'dependabot[bot]' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-        env:
-          SOURCE_REVISION: ${{ github.sha }}
-          SOURCE_REPOSITORY: ${{ github.repository }}
-          SOURCE_BRANCH: ${{ github.event.repository.default_branch }}
-          SOURCE_TOKEN: ${{ github.token }}
-          PAGES_REPOSITORY: AndrejOrsula/gymnasium_rs
-          PAGES_BRANCH: docs
-          PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
-          SITE_DIR: ${{ runner.temp }}/pages-site
-        # Keep the write key in this step's environment only.
-        run: |
-          set -euo pipefail
-          if [ -z "${PAGES_DEPLOY_KEY:-}" ]; then
-            echo "PAGES_DEPLOY_KEY is unavailable; add it to the public-pages environment" >&2
-            exit 1
-          fi
-          if [ "$PAGES_REPOSITORY" = "$SOURCE_REPOSITORY" ]; then
-            echo "refusing to deploy the mirror into the source repository" >&2
-            exit 1
-          fi
-          if [ ! -d "$SITE_DIR" ] || [ ! -f "$SITE_DIR/build-info.json" ] || [ ! -f "$SITE_DIR/index.html" ]; then
-            echo "checked site output is incomplete" >&2
-            exit 1
-          fi
-
-          work="$(mktemp -d "$RUNNER_TEMP/public-pages.XXXXXXXX")"
-          trap 'rm -rf "$work"' EXIT
-          site="$work/site"
-          (umask 077 && printf '%s\n' "$PAGES_DEPLOY_KEY" > "$work/deploy_key")
-          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$work/known_hosts"
-          export GIT_SSH_COMMAND="ssh -F /dev/null -i '$work/deploy_key' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$work/known_hosts' -o HostKeyAlgorithms=ssh-ed25519"
-          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-          export GIT_DIR="$work/git" GIT_WORK_TREE="$site"
-
-          mkdir "$site"
-          cp -R "$SITE_DIR/." "$site/"
-          : > "$site/.nojekyll"
-
-          git init --quiet --initial-branch="$PAGES_BRANCH"
-          git remote add origin "git@github.com:$PAGES_REPOSITORY.git"
-          if git ls-remote --exit-code --heads origin "refs/heads/$PAGES_BRANCH" > /dev/null; then
-            git fetch --quiet --depth=1 origin "refs/heads/$PAGES_BRANCH"
-            git reset --quiet FETCH_HEAD
-            parent="$(git rev-parse HEAD)"
-          else
-            status=$?
-            if [ "$status" -ne 2 ]; then
-              echo "cannot read $PAGES_REPOSITORY:$PAGES_BRANCH (git ls-remote exit $status)" >&2
-              exit "$status"
-            fi
-            parent=""
-          fi
-
-          git add --all --force
-          staged="$(git ls-files -z | tr -cd '\0' | wc -c)"
-          expected="$(find "$site" -type f -print0 | tr -cd '\0' | wc -c)"
-          if [ "$staged" -ne "$expected" ]; then
-            echo "staged $staged files but the site has $expected" >&2
-            exit 1
-          fi
-
-          source_url="https://github.com/$SOURCE_REPOSITORY.git"
-          source_auth="$(printf 'x-access-token:%s' "$SOURCE_TOKEN" | base64 | tr -d '\n')"
-          if ! source_heads="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='http.https://github.com/.extraheader' \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $source_auth" \
-            git ls-remote --exit-code "$source_url" "refs/heads/$SOURCE_BRANCH")"; then
-            echo "cannot read source $SOURCE_BRANCH from $SOURCE_REPOSITORY; not publishing" >&2
-            exit 1
-          fi
-          source_head="$(printf '%s\n' "$source_heads" | cut -f1)"
-          if [ "$source_head" != "$SOURCE_REVISION" ]; then
-            echo "run built $SOURCE_REVISION but source $SOURCE_BRANCH is now $source_head; not publishing a superseded revision" >&2
-            exit 1
-          fi
-
-          if [ -n "$parent" ] && git diff --cached --quiet "$parent"; then
-            echo "Public site already matches $SOURCE_REVISION at $parent; nothing to push"
-            exit 0
-          fi
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit --quiet --no-verify -m "Publish demo site build $SOURCE_REVISION"
-          published="$(git rev-parse HEAD)"
-          git push --quiet origin "HEAD:refs/heads/$PAGES_BRANCH"
-          remote_tip="$(git ls-remote origin "refs/heads/$PAGES_BRANCH" | cut -f1)"
-          if [ "$remote_tip" != "$published" ]; then
-            echo "remote $PAGES_BRANCH is ${remote_tip:-missing}, expected $published" >&2
-            exit 1
-          fi
-          echo "Published $published ($expected files) from $SOURCE_REVISION to $PAGES_REPOSITORY:$PAGES_BRANCH"
+      - name: Deploy the checked site to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

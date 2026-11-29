@@ -5,7 +5,7 @@
 //
 // Serves SITE_DIR under /gymnasium_rs/ (the Pages project path, so absolute-path
 // mistakes fail here), then drives Chromium through the landing page, the swarm
-// lab, the robustness map and the Oniro CPU playground. It asserts on page state
+// lab and the robustness map. It asserts on page state
 // and painted pixels, not merely on load events, and writes screenshots plus
 // report.json to the evidence directory. Software rendering in CI proves page
 // behavior only; it is not GPU evidence.
@@ -757,7 +757,7 @@ try {
       icons: [...document.querySelectorAll('link[rel~="icon"]')].map((link) => `${link.getAttribute("type")} ${link.getAttribute("href")}`),
     };
   });
-  check("header keeps valid section navigation", headerNavigation.validSections && headerNavigation.sectionLinks.join() === "#arcade,#lab,#map,#train,#code", JSON.stringify(headerNavigation));
+  check("header keeps valid section navigation", headerNavigation.validSections && headerNavigation.sectionLinks.join() === "#arcade,#lab,#map,#code", JSON.stringify(headerNavigation));
   check("the kit's way back is shown: a header demo-home link to / and a footer one to /demos/", headerNavigation.headerHome.join() === "/" && headerNavigation.footerHome.join() === "/demos/" && headerNavigation.homeShown, JSON.stringify(headerNavigation));
   check("the favicon is the portfolio's /img/favicon.svg", headerNavigation.icons.join() === "image/svg+xml /img/favicon.svg", JSON.stringify(headerNavigation.icons));
   const bridgeCaps = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, window.wasmBindings.maxLanes(id)])), NATIVE_ENVS);
@@ -3422,71 +3422,6 @@ try {
     JSON.stringify(fallback),
   );
 
-  // The trainer stage never starts by itself, even fully on screen at desktop widths; Start runs
-  // the first preset, and the page's own simulations pause only while it is visible.
-  await reveal(page, "#oniro-frame");
-  // Fixed: the trainer must NOT start by itself while on screen during this interval.
-  await page.waitForTimeout(1500);
-  const idle = await page.evaluate(() => ({
-    running: window.__oniro.running(),
-    src: window.__oniro.src(),
-    poster: !document.getElementById("oniro-poster").hidden,
-    paused: document.body.classList.contains("paused"),
-  }));
-  check("the trainer waits for the Start button on screen", !idle.running && idle.src === null && idle.poster && !idle.paused, JSON.stringify(idle));
-  await page.click("#oniro-start");
-  await page.waitForFunction(() => window.__oniro.running(), null, { timeout: 10000 }).catch(() => {});
-  const trainState = await page.evaluate(() => ({ src: window.__oniro.src(), paused: document.body.classList.contains("paused") }));
-  check(
-    "Start runs PPO on CartPole and pauses the page",
-    /oniro\/\?algo=ppo&env=cartpole&seed=1&iters=400&envs=16&lanes=16&go=1$/.test(trainState.src ?? "") && trainState.paused,
-    JSON.stringify(trainState),
-  );
-  await page.waitForFunction(() => document.getElementById("oniro-iframe").contentDocument?.readyState === "complete", null, { timeout: 30000 });
-  // The same-origin trainer shares this page's main thread, so wait for its run to finish before
-  // driving the page again (slow CI runners are still training after 20 s).
-  const trainStart = Date.now();
-  const complete = () => log.find((l) => /run complete: iterations=400/.test(l));
-  await until(() => Boolean(complete()), 180000, 1000);
-  // The capture shows a frame the trainer drew after its run finished.
-  await waitState(page, (from) => window.__oniro.frames().forwarded > from, (await page.evaluate(() => window.__oniro.frames().forwarded)), 15000);
-  await page.screenshot({ path: join(evidence, "06-train.png") });
-  const started = log.find((l) => /run started: algo=ppo env=cartpole seed=1 iterations=400 envs=16/.test(l));
-  check("the embedded trainer accepted the PPO preset", Boolean(started), started ?? log.filter((l) => /oniro/i.test(l)).slice(-3).join(" | "));
-  check("the embedded PPO run completes its 400 updates", Boolean(complete()), `${((Date.now() - trainStart) / 1000).toFixed(0)} s`);
-  // Off screen the trainer's frames are held: a finished run that kept drawing on this page's main
-  // thread starved it past screenshot timeouts under CI's software rendering (runs 36770353623,
-  // 36799088766, 36891500689, 36900514596).
-  const drawing = await page.evaluate(() => window.__oniro.frames());
-  // Too little page follows the trainer stage to scroll it off the top of a 900 px viewport, so
-  // the stage leaves through the bottom: its top goes just below the viewport.
-  await page.evaluate(() => {
-    const top = document.getElementById("oniro-frame").getBoundingClientRect().top;
-    window.scrollTo({ top: window.scrollY + top - window.innerHeight - 20, behavior: "instant" });
-  });
-  // The frame in flight when the stage leaves the screen can take a software-rendered frame time
-  // to finish and request the next one, which is the one that gets parked; wait for it.
-  await page.waitForFunction(() => window.__oniro.frames().parked === 1, null, { timeout: 5000 }).catch(() => {});
-  const heldFrom = await page.evaluate(() => ({ ...window.__oniro.frames(), below: Math.round(document.getElementById("oniro-frame").getBoundingClientRect().top - window.innerHeight) }));
-  // Fixed: an off-screen trainer must NOT forward a frame during this interval.
-  await page.waitForTimeout(1500);
-  const heldTo = await page.evaluate(() => window.__oniro.frames());
-  const resumed = await page.evaluate(() => !document.body.classList.contains("paused"));
-  check("the page resumes once the trainer scrolls out of view", resumed);
-  check(
-    "the trainer stops drawing while it is off screen",
-    drawing.forwarded > 100 && heldFrom.below > 0 && heldFrom.parked === 1 && heldTo.parked === 1 && heldTo.forwarded === heldFrom.forwarded,
-    JSON.stringify({ drawing, heldFrom, heldTo }),
-  );
-  // CI's software rendering draws a trainer frame in anywhere from 30 to 250 ms, so poll. The run
-  // has finished by now, and a finished trainer on a loaded runner has drawn only one frame every
-  // 1.5 to 2.5 s, so the poll allows 30 s.
-  await reveal(page, "#oniro-frame");
-  await page
-    .waitForFunction((from) => window.__oniro.frames().forwarded > from + 5, heldTo.forwarded, { timeout: 30000 })
-    .catch(() => {});
-  const woken = await page.evaluate(() => window.__oniro.frames());
-  check("the trainer draws again once it is back on screen", woken.parked === 0 && woken.forwarded > heldTo.forwarded + 5, JSON.stringify(woken));
   await reveal(page, "#code");
   await drawn(page);
   await page.screenshot({ path: join(evidence, "07-code.png") });
@@ -3532,7 +3467,7 @@ try {
   // The page offers no WebGPU playground. With only the Rust simulator offered it also never
   // mentions WebGPU or asks for an adapter.
   const noGpu = await page.evaluate(() => ({
-    elements: document.querySelectorAll("#gpu-launch, #gpu-state, [href*='oniro-gpu']").length,
+    elements: document.querySelectorAll("#gpu-launch, #gpu-state").length,
     text: /WebGPU/.test(document.body.innerText),
     requests: window.__adapterRequests,
     rustOnly: document.querySelectorAll("#lab-sim button").length === 1,
@@ -3542,8 +3477,6 @@ try {
     noGpu.elements === 0 && (!noGpu.rustOnly || (!noGpu.text && noGpu.requests === 0)),
     JSON.stringify(noGpu),
   );
-  const gpuBundle = await page.request.get(origin + BASE + "oniro-gpu/");
-  check("the site ships no Oniro WebGPU bundle", gpuBundle.status() === 404, String(gpuBundle.status()));
   check("every heading fits on one line at 1440 px", ...(await oneLineHeadings(page)));
   const axes = await page.evaluate(() =>
     ["x", "y"].map((a) => {
@@ -3552,16 +3485,6 @@ try {
     }),
   );
   check("each map axis shows its range under its parameter", axes.every(Boolean), JSON.stringify(axes));
-  const picks = await page.evaluate(() => ({
-    cards: [...document.querySelectorAll("#train-preset [role=radio]")].map((b) => [b.firstChild.textContent, b.querySelector("small")?.textContent ?? ""]),
-    presets: window.__oniro.presets.length,
-    checked: document.querySelector("#train-preset [aria-checked=true]")?.firstChild.textContent,
-  }));
-  check(
-    "each training experiment is a card with its task described",
-    picks.cards.length === picks.presets && picks.cards.every(([label, note]) => / · /.test(label) && note.length > 20) && picks.checked === "PPO · CartPole",
-    JSON.stringify(picks),
-  );
   const leftovers = await page.evaluate(() => ({
     stack: document.querySelectorAll(".stack, .layer").length,
     hints: [...document.querySelectorAll("#lab-policy-hint, #lab-view-hint")].map((e) => e.textContent.trim().length),
@@ -3592,7 +3515,6 @@ try {
       cardResponse.ok() && cardSize[0] === 1200 && cardSize[1] === 630,
     `${JSON.stringify(meta)} card ${cardResponse.status()} ${cardSize.join("x")}`,
   );
-  const presets = await page.evaluate(() => window.__oniro.presets);
   await page.close();
 
   // ------------------------------------------------------------ share links restore state
@@ -4602,18 +4524,7 @@ try {
   await mobileToyContext.close();
   phase("mobile-taxi-controls-error-check-and-context-close-complete");
   await mobile.locator(".lab").screenshot({ path: join(evidence, "08c-mobile-envs.png") });
-  await reveal(mobile, "#oniro-frame");
-  // Fixed: the trainer must NOT start by itself on a small screen during this interval.
-  await mobile.waitForTimeout(500);
-  const mobileTrainer = await mobile.evaluate(() => ({
-    running: window.__oniro.running(),
-    poster: !document.getElementById("oniro-poster").hidden,
-    height: Math.round(document.querySelector("#oniro-frame .frame-body").getBoundingClientRect().height),
-  }));
-  check("small screens wait for the Start button instead of loading the trainer", !mobileTrainer.running && mobileTrainer.poster, JSON.stringify(mobileTrainer));
-  check("an idle trainer stage is compact on a phone", mobileTrainer.height > 200 && mobileTrainer.height <= 340, `${mobileTrainer.height} px`);
   check("every heading fits on one line at 390 px", ...(await oneLineHeadings(mobile)));
-  await mobile.screenshot({ path: join(evidence, "08b-mobile-train.png") });
   check("mobile page has no errors", faults(mlog).length === 0, faults(mlog).join(" | "));
   await mobile.close();
 
@@ -4726,39 +4637,6 @@ try {
   check("touch pages have no errors", faults(tlog).length === 0, faults(tlog).join(" | "));
   await touchContext.close();
   phase("touch-controls-complete");
-
-  // ------------------------------------------------------------ Oniro CPU playground
-  const oniro = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  const olog = watch(oniro, "oniro");
-  const playgroundStatus = (await oniro.request.get(origin + BASE + "oniro/")).status();
-  check("Oniro CPU playground responds 200", playgroundStatus === 200, String(playgroundStatus));
-  // Every one-click preset must be accepted exactly (a rejected link trains nothing and logs nothing).
-  const accepted = [];
-  for (const [i, query] of presets.entries()) {
-    const params = new URLSearchParams(query);
-    const want = `run started: algo=${params.get("algo")} env=${params.get("env")} seed=${params.get("seed")}`;
-    const from = olog.length;
-    const seen = () => olog.slice(from).some((l) => l.includes(want) && l.includes("envs=16"));
-    const opened = Date.now();
-    await oniro.goto(origin + BASE + `oniro/?${query}`, { waitUntil: "load" });
-    await until(seen, 90000, 500);
-    if (i === 0) {
-      // Fixed by design: the capture shows the first preset some seconds into training.
-      await oniro.waitForTimeout(Math.max(0, 20000 - (Date.now() - opened)));
-      await oniro.screenshot({ path: join(evidence, "09-oniro-cpu.png") });
-    }
-    accepted.push([query, seen()]);
-  }
-  check("every CPU preset starts a run", presets.length === 3 && accepted.every(([, ok]) => ok), JSON.stringify(accepted));
-  const ofaults = faults(olog);
-  check("Oniro CPU playground trains without faults", ofaults.length === 0, ofaults.join(" | "));
-  await oniro.close();
-  // The poster quotes the trainer's download size.
-  const wasmFiles = (await readdir(join(siteDir, "oniro"))).filter((f) => f.endsWith("_bg.wasm"));
-  const wasmMb = wasmFiles.length === 1 ? (await stat(join(siteDir, "oniro", wasmFiles[0]))).size / 2 ** 20 : 0;
-  check("the trainer download matches the 10 MB the page quotes", wasmMb >= 9.5 && wasmMb < 10.5, `${wasmMb.toFixed(2)} MiB`);
-  phase("oniro-cpu-training-and-checks-complete");
-
 } catch (err) {
   check("check run completed", false, String(err?.stack ?? err));
 } finally {

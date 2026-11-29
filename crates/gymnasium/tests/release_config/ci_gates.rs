@@ -275,16 +275,10 @@ fn hosted_ci_bounds_cargo_parallelism() {
 }
 
 #[test]
-fn pages_refuses_a_stale_oniro_pin_before_compiling() {
-    // The pin cycle needs only git; it should fail before the bridge's lints and
-    // native tests spend minutes on hosted runners.
+fn pages_deploys_only_the_checked_default_branch_site() {
     let root = crate::workspace_root();
-    let read = |path: &str| {
-        fs::read_to_string(root.join(path)).unwrap_or_else(|_| panic!("{path} should be readable"))
-    };
-    let workflow = read(".github/workflows/pages.yml");
-    // Private sibling checkouts stay on the trusted default-branch path; manual
-    // publication repeats the same checks in its own job.
+    let workflow = fs::read_to_string(root.join(".github/workflows/pages.yml"))
+        .expect(".github/workflows/pages.yml should be readable");
     let triggers = &workflow[workflow
         .find("\non:\n")
         .expect("Pages should declare triggers")
@@ -295,45 +289,18 @@ fn pages_refuses_a_stale_oniro_pin_before_compiling() {
         triggers.contains("\n  push:\n")
             && triggers.contains("\n  workflow_dispatch:\n")
             && !triggers.contains("\n  pull_request:\n"),
-        "Pages should expose push checks and only the guarded manual publication trigger"
+        "Pages should run on pushes and manual dispatch, never on pull requests"
     );
+    let build = job_block(&workflow, "build");
+    let step = |name: &str| {
+        build
+            .find(&format!("      - name: {name}\n"))
+            .unwrap_or_else(|| panic!("Pages build should run the step {name:?}"))
+    };
     assert!(
-        workflow.contains("github.event.repository.default_branch")
-            && workflow.contains("github.event_name == 'push'"),
-        "Pages build must run only for pushes to the source repository's default branch"
-    );
-    assert!(
-        workflow.contains(
-            "        name: Check the Oniro pin cycle\n        run: gymnasium_rs/web/build_site.sh --check-pins\n"
-        ),
-        "Pages should run build_site.sh's pin checks as their own step"
-    );
-    for (job, sigil) in [("build", '&'), ("publish", '*')] {
-        let block = job_block(&workflow, job);
-        let step = |name: &str| {
-            block
-                .find(&format!("      - {sigil}{name}\n"))
-                .unwrap_or_else(|| panic!("Pages {job} should run {sigil}{name}"))
-        };
-        assert!(
-            step("checkout_oniro") < step("check_pins")
-                && step("check_pins") < step("install_rust"),
-            "Pages {job} should check the pins after checking out Oniro and before installing Rust"
-        );
-    }
-    let script = read("web/build_site.sh");
-    let check_exit = script
-        .find("    printf 'build_site: pins agree: Oniro %s, gymnasium_rs %s\\n' \"$oniro_rev\" \"$gym_pin\"\n    exit 0\n")
-        .expect("--check-pins should exit once the pins agree");
-    assert!(
-        script.contains("--check-pins) CHECK_PINS=1; shift ;;"),
-        "build_site.sh should accept --check-pins"
-    );
-    assert!(
-        script
-            .find("cargo ")
-            .is_some_and(|cargo| check_exit < cargo),
-        "--check-pins should stop before anything compiles"
+        step("Build the site") < step("Check the site in headless Chromium")
+            && step("Check the site in headless Chromium") < step("Upload the checked site"),
+        "Pages should upload only the site that passed the browser checks"
     );
 }
 
@@ -1527,10 +1494,10 @@ fn hosted_workflow_runner_inventory_runs_in_pre_commit() {
         .expect("coverage upload should end before the next step")
         .0;
     assert!(
-        codecov.contains("github.repository_id == '1241024826'")
+        codecov.contains("github.repository == 'AndrejOrsula/gymnasium_rs'")
             && codecov.contains("github.actor != 'dependabot[bot]'")
             && codecov.contains("secrets.CODECOV_TOKEN"),
-        "Codecov's private token must be limited to trusted owning-repository events"
+        "Codecov's token must be limited to trusted events of this repository"
     );
     assert!(
         !python.contains("pull_request_target"),
@@ -1562,38 +1529,29 @@ fn hosted_workflow_runner_inventory_runs_in_pre_commit() {
     let pages = fs::read_to_string(workflows_dir.join("pages.yml")).unwrap();
     let pages_build = job_block(&pages, "build");
     assert!(
-        pages_build.contains("github.repository_id == '1241024826'")
+        pages_build.contains("github.repository == 'AndrejOrsula/gymnasium_rs'")
             && pages_build.contains("github.actor != 'dependabot[bot]'")
             && pages_build.contains("github.event_name == 'push'")
             && pages_build.contains("github.event.repository.default_branch")
             && !pages_build.contains("github.event_name == 'pull_request'"),
-        "private Pages source fetch must be limited to the configured repository's pushes"
+        "Pages must build only this repository's default-branch revisions"
     );
     assert!(
-        pages_build.contains("persist-credentials: false"),
-        "private Pages source fetch must not persist checkout credentials"
+        pages_build.contains("persist-credentials: false")
+            && !pages_build.contains("secrets.")
+            && !pages_build.contains("pages: write"),
+        "Pages build must hold no secret, persisted credential or deployment permission"
     );
+    let pages_deploy = job_block(&pages, "deploy");
     assert!(
-        pages_build.contains("vars.ONIRO_REPOSITORY || 'AndrejOrsula/oniro'")
-            && pages_build.contains("vars.WORLD_MODEL_REPOSITORY || 'AndrejOrsula/world_model'")
-            && pages_build.contains("secrets.ONIRO_CHECKOUT_TOKEN"),
-        "Pages private sibling fetches must use explicit repository inputs and scoped tokens"
-    );
-    let pages_publish = job_block(&pages, "publish");
-    assert!(
-        pages_publish.contains("github.repository_id == '1241024826'")
-            && pages_publish.contains("github.event_name == 'workflow_dispatch'")
-            && pages_publish.contains("github.event.repository.default_branch"),
-        "Pages publication must require manual dispatch from the configured source branch"
-    );
-    let deploy = pages_publish
-        .split_once("name: Push the checked site to the public Pages branch")
-        .expect("Pages publish job should name its write step")
-        .1;
-    assert!(
-        deploy.contains("github.actor != 'dependabot[bot]'")
-            && deploy.contains("secrets.PAGES_DEPLOY_KEY"),
-        "Pages deploy key must be injected only in the guarded publish step"
+        pages_deploy.contains("needs: build")
+            && pages_deploy.contains("pages: write")
+            && pages_deploy.contains("id-token: write")
+            && pages_deploy.contains("name: github-pages")
+            && pages_deploy.contains("uses: actions/deploy-pages@")
+            && !pages_deploy.contains("secrets.")
+            && !pages_deploy.contains("actions/checkout@"),
+        "Pages deployment must only deploy the checked build's artifact with Pages permissions"
     );
 }
 
@@ -1653,7 +1611,8 @@ fn dependabot_remains_read_only_until_required_checks_are_established() {
 
 #[test]
 fn workflows_write_no_actions_storage() {
-    // CI keeps no caches, build records or non-release artifacts.
+    // CI keeps no caches, build records or non-release artifacts other than the checked Pages
+    // site that the deploy job consumes.
     let root = crate::workspace_root();
     let workflows = root.join(".github/workflows");
     let mut entries: Vec<_> = fs::read_dir(&workflows)
@@ -1682,7 +1641,6 @@ fn workflows_write_no_actions_storage() {
             "sccache:",
             "cache-to:",
             "cache-from:",
-            "upload-pages-artifact@",
             "pre-commit-ci/lite-action@",
         ] {
             assert!(
