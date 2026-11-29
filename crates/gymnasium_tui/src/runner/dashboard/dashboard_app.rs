@@ -315,9 +315,7 @@ impl TerminalApp for DashboardApp {
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(0), Constraint::Length(3)])
             .split(lower[0]);
-        TrendChart::new(self.series.iter())
-            .threshold("solved", 195.0)
-            .render(trends[0], buf);
+        TrendChart::new(self.series.iter()).render(trends[0], buf);
         (&self.sparklines).render(trends[1], buf);
         (&self.episodes).render(lower[1], buf);
     }
