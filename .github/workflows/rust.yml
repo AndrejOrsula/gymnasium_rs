@@ -76,7 +76,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y build-essential clang cmake pkg-config \
             libasound2-dev libudev-dev libvulkan-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxkbcommon-dev \
-            libxrandr-dev mesa-vulkan-drivers vulkan-tools
+            libegl-mesa0 libxrandr-dev mesa-vulkan-drivers vulkan-tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Reclaim hosted build disk space
         run: bash .github/scripts/prepare_hosted_build_space.sh
