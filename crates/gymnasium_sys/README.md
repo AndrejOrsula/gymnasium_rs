@@ -24,7 +24,8 @@ env GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test --locked -p gymnasium_sys --fe
 
 1. Exact generator revision and installed Gymnasium package/report version.
 1. Byte-identical generated Rust, error-free reports and the exact reviewed warning set.
-1. Reports match after removing documented machine-specific fields only.
+1. Reports match after removing machine-specific fields and the separately
+   checked package version.
 
 Missing inputs and mismatched pins fail the check. Review new warnings in
 `examples/generate_registration/provenance.rs`.

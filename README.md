@@ -6,8 +6,7 @@ Native reinforcement-learning environments with a
 [Gymnasium](https://gymnasium.farama.org) API, for Python, Rust, WebAssembly
 and the terminal. [Try them in the browser.](https://andrejorsula.github.io/gymnasium_rs/)
 
-Version 0.1 is pre-release and not yet on PyPI or crates.io, so install it
-from this repository.
+Until version 0.1 is on PyPI and crates.io, install it from this repository.
 
 ## Python
 
@@ -29,8 +28,9 @@ for _ in range(500):
 env.close()
 ```
 
-Importing `gymnasium_rs` also registers every environment with Gymnasium, so
-code written for Gymnasium can use them unchanged:
+Importing `gymnasium_rs` also registers the default variant of every
+available environment with Gymnasium, so code written for Gymnasium can use
+them unchanged:
 
 ```python
 import gymnasium as gym

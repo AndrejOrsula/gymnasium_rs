@@ -24,8 +24,10 @@ fn main() -> gymnasium::GymnasiumResult<()> {
 
 ## Python
 
-The `gymnasium_rs` package requires Python 3.10+, Gymnasium `>=1.4.0,<2.0`,
-and NumPy `>=2.0`. The wheel includes native environments.
+The `gymnasium_rs` package builds from the
+[repository](https://github.com/AndrejOrsula/gymnasium_rs) with `pip install .`.
+It requires Python 3.10+, Gymnasium `>=1.4.0,<2.0`, and NumPy `>=2.0`, and
+includes the native environments.
 
 ```python
 import gymnasium_rs
