@@ -1192,6 +1192,15 @@ const lab = {
     this.renderParams(this.appliedSpread > 0);
     this.showKeys();
     this.showHints();
+    // Announced now, not on the next draw: a lab that is held or off screen may not draw for a while.
+    this.speakStatus();
+  },
+
+  // The live status line: the lab's error, else a refused setting, else a recovered link.
+  speakStatus() {
+    const status = document.getElementById("lab-status");
+    const spoken = this.error ? `Lab stopped: ${this.error}` : this.notice ? `Not applied: ${this.notice}` : this.recoveryNotice ? `Environment recovered: ${this.recoveryNotice}` : "";
+    if (status.textContent !== spoken) status.textContent = spoken;
   },
 
   // The Rust swarm is built at once; a CubeCL swarm connects to its adapter first, and the work
@@ -1773,9 +1782,7 @@ const lab = {
     setText(document.getElementById("lab-rate"), rate);
     if (this.notice && performance.now() > this.noticeUntil) this.notice = null;
     const message = this.error || this.notice || this.recoveryNotice;
-    const status = document.getElementById("lab-status");
-    const spoken = this.error ? `Lab stopped: ${this.error}` : this.notice ? `Not applied: ${this.notice}` : this.recoveryNotice ? `Environment recovered: ${this.recoveryNotice}` : "";
-    if (status.textContent !== spoken) status.textContent = spoken;
+    this.speakStatus();
     if (message) {
       ctx.fillStyle = "rgba(255,120,120,0.95)";
       ctx.font = "14px ui-monospace, monospace";
